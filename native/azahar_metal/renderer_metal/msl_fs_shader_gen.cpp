@@ -167,9 +167,8 @@ static inline half3 quaternion_rotate_unit_z_h(half4 q) {
 class MSLFragmentModule {
 public:
     MSLFragmentModule(const FSConfig& cfg_, const UserConfig& usr_, const Profile& prof_,
-                      u8 metal_fs_flags_, u8 zero_spec_light_mask_)
-        : config(cfg_), user(usr_), profile(prof_), metal_fs_flags(metal_fs_flags_),
-          zero_spec_light_mask(zero_spec_light_mask_) {
+                      u8 metal_fs_flags_)
+        : config(cfg_), user(usr_), profile(prof_), metal_fs_flags(metal_fs_flags_) {
         // Caller (PipelineCache::UseFragmentShader) has already applied `profile` and populated
         // any companion non-Min/Max blend channel; do not re-run ApplyProfile() here.
         shadow2d_const_one = ((metal_fs_flags & MetalFSFlag::Shadow2DUnshadowed) != 0u) &&
@@ -1287,26 +1286,19 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
 
         const bool sup_spot = LightingRegs::IsLightingSamplerSupported(
             lighting.config, LightingRegs::LightingSampler::SpotlightAttenuation);
-        u32 spec_light_count = 0;
-        for (u32 li = 0; li < lighting.src_num; ++li) {
-            if (uses_secondary_frag && (((zero_spec_light_mask >> li) & 1u) == 0u)) {
-                ++spec_light_count;
-            }
-        }
-        const bool any_light_spec = (spec_light_count > 0u);
-        const bool use_d0 = any_light_spec && lighting.lut_d0.enable &&
+        const bool use_d0 = uses_secondary_frag && lighting.lut_d0.enable &&
                             LightingRegs::IsLightingSamplerSupported(
                                 lighting.config, LightingRegs::LightingSampler::Distribution0);
-        const bool use_d1 = any_light_spec && lighting.lut_d1.enable &&
+        const bool use_d1 = uses_secondary_frag && lighting.lut_d1.enable &&
                             LightingRegs::IsLightingSamplerSupported(
                                 lighting.config, LightingRegs::LightingSampler::Distribution1);
-        const bool use_rr = any_light_spec && lighting.lut_rr.enable &&
+        const bool use_rr = uses_secondary_frag && lighting.lut_rr.enable &&
                             LightingRegs::IsLightingSamplerSupported(
                                 lighting.config, LightingRegs::LightingSampler::ReflectRed);
-        const bool use_rg = any_light_spec && lighting.lut_rg.enable &&
+        const bool use_rg = uses_secondary_frag && lighting.lut_rg.enable &&
                             LightingRegs::IsLightingSamplerSupported(
                                 lighting.config, LightingRegs::LightingSampler::ReflectGreen);
-        const bool use_rb = any_light_spec && lighting.lut_rb.enable &&
+        const bool use_rb = uses_secondary_frag && lighting.lut_rb.enable &&
                             LightingRegs::IsLightingSamplerSupported(
                                 lighting.config, LightingRegs::LightingSampler::ReflectBlue);
         const bool any_fr = lighting.lut_fr.enable &&
@@ -1314,59 +1306,21 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                                 lighting.config, LightingRegs::LightingSampler::Fresnel) &&
                             ((uses_primary_frag && lighting.enable_primary_alpha) ||
                              (uses_secondary_frag && lighting.enable_secondary_alpha));
-        const bool emit_specular_sum =
-            any_light_spec ||
-            (uses_secondary_frag && lighting.enable_secondary_alpha &&
-             (any_fr || (lighting.enable_shadow && lighting.shadow_alpha)));
+        bool any_spot = false;
+        for (u32 li = 0; li < lighting.src_num; ++li) {
+            if (lighting.lights[li].spot_atten_enable && sup_spot) {
+                any_spot = true;
+                break;
+            }
+        }
+        const bool need_tangent = (lighting.config == LightingRegs::LightingConfig::Config7);
 
         if (uses_primary_frag) {
             out += "    half4 diffuse_sum = half4(0.0h, 0.0h, 0.0h, 1.0h);\n";
         }
-        if (emit_specular_sum) {
+        if (uses_secondary_frag) {
             out += "    half4 specular_sum = half4(0.0h, 0.0h, 0.0h, 1.0h);\n";
         }
-
-        bool any_spot = false;
-        bool any_needs_view_norm = false;
-        bool any_needs_tangent = false;
-        for (u32 li = 0; li < lighting.src_num; ++li) {
-            const auto& lc = lighting.lights[li];
-            const bool light_spec =
-                uses_secondary_frag && (((zero_spec_light_mask >> li) & 1u) == 0u);
-            const bool use_spot = lc.spot_atten_enable && sup_spot;
-            const bool use_fr = (li == lighting.src_num - 1) && any_fr;
-            if (use_spot) {
-                any_spot = true;
-            }
-            const bool li_d0 = light_spec && use_d0;
-            const bool li_d1 = light_spec && use_d1;
-            const bool li_rr = light_spec && use_rr;
-            const bool li_rg = light_spec && use_rg;
-            const bool li_rb = light_spec && use_rb;
-            auto li_uses_in = [&](LightingRegs::LightingLutInput in_type) noexcept -> bool {
-                return (use_spot && lighting.lut_sp.type == in_type) ||
-                       (li_d0 && lighting.lut_d0.type == in_type) ||
-                       (li_d1 && lighting.lut_d1.type == in_type) ||
-                       (li_rr && lighting.lut_rr.type == in_type) ||
-                       (li_rg && lighting.lut_rg.type == in_type) ||
-                       (li_rb && lighting.lut_rb.type == in_type) ||
-                       (use_fr && lighting.lut_fr.type == in_type);
-            };
-            const bool li_geo = light_spec && (lc.geometric_factor_0 || lc.geometric_factor_1);
-            const bool li_cp = (lighting.config == LightingRegs::LightingConfig::Config7) &&
-                               li_uses_in(LightingRegs::LightingLutInput::CP);
-            if (li_cp) {
-                any_needs_tangent = true;
-            }
-            if (li_geo || li_cp || li_uses_in(LightingRegs::LightingLutInput::NH) ||
-                li_uses_in(LightingRegs::LightingLutInput::VH) ||
-                li_uses_in(LightingRegs::LightingLutInput::NV)) {
-                any_needs_view_norm = true;
-            }
-        }
-        const bool need_tangent = (lighting.config == LightingRegs::LightingConfig::Config7) &&
-                                  (zero_spec_light_mask == 0u || any_needs_tangent);
-        const bool emit_view_norm = (zero_spec_light_mask == 0u) || any_needs_view_norm;
 
         out += "    half4 qh = half4(in.normquat * rsqrt(max(dot(in.normquat, in.normquat), 1e-12f)));\n";
         if (user.use_custom_normal) {
@@ -1410,9 +1364,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 break;
             }
         }
-        if (emit_view_norm) {
-            out += "    half3 view_norm = half3(in.view * rsqrt(max(dot(in.view, in.view), 1e-12f)));\n";
-        }
+        out += "    half3 view_norm = half3(in.view * rsqrt(max(dot(in.view, in.view), 1e-12f)));\n";
 
         const bool shadow_from_const_2d =
             lighting.enable_shadow && shadow2d_const_one && (lighting.shadow_selector.Value() == 0u);
@@ -1444,7 +1396,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             }
         }
         auto can_hoist_nv = [&](bool flag, const auto& lut_cfg) -> bool {
-            return spec_light_count >= 2u && flag &&
+            return lighting.src_num >= 2 && flag &&
                    lut_cfg.type == LightingRegs::LightingLutInput::NV &&
                    (!lut_cfg.abs_input || all_same_two_sided);
         };
@@ -1503,7 +1455,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                    in_type == LightingRegs::LightingLutInput::CP;
         };
 
-        if (spec_light_count >= 2u) {
+        if (lighting.src_num >= 2) {
             const bool ts0 = lighting.lights[0].two_sided_diffuse != 0;
             if (hoist_d0) {
                 out += fmt::format(
@@ -1546,24 +1498,16 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             const auto& lc = lighting.lights[li];
             const std::string lsrc = fmt::format("fs.light_src[{}]", lc.num.Value());
 
-            const bool light_spec =
-                uses_secondary_frag && (((zero_spec_light_mask >> li) & 1u) == 0u);
-            const bool li_use_d0 = light_spec && use_d0;
-            const bool li_use_d1 = light_spec && use_d1;
-            const bool li_use_rr = light_spec && use_rr;
-            const bool li_use_rg = light_spec && use_rg;
-            const bool li_use_rb = light_spec && use_rb;
-
             const bool use_spot = lc.spot_atten_enable && sup_spot;
             const bool use_fr = (li == lighting.src_num - 1) && any_fr;
 
             auto light_uses_input = [&](LightingRegs::LightingLutInput in_type) noexcept -> bool {
                 return (use_spot && lighting.lut_sp.type == in_type) ||
-                       (li_use_d0 && lighting.lut_d0.type == in_type) ||
-                       (li_use_d1 && lighting.lut_d1.type == in_type) ||
-                       (li_use_rr && lighting.lut_rr.type == in_type) ||
-                       (li_use_rg && lighting.lut_rg.type == in_type) ||
-                       (li_use_rb && lighting.lut_rb.type == in_type) ||
+                       (use_d0 && lighting.lut_d0.type == in_type) ||
+                       (use_d1 && lighting.lut_d1.type == in_type) ||
+                       (use_rr && lighting.lut_rr.type == in_type) ||
+                       (use_rg && lighting.lut_rg.type == in_type) ||
+                       (use_rb && lighting.lut_rb.type == in_type) ||
                        (use_fr && lighting.lut_fr.type == in_type);
             };
 
@@ -1575,7 +1519,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             const bool need_sp_dot = light_uses_input(LightingRegs::LightingLutInput::SP);
             const bool needs_half_norm = need_nh_dot || need_vh_dot || need_cp_dot;
             const bool needs_geo =
-                light_spec && (lc.geometric_factor_0 || lc.geometric_factor_1);
+                uses_secondary_frag && (lc.geometric_factor_0 || lc.geometric_factor_1);
             const bool spot_needs_half = use_spot && is_half_input(lighting.lut_sp.type);
             const bool fr_needs_half = use_fr && is_half_input(lighting.lut_fr.type);
             const bool has_atten = lc.dist_atten_enable || use_spot;
@@ -1583,12 +1527,11 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             // When attenuation evaluates to 0, diffuse + ambient + specular contributions for this
             // light are mathematically 0. Skip half_vector/half_norm and all specular LUT loads.
             const bool gate_on_atten = has_early_atten && !fr_needs_half;
-            const bool spec_uses_lut =
-                li_use_d0 || li_use_d1 || li_use_rr || li_use_rg || li_use_rb;
+            const bool spec_uses_lut = use_d0 || use_d1 || use_rr || use_rg || use_rb;
             // When clamp_highlights is enabled, sign(dot_product) == 0 for back-facing surfaces
             // (dot_product == 0), so skipping specular LUT loads & half_norm is mathematically exact.
             const bool gate_spec_on_dot =
-                light_spec && lighting.clamp_highlights && (spec_uses_lut || needs_geo) &&
+                uses_secondary_frag && lighting.clamp_highlights && (spec_uses_lut || needs_geo) &&
                 !spot_needs_half && !fr_needs_half;
 
             auto emit_half_vectors = [&](const char* ind) {
@@ -1801,7 +1744,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
 
             const bool spec_shadow_zeroed =
                 shadow_const_zero && lighting.shadow_secondary && lc.shadow_enable;
-            if (light_spec && !spec_shadow_zeroed) {
+            if (uses_secondary_frag && !spec_shadow_zeroed) {
                 if (gate_spec_on_dot) {
                     out += fmt::format("{}if (dot_product > 0.0h) {{\n", ind);
                 }
@@ -1974,7 +1917,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             out += "    diffuse_sum.rgb += fs.lighting_global_ambient.xyz;\n"
                    "    primary_fragment_color = saturate(diffuse_sum);\n";
         }
-        if (emit_specular_sum) {
+        if (uses_secondary_frag) {
             out += "    secondary_fragment_color = saturate(specular_sum);\n";
         }
     }
@@ -2525,7 +2468,6 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
     const UserConfig& user;
     const Profile& profile;
     u8 metal_fs_flags{0};
-    u8 zero_spec_light_mask{0};
     bool shadow2d_const_one{false};
     bool tex0_fb_fetch{false};
     bool tex0_fb_fetch_used{false};
@@ -2554,9 +2496,8 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
 } // namespace
 
 GeneratedFragmentMSL GenerateFragmentShaderMSL(const FSConfig& config, const UserConfig& user,
-                                               const Profile& profile, u8 metal_fs_flags,
-                                               u8 zero_spec_light_mask) {
-    MSLFragmentModule mod(config, user, profile, metal_fs_flags, zero_spec_light_mask);
+                                               const Profile& profile, u8 metal_fs_flags) {
+    MSLFragmentModule mod(config, user, profile, metal_fs_flags);
     return mod.Generate();
 }
 

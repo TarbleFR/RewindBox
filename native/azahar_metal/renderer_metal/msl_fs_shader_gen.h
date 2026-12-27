@@ -39,7 +39,6 @@ struct GeneratedFragmentMSL {
 GeneratedFragmentMSL GenerateFragmentShaderMSL(const Pica::Shader::FSConfig& config,
                                                const Pica::Shader::UserConfig& user,
                                                const Pica::Shader::Profile& profile,
-                                               u8 metal_fs_flags = MetalFSFlag::None,
-                                               u8 zero_spec_light_mask = 0u);
+                                               u8 metal_fs_flags = MetalFSFlag::None);
 
 } // namespace Metal::ShaderGen

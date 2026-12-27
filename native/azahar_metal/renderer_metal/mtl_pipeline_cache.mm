@@ -2396,7 +2396,7 @@ u8 PipelineCache::PeekFSUsedTexMask(const Pica::RegsInternal& regs,
 
 void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
                                       const Pica::Shader::UserConfig& user, u8 fs_overrides,
-                                      u8 metal_fs_flags, u8 zero_spec_slot_mask) {
+                                      u8 metal_fs_flags) {
     u8 cfg_tex_mask = Pica::Shader::FSResource::AllTex;
     FSConfig config{regs, fs_overrides, &cfg_tex_mask};
     config.ApplyProfile(profile);
@@ -2447,23 +2447,9 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     const u8 extra_fs_flags = static_cast<u8>(
         metal_fs_flags & (ShaderGen::MetalFSFlag::Shadow2DUnshadowed |
                           ShaderGen::MetalFSFlag::Tex0FbFetch));
-    u8 zero_spec_active_mask = 0u;
-    if (zero_spec_slot_mask != 0u && config.lighting.enable &&
-        config.framebuffer.color_out_unused.Value() == 0) {
-        const u32 light_count = std::min<u32>(
-            static_cast<u32>(config.lighting.src_num),
-            static_cast<u32>(std::size(config.lighting.lights)));
-        for (u32 li = 0; li < light_count && li < 8u; ++li) {
-            const u32 slot = config.lighting.lights[li].num.Value();
-            if (slot < 8u && ((zero_spec_slot_mask >> slot) & 1u) != 0u) {
-                zero_spec_active_mask |= static_cast<u8>(1u << li);
-            }
-        }
-    }
     u64 cfg_hash = config.Hash();
     cfg_hash = HashBytes(&user, sizeof(user), cfg_hash);
     cfg_hash = HashBytes(&extra_fs_flags, sizeof(extra_fs_flags), cfg_hash);
-    cfg_hash = HashBytes(&zero_spec_active_mask, sizeof(zero_spec_active_mask), cfg_hash);
 
     if (auto map_it = fs_config_to_hash.find(cfg_hash); map_it != fs_config_to_hash.end()) {
         const u64 canonical_hash = map_it->second.canonical_hash;
@@ -2490,8 +2476,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     }
 
     const u16 diag_bits = ComputeFsDiagBits(config);
-    auto generated = ShaderGen::GenerateFragmentShaderMSL(config, user, profile, extra_fs_flags,
-                                                          zero_spec_active_mask);
+    auto generated = ShaderGen::GenerateFragmentShaderMSL(config, user, profile, extra_fs_flags);
     const u8 meta_bits = (generated.writes_depth ? 0x01u : 0u) |
                          (generated.uses_framebuffer_fetch ? 0x02u : 0u) |
                          (generated.is_shadow_rendering ? 0x04u : 0u) |

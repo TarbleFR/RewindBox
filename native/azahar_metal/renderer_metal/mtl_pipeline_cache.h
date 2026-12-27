@@ -276,7 +276,7 @@ public:
     void UseTrivialVertexShader();
     void UseFragmentShader(const Pica::RegsInternal& regs, const Pica::Shader::UserConfig& user,
                            u8 fs_overrides = Pica::Shader::FSOverride::None,
-                           u8 metal_fs_flags = 0u, u8 zero_spec_slot_mask = 0u);
+                           u8 metal_fs_flags = 0u);
     u8 PeekFSUsedTexMask(const Pica::RegsInternal& regs, u8 fs_overrides) const noexcept;
     void QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
                              bool& alpha_emulation) const;
