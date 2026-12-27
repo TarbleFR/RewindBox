@@ -430,7 +430,17 @@ internal sealed class MetalTexture : ITexture, IDisposable
         ulong bufH = MetalBuffer.FromGalHandle(range.Handle);
         if (srcH == 0 || bufH == 0 || IsMemoryless) return;
         _renderer?.PipelineImpl.EndActiveRenderPass();
-        _renderer?.PipelineImpl.InvalidateComputeStageCacheIfBlitClosesEncoder();
+        RbxMetalPixelFormat srcFmt = MetalFormatTable.ToPixelFormat(Info.Format);
+        if (srcFmt is RbxMetalPixelFormat.D24UnormS8 or RbxMetalPixelFormat.D32FloatS8)
+        {
+            // Native D24S8/D32S8 pack dispatches an internal compute kernel that overwrites
+            // Metal 4 csArgTable4 slots 0/1; force rebind even on unified Metal 4 encoders.
+            _renderer?.PipelineImpl.InvalidateComputeStageCache();
+        }
+        else
+        {
+            _renderer?.PipelineImpl.InvalidateComputeStageCacheIfBlitClosesEncoder();
+        }
         _renderer?.PipelineImpl.MarkPendingReadbackCopy(srcH, bufH);
         uint w = (uint)Math.Max(1, Info.Width >> level);
         uint h = (uint)Math.Max(1, Info.Height >> level);

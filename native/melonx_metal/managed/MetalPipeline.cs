@@ -4579,6 +4579,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         outOffset = dstOff;
                         TrackActiveBuffer(srcBuffer);
                         TrackActiveBuffer(dstBuf);
+                        // BufferConvertIndices dispatches an internal compute kernel that overwrites
+                        // Metal 4 csArgTable4 slots; force compute stage rebind unconditionally.
+                        InvalidateComputeStageCache();
                         return true;
                     }
                 }

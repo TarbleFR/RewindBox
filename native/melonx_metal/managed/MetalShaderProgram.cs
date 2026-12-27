@@ -2763,8 +2763,41 @@ internal sealed class MetalProgram : IProgram
                     key = BuildKeyFromDesc(in desc, st.Topology, flipVertY: matchedFlipVertY);
                 }
 
+                List<(GraphicsPipelineKey Key, ulong Handle)> extraPsos = null;
                 if (MetalRhiNative.RenderPipelineCreate(_device, ref desc, out pso, null, 0) == (int)RbxMetalStatus.Ok && pso != 0)
                 {
+                    if (matchedManifestEntries != null && matchedManifestEntries.Count > 1 &&
+                        Volatile.Read(ref _disposed) == 0 &&
+                        Volatile.Read(ref _nativeReady) == 0 &&
+                        Volatile.Read(ref _compileClaimed) == 0)
+                    {
+                        // Pre-create remaining observed PSOs sharing (FlipVertY, EnablePointSize) BEFORE
+                        // publishing _nativeReady=1 so Dispose/eviction can never race or leak native handles.
+                        extraPsos = new List<(GraphicsPipelineKey, ulong)>(matchedManifestEntries.Count - 1);
+                        for (int mi = 1; mi < matchedManifestEntries.Count; mi++)
+                        {
+                            var me = matchedManifestEntries[mi];
+                            if ((me.FlipVertY != 0) != matchedFlipVertY || me.EnablePointSize != 0) continue;
+                            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _nativeReady) != 0) break;
+                            RbxMetalRenderPipelineDesc extraDesc = me.ToDesc(_shaderCache.NativeHandle);
+                            extraDesc.VertexShader = vsHandle;
+                            extraDesc.FragmentShader = fsHandle;
+                            extraDesc.ArchiveOnlyFastLookup = 1;
+                            GraphicsPipelineKey extraKey = BuildKeyFromDescAndClass(in extraDesc, (RbxMetalTopologyClass)me.TopologyClass, flipVertY: matchedFlipVertY);
+                            if (extraKey.Equals(key)) continue;
+                            bool dup = false;
+                            for (int ei = 0; ei < extraPsos.Count; ei++)
+                            {
+                                if (extraPsos[ei].Key.Equals(extraKey)) { dup = true; break; }
+                            }
+                            if (dup) continue;
+                            if (MetalRhiNative.RenderPipelineCreate(_device, ref extraDesc, out ulong extraPso, null, 0) == (int)RbxMetalStatus.Ok &&
+                                extraPso != 0)
+                            {
+                                extraPsos.Add((extraKey, extraPso));
+                            }
+                        }
+                    }
                     if (_shaderCache.StagePool.IsDiskBacked &&
                         Volatile.Read(ref _disposed) == 0 &&
                         Volatile.Read(ref _nativeReady) == 0 &&
@@ -2801,6 +2834,18 @@ internal sealed class MetalProgram : IProgram
                                 _fragmentSetOffsets = fsSetOffsets;
                                 _needsFragmentBufferSizes = fsNeedsSizes;
                                 _graphicsPipelines[key] = pso;
+                                if (extraPsos != null)
+                                {
+                                    for (int ei = 0; ei < extraPsos.Count; ei++)
+                                    {
+                                        var ep = extraPsos[ei];
+                                        if (!_graphicsPipelines.TryAdd(ep.Key, ep.Handle))
+                                        {
+                                            MetalRhiNative.PipelineDestroy(_device, ep.Handle);
+                                        }
+                                    }
+                                    extraPsos.Clear();
+                                }
                                 _failedGraphicsPipelines.Clear();
                                 _archiveMissedPipelines.Clear();
                                 Volatile.Write(ref _aotRetainedSlotHeld, 1);
@@ -2809,34 +2854,17 @@ internal sealed class MetalProgram : IProgram
                                 retained = true;
                             }
                         }
-                        if (retained && matchedManifestEntries != null && matchedManifestEntries.Count > 1)
-                        {
-                            // Hydrate remaining observed PSOs sharing the exact same (FlipVertY, EnablePointSize) variant.
-                            for (int mi = 1; mi < matchedManifestEntries.Count; mi++)
-                            {
-                                var me = matchedManifestEntries[mi];
-                                if ((me.FlipVertY != 0) != matchedFlipVertY || me.EnablePointSize != 0) continue;
-                                if (Volatile.Read(ref _disposed) != 0) break;
-                                RbxMetalRenderPipelineDesc extraDesc = me.ToDesc(_shaderCache.NativeHandle);
-                                extraDesc.VertexShader = vsHandle;
-                                extraDesc.FragmentShader = fsHandle;
-                                extraDesc.ArchiveOnlyFastLookup = 1;
-                                GraphicsPipelineKey extraKey = BuildKeyFromDescAndClass(in extraDesc, (RbxMetalTopologyClass)me.TopologyClass, flipVertY: matchedFlipVertY);
-                                if (!_graphicsPipelines.ContainsKey(extraKey) &&
-                                    MetalRhiNative.RenderPipelineCreate(_device, ref extraDesc, out ulong extraPso, null, 0) == (int)RbxMetalStatus.Ok &&
-                                    extraPso != 0)
-                                {
-                                    if (!_graphicsPipelines.TryAdd(extraKey, extraPso))
-                                    {
-                                        MetalRhiNative.PipelineDestroy(_device, extraPso);
-                                    }
-                                }
-                            }
-                        }
                         if (!retained)
                         {
                             _shaderCache.ReleaseAotRetainedSlot();
                         }
+                    }
+                }
+                if (!retained && extraPsos != null)
+                {
+                    for (int ei = 0; ei < extraPsos.Count; ei++)
+                    {
+                        if (extraPsos[ei].Handle != 0) MetalRhiNative.PipelineDestroy(_device, extraPsos[ei].Handle);
                     }
                 }
                 return true;

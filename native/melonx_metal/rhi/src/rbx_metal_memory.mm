@@ -1355,6 +1355,19 @@ void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
         clearStale();
         return;
     }
+    if (!bit->second.inPassShadows.empty()) {
+        if (HasActiveComputeEncLocked(ctx)) {
+            FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, rec.sourceBufferHandle);
+        } else {
+            EndActiveEncodersLocked(ctx);
+        }
+        bit = ctx->buffers.find(rec.sourceBufferHandle);
+        if (bit == ctx->buffers.end() || !bit->second.buffer) {
+            rec.sourceBufferHandle = 0u;
+            clearStale();
+            return;
+        }
+    }
     if (bit->second.writeGeneration == rec.sourceWriteGeneration) {
         clearStale();
         return;
@@ -1472,6 +1485,22 @@ static void FlushSingleFallbackTextureLocked(
     auto bit = ctx->buffers.find(tit->second.sourceBufferHandle);
     if (bit == ctx->buffers.end() || !bit->second.buffer) {
         return;
+    }
+    if (!bit->second.inPassShadows.empty()) {
+        uint64_t srcBufH = tit->second.sourceBufferHandle;
+        if (HasActiveComputeEncLocked(ctx)) {
+            FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, srcBufH);
+        } else {
+            EndActiveEncodersLocked(ctx);
+        }
+        tit = ctx->textures.find(texHandle);
+        if (tit == ctx->textures.end() || !tit->second.backingBuffer || tit->second.sourceBufferHandle != srcBufH) {
+            return;
+        }
+        bit = ctx->buffers.find(srcBufH);
+        if (bit == ctx->buffers.end() || !bit->second.buffer) {
+            return;
+        }
     }
     uint64_t avail = (bit->second.sizeBytes > tit->second.sourceBufferOffset)
         ? (bit->second.sizeBytes - tit->second.sourceBufferOffset)
@@ -2162,6 +2191,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                     std::memcpy(dstBase + stagingOff, src, static_cast<size_t>(size));
                     bool dstHasPendingGpuWrite =
                         rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size) ||
+                        (it->second.lastGpuMutateSeq > completedSeq) ||
                         (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
                         dstMayAliasTex ||
                         !it->second.nonAliasSourceBufTexHandles.empty();
@@ -2313,6 +2343,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             }
             bool dstHasPendingGpuWrite =
                 rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size) ||
+                (it->second.lastGpuMutateSeq > completedSeq) ||
                 (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
                 dstMayAliasTex ||
                 !it->second.nonAliasSourceBufTexHandles.empty();
@@ -5407,11 +5438,6 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
                     sView = nil;
                 }
                 if (dView && sView) {
-                    // Parent depth/stencil texture is already resident; keep temporary views alive until GPU completion.
-                    if (dView != sTex) {
-                        rbx_metal::DeferObjectRetirementLocked(ctx, dView);
-                    }
-                    rbx_metal::DeferObjectRetirementLocked(ctx, sView);
                     uint64_t dstAligned = dst_offset & ~3ull;
                     uint32_t dstRem = static_cast<uint32_t>(dst_offset & 3ull);
                     struct PackDepthStencilUniforms {
@@ -5431,6 +5457,12 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
                             MTLSizeMake(8u, 8u, 1u))) {
                         return RBX_METAL_ERR_INTERNAL;
                     }
+                    // Defer temporary view retirement AFTER EncodeInternalComputeDispatchLocked opens activeCmd4
+                    // so Metal 4 argument tables never dangle against an autoreleased view.
+                    if (dView != sTex) {
+                        rbx_metal::DeferObjectRetirementLocked(ctx, dView);
+                    }
+                    rbx_metal::DeferObjectRetirementLocked(ctx, sView);
                     uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                     sit->second.lastActiveCmdTag = ctx->activeCmdTag;
                     sit->second.lastUsedCmdSeq = nextSeq;

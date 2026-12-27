@@ -374,8 +374,12 @@ void FlushInPassShadowsForBufferIntoActiveComputeLocked(DeviceContext *ctx, uint
         if (bit == ctx->buffers.end() || !bit->second.buffer) return;
         uint64_t sz = sh.end - sh.start;
         bool dstMayAliasTex = DoesRangeOverlapTextureAliasLocked(bit->second, sh.start, sz);
+        uint64_t completedSeq = ctx->asyncState
+            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+            : 0ull;
         bool dstHasPendingGpuWrite =
             DoesBufferRangeHaveActiveWriteLocked(ctx, bit->second, sh.start, sz) ||
+            (bit->second.lastGpuMutateSeq > completedSeq) ||
             (bit->second.lastGpuWriteM4Tick > Metal4CompletedTickLocked(ctx)) ||
             dstMayAliasTex ||
             !bit->second.nonAliasSourceBufTexHandles.empty();
@@ -631,10 +635,15 @@ void EndActiveEncodersLocked(
                 for (const auto &sh : shadows) {
                     if (!sh.shadowBuf || sh.end <= sh.start) continue;
                     uint64_t sz = sh.end - sh.start;
+                    uint64_t completedSeq = ctx->asyncState
+                        ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+                        : 0ull;
+                    bool dstMayAliasTex = (bit->second.textureAliasCount > 0u);
                     bool dstHasPendingGpuWrite =
                         DoesBufferRangeHaveActiveWriteLocked(ctx, bit->second, sh.start, sz) ||
+                        (bit->second.lastGpuMutateSeq > completedSeq) ||
                         (bit->second.lastGpuWriteM4Tick > Metal4CompletedTickLocked(ctx)) ||
-                        (bit->second.textureAliasCount > 0u) ||
+                        dstMayAliasTex ||
                         !bit->second.nonAliasSourceBufTexHandles.empty();
                     EncodeCopyBufferLocked(
                         ctx,
@@ -644,7 +653,7 @@ void EndActiveEncodersLocked(
                         bit->second.buffer,
                         sh.start,
                         sz,
-                        /*dstMayAliasTexture=*/false,
+                        /*dstMayAliasTexture=*/dstMayAliasTex,
                         /*srcIsImmutableStaging=*/true,
                         /*dstNoQueueHazard=*/false,
                         /*dstPureWarQueueHazard=*/!dstHasPendingGpuWrite);
@@ -1031,7 +1040,8 @@ bool AllocateArgSpaceLocked(
             ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1ull)
             : ctx->argRingActiveLastSeq;
         uint64_t retireM4 = ctx->argRingActiveDirty
-            ? NextRetireM4TickLocked(ctx)
+            ? std::max(NextRetireM4TickLocked(ctx),
+                       ctx->m4TimelineSeq.load(std::memory_order_acquire) + 1ull)
             : ctx->argRingActiveLastM4Tick;
         ctx->argRingRetired.push_back(RingRetiredChunk{ctx->argRingActive, retireSeq, 0ull, retireM4, ctx->argRingActiveLen});
         ctx->argRingActive = nil;
@@ -1116,7 +1126,8 @@ bool AllocateUploadSpaceLocked(
             ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1ull)
             : ctx->uploadRingActiveLastSeq;
         uint64_t retireM4 = ctx->uploadRingActiveDirty
-            ? NextRetireM4TickLocked(ctx)
+            ? std::max(NextRetireM4TickLocked(ctx),
+                       ctx->m4TimelineSeq.load(std::memory_order_acquire) + 1ull)
             : ctx->uploadRingActiveLastM4Tick;
         ctx->uploadRingRetired.push_back(RingRetiredChunk{
             ctx->uploadRingActive,
@@ -1201,6 +1212,9 @@ bool AllocatePrivateScratchSpaceLocked(
         *outOffset = alignedOff;
         ctx->privateScratchRingOffset = alignedOff + sizeBytes;
         ctx->privateScratchRingActiveDirty = true;
+        if (HasPendingPreloadLocked(ctx)) {
+            ctx->privateScratchRingActivePreloadTag = std::max(ctx->privateScratchRingActivePreloadTag, ctx->pendingPreloadTag);
+        }
         return true;
     }
 
@@ -1209,7 +1223,8 @@ bool AllocatePrivateScratchSpaceLocked(
             ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1ull)
             : ctx->privateScratchRingActiveLastSeq;
         uint64_t retireM4 = ctx->privateScratchRingActiveDirty
-            ? NextRetireM4TickLocked(ctx)
+            ? std::max(NextRetireM4TickLocked(ctx),
+                       ctx->m4TimelineSeq.load(std::memory_order_acquire) + 1ull)
             : ctx->privateScratchRingActiveLastM4Tick;
         ctx->privateScratchRingRetired.push_back(RingRetiredChunk{
             ctx->privateScratchRingActive,
@@ -1263,7 +1278,7 @@ bool AllocatePrivateScratchSpaceLocked(
     ctx->privateScratchRingActiveLen = static_cast<uint64_t>([chosen length]);
     ctx->privateScratchRingActiveLastSeq = 0;
     ctx->privateScratchRingActiveLastM4Tick = 0;
-    ctx->privateScratchRingActivePreloadTag = 0;
+    ctx->privateScratchRingActivePreloadTag = HasPendingPreloadLocked(ctx) ? ctx->pendingPreloadTag : 0ull;
     ctx->privateScratchRingActiveDirty = true;
 
     *outBuf = ctx->privateScratchRingActive;
@@ -1676,6 +1691,10 @@ void Metal4WaitIdleUnlocked(std::unique_lock<std::mutex> &lk, DeviceContext *ctx
     uint64_t target = ctx->m4TimelineSeq.load(std::memory_order_acquire);
     if (target > 0ull) {
         Metal4WaitTickUnlocked(lk, ctx, target);
+    }
+    // Only advance completed sequences and clear in-flight ticks if the GPU actually reached target.
+    if (Metal4CompletedTickLocked(ctx) < target) {
+        return;
     }
     uint64_t subSeq = ctx->lastSubmittedCmdSeq;
     uint64_t preTag = ctx->lastPreloadCmdTag;
@@ -2715,14 +2734,11 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
     bool blitReadsTex = srcRange.isTexture;
     bool canDropExplicit = !ctx->m4ComputeDispatchOpaque &&
                            !ctx->m4ComputeBlitOverflow &&
+                           !ctx->inPassComputeHasUntrackedBinds &&
                            (dstRange.resource != nullptr) &&
                            !ctx->m4ComputeDispatchReadTexOpaque &&
                            !ctx->m4ComputeDispatchWriteTexOpaque;
-    uint32_t explicitStages = ctx->m4ComputeEncExplicitBarrierAfter;
-    uint32_t rawStages = canDropExplicit ? 0u : explicitStages;
-    if (canDropExplicit && explicitStages != 0u) {
-        ctx->m4ComputeEncExplicitBarrierAfter = 0u;
-    }
+    uint32_t rawStages = canDropExplicit ? 0u : ctx->m4ComputeEncExplicitBarrierAfter;
     uint32_t warStages = 0u;
     if ((ctx->m4ComputeEncDirtyStages & kM4StageDispatch) != 0u &&
         (rawStages & kM4StageDispatch) == 0u) {
@@ -2861,15 +2877,12 @@ void PrepareM4ComputeDispatchBarrierLocked(
     bool canDropExplicit = !curOpaque &&
                            !ctx->m4ComputeDispatchOpaque &&
                            !ctx->m4ComputeBlitOverflow &&
+                           !ctx->inPassComputeHasUntrackedBinds &&
                            !curReadTexOpaque &&
                            !curWriteTexOpaque &&
                            !ctx->m4ComputeDispatchReadTexOpaque &&
                            !ctx->m4ComputeDispatchWriteTexOpaque;
-    uint32_t explicitStages = ctx->m4ComputeEncExplicitBarrierAfter;
-    uint32_t rawStages = canDropExplicit ? 0u : explicitStages;
-    if (canDropExplicit && explicitStages != 0u) {
-        ctx->m4ComputeEncExplicitBarrierAfter = 0u;
-    }
+    uint32_t rawStages = canDropExplicit ? 0u : ctx->m4ComputeEncExplicitBarrierAfter;
     uint32_t warStages = 0u;
     if ((ctx->m4ComputeEncDirtyStages & kM4StageBlit) != 0u &&
         (rawStages & kM4StageBlit) == 0u) {

@@ -2535,7 +2535,7 @@ rbx_metal_status_t rbx_metal_device_create(
                     rbx_metal::ReleaseRingPoolsLocked(
                         lockedCtx.get(),
                         rbx_metal::kMaxArgRingPoolChunks,
-                        /*includeActive=*/true,
+                        /*includeActive=*/rbx_metal::IsMetal4QueueIdleLocked(lockedCtx.get()),
                         /*markRemainingVolatile=*/true);
                     rbx_metal::ReleaseReadbackStagingLocked(lockedCtx.get());
                     rbx_metal::CommitResidencyIfNeededLocked(lockedCtx.get(), true);
@@ -2576,14 +2576,14 @@ rbx_metal_status_t rbx_metal_device_create(
                 asyncState->memoryWarningActive.store(true, std::memory_order_release);
                 if (!asyncState->pendingMemoryTrim.exchange(true, std::memory_order_acq_rel)) {
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                        if (!asyncState->destroyed.load(std::memory_order_acquire)) {
+                        if (!asyncState->destroyed.load(std::memory_order_acquire) &&
+                            asyncState->pendingMemoryTrim.exchange(false, std::memory_order_acq_rel)) {
                             uint64_t devId = asyncState->selfDeviceId.load(std::memory_order_acquire);
                             if (devId != 0u) {
                                 rbx_metal_memory_trim(devId, 5u, nullptr);
                             }
                         }
                         asyncState->memoryWarningActive.store(false, std::memory_order_release);
-                        asyncState->pendingMemoryTrim.store(false, std::memory_order_release);
                     });
                 }
             }];

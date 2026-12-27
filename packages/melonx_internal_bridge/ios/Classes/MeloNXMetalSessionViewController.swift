@@ -32,10 +32,35 @@ private final class MeloNXObservedMetalLayer: CAMetalLayer {
     }
     // A pause is not a held frame: the next presentation starts a new gap.
     func restartPacing() { observationLock.lock(); lastPresented = 0; lastAcquired = 0; observationLock.unlock() }
+    private var pendingFramebufferOnlyUpdate = false
     override func nextDrawable() -> CAMetalDrawable? {
         let wantsTranslation = translationWantsFrame?() == true
-        if framebufferOnly == wantsTranslation {
-            framebufferOnly = !wantsTranslation
+        let desiredFramebufferOnly = !wantsTranslation
+        if framebufferOnly != desiredFramebufferOnly {
+            observationLock.lock()
+            let shouldDispatch = !pendingFramebufferOnlyUpdate
+            if shouldDispatch { pendingFramebufferOnlyUpdate = true }
+            observationLock.unlock()
+            if shouldDispatch {
+                if Thread.isMainThread {
+                    self.framebufferOnly = desiredFramebufferOnly
+                    self.observationLock.lock()
+                    self.pendingFramebufferOnlyUpdate = false
+                    self.observationLock.unlock()
+                } else {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        let latestWants = self.translationWantsFrame?() == true
+                        let latestDesired = !latestWants
+                        if self.framebufferOnly != latestDesired {
+                            self.framebufferOnly = latestDesired
+                        }
+                        self.observationLock.lock()
+                        self.pendingFramebufferOnlyUpdate = false
+                        self.observationLock.unlock()
+                    }
+                }
+            }
         }
         // Measurement only: the host time the engine asked for a drawable, read
         // before CAMetalLayer waits for a free one (the display or compositor
