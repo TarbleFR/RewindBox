@@ -1,0 +1,59 @@
+RewindBox (patch 0550): stop immediate 0 ms hedging of active USER_INITIATED MSL compiles (Seg 86)
+
+Fixes the contradiction between 0431, 0462, and 0483:
+- 0462/0482 moved rb.urgent.msl from USER_INTERACTIVE to USER_INITIATED.
+- 0431 defines rb_flight_is_high_qos() as USER_INTERACTIVE only, so active
+  USER_INITIATED compiles got flight->low_qos = 1.
+- Even with S2A_RB_SUBMIT_HEDGE_GRACE_MS=0 (0483), rb_source_library (L15601),
+  rb_shader_load_depth (L16169), and rb_kick_cold_submission_shaders (L16576)
+  still immediately hedged low_qos flights at 0 ms, spawning duplicate
+  newLibraryWithSource: calls in MTLCompilerService.
+- In Segment 86 (IPA 987, Fire Emblem), 3 fallback shaders compiled twice
+  back-to-back during real freezes: 6fcbd43d182bc93d_b (F547, 451 ms),
+  6a07c1612934e0af_b (F1912, 2639.6 ms / 2120.85 ms MSL block), and
+  1ee385c3b6a5faf0_b (F2013, 82.2 ms).
+- Fix: keep rb_flight_is_high_qos()/rb_flight_is_urgent() strictly
+  USER_INTERACTIVE, keep 0 ms hedging for UTILITY/DEFAULT/BACKGROUND and
+  queued holBypass (0491), and return 0 from rb_flight_is_low_qos() for
+  USER_INITIATED so submit joins the active compile with USER_INTERACTIVE
+  priority inheritance instead of duplicating it.
+- Opt-out (restore old 0431 behavior): S2A_RB_HEDGE_USER_INITIATED=1.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14595,8 +14595,33 @@
+     if (rb_strict_flight_qos_on()) return qc == QOS_CLASS_USER_INTERACTIVE;
+     return qc == QOS_CLASS_USER_INTERACTIVE || qc == QOS_CLASS_USER_INITIATED;
+ }
++static int rb_hedge_user_initiated_on(void) {
++    // RewindBox (patch 0550): default OFF (opt-in S2A_RB_HEDGE_USER_INITIATED=1).
++    // Reconciles 0431 + 0462 + 0483: rb.urgent.msl runs at QOS_CLASS_USER_INITIATED,
++    // so marking USER_INITIATED flights as low_qos caused 0399 (L15601/L16169/L16576)
++    // to immediately hedge active compiles at 0 ms even when S2A_RB_SUBMIT_HEDGE_GRACE_MS=0.
++    // Segment 86 (IPA 987, Fire Emblem) caught 3 duplicate back-to-back fallback compiles:
++    // 6fcbd43d182bc93d_b (F547, 451 ms), 6a07c1612934e0af_b (F1912, 2120.85 ms MSL block),
++    // and 1ee385c3b6a5faf0_b (F2013, 82.2 ms). Queued flights still bypass via holBypass
++    // (0491), and UTILITY/DEFAULT/BACKGROUND flights still hedge immediately at 0 ms.
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_HEDGE_USER_INITIATED");
++        r = (e && !strcmp(e, "1")) ? 1 : 0;
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static int rb_flight_is_low_qos(void) {
+-    return !rb_flight_is_high_qos();
++    if (rb_flight_is_high_qos()) return 0;
++    if (!rb_hedge_user_initiated_on()) {
++        qos_class_t qc = QOS_CLASS_UNSPECIFIED;
++        int rp = 0;
++        pthread_get_qos_class_np(pthread_self(), &qc, &rp);
++        if (qc == QOS_CLASS_USER_INITIATED) return 0;
++    }
++    return 1;
+ }
+ static int rb_flight_is_urgent(void) {
+     return rb_flight_is_high_qos();
