@@ -9290,7 +9290,7 @@ def patch_metal_modernization(root: Path) -> None:
           '    *out_device_vis = dev_vis;\n'
           '  AcknowledgeMetal4Barrier(stages, true, false, dev_vis);\n'
           '  return stages;\n'
-          '}',\n\n'
+          '}\n\n'
           'u32 Metal::StateTracker::ConsumeMetal4FragmentBarrierFor(id<MTLTexture> read_tex,\n'
           '                                                         id<MTLTexture> write_tex,\n'
           '                                                         bool* out_device_vis)\n'
