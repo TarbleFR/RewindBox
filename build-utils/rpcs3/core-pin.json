@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 1000,
- "note": "RPCS3 Core 1000 = Core 999 + P0 boot crash fix for Segment 36 (IPA 982 / Core 999) PPUW.* segfault across 4 existing files (commit b5b5e40, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen 012ac8b1b21455c6, SPU codegen 9fc3930f70e0a5ac, SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF, 0 Metal/WFE/spin/yield/QoS edits): (1) PPUTranslator::RunTransforms binds a live local llvm::IRBuilder<> and resets m_ir/m_function to nullptr on exit (Translate/GetSymbolResolver also clear m_ir on every return), eliminating the stack use-after-scope crash in llvm::IRBuilderBase::CreateCall (0x708ad0daa4/daa8) introduced by Core 998 d1c4073 when defer_transforms=true; (2) tighten PPU/SPU bounded intra-module inlining predicates (void return, tail call before ret void, no AllocaInst/InvokeInst/mid-block non-intrinsic calls) and run restore_ghc_tail_returns() before GHC_frame_preservation_pass so multi-exit inlined callees keep direct tail-call + ret void; (3) check Emu.IsStopped() inside the deferred PPU optimize loop to avoid shutdown hang (PPUW.2.3). Segment 36 also confirmed Core 996 GPUTIME621 ticks->ns fix (a01fac0) active with domain_violations=0, invalid=0, order_violations=0, coverage=1.000. Compilation & verification: MoltenVK dep 51995497994 reused (source 23e5a5e88, libMoltenVK.a d19d3a42, bridge c4ca660e), rpcs3-metal-checks run 52029107835 (success, 4m58s), Private IPA artifact protection run 52029107846 (success, 3/3 jobs), RPCS3 Core run 52029107756 (source a22640dd2, job 160870983603, 9m25s, 22/22 executed steps success, 1 skipped, build-only; hostTests: not-run; ABI 30 / 92 exports identical; 139/139 markers; PPU=012ac8b1b21455c6 SPU=9fc3930f70e0a5ac). non mesur\u00e9 sur iPhone.",
+ "build": 1001,
+ "note": "RPCS3 Core 1001 = Core 1000 + Segment 37 (IPA 984 / Core 1000, BLES01807, Metal 4) P0 visual fixes + notable ARMSX3 0.0.5-15 engine fixes across 13 existing canonical files (0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen 012ac8b1b21455c6 unchanged from Core 1000, SPU codegen 2a5cbf74e59e9597 renewed, SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF): (1) Metal 4 deferred clear P0 fix (aee4f1e): stop reset_surface_counters() from wiping pending clears on every prepare_surface_for_drawing(), clear only on reuse/invalidation, force m_render_pass_dirty when bound targets have pending clear/erase_bkgnd/old_contents, require uniform attachment dimensions before deferring clears, and materialize pending clears before direct texture sampling; (2) Revert 0ca3265 (0ca3461): restore GTA V FP32 fragment H-regs and unconditional post-ROP sanitize after electric-blue (#0000FF) shading regression on Segment 37; (3) Port ARMSX3 0.0.5-15 RSX fixes (a7dd94d, minus 5a5bdd45d extra rows and f80ed024e/02ae29847 programmable-blend mask dropped in bbd34ec to preserve the frozen Core 610 vertex-range reuse-audit): wakeable frame-limiter sleep on pause() (7ecac92c1), break cyclic surface inheritance (c2a3ee1fc), clamp stretched copy source dimensions >= 1 (03220180a), guard invalid NV4097 surface format (3e0e8b47b), cap vertex program jump loops at 4096 (7cdf24384); (4) Port ARMSX3 7f3eb6e57 (24f11f6): begin Vulkan occlusion queries next to draw after render-pass close; (5) Port ARMSX3 Cell/SPU safety fixes (859472f): signed savestate timebase offset (5f6e81f0c), RSX-accurate PUTLLC16 expected_rtime check (7677744e3), drop orphan PHI incoming entries (1bad75886), set cpu_flag::wait in exec_wait_on_channel (0fd094cda). Segment 37 confirmed Core 996-1000 gains (0 crash, 228/228 PPU cached, jit_ms=0.000, GPUTIME621 coverage=1.000 / domain_violations=0, TEXMEMO660 80.6-84.0% hits / 0 mismatches, TEXVAL943 -92%, bank 21.0-24.1 FPS). Compilation & verification: MoltenVK dep 52107629429 (source 5aba309c, libMoltenVK.a d19d3a42 byte-identical, host bridge f1adbcca ReplayKit teardown hook), rpcs3-metal-checks run 52111408318 (success), Private IPA artifact protection run 52111408460 (success), RPCS3 Core run 52111408464 (source 1f1484317, job 161135051310, 7m31s, 22/22 executed steps success, 1 skipped, build-only; hostTests: not-run; ABI 30 / 92 exports identical; 139/139 markers; PPU=012ac8b1b21455c6 SPU=2a5cbf74e59e9597). non mesur\u00e9 sur iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,13 +19,13 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 1000 source closure and the native dependency",
+    "Authenticate the Core 1001 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 1000",
-    "Verify the actual binary and write its Core 1000 identity",
+    "Compile and link the actual iPhone Core 1001",
+    "Verify the actual binary and write its Core 1001 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 1000 without an application delivery",
+    "Upload the verified Core 1001 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
@@ -33,31 +33,31 @@
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "a22640dd2dc052b4ce942df46cb5354376cf3e1b",
-   "run": 52029107756,
+   "source": "1f1484317a0e39ce830070b3bdecd742c8563801",
+   "run": 52111408464,
    "attempt": 1,
-   "job": 160870983603,
-   "artifact": 17943462539,
-   "name": "RPCS3Core-1000-a22640dd2dc052b4ce942df46cb5354376cf3e1b",
-   "bytes": 31699761,
-   "sha256": "1fa1376ab263e9a142c607fd5fe70abdbd9f878c935c946c27ea4dadd9d5c89e",
-   "expiresAt": "2027-01-26T00:13:48Z"
+   "job": 161135051310,
+   "artifact": 17976528797,
+   "name": "RPCS3Core-1001-1f1484317a0e39ce830070b3bdecd742c8563801",
+   "bytes": 31700136,
+   "sha256": "fea067a2af6cd3b1e6e604c2b55351b898adc58c73fa8be14fce56fa77fefd09",
+   "expiresAt": "2027-01-26T12:59:45Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core1000",
-  "dylibBytes": 83504800,
-  "dylibSha256": "64c3781c3250eea55277c78936f36867effe8ab0e74c8a01402e36ab0ae48743",
-  "identitySha256": "0e06715ef7f4450a1feafae8e759ca2178db801abd721fb2493ba9680ec3d941",
+  "type": "rpcs3-ios-core1001",
+  "dylibBytes": 83505208,
+  "dylibSha256": "3a8dc1108645747b5fd1b40f9801c2481b08249cc01b8b25e62f854dd9c6bd1c",
+  "identitySha256": "1dac552548690db42a12ecccac7d9d1a2b9c3f882f5b13c51267976b4d70076b",
   "proofMember": "core610-proof.json",
-  "proofSha256": "791598d99f7914daa3588de94bdeb1f95792c9bd75e05c92efb019da7f686155",
-  "payloadFingerprint": "55047663d6435ec79009401ca23b63aae072b62fcb30be885f00f59abdcd7983"
+  "proofSha256": "932864ca912aae25f278689e54e571b16b554c8dadfe3e372aa0d07ff7069bac",
+  "payloadFingerprint": "ce850d70df7396912bb01b92f601662208fb20800ba633351223dd759a80d783"
  },
  "canonical": {
-  "patchSha256": "9208807c812024823037fd8ab5eedb195d0cbba54f8367adfcb6421273d8faa2",
+  "patchSha256": "0bca4fbec0143dfc281282592109aa1068b90f9bfa30484759f4276ee367d871",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -164,7 +164,7 @@
  },
  "codegen": {
   "PPU": "012ac8b1b21455c6",
-  "SPU": "9fc3930f70e0a5ac"
+  "SPU": "2a5cbf74e59e9597"
  },
  "host": {
   "path": "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm",
@@ -317,9 +317,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "643525a3504926ac6b6fd3987eec3bb6d059a16e",
-  "run": 52003630962,
-  "artifact": 17934470531,
-  "payloadFingerprint": "719d89fe1931d6f4e9cf724909dcf31c3f266adb7e833cecf9873d8a0aa7d1b8"
+  "source": "a22640dd2dc052b4ce942df46cb5354376cf3e1b",
+  "run": 52029107756,
+  "artifact": 17943462539,
+  "payloadFingerprint": "55047663d6435ec79009401ca23b63aae072b62fcb30be885f00f59abdcd7983"
  }
 }
