@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "20ded44a3f3318baa688b940d6e3f5e8c3ff9c6e7e51c8ea7441934853acfd33",
+  "packagedFingerprint": "2364b7e0aa757cfea028cb689d9543f0b3d051bd302643c9c40f082b164e6fc8",
   "producers": {
     "engine": {
-      "run": 52132275520,
+      "run": 52152021215,
       "attempt": 1,
-      "artifact": 17985138981,
-      "name": "s2arm-engine-framework-a752af6840db364517417d20c35b98f6c90e3871",
-      "bytes": 30535267,
-      "sha256": "2d11c1c055ccb58a96cd6e7b3069de993abfb3d47b6971ca541772a1c7cc8c46",
-      "headSha": "a752af6840db364517417d20c35b98f6c90e3871",
+      "artifact": 17993886272,
+      "name": "s2arm-engine-framework-4d73d177f599fff339e7103557bce42b8deb4707",
+      "bytes": 30535971,
+      "sha256": "d629b1c15e58c0f1dcc5ea6bef99740bc6a54217bc4fd0c2fbbd4c2dd32e6eb4",
+      "headSha": "4d73d177f599fff339e7103557bce42b8deb4707",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-26T16:00:13Z",
+      "expiresAt": "2027-01-26T18:39:51Z",
       "members": {
-        "S2ArmEngine.framework.zip": "3922a05256523eaa417a8950771be3851972d2371cee1e8b6424975ba4c6b57c",
-        "NS2Pro.framework.zip": "8f7db807ee421f94f2ac5944b8166dd4139473ab08bf8d0210edfb9f835653df"
+        "S2ArmEngine.framework.zip": "220ec1dfc08b0f3c24753d305166cd9f9dc4a54e7f6504b097c0e3913d42b908",
+        "NS2Pro.framework.zip": "c77888053c6be2a4bb0b58a1c95681c5c771a89458af729d00512c8aeb2b183f"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "2d11c1c055ccb58a96cd6e7b3069de993abfb3d47b6971ca541772a1c7cc8c46",
+    "engine": "d629b1c15e58c0f1dcc5ea6bef99740bc6a54217bc4fd0c2fbbd4c2dd32e6eb4",
     "prepare": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
     "sysdata": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "ba74fa7a9086e018cf71a44fb8a2932b8a20d43d578b2d3e4929e72d63467c90",
+      "sha256": "8f4150a5a82dd395ff42ce32391d92af5ce5d80486045ba47d37bf1c4c803ef1",
       "bytes": 149238912,
-      "fingerprint": "20ded44a3f3318baa688b940d6e3f5e8c3ff9c6e7e51c8ea7441934853acfd33"
+      "fingerprint": "2364b7e0aa757cfea028cb689d9543f0b3d051bd302643c9c40f082b164e6fc8"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 52132275520,
+      "run": 52152021215,
       "attempt": 1,
-      "head_sha": "a752af6840db364517417d20c35b98f6c90e3871",
+      "head_sha": "4d73d177f599fff339e7103557bce42b8deb4707",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2242,11 +2242,15 @@
         {
           "name": "0548-nativeaot-speed-and-runtime-hot-o2.patch",
           "sha256": "9162d9b06a72ba722018b8219117dd05de23b6a75581f67b204ff67600d0b6c2"
+        },
+        {
+          "name": "0549-default-cut-inflight-cap-zero.patch",
+          "sha256": "93007dda01ef4d7581d3c3c5818df2b07ed3da2f4bd550a9444041c8ad9aba0a"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "3922a05256523eaa417a8950771be3851972d2371cee1e8b6424975ba4c6b57c",
-        "NS2Pro.framework.zip": "8f7db807ee421f94f2ac5944b8166dd4139473ab08bf8d0210edfb9f835653df"
+        "S2ArmEngine.framework.zip": "220ec1dfc08b0f3c24753d305166cd9f9dc4a54e7f6504b097c0e3913d42b908",
+        "NS2Pro.framework.zip": "c77888053c6be2a4bb0b58a1c95681c5c771a89458af729d00512c8aeb2b183f"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
