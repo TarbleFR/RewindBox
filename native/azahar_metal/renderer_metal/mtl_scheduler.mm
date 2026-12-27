@@ -19,6 +19,100 @@
 
 namespace Metal {
 
+namespace {
+
+void RecordHazardPtr4(auto& table, u32& count, u32& overflow, const void* ptr,
+                      u32 stages) noexcept {
+    if (!ptr || stages == 0u || (overflow & stages) == stages) {
+        return;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        if (table[i].tex_ptr == ptr) {
+            table[i].stages |= stages;
+            return;
+        }
+    }
+    if (count >= static_cast<u32>(table.size())) {
+        overflow |= stages;
+        return;
+    }
+    table[count++] = {.tex_ptr = ptr, .stages = stages};
+}
+
+void RecordHazardTex4(auto& table, u32& count, u32& overflow, id<MTLTexture> tex,
+                      u32 stages) noexcept {
+    if (!tex || stages == 0u) {
+        return;
+    }
+    RecordHazardPtr4(table, count, overflow, (__bridge const void*)tex, stages);
+    if (id<MTLTexture> parent = tex.parentTexture) {
+        RecordHazardPtr4(table, count, overflow, (__bridge const void*)parent, stages);
+    }
+}
+
+u32 QueryHazardTex4(const auto& table, u32 count, u32 overflow, id<MTLTexture> const* texs,
+                    u32 n) noexcept {
+    u32 hit = overflow;
+    if (!texs || n == 0u) {
+        return hit;
+    }
+    for (u32 k = 0; k < n; ++k) {
+        id<MTLTexture> tex = texs[k];
+        if (!tex) {
+            continue;
+        }
+        const void* p0 = (__bridge const void*)tex;
+        id<MTLTexture> parent = tex.parentTexture;
+        const void* p1 = parent ? (__bridge const void*)parent : nullptr;
+        for (u32 i = 0; i < count; ++i) {
+            if (table[i].tex_ptr == p0 || (p1 && table[i].tex_ptr == p1)) {
+                hit |= table[i].stages;
+            }
+        }
+    }
+    return hit;
+}
+
+void ClearHazardStages4(auto& table, u32& count, u32& overflow, u32 cleared_stages) noexcept {
+    if (cleared_stages == 0u) {
+        return;
+    }
+    overflow &= ~cleared_stages;
+    u32 dst = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 rem = table[i].stages & ~cleared_stages;
+        if (rem != 0u) {
+            table[dst].tex_ptr = table[i].tex_ptr;
+            table[dst].stages = rem;
+            ++dst;
+        }
+    }
+    count = dst;
+}
+
+u32 UnionHazardStages4(const auto& table, u32 count, u32 overflow) noexcept {
+    u32 mask = overflow;
+    for (u32 i = 0; i < count; ++i) {
+        mask |= table[i].stages;
+    }
+    return mask;
+}
+
+#if RB_HAS_METAL4_SDK
+MTLStages ToMtlStages4(u32 mask) noexcept {
+    MTLStages s = 0;
+    if (mask & (1u << 0)) {
+        s |= MTLStageFragment;
+    }
+    if (mask & (1u << 1)) {
+        s |= (MTLStageDispatch | MTLStageBlit);
+    }
+    return s;
+}
+#endif
+
+} // namespace
+
 Scheduler::Scheduler(const Instance& instance_)
     : instance{instance_}, master_semaphore{std::make_unique<MasterSemaphore>(instance_)} {
 #if RB_HAS_METAL4_SDK
@@ -219,7 +313,8 @@ bool Scheduler::IsTextureTouchedInCb4(id<MTLTexture> tex) const noexcept {
     return false;
 }
 
-bool Scheduler::SubmitPrePassUpload4(const std::function<void(id)>& encode_cb) {
+bool Scheduler::SubmitPrePassUpload4(id<MTLTexture> dst,
+                                     const std::function<void(id)>& encode_cb) {
     if (!encode_cb || backgrounded.load(std::memory_order_acquire) || !instance.IsMetal4Active()) {
         return false;
     }
@@ -264,7 +359,12 @@ bool Scheduler::SubmitPrePassUpload4(const std::function<void(id)>& encode_cb) {
                 [q4 signalEvent:prepass_event4 value:ptick];
                 prepass_slots4[idx].tick = ptick;
             }
-            frag_dirty_overflow_stages4 |= kWriteStageComputeBlit4;
+            if (dst) {
+                RecordHazardTex4(frag_dirty_writes4, frag_dirty_writes_count4,
+                                 frag_dirty_overflow_stages4, dst, kWriteStageComputeBlit4);
+            } else {
+                frag_dirty_overflow_stages4 |= kWriteStageComputeBlit4;
+            }
             pending_for_compute_blit4 |= kWriteStageComputeBlit4;
             return true;
         }
@@ -454,100 +554,6 @@ std::pair<u64, void*> Scheduler::AllocateInline4(u32 size, u32 align) {
     }
     return {static_cast<u64>(inline_ring_buf4.gpuAddress) + off, inline_mapped4 + off};
 }
-
-namespace {
-
-void RecordHazardPtr4(auto& table, u32& count, u32& overflow, const void* ptr,
-                      u32 stages) noexcept {
-    if (!ptr || stages == 0u || (overflow & stages) == stages) {
-        return;
-    }
-    for (u32 i = 0; i < count; ++i) {
-        if (table[i].tex_ptr == ptr) {
-            table[i].stages |= stages;
-            return;
-        }
-    }
-    if (count >= static_cast<u32>(table.size())) {
-        overflow |= stages;
-        return;
-    }
-    table[count++] = {.tex_ptr = ptr, .stages = stages};
-}
-
-void RecordHazardTex4(auto& table, u32& count, u32& overflow, id<MTLTexture> tex,
-                      u32 stages) noexcept {
-    if (!tex || stages == 0u) {
-        return;
-    }
-    RecordHazardPtr4(table, count, overflow, (__bridge const void*)tex, stages);
-    if (id<MTLTexture> parent = tex.parentTexture) {
-        RecordHazardPtr4(table, count, overflow, (__bridge const void*)parent, stages);
-    }
-}
-
-u32 QueryHazardTex4(const auto& table, u32 count, u32 overflow, id<MTLTexture> const* texs,
-                    u32 n) noexcept {
-    u32 hit = overflow;
-    if (!texs || n == 0u) {
-        return hit;
-    }
-    for (u32 k = 0; k < n; ++k) {
-        id<MTLTexture> tex = texs[k];
-        if (!tex) {
-            continue;
-        }
-        const void* p0 = (__bridge const void*)tex;
-        id<MTLTexture> parent = tex.parentTexture;
-        const void* p1 = parent ? (__bridge const void*)parent : nullptr;
-        for (u32 i = 0; i < count; ++i) {
-            if (table[i].tex_ptr == p0 || (p1 && table[i].tex_ptr == p1)) {
-                hit |= table[i].stages;
-            }
-        }
-    }
-    return hit;
-}
-
-void ClearHazardStages4(auto& table, u32& count, u32& overflow, u32 cleared_stages) noexcept {
-    if (cleared_stages == 0u) {
-        return;
-    }
-    overflow &= ~cleared_stages;
-    u32 dst = 0;
-    for (u32 i = 0; i < count; ++i) {
-        const u32 rem = table[i].stages & ~cleared_stages;
-        if (rem != 0u) {
-            table[dst].tex_ptr = table[i].tex_ptr;
-            table[dst].stages = rem;
-            ++dst;
-        }
-    }
-    count = dst;
-}
-
-u32 UnionHazardStages4(const auto& table, u32 count, u32 overflow) noexcept {
-    u32 mask = overflow;
-    for (u32 i = 0; i < count; ++i) {
-        mask |= table[i].stages;
-    }
-    return mask;
-}
-
-#if RB_HAS_METAL4_SDK
-MTLStages ToMtlStages4(u32 mask) noexcept {
-    MTLStages s = 0;
-    if (mask & (1u << 0)) {
-        s |= MTLStageFragment;
-    }
-    if (mask & (1u << 1)) {
-        s |= (MTLStageDispatch | MTLStageBlit);
-    }
-    return s;
-}
-#endif
-
-} // namespace
 
 void Scheduler::MarkRenderWrite4(id<MTLTexture> tex0, id<MTLTexture> tex1) noexcept {
     if (!instance.IsMetal4Active()) {

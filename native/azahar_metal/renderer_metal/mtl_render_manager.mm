@@ -667,12 +667,16 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
 
 void RenderManager::EndRenderingAndFlushIfMajor() {
     // Submit heavy high-res passes (>=1.5M px) immediately on pass switch so the GPU
-    // overlaps the 10x Top Screen 3D pass with Bottom Screen CPU emulation on both
-    // Metal 3 and Metal 4 (using >=16 draws on Metal 4 to avoid flushing trivial passes).
+    // overlaps the 10x Top Screen 3D pass with Bottom Screen CPU emulation. On Metal 4,
+    // skip mid-frame flushes while a prior frame is still executing on q4 so passes batch
+    // into a single MTL4CommandBuffer with lower submission/completion-handler churn.
     const bool is_m4 = instance.IsMetal4Active();
+    const bool gpu_idle_soon =
+        !is_m4 || scheduler.LastSubmittedTick() == 0 ||
+        scheduler.IsFree(scheduler.LastSubmittedTick());
     const bool flush_major_pass =
-        (is_m4 ? (active_encoder4 != nil) : (active_encoder != nil)) && !current_shadow_pass &&
-        pass_draws >= (is_m4 ? 16u : 4u) &&
+        gpu_idle_soon && (is_m4 ? (active_encoder4 != nil) : (active_encoder != nil)) &&
+        !current_shadow_pass && pass_draws >= (is_m4 ? 16u : 4u) &&
         (static_cast<u64>(current_width) * static_cast<u64>(current_height) >= 1'500'000ULL);
     EndRendering();
     if (flush_major_pass) {

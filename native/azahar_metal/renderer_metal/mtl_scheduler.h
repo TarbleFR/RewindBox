@@ -199,7 +199,7 @@ public:
     /// without closing and splitting a high-res TBDR pass.
     void NoteTextureTouchedInCb4(id<MTLTexture> tex) noexcept;
     [[nodiscard]] bool IsTextureTouchedInCb4(id<MTLTexture> tex) const noexcept;
-    bool SubmitPrePassUpload4(const std::function<void(id)>& encode_cb);
+    bool SubmitPrePassUpload4(id<MTLTexture> dst, const std::function<void(id)>& encode_cb);
 #endif
 
     /// Invokes on_submit (closes open render pass) before blit/compute encoders start.
