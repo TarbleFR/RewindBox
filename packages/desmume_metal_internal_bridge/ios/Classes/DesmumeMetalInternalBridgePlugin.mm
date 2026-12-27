@@ -2380,7 +2380,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s closeQuickMenuAndResume];
     }]];
 
-    // Live Graphics Options (Single All-Max RewindBox Presets toggle, Flex Font Smooth Text, MetalFX & FI)
+    // Live Graphics Options (Single All-Max RewindBox Presets toggle, MetalFX & FI)
     NSMutableArray<RBDesmumeMetalMenuRow*>* gfxRows = [NSMutableArray array];
     const BOOL presetOn = [self isRewindBoxPresetEnabled];
     [gfxRows addObject:[RBDesmumeMetalMenuRow
@@ -2391,41 +2391,6 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
         [s setRewindBoxPresetEnabled:![s isRewindBoxPresetEnabled]];
-    }]];
-    if (presetOn) {
-        const uint32_t resolved = DesmumeMetalGetResolvedVisualThemeSafe(_api);
-        NSString* themeDetail = (self.visualTheme == NEO_NDS_THEME_AUTO)
-            ? [NSString stringWithFormat:@"%@ · %@",
-                                         DMMLoc(self.localeTag, @"Automatique", @"Automatic"),
-                                         [self visualThemeName:resolved]]
-            : [self visualThemeName:self.visualTheme];
-        [gfxRows addObject:[RBDesmumeMetalMenuRow
-            rowWithTitle:DMMLoc(self.localeTag, @"Thème visuel", @"Visual Theme")
-                  detail:themeDetail
-             destructive:NO handler:^{
-            [weakSelf presentVisualThemePicker];
-        }]];
-    }
-
-    const BOOL smoothTextOn =
-        (c.postFilter == NEO_NDS_POST_HD_SMOOTH) || (c.postFilter == NEO_NDS_POST_SMOOTH_TEXT);
-    [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"Textes lisses", @"Smooth Text")
-              detail:(smoothTextOn ? DMMLoc(self.localeTag, @"Activé", @"On")
-                                   : DMMLoc(self.localeTag, @"Désactivé", @"Off"))
-         destructive:NO handler:^{
-        __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
-        NeoDesmumeMetalGraphicsConfig nc = s.graphicsConfig;
-        const BOOL wasOn =
-            (nc.postFilter == NEO_NDS_POST_HD_SMOOTH) || (nc.postFilter == NEO_NDS_POST_SMOOTH_TEXT);
-        if (wasOn) {
-            nc.postFilter = NEO_NDS_POST_BILINEAR;
-        } else {
-            nc.postFilter = [s isRewindBoxPresetEnabled] ? NEO_NDS_POST_HD_SMOOTH : NEO_NDS_POST_SMOOTH_TEXT;
-        }
-        s.graphicsConfig = nc;
-        [s commitGraphicsChange];
     }]];
 
     [gfxRows addObject:[RBDesmumeMetalMenuRow
