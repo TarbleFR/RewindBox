@@ -2750,7 +2750,8 @@ rbx_metal_status_t rbx_metal_archive_probe_render(
 #if RBX_HAS_METAL4_SDK
     {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->useMetal4Commands || !ctx->hasMetal4Compiler) {
+        if (!ctx->useMetal4Commands || !ctx->hasMetal4Compiler ||
+            ctx->m4FastLookupDisabled.load(std::memory_order_acquire)) {
             return RBX_METAL_OK;
         }
         auto ait = ctx->archives.find(archive);
@@ -4544,16 +4545,16 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                                     }
                                     fastLookupUs = std::chrono::duration_cast<std::chrono::microseconds>(
                                         std::chrono::steady_clock::now() - t0).count();
-                                    if (pso && fastLookupUs < 8000) {
+                                    if (pso && fastLookupUs < 50000) {
                                         ctx->m4FastLookupConsecutiveSlow.store(0u, std::memory_order_relaxed);
                                     } else {
-                                        if (!pso || fastLookupUs >= 12000) {
+                                        if (!pso || fastLookupUs >= 50000) {
                                             needEvictArchiveKey4 = true;
                                         }
-                                        if (fastLookupUs >= 15000) {
+                                        if (fastLookupUs >= 60000) {
                                             uint32_t slowStreak =
                                                 ctx->m4FastLookupConsecutiveSlow.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-                                            if (slowStreak >= 3u) {
+                                            if (slowStreak >= 6u) {
                                                 ctx->m4FastLookupDisabled.store(true, std::memory_order_release);
                                                 NSLog(@"[RewindBoxMetalRHI] Disabled synchronous Metal 4 archive_only_fast_lookup after %u consecutive slow misses (last=%lld us)",
                                                       slowStreak,
@@ -4570,7 +4571,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                         }
                     }
                     if (pso) {
-                        if (fastLookupUs < 12000) {
+                        if (fastLookupUs < 50000) {
                             ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                             ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                         } else {
@@ -4620,7 +4621,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                                         std::chrono::steady_clock::now() - t0).count();
                                 }
                                 if (pso) {
-                                    if (compileElapsedUs < 10000) {
+                                    if (compileElapsedUs < 50000) {
                                         ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                                         ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                                     } else {
@@ -5044,7 +5045,7 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
                                     std::chrono::steady_clock::now() - t0).count();
                             }
                             if (pso) {
-                                if (compileElapsedUs < 10000) {
+                                if (compileElapsedUs < 50000) {
                                     ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                                     ctx->computeArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                                 } else {

@@ -333,7 +333,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
 
     public void EnqueueAot(Func<bool> work)
     {
-        if (_disposed || work == null || _aotQueue.Count >= 2048) return;
+        if (_disposed || work == null || _aotQueue.Count >= 24576) return;
         try
         {
             _aotQueue.Enqueue(work);
