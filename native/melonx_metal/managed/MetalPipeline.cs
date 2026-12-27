@@ -688,16 +688,18 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             dst,
             (ulong)Math.Max(0, dstOffset),
             (ulong)size,
-            out byte endedRp);
-        if (endedRp != 0)
+            out byte copyFlags);
+        bool endedRp = (copyFlags & 1) != 0;
+        bool cpuFastPath = (copyFlags & 2) != 0;
+        if (endedRp)
         {
             MarkRenderPassClosedFromNative();
         }
-        else if (!_renderPassActive)
+        else if (!cpuFastPath && !_renderPassActive)
         {
             InvalidateComputeStageCacheIfBlitClosesEncoder();
         }
-        if (st == (int)RbxMetalStatus.Ok)
+        if (st == (int)RbxMetalStatus.Ok && !cpuFastPath)
         {
             TrackActiveBuffer(src);
             TrackActiveBuffer(dst);

@@ -2495,6 +2495,7 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                     static_cast<const uint8_t *>(sit->second.hostPtr) + src_offset,
                     static_cast<size_t>(size));
                 rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
+                if (out_ended_render_pass) *out_ended_render_pass = 2u;
                 return RBX_METAL_OK;
             }
         }

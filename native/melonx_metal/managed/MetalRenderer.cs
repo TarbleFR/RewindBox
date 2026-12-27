@@ -615,7 +615,7 @@ internal sealed class MetalRenderer : IRenderer
                 flushNow = false;
             }
         }
-        else if (strict && !_pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !_pipeline.HasPendingBufferCopy && !hasUnflushedQueries)
+        else if (strict && !_pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !_pipeline.HasPendingBufferCopy && !_pipeline.HasPendingComputeWrite && !hasUnflushedQueries)
         {
             long lastCommit = _pipeline.LastCommitTicks;
             long minInterPassInterval = Stopwatch.Frequency / 500L; // 2 ms inter-pass commit coalescing
