@@ -210,6 +210,22 @@ static std::atomic<bool> gPressureFlush{false};
 static std::atomic<uint64_t> gMetalDisplayToken{1};
 static std::atomic<bool> gAllowFusedPostEnhance{false};
 
+struct Metal3DDiagAtomics {
+    std::atomic<uint64_t> frames{0};
+    std::atomic<uint64_t> fusedFrames{0};
+    std::atomic<uint64_t> fallbackFrames{0};
+    std::atomic<uint64_t> sumVerts{0};
+    std::atomic<uint64_t> sumNoDiscVerts{0};
+    std::atomic<uint64_t> sumBatches{0};
+    std::atomic<uint32_t> lastUseEnh{0};
+    std::atomic<uint32_t> lastUse1Mrt{0};
+    std::atomic<uint32_t> lastShadowMode{0};
+    std::atomic<uint32_t> lastAaPreset{0};
+    std::atomic<uint32_t> lastTexScale{1};
+    std::atomic<uint32_t> lastEdgeOrFog{0};
+};
+static Metal3DDiagAtomics gDiag{};
+
 static inline void Unpack555ToFloat4(u16 c, float out[4], float alpha = 1.0f) {
     out[0] = float((c >> 0) & 0x1F) / 31.0f;
     out[1] = float((c >> 5) & 0x1F) / 31.0f;
@@ -1117,6 +1133,17 @@ public:
         if (wantEnhLighting && vtxWrite > 0u && enhClipPos_.size() == vtxWrite && !batches_.empty()) {
             BuildEnhancedLighting(vtxWrite, enhClipPos_.data());
         }
+        {
+            uint64_t ndVerts = 0;
+            for (const DrawBatch& db : batches_) {
+                if (db.noDiscard) ndVerts += db.vertexCount;
+            }
+            gDiag.frames.fetch_add(1u, std::memory_order_relaxed);
+            gDiag.sumVerts.fetch_add(uint64_t(vtxWrite), std::memory_order_relaxed);
+            gDiag.sumNoDiscVerts.fetch_add(ndVerts, std::memory_order_relaxed);
+            gDiag.sumBatches.fetch_add(uint64_t(batches_.size()), std::memory_order_relaxed);
+            gDiag.lastTexScale.store(activeTexScale_, std::memory_order_relaxed);
+        }
 
         // Keep DeSmuME's CPU TextureCache bounded (amortized every 32 frames) and evict stale GPU textures
         if ((frameCounter_ & 31u) == 0u) {
@@ -1509,7 +1536,18 @@ public:
             if (pkt.useMetal4 && pkt.m4CmdBuf && uSlice.cpuPtr) {
                 if (@available(iOS 26.0, *)) {
                     id<MTL4CommandBuffer> cb4 = pkt.m4CmdBuf;
+                    gDiag.lastUseEnh.store(useEnhLighting ? 1u : 0u, std::memory_order_relaxed);
+                    gDiag.lastUse1Mrt.store(use1Mrt ? 1u : 0u, std::memory_order_relaxed);
+                    gDiag.lastShadowMode.store(needShadows ? activeShadowMode_ : 0u, std::memory_order_relaxed);
+                    gDiag.lastAaPreset.store(needAa ? activeSmaaPreset_ : 0u, std::memory_order_relaxed);
+                    gDiag.lastEdgeOrFog.store(needEdgeOrFog ? 1u : 0u, std::memory_order_relaxed);
+                    if (fusedEnhanceThisFrame) {
+                        gDiag.fusedFrames.fetch_add(1u, std::memory_order_relaxed);
+                    } else if (runTexPostChain && gpuPostStages > 0u) {
+                        gDiag.fallbackFrames.fetch_add(1u, std::memory_order_relaxed);
+                    }
                     if (!pendingTexUpscales_.empty() && texStageBuf_[slot]) {
+                        const int tsTex = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::TexXbrz);
                         id<MTL4ComputeCommandEncoder> uenc = [cb4 computeCommandEncoder];
                         if (uenc) {
                             uenc.label = @"DesmumeMetal.3D.TexXbrz4";
@@ -1562,10 +1600,12 @@ public:
                                    visibilityOptions:MTL4VisibilityOptionDevice];
                             [uenc endEncoding];
                         }
+                        gRuntime->End3DGpuPass(pkt, tsTex);
                         pendingTexUpscales_.clear();
                     }
 
                     if (useEnhLighting && sunShadowTex_ && enhSlice.cpuPtr && vBuf && !batches_.empty()) {
+                        const int tsSun = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::SunShadow);
                         MTL4RenderPassDescriptor* srp = [MTL4RenderPassDescriptor new];
                         srp.depthAttachment.texture = sunShadowTex_;
                         srp.depthAttachment.loadAction = MTLLoadActionClear;
@@ -1605,8 +1645,10 @@ public:
                             }
                             [senc endEncoding];
                         }
+                        gRuntime->End3DGpuPass(pkt, tsSun);
                     }
 
+                    const int tsGeom = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::Geom);
                     MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
                     if (useMsaa) {
                         rp.colorAttachments[0].texture = msaaColorTex_;
@@ -1825,6 +1867,7 @@ public:
                         }
                         [enc endEncoding];
                     }
+                    gRuntime->End3DGpuPass(pkt, tsGeom);
 
                     // Post-3D chain:
                     //   - GPU-Direct & zero post stages: ZERO compute pass (-39.3 MiB/frame DRAM!)
@@ -1841,6 +1884,8 @@ public:
                         const bool needShadowCompute = needShadows && (activeShadowTexA != nil) && (shadowTexB_ != nil);
 
                         if (needEdgeCompute || needShadowCompute) {
+                            const int tsSh = gRuntime->Begin3DGpuPass(
+                                pkt, needEdgeCompute ? Gpu3DPassStage::EdgeFog : Gpu3DPassStage::ShadowMxao);
                             id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
                             if (cenc) {
                                 cenc.label = @"DesmumeMetal.3D.PostShadow4";
@@ -1908,9 +1953,11 @@ public:
                                 }
                                 [cenc endEncoding];
                             }
+                            gRuntime->End3DGpuPass(pkt, tsSh);
                         }
 
                         if (!fusedEnhanceThisFrame) {
+                            const int tsPost = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::PostEnhance);
                             MTL4RenderPassDescriptor* prp = [MTL4RenderPassDescriptor new];
                             prp.colorAttachments[0].texture = postTex;
                             prp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
@@ -1935,6 +1982,7 @@ public:
                                 curTex = postTex;
                                 usedPostTexThisFrame = true;
                             }
+                            gRuntime->End3DGpuPass(pkt, tsPost);
                         }
 
                         if (wantCpuCopy && outBuf && postCopyFastPso_) {
@@ -4732,6 +4780,23 @@ void WarmupMetal3DEnhancedPipelines() {
 
 void SetMetal3DFusedPostEnhanceAllowed(bool allowed) {
     gAllowFusedPostEnhance.store(allowed, std::memory_order_release);
+}
+
+Metal3DDiagSnapshot GetMetal3DDiagSnapshot() {
+    Metal3DDiagSnapshot s{};
+    s.frames = gDiag.frames.load(std::memory_order_relaxed);
+    s.fusedFrames = gDiag.fusedFrames.load(std::memory_order_relaxed);
+    s.fallbackFrames = gDiag.fallbackFrames.load(std::memory_order_relaxed);
+    s.sumVerts = gDiag.sumVerts.load(std::memory_order_relaxed);
+    s.sumNoDiscVerts = gDiag.sumNoDiscVerts.load(std::memory_order_relaxed);
+    s.sumBatches = gDiag.sumBatches.load(std::memory_order_relaxed);
+    s.lastUseEnh = gDiag.lastUseEnh.load(std::memory_order_relaxed);
+    s.lastUse1Mrt = gDiag.lastUse1Mrt.load(std::memory_order_relaxed);
+    s.lastShadowMode = gDiag.lastShadowMode.load(std::memory_order_relaxed);
+    s.lastAaPreset = gDiag.lastAaPreset.load(std::memory_order_relaxed);
+    s.lastTexScale = gDiag.lastTexScale.load(std::memory_order_relaxed);
+    s.lastEdgeOrFog = gDiag.lastEdgeOrFog.load(std::memory_order_relaxed);
+    return s;
 }
 
 Metal3DDirectOutput GetMetal3DDirectOutput() {
