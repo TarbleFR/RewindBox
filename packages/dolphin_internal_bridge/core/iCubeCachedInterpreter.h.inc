@@ -893,8 +893,6 @@ struct CachedInterpreter::QuadInstOperands
 {
   UGeckoInstruction inst[4];
 };
-static_assert(sizeof(CachedInterpreter::QuadInstOperands) == 16 &&
-              sizeof(CachedInterpreter::QuadInstOperands) % alignof(void*) == 0);
 
 // RewindBox CIR+: 8-byte payload (16-byte record total = 5.3 B/inst) for fused 3-op PPC
 // stack-frame prologue (stwu rA,d0(rA); mflr rT; stw rT,d1(rA)) and epilogue
@@ -947,7 +945,6 @@ struct CachedInterpreter::LwzAddiStwOperands
   s16 off;
   u32 add_imm;
 };
-static_assert(sizeof(CachedInterpreter::LwzAddiStwOperands) == 8);
 
 struct CachedInterpreter::RlwinmAddLwzOperands
 {
@@ -961,7 +958,6 @@ struct CachedInterpreter::RlwinmAddLwzOperands
   u32 mask;
   u32 pad;
 };
-static_assert(sizeof(CachedInterpreter::RlwinmAddLwzOperands) == 16);
 
 // iCube: specialized-op payload (MAIN_CIR_SPECIALIZED_OPS). Inherits the full InterpretOperands so
 // the handler-invocation fields (interpreter, func, current_pc, inst) are reused verbatim, then adds
@@ -1093,7 +1089,6 @@ struct CachedInterpreter::MemCmpBranchLinkOperands
   u8 crfd_bo;  // bits 0..2 = crfd, bit 3 = bo_true
   u64 pad;
 };
-static_assert(sizeof(CachedInterpreter::MemCmpBranchLinkOperands) == 64);
 
 struct CachedInterpreter::EpilogueBlrLinkOperands
 {

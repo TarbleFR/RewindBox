@@ -5279,147 +5279,6 @@ s32 CachedInterpreter::AddiCmpBranchLink(PowerPC::PowerPCState& ppc_state, const
   };
 }
 
-// RewindBox CIR+: 3-op load+cmpi/cmpli+bc static dual-edge super-record (2 separate BR x16 sites).
-template <int kind, bool is_unsigned, u32 cr_bit>
-[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::MemCmpBranchLinkCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
-{
-  constexpr CIMemKind mem_kind = (kind == 0) ? CIMemKind::LWZ :
-                                 (kind == 1) ? CIMemKind::LBZ :
-                                               CIMemKind::LHZ;
-  const auto& ops = *static_cast<const MemCmpBranchLinkOperands*>(payload);
-  const MicroOpPayload m = {ops.mem_rd, ops.mem_ra, 0, 0, ops.mem_inst};
-  CI_SlowMem<mem_kind, false, false>(ppc_state, m, ci_pages, ci_dbat);
-  bool less;
-  bool greater;
-  if constexpr (!is_unsigned)
-  {
-    const s32 a = static_cast<s32>(ppc_state.gpr[ops.cmp_ra]);
-    const s32 b = s32{static_cast<s16>(ops.cmp_imm & 0xFFFF)};
-    less = a < b;
-    greater = a > b;
-  }
-  else
-  {
-    const u32 a = ppc_state.gpr[ops.cmp_ra];
-    const u32 b = ops.cmp_imm & 0xFFFFu;
-    less = a < b;
-    greater = a > b;
-  }
-  CI_WriteCompare(ppc_state, ops.crfd_bo & 7u, less, greater);
-  bool bit;
-  if constexpr (cr_bit == 0)
-    bit = less;
-  else if constexpr (cr_bit == 1)
-    bit = greater;
-  else
-    bit = !less && !greater;
-  const bool taken = static_cast<u8>(bit) == ((ops.crfd_bo >> 3) & 1u);
-  CI_FOLLOW_COND_STATIC(ops, taken);
-}
-
-template <int kind, bool is_unsigned, u32 cr_bit>
-s32 CachedInterpreter::MemCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
-{
-  static_assert(offsetof(MemCmpBranchLinkOperands, edges) == 0);
-  static_assert(sizeof(MemCmpBranchLinkOperands) == 64 &&
-                sizeof(MemCmpBranchLinkOperands) % alignof(AnyCallback) == 0);
-  constexpr u32 align_mask = (kind == 0) ? 3u : (kind == 2 ? 1u : 0u);
-  const auto& ops = *static_cast<const MemCmpBranchLinkOperands*>(payload);
-  const u32 ea = ppc_state.gpr[ops.mem_ra] +
-                 static_cast<u32>(s32{static_cast<s16>(ops.mem_inst & 0xFFFFu)});
-  u8* const page = CI_PagePtr(ci_pages, ea);
-  if (page == nullptr || (align_mask != 0 && (ea & align_mask) != 0)) [[unlikely]]
-    CI_MUSTTAIL return MemCmpBranchLinkCold<kind, is_unsigned, cr_bit>(ppc_state, payload, ci_pages, ci_dbat);
-  u8* const host = page + (ea & CI_PAGE_OFFSET_MASK);
-  u32 val;
-  if constexpr (kind == 0)
-    val = Common::swap32(CI_ReadHost<u32>(host));
-  else if constexpr (kind == 1)
-    val = *host;
-  else
-    val = static_cast<u32>(Common::swap16(CI_ReadHost<u16>(host)));
-  ppc_state.gpr[ops.mem_rd] = val;
-  bool less;
-  bool greater;
-  if constexpr (!is_unsigned)
-  {
-    const s32 a = static_cast<s32>(ppc_state.gpr[ops.cmp_ra]);
-    const s32 b = s32{static_cast<s16>(ops.cmp_imm & 0xFFFF)};
-    less = a < b;
-    greater = a > b;
-  }
-  else
-  {
-    const u32 a = ppc_state.gpr[ops.cmp_ra];
-    const u32 b = ops.cmp_imm & 0xFFFFu;
-    less = a < b;
-    greater = a > b;
-  }
-  CI_WriteCompare(ppc_state, ops.crfd_bo & 7u, less, greater);
-  bool bit;
-  if constexpr (cr_bit == 0)
-    bit = less;
-  else if constexpr (cr_bit == 1)
-    bit = greater;
-  else
-    bit = !less && !greater;
-  const bool taken = static_cast<u8>(bit) == ((ops.crfd_bo >> 3) & 1u);
-  CI_FOLLOW_COND_STATIC(ops, taken);
-}
-
-[[gnu::cold]] s32 CachedInterpreter::MemCmpBranchLinkDisasm(std::ostream& stream, const void* payload)
-{
-  const auto& ops = *static_cast<const MemCmpBranchLinkOperands*>(payload);
-  fmt::println(stream,
-               "MemCmpBranchLink(r{}=mem[{:#x}+r{}]; cmp r{},{:#x}; taken={:#010x}, fall={:#010x})",
-               ops.mem_rd, static_cast<s16>(ops.mem_inst & 0xFFFFu), ops.mem_ra, ops.cmp_ra,
-               ops.cmp_imm, ops.taken_pc, ops.fallthrough_pc);
-  return sizeof(AnyCallback) + sizeof(ops);
-}
-
-[[gnu::cold]] CachedInterpreter::AnyCallback
-CachedInterpreter::GetMemCmpBranchLinkCallback(int kind, bool is_unsigned, u32 cr_bit)
-{
-#define CI_MCBL_BITS(K)                                                                            \
-  switch (cr_bit & 3)                                                                              \
-  {                                                                                                \
-  case 0:                                                                                          \
-    return is_unsigned ? AnyCallback{MemCmpBranchLink<K, true, 0>} :                               \
-                         AnyCallback{MemCmpBranchLink<K, false, 0>};                               \
-  case 1:                                                                                          \
-    return is_unsigned ? AnyCallback{MemCmpBranchLink<K, true, 1>} :                               \
-                         AnyCallback{MemCmpBranchLink<K, false, 1>};                               \
-  case 2:                                                                                          \
-    return is_unsigned ? AnyCallback{MemCmpBranchLink<K, true, 2>} :                               \
-                         AnyCallback{MemCmpBranchLink<K, false, 2>};                               \
-  default:                                                                                         \
-    return nullptr;                                                                                \
-  }
-  switch (kind)
-  {
-  case 0: CI_MCBL_BITS(0)
-  case 1: CI_MCBL_BITS(1)
-  case 2: CI_MCBL_BITS(2)
-  default: return nullptr;
-  }
-#undef CI_MCBL_BITS
-}
-
-[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetMemCmpBranchLinkCallbacks()
-{
-  return {
-      AnyCallback{MemCmpBranchLink<0, false, 0>}, AnyCallback{MemCmpBranchLink<0, false, 1>},
-      AnyCallback{MemCmpBranchLink<0, false, 2>}, AnyCallback{MemCmpBranchLink<0, true, 0>},
-      AnyCallback{MemCmpBranchLink<0, true, 1>},  AnyCallback{MemCmpBranchLink<0, true, 2>},
-      AnyCallback{MemCmpBranchLink<1, false, 0>}, AnyCallback{MemCmpBranchLink<1, false, 1>},
-      AnyCallback{MemCmpBranchLink<1, false, 2>}, AnyCallback{MemCmpBranchLink<1, true, 0>},
-      AnyCallback{MemCmpBranchLink<1, true, 1>},  AnyCallback{MemCmpBranchLink<1, true, 2>},
-      AnyCallback{MemCmpBranchLink<2, false, 0>}, AnyCallback{MemCmpBranchLink<2, false, 1>},
-      AnyCallback{MemCmpBranchLink<2, false, 2>}, AnyCallback{MemCmpBranchLink<2, true, 0>},
-      AnyCallback{MemCmpBranchLink<2, true, 1>},  AnyCallback{MemCmpBranchLink<2, true, 2>},
-  };
-}
-
 s32 CachedInterpreter::BlMidPushRas(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
 {
   static_assert(sizeof(LinkBlockOperands) % alignof(AnyCallback) == 0);
@@ -7608,6 +7467,148 @@ s32 CachedInterpreter::RlwinmAddLwz(PowerPC::PowerPCState& ppc_state, const void
   return sizeof(AnyCallback) + sizeof(RlwinmAddLwzOperands);
 }
 
+// RewindBox CIR+: 3-op load+cmpi/cmpli+bc static dual-edge super-record (2 separate BR x16 sites).
+// Placed after CI_SlowMem so template lookup finds CI_SlowMem directly.
+template <int kind, bool is_unsigned, u32 cr_bit>
+[[gnu::cold, gnu::noinline]] s32 CachedInterpreter::MemCmpBranchLinkCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+{
+  constexpr CIMemKind mem_kind = (kind == 0) ? CIMemKind::LWZ :
+                                 (kind == 1) ? CIMemKind::LBZ :
+                                               CIMemKind::LHZ;
+  const auto& ops = *static_cast<const MemCmpBranchLinkOperands*>(payload);
+  const MicroOpPayload m = {ops.mem_rd, ops.mem_ra, 0, 0, ops.mem_inst};
+  CI_SlowMem<mem_kind, false, false>(ppc_state, m, ci_pages, ci_dbat);
+  bool less;
+  bool greater;
+  if constexpr (!is_unsigned)
+  {
+    const s32 a = static_cast<s32>(ppc_state.gpr[ops.cmp_ra]);
+    const s32 b = s32{static_cast<s16>(ops.cmp_imm & 0xFFFF)};
+    less = a < b;
+    greater = a > b;
+  }
+  else
+  {
+    const u32 a = ppc_state.gpr[ops.cmp_ra];
+    const u32 b = ops.cmp_imm & 0xFFFFu;
+    less = a < b;
+    greater = a > b;
+  }
+  CI_WriteCompare(ppc_state, ops.crfd_bo & 7u, less, greater);
+  bool bit;
+  if constexpr (cr_bit == 0)
+    bit = less;
+  else if constexpr (cr_bit == 1)
+    bit = greater;
+  else
+    bit = !less && !greater;
+  const bool taken = static_cast<u8>(bit) == ((ops.crfd_bo >> 3) & 1u);
+  CI_FOLLOW_COND_STATIC(ops, taken);
+}
+
+template <int kind, bool is_unsigned, u32 cr_bit>
+s32 CachedInterpreter::MemCmpBranchLink(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+{
+  static_assert(offsetof(MemCmpBranchLinkOperands, edges) == 0);
+  static_assert(sizeof(MemCmpBranchLinkOperands) == 64 &&
+                sizeof(MemCmpBranchLinkOperands) % alignof(AnyCallback) == 0);
+  constexpr u32 align_mask = (kind == 0) ? 3u : (kind == 2 ? 1u : 0u);
+  const auto& ops = *static_cast<const MemCmpBranchLinkOperands*>(payload);
+  const u32 ea = ppc_state.gpr[ops.mem_ra] +
+                 static_cast<u32>(s32{static_cast<s16>(ops.mem_inst & 0xFFFFu)});
+  u8* const page = CI_PagePtr(ci_pages, ea);
+  if (page == nullptr || (align_mask != 0 && (ea & align_mask) != 0)) [[unlikely]]
+    CI_MUSTTAIL return MemCmpBranchLinkCold<kind, is_unsigned, cr_bit>(ppc_state, payload, ci_pages, ci_dbat);
+  u8* const host = page + (ea & CI_PAGE_OFFSET_MASK);
+  u32 val;
+  if constexpr (kind == 0)
+    val = Common::swap32(CI_ReadHost<u32>(host));
+  else if constexpr (kind == 1)
+    val = *host;
+  else
+    val = static_cast<u32>(Common::swap16(CI_ReadHost<u16>(host)));
+  ppc_state.gpr[ops.mem_rd] = val;
+  bool less;
+  bool greater;
+  if constexpr (!is_unsigned)
+  {
+    const s32 a = static_cast<s32>(ppc_state.gpr[ops.cmp_ra]);
+    const s32 b = s32{static_cast<s16>(ops.cmp_imm & 0xFFFF)};
+    less = a < b;
+    greater = a > b;
+  }
+  else
+  {
+    const u32 a = ppc_state.gpr[ops.cmp_ra];
+    const u32 b = ops.cmp_imm & 0xFFFFu;
+    less = a < b;
+    greater = a > b;
+  }
+  CI_WriteCompare(ppc_state, ops.crfd_bo & 7u, less, greater);
+  bool bit;
+  if constexpr (cr_bit == 0)
+    bit = less;
+  else if constexpr (cr_bit == 1)
+    bit = greater;
+  else
+    bit = !less && !greater;
+  const bool taken = static_cast<u8>(bit) == ((ops.crfd_bo >> 3) & 1u);
+  CI_FOLLOW_COND_STATIC(ops, taken);
+}
+
+[[gnu::cold]] s32 CachedInterpreter::MemCmpBranchLinkDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const MemCmpBranchLinkOperands*>(payload);
+  fmt::println(stream,
+               "MemCmpBranchLink(r{}=mem[{:#x}+r{}]; cmp r{},{:#x}; taken={:#010x}, fall={:#010x})",
+               ops.mem_rd, static_cast<s16>(ops.mem_inst & 0xFFFFu), ops.mem_ra, ops.cmp_ra,
+               ops.cmp_imm, ops.taken_pc, ops.fallthrough_pc);
+  return sizeof(AnyCallback) + sizeof(ops);
+}
+
+[[gnu::cold]] CachedInterpreter::AnyCallback
+CachedInterpreter::GetMemCmpBranchLinkCallback(int kind, bool is_unsigned, u32 cr_bit)
+{
+#define CI_MCBL_BITS(K)                                                                            \
+  switch (cr_bit & 3)                                                                              \
+  {                                                                                                \
+  case 0:                                                                                          \
+    return is_unsigned ? AnyCallback{MemCmpBranchLink<K, true, 0>} :                               \
+                         AnyCallback{MemCmpBranchLink<K, false, 0>};                               \
+  case 1:                                                                                          \
+    return is_unsigned ? AnyCallback{MemCmpBranchLink<K, true, 1>} :                               \
+                         AnyCallback{MemCmpBranchLink<K, false, 1>};                               \
+  case 2:                                                                                          \
+    return is_unsigned ? AnyCallback{MemCmpBranchLink<K, true, 2>} :                               \
+                         AnyCallback{MemCmpBranchLink<K, false, 2>};                               \
+  default:                                                                                         \
+    return nullptr;                                                                                \
+  }
+  switch (kind)
+  {
+  case 0: CI_MCBL_BITS(0)
+  case 1: CI_MCBL_BITS(1)
+  case 2: CI_MCBL_BITS(2)
+  default: return nullptr;
+  }
+#undef CI_MCBL_BITS
+}
+
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetMemCmpBranchLinkCallbacks()
+{
+  return {
+      AnyCallback{MemCmpBranchLink<0, false, 0>}, AnyCallback{MemCmpBranchLink<0, false, 1>},
+      AnyCallback{MemCmpBranchLink<0, false, 2>}, AnyCallback{MemCmpBranchLink<0, true, 0>},
+      AnyCallback{MemCmpBranchLink<0, true, 1>},  AnyCallback{MemCmpBranchLink<0, true, 2>},
+      AnyCallback{MemCmpBranchLink<1, false, 0>}, AnyCallback{MemCmpBranchLink<1, false, 1>},
+      AnyCallback{MemCmpBranchLink<1, false, 2>}, AnyCallback{MemCmpBranchLink<1, true, 0>},
+      AnyCallback{MemCmpBranchLink<1, true, 1>},  AnyCallback{MemCmpBranchLink<1, true, 2>},
+      AnyCallback{MemCmpBranchLink<2, false, 0>}, AnyCallback{MemCmpBranchLink<2, false, 1>},
+      AnyCallback{MemCmpBranchLink<2, false, 2>}, AnyCallback{MemCmpBranchLink<2, true, 0>},
+      AnyCallback{MemCmpBranchLink<2, true, 1>},  AnyCallback{MemCmpBranchLink<2, true, 2>},
+  };
+}
+
 // Runs a packed run outside the tape (the fusion validate harness): the same handlers, unchained, one
 // after the other. Their return value (a tape distance) is meaningless here and ignored.
 void CachedInterpreter::RunMicroOps(PowerPC::PowerPCState& ppc_state,
@@ -9178,15 +9179,14 @@ struct CachedInterpreter::FastFpHandlers
   // RewindBox CIR+: 3-op and 4-op straight-line scalar FP & NEON PS super-records (16 B payload,
   // 0 internal BR x16). Single exiled ChainColdImpl handles any mid-chain fallback without replaying
   // completed instructions.
-  [[gnu::cold, gnu::noinline]] static s32 ChainColdImpl(PowerPC::PowerPCState& ppc_state,
-                                                        const void* payload,
-                                                        const void* const* ci_pages,
-                                                        const u32* ci_dbat, u32 start, u32 count)
+  [[gnu::cold, gnu::noinline]] static void ChainColdImpl(PowerPC::PowerPCState& ppc_state,
+                                                         const void* payload,
+                                                         const void* const* ci_pages,
+                                                         const u32* ci_dbat, u32 start, u32 count)
   {
     const auto& ops = *static_cast<const QuadInstOperands*>(payload);
     for (u32 k = start; k < count; ++k)
       RunPairOpCold(ppc_state, ops.inst[k], ci_pages, ci_dbat);
-    CI_CHAIN_EXIT(payload, sizeof(QuadInstOperands));
   }
 
   template <u32 Start, u32 Count>
@@ -9195,7 +9195,8 @@ struct CachedInterpreter::FastFpHandlers
                                                     const void* const* ci_pages,
                                                     const u32* ci_dbat)
   {
-    CI_MUSTTAIL return ChainColdImpl(ppc_state, payload, ci_pages, ci_dbat, Start, Count);
+    ChainColdImpl(ppc_state, payload, ci_pages, ci_dbat, Start, Count);
+    CI_CHAIN_EXIT(payload, sizeof(QuadInstOperands));
   }
 
   template <PairOp A, PairOp B, PairOp C>
