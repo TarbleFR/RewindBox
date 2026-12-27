@@ -4768,6 +4768,17 @@ s32 CachedInterpreter::CmpBranch(PowerPC::PowerPCState& ppc_state, const void* p
     }
     if (hit != nullptr)
     {
+      if (link.dyn.generation != s_dyn_generation &&
+          hit->cb != AnyCallback{ChainToNonChainEntry}) [[unlikely]]
+      {
+        auto& mut_link = *const_cast<LinkBlockOperands*>(&link);
+        mut_link.dyn.cb = hit->cb;
+        mut_link.dyn.payload = hit->payload;
+        mut_link.dyn.pc = ppc_state.pc;
+        mut_link.dyn.flags = cur_flags;
+        mut_link.dyn.generation = s_dyn_generation;
+        mut_link.dyn.rel = 0;
+      }
       if (s_ras_fill_slot != nullptr) [[unlikely]]
       {
         CIRDirectTarget* const fill = s_ras_fill_slot;
@@ -4783,8 +4794,19 @@ s32 CachedInterpreter::CmpBranch(PowerPC::PowerPCState& ppc_state, const void* p
           fill->rel = 0;
         }
       }
-      if (++s_linked_hops >= CIR_MAX_LINKED_HOPS) [[unlikely]]
-        return 0;
+      if (link.exit_kind == 3 && s_ras_sp >= 3)
+      {
+        const u32 max_d = std::min(s_ras_sp, 16u);
+        for (u32 d = 3; d <= max_d; ++d)
+        {
+          const CIRRasEntry& e = s_ras[(s_ras_sp - d) & kCIRRasMask];
+          if (e.pc == ppc_state.pc && e.flags == cur_flags)
+          {
+            s_ras_sp -= d;
+            break;
+          }
+        }
+      }
       CI_MUSTTAIL return hit->cb(ppc_state, hit->payload, ci_pages, ci_dbat);
     }
   }
@@ -7169,6 +7191,20 @@ s32 CachedInterpreter::BctrLink(PowerPC::PowerPCState& ppc_state, const void* pa
       ops.link.dyn.generation == s_dyn_generation && ops.link.dyn.flags == cur_flags) [[likely]]
   {
     CI_MUSTTAIL return ops.link.dyn.cb(ppc_state, ops.link.dyn.payload, ci_pages, ci_dbat);
+  }
+  if (ops.link.dyn.generation == s_dyn_generation && s_dyn_target_cache) [[likely]]
+  {
+    const CIRTargetCacheSet& set = s_target_cache[CIR_TargetCacheIndex(next_pc)];
+    if (set.ways[0].cb != nullptr && set.ways[0].pc == next_pc &&
+        set.ways[0].generation == s_dyn_generation && set.ways[0].flags == cur_flags) [[likely]]
+    {
+      CI_MUSTTAIL return set.ways[0].cb(ppc_state, set.ways[0].payload, ci_pages, ci_dbat);
+    }
+    if (set.ways[1].cb != nullptr && set.ways[1].pc == next_pc &&
+        set.ways[1].generation == s_dyn_generation && set.ways[1].flags == cur_flags)
+    {
+      CI_MUSTTAIL return set.ways[1].cb(ppc_state, set.ways[1].payload, ci_pages, ci_dbat);
+    }
   }
   ppc_state.npc = next_pc;
   CI_MUSTTAIL return LinkBlockDynMiss(ppc_state, payload, ci_pages, ci_dbat);
