@@ -1,0 +1,147 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 0031b87e..d68c60ee 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8187,6 +8187,14 @@ static int rb_wn_sel(const tex_t *t, const uint64_t *bits, long np, uintptr_t h,
+ }
+ // The host pages of [p, p + n) not in memory (with bits: only those holding a page of bits), asked to be read ahead (MADV_WILLNEED) in runs; returns how many there were, RB_WN_NONE
+ //   when the span is not looked at. One window and far check for the span, then mincore by 64 host pages, skipping those that hold no selected page
++// RewindBox (patch 0540): replace permanent read-ahead stop (0193) with a bounded 180-frame
++// cooldown, ignore tiny <64-page cohorts, wake RA_NEIGHBOUR/RA_BIND on zone-entry demand upload
++// stalls (>=32 absent pages), and widen rb_guest_range queue/post limits (16/32).
++// Opt-out via S2A_RB_RA_RECOVER=0.
++static _Atomic int g_rb_ra_recover_option;
++static int rb_ra_recover_on(void) {
++    return rb_pacing_setting(&g_rb_ra_recover_option, "S2A_RB_RA_RECOVER");
++}
+ #include "rb_read_ahead_feedback.inc"
+ static int g_tex_peek;
+ static uint64_t rb_wn_(const void *p, uint64_t n, const tex_t *t, const uint64_t *bits, long np, int demand) {
+@@ -8231,6 +8239,9 @@ static uint64_t rb_wn_(const void *p, uint64_t n, const tex_t *t, const uint64_t
+         atomic_fetch_add_explicit(&g_wn_demand_probes, probes, memory_order_relaxed);
+         atomic_fetch_add_explicit(&g_wn_demand_pages, probed_pages, memory_order_relaxed);
+         atomic_fetch_add_explicit(&g_wn_demand_fallbacks, fallbacks, memory_order_relaxed);
++        if (absent >= 32u && rb_ra_recover_on() && rb_cached_thermal() <= 1 && !rb_mem_low()) {
++            rb_ra_zone_wake(absent);
++        }
+     }
+     return absent;
+ }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 1139e636..fdfef46f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -579,6 +579,7 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_rb_serious_idle_warm_option, 0);
+     atomic_store(&g_rb_fair_idle_warm_option, 0);
+     atomic_store(&g_rb_urgent_fair_par2_option, 0);
++    atomic_store(&g_rb_ra_recover_option, 0);
+     atomic_store(&g_rb_lb_exact_opt, 0);
+     atomic_store(&g_rb_30hz_menu_warm_opt, 0);
+     atomic_store(&g_rb_urgent_continue, 0);
+diff --git a/graphics/nvn/gfx/nvn/rb_guest_range.inc b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+index 8f7b2ea0..4e049672 100644
+--- a/graphics/nvn/gfx/nvn/rb_guest_range.inc
++++ b/graphics/nvn/gfx/nvn/rb_guest_range.inc
+@@ -47,7 +47,8 @@ void nvn_be_guest_range_hint(rb_guest_hint h) {
+     uint64_t addr,length;
+     if (h.source>=RB_RANGE_KINDS || !rb_stream_window(h.base,h.capacity,h.offset,h.bytes,&addr,&length) ||
+         dm_gfx_session_stopping() || nvn_be_stopping()) return;
+-    // RewindBox (patch 0389): short-circuit before lock/dispatch when worker would immediately refuse.
++    // RewindBox (patch 0389 / 0540): short-circuit before lock/dispatch when worker would immediately refuse.
++    if (rb_ra_recover_on() && (rb_cached_thermal()>=2 || rb_mem_low() || !rb_ra_scale(RA_BIND))) return;
+     if (atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) ||
+         rb_cached_thermal()>=2 || rb_mem_low() || !rb_wn_on() || !rb_ra_scale(RA_BIND)) {
+         atomic_fetch_add_explicit(&rb_ranges_refused,1,memory_order_relaxed);
+@@ -60,8 +61,9 @@ void nvn_be_guest_range_hint(rb_guest_hint h) {
+     if (now-rb_ranges_window>=RB_RANGE_PERIOD_MS) { rb_ranges_posts=0; rb_ranges_window=now; }
+     // Cap producer submissions even when the worker can immediately reject
+     // anonymous ranges. Bind-heavy command lists must not wake it for every draw.
+-    unsigned max_pending = (h.source == RB_RANGE_MAP && rb_sparse_prefetch_on()) ? RB_RANGE_MAP_PENDING : RB_RANGE_PENDING;
+-    unsigned max_posts = (h.source == RB_RANGE_MAP && rb_sparse_prefetch_on()) ? RB_RANGE_MAP_POSTS : RB_RANGE_POSTS;
++    BOOL wide_q = rb_ra_recover_on() || (h.source == RB_RANGE_MAP && rb_sparse_prefetch_on());
++    unsigned max_pending = wide_q ? RB_RANGE_MAP_PENDING : RB_RANGE_PENDING;
++    unsigned max_posts = wide_q ? RB_RANGE_MAP_POSTS : RB_RANGE_POSTS;
+     if (rb_ranges_pending>=max_pending || rb_ranges_posts>=max_posts || nvn_be_stopping()) {
+         atomic_fetch_add_explicit(&rb_ranges_refused,1,memory_order_relaxed);
+         pthread_mutex_unlock(&rb_ranges_lock);
+diff --git a/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc b/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc
+index a7424dd5..9c1a252e 100644
+--- a/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc
++++ b/graphics/nvn/gfx/nvn/rb_read_ahead_feedback.inc
+@@ -5,7 +5,7 @@ enum { RA_REGISTER=1, RA_NEIGHBOUR, RA_BIND, RA_LANES=4, RA_SLOTS=8192, RA_TRIAL
+ static const char *const rb_ra_names[RA_LANES]={"none","registration","pool-neighbour","recorded-bind"};
+ typedef struct { uintptr_t address; uint64_t seq, observer; unsigned owner; BOOL pending, raced; } rb_ra_page;
+ typedef struct { uint64_t issued, hit, absent, expired, duplicate, refused, unconfirmed, invalidated, censoredEnd;
+-    uint64_t firstFrame, cohorts; unsigned pending, opened, resolved, successes, unknown, level, stopReason; BOOL stopped; } rb_ra_lane;
++    uint64_t firstFrame, cohorts, resumeFrame; unsigned pending, opened, resolved, successes, unknown, level, stopReason; BOOL stopped; } rb_ra_lane;
+ static rb_ra_page rb_ra_pages[RA_SLOTS];
+ static rb_ra_lane rb_ra_lanes[RA_LANES];
+ static os_unfair_lock rb_ra_lock=OS_UNFAIR_LOCK_INIT;
+@@ -107,11 +107,25 @@ static void rb_ra_sweep(uint64_t frame,BOOL end) {
+         if (!expired && (l->opened<RA_TRIAL || l->resolved<l->opened)) continue;
+         if (expired) for (unsigned i=0;i<RA_SLOTS;i++) if (rb_ra_pages[i].owner==owner) rb_ra_done(&rb_ra_pages[i],end ? -4 : -1);
+         unsigned total=l->opened,hits=l->successes;
+-        if (!end && 2u*hits<=total) {
+-            if (2u*(hits+l->unknown)>total || !hits || l->level>=2) {
+-                l->stopped=YES;
+-                l->stopReason=2u*(hits+l->unknown)>total ? 3 : !hits ? 1 : 2;
+-            } else l->level++;
++        if (!end) {
++            if (rb_ra_recover_on()) {
++                if (hits*4u>=total) {
++                    if (l->level>0) l->level--;
++                    l->resumeFrame=0;
++                    l->stopReason=0;
++                } else if (total>=64u) {
++                    if (!hits || l->level>=2u) {
++                        l->resumeFrame=frame+180u;
++                        l->level=2u;
++                        l->stopReason=!hits ? 1u : 2u;
++                    } else l->level++;
++                }
++            } else if (2u*hits<=total) {
++                if (2u*(hits+l->unknown)>total || !hits || l->level>=2) {
++                    l->stopped=YES;
++                    l->stopReason=2u*(hits+l->unknown)>total ? 3 : !hits ? 1 : 2;
++                } else l->level++;
++            }
+         }
+         l->cohorts++;
+         MLOG("[RB-READ-AHEAD] source=%s closed=%u useful=%u fraction=%.4f level=%u stopped=%u issued_pages=%llu useful_pages=%llu absent_at_use=%llu unused_expired=%llu duplicate_suppressed=%llu unissued=%llu demand_only=%llu invalidated=%llu censored_end=%llu cohort_unknown=%u",
+@@ -128,9 +142,25 @@ static unsigned rb_ra_scale(unsigned owner) {
+     if (!rb_gov_on()) return 1;
+     if (!rb_gov_quota(RB_GOV_PREFETCH)) return 0;
+     os_unfair_lock_lock(&rb_ra_lock); rb_ra_lane *l=&rb_ra_lanes[owner];
+-    unsigned scale=l->stopped || l->opened+l->pending>=RA_TRIAL ? 0 : 1u<<l->level;
++    unsigned scale;
++    if (l->stopped) scale=0;
++    else if (l->resumeFrame) {
++        uint64_t cur=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
++        if (cur<l->resumeFrame) scale=0;
++        else { l->resumeFrame=0; l->stopReason=0; scale=l->opened+l->pending>=RA_TRIAL ? 0 : 1u<<l->level; }
++    } else scale=l->opened+l->pending>=RA_TRIAL ? 0 : 1u<<l->level;
+     os_unfair_lock_unlock(&rb_ra_lock);return scale;
+ }
++static void rb_ra_zone_wake(uint64_t absent_pages) {
++    if (absent_pages<32u || !rb_ra_recover_on()) return;
++    os_unfair_lock_lock(&rb_ra_lock);
++    for (unsigned owner=RA_NEIGHBOUR;owner<=RA_BIND;owner++) {
++        rb_ra_lane *l=&rb_ra_lanes[owner];
++        l->resumeFrame=0; l->stopped=NO; l->stopReason=0;
++        if (l->level>1u) l->level=1u;
++    }
++    os_unfair_lock_unlock(&rb_ra_lock);
++}
+ // The input run consists exclusively of file-backed pages found absent by mincore.
+ // Split around outstanding hints and charge only pages accepted by madvise.
+ static void rb_ra_advise(uintptr_t a,size_t pages,size_t pg,unsigned source) {
+@@ -140,7 +170,7 @@ static void rb_ra_advise(uintptr_t a,size_t pages,size_t pg,unsigned source) {
+         os_unfair_lock_lock(&rb_ra_lock);
+         rb_ra_lane *l=&rb_ra_lanes[source];
+         unsigned quota=RA_TRIAL-l->opened-l->pending;
+-        if (rb_ra_issue_epoch!=atomic_load(&rb_ra_backing_epoch) || l->stopped || !quota || !rb_gov_quota(RB_GOV_PREFETCH)) { os_unfair_lock_unlock(&rb_ra_lock); break; }
++        if (rb_ra_issue_epoch!=atomic_load(&rb_ra_backing_epoch) || l->stopped || (l->resumeFrame && atomic_load_explicit(&g_cur_frame,memory_order_relaxed)<l->resumeFrame) || !quota || !rb_gov_quota(RB_GOV_PREFETCH)) { os_unfair_lock_unlock(&rb_ra_lock); break; }
+         rb_ra_page *p=&rb_ra_pages[rb_ra_slot(a+i*pg,pg)];
+         if (p->owner) {
+             if (p->address==a+i*pg) l->duplicate++; else l->refused++;
