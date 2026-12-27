@@ -1,0 +1,862 @@
+diff --git a/ios/l10n/en.lproj/S2ArmHost.strings b/ios/l10n/en.lproj/S2ArmHost.strings
+index 6a6893b66..b6098c35e 100644
+--- a/ios/l10n/en.lproj/S2ArmHost.strings
++++ b/ios/l10n/en.lproj/S2ArmHost.strings
+@@ -100,11 +100,14 @@
+ "vpad.edit.theme.4" = "Pink";
+ "vpad.edit.theme.a11y" = "Color %@";
+ "vpad.edit.title" = "Edit touch controls";
++"vpad.edit.toggleKey" = "Tap to hold (toggle)";
++"vpad.edit.toggleKey.note" = "Tap once to hold, tap again to release";
+ "vpad.error.hapticNotSaved" = "Couldn’t save haptics setting";
+ "vpad.error.layoutNotSwitched" = "Couldn’t switch layout";
+ "vpad.error.lockNotSaved" = "Couldn’t save hold-lock setting";
+ "vpad.error.positionsNotSaved" = "Couldn’t save button positions";
+ "vpad.error.stickNotSaved" = "Couldn’t save stick settings";
++"vpad.error.toggleNotSaved" = "Couldn’t save button toggle setting";
+ "vpad.haptic.keys" = "Button haptics";
+ "vpad.haptics" = "Haptic feedback";
+ "vpad.holdLock" = "Hold-lock ZL / ZR";
+@@ -137,6 +140,7 @@
+ "vpad.layout.err.stickOverlap" = "Left and right stick areas can’t overlap";
+ "vpad.layout.err.stickValues" = "Dead zone must be 0–0.4, outer saturation 0.5–1, response exponent 0.5–3";
+ "vpad.layout.err.theme" = "No such color";
++"vpad.layout.err.toggleButton" = "Invalid button identifier for toggle";
+ "vpad.layout.error" = "%@: %@";
+ "vpad.layout.mine" = "My layout";
+ "vpad.layout.notLoaded" = "Not loaded";
+@@ -148,6 +152,7 @@
+ "vpad.layout.problem.selectionMissing" = "The selected layout is missing or invalid; using the default layout for now. Choose a valid layout or restore the default.";
+ "vpad.layout.problem.stick" = "Stick feel record is invalid; using defaults for now. The original record is kept until a new setting is saved.";
+ "vpad.layout.problem.stickMode" = "Stick mode setting is corrupted; using the default for now. The original record is kept until a new setting is saved.";
++"vpad.layout.problem.toggleButtons" = "Button toggle setting is corrupted; turned off for now. The original record is kept until a new setting is saved.";
+ "vpad.layout.problem.visibility" = "Idle opacity setting is corrupted; temporarily using 25%. Adjust it again to fix; the original record is kept.";
+ "vpad.layout.touch" = "Touch only";
+ "vpad.layout.touch.note" = "Hides the on-screen buttons";
+@@ -202,6 +207,12 @@
+ "vpad.menu.stickTuning.note" = "Dead zone / Outer saturation / Response exponent";
+ "vpad.menu.sticks" = "Sticks";
+ "vpad.menu.title" = "Game settings";
++"vpad.menu.toggle" = "Button toggle";
++"vpad.menu.toggle.note" = "Tap to hold, tap again to release (any button)";
++"vpad.toggle.clearAll" = "Turn all off";
++"vpad.toggle.footer" = "Tap an enabled button once to hold it pressed, then tap it again to release immediately (no delay). Works on any button; saved for this game only.";
++"vpad.toggle.none" = "Off";
++"vpad.toggle.title" = "Button toggle (tap to hold)";
+ "vpad.rumble" = "Game rumble";
+ "vpad.rumble.level.0" = "Weakest";
+ "vpad.rumble.level.1" = "Weak";
+diff --git a/ios/l10n/fr.lproj/S2ArmHost.strings b/ios/l10n/fr.lproj/S2ArmHost.strings
+index b86b55764..10942192e 100644
+--- a/ios/l10n/fr.lproj/S2ArmHost.strings
++++ b/ios/l10n/fr.lproj/S2ArmHost.strings
+@@ -22,3 +22,14 @@
+ "loadpage.step.enter" = "Lancement";
+ "loadpage.step.optimize" = "Préchargement des shaders";
+ "loadpage.subtitle" = "Préchargement des shaders et pipelines pour votre appareil";
++"vpad.edit.toggleKey" = "Bascule (appuyer pour maintenir)";
++"vpad.edit.toggleKey.note" = "Appuyez une fois pour maintenir, rappuyez pour relâcher";
++"vpad.error.toggleNotSaved" = "Impossible d’enregistrer la bascule des boutons";
++"vpad.layout.err.toggleButton" = "Identifiant de bouton invalide pour la bascule";
++"vpad.layout.problem.toggleButtons" = "Le réglage de bascule des boutons est corrompu ; désactivé pour le moment. Le fichier d’origine est conservé jusqu’à la prochaine sauvegarde.";
++"vpad.menu.toggle" = "Bascule des boutons";
++"vpad.menu.toggle.note" = "Appuyez pour maintenir, rappuyez pour relâcher (tous boutons)";
++"vpad.toggle.clearAll" = "Tout désactiver";
++"vpad.toggle.footer" = "Appuyez une fois sur un bouton activé pour le maintenir enfoncé, puis rappuyez pour le relâcher immédiatement (sans délai). Fonctionne sur tous les boutons ; enregistré pour ce jeu uniquement.";
++"vpad.toggle.none" = "Désactivé";
++"vpad.toggle.title" = "Bascule des boutons (appuyer pour maintenir)";
+diff --git a/ios/l10n/zh-Hans.lproj/S2ArmHost.strings b/ios/l10n/zh-Hans.lproj/S2ArmHost.strings
+index 8c5d26259..564eb8399 100644
+--- a/ios/l10n/zh-Hans.lproj/S2ArmHost.strings
++++ b/ios/l10n/zh-Hans.lproj/S2ArmHost.strings
+@@ -100,11 +100,14 @@
+ "vpad.edit.theme.4" = "粉";
+ "vpad.edit.theme.a11y" = "配色 %@";
+ "vpad.edit.title" = "编辑虚拟按键";
++"vpad.edit.toggleKey" = "点按锁定（开关）";
++"vpad.edit.toggleKey.note" = "点一下持续按住，再点一下松开";
+ "vpad.error.hapticNotSaved" = "触感设置没保存";
+ "vpad.error.layoutNotSwitched" = "按键布局没切换";
+ "vpad.error.lockNotSaved" = "锁定设置没保存";
+ "vpad.error.positionsNotSaved" = "按键位置没保存";
+ "vpad.error.stickNotSaved" = "摇杆设置没保存";
++"vpad.error.toggleNotSaved" = "按键开关设置没保存";
+ "vpad.haptic.keys" = "按键触感";
+ "vpad.haptics" = "触感反馈";
+ "vpad.holdLock" = "按住锁定 ZL / ZR";
+@@ -137,6 +140,7 @@
+ "vpad.layout.err.stickOverlap" = "左右摇杆激活区域不能重叠";
+ "vpad.layout.err.stickValues" = "死区须为 0–0.4，外圈饱和须为 0.5–1，响应指数须为 0.5–3";
+ "vpad.layout.err.theme" = "没有这个配色";
++"vpad.layout.err.toggleButton" = "按键开关编号无效";
+ "vpad.layout.error" = "%@：%@";
+ "vpad.layout.mine" = "我的布局";
+ "vpad.layout.notLoaded" = "未加载";
+@@ -148,6 +152,7 @@
+ "vpad.layout.problem.selectionMissing" = "选定布局缺失或无效，当前暂用默认布局；请选择有效方案或恢复默认";
+ "vpad.layout.problem.stick" = "摇杆手感记录无效，暂用默认值；原记录保留至重新设置成功";
+ "vpad.layout.problem.stickMode" = "摇杆模式设置损坏，暂用默认；原记录保留至重新设置成功";
++"vpad.layout.problem.toggleButtons" = "按键开关设置损坏，暂用默认关闭；原记录保留至重新设置成功";
+ "vpad.layout.problem.visibility" = "闲置透明度设置损坏，暂用 25%；重新调整可修复，原记录保留";
+ "vpad.layout.touch" = "仅触屏操作";
+ "vpad.layout.touch.note" = "不显示虚拟按键";
+@@ -202,6 +207,12 @@
+ "vpad.menu.stickTuning.note" = "死区 / 外圈 / 响应指数";
+ "vpad.menu.sticks" = "摇杆";
+ "vpad.menu.title" = "游戏设置";
++"vpad.menu.toggle" = "按键开关";
++"vpad.menu.toggle.note" = "点一下按住，再点一下松开（支持所有按键）";
++"vpad.toggle.clearAll" = "全部关闭";
++"vpad.toggle.footer" = "开启的按键点一下立即保持按住，再点一下立即松开（无延迟）。支持全部按键；只对这款游戏生效。";
++"vpad.toggle.none" = "关";
++"vpad.toggle.title" = "按键开关（点按按住）";
+ "vpad.rumble" = "游戏震动";
+ "vpad.rumble.level.0" = "弱";
+ "vpad.rumble.level.1" = "较弱";
+diff --git a/ios/vpad.m b/ios/vpad.m
+index 324637931..1c6a84e94 100644
+--- a/ios/vpad.m
++++ b/ios/vpad.m
+@@ -186,6 +186,7 @@ void s2a_dprompt_ask(NSString *title, NSString *body, NSString *accept, NSString
+     UIImpactFeedbackGenerator *_impactFeedback;
+     S2AVPadHapticState _hapticState;
+     S2AVPadHoldLockState _holdLock; NSTimer *_holdLockTimer; double _holdLockDue;   // ZL / ZR 按住锁定
++    S2AVPadToggleState _toggleState;   // instant tap-to-hold toggle for any button
+     CGFloat _stickTravel[2];
+     S2AVPadLayoutStore *_layoutStore;
+     S2AVPadLayout *_layout;
+@@ -209,7 +210,7 @@ void s2a_dprompt_ask(NSString *title, NSString *body, NSString *accept, NSString
+     NSMapTable<UITouch *, NSValue *> *_dragOffset;
+     NSDictionary *_scales;                      // 取键用的每键倍率
+     UITouch *_ringDrag[2];                      // 固定摇杆：编辑时拖位置
+-    UILabel *_selected; UIView *_keyPanel; UILabel *_keyTitle; UISlider *_sizeSlider, *_alphaSlider; UISwitch *_hideSwitch;
++    UILabel *_selected; UIView *_keyPanel; UILabel *_keyTitle; UISlider *_sizeSlider, *_alphaSlider; UISwitch *_hideSwitch, *_toggleSwitch;
+     NSMutableDictionary<NSString *, NSArray *> *_menuLive;   // 齿轮菜单改值条目：标识 → @[该不该打勾, 该不该变灰]（查询块不持有条目，不成环）
+     UIView *_card; BOOL _panelHidden; UISlider *_gSize, *_gAlpha, *_gIdle; UILabel *_gSizeValue, *_gAlphaValue, *_gIdleValue, *_sizeValue, *_alphaValue; NSArray<UIButton *> *_swatches;   // B 方案编辑卡片
+ }
+@@ -239,12 +240,17 @@ static void vp_shadow(CALayer *l) { l.shadowColor = UIColor.blackColor.CGColor;
+ // ZL / ZR 右侧的小锁：功能开着时常驻，开锁 = 没锁定，闭锁（淡青）= 锁定中。两张图建键时备好，切换只翻 highlighted。
+ static const NSInteger kLockBadgeTag = 1000;
+ static void vp_add_lock_badge(UIView *key) {
+-    UIImageSymbolConfiguration *size = [UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold];
++    BOOL wide = (key.tag >= B_L && key.tag <= B_ZR);
++    UIImageSymbolConfiguration *size = [UIImageSymbolConfiguration configurationWithPointSize:(wide ? 10 : 9) weight:UIImageSymbolWeightBold];
+     UIImageView *badge = [[UIImageView alloc] initWithImage:[[UIImage systemImageNamed:@"lock.open.fill" withConfiguration:size] imageWithTintColor:vp_text() renderingMode:UIImageRenderingModeAlwaysOriginal]
+                                            highlightedImage:[[UIImage systemImageNamed:@"lock.fill" withConfiguration:size] imageWithTintColor:vp_face() renderingMode:UIImageRenderingModeAlwaysOriginal]];
+     badge.tag = kLockBadgeTag; badge.accessibilityIdentifier = @"vpad.holdLock.badge"; badge.translatesAutoresizingMaskIntoConstraints = NO; vp_shadow(badge.layer);
+     [key addSubview:badge];
+-    [NSLayoutConstraint activateConstraints:@[[badge.trailingAnchor constraintEqualToAnchor:key.trailingAnchor constant:-6], [badge.centerYAnchor constraintEqualToAnchor:key.centerYAnchor]]];
++    if (wide) {
++        [NSLayoutConstraint activateConstraints:@[[badge.trailingAnchor constraintEqualToAnchor:key.trailingAnchor constant:-6], [badge.centerYAnchor constraintEqualToAnchor:key.centerYAnchor]]];
++    } else {
++        [NSLayoutConstraint activateConstraints:@[[badge.trailingAnchor constraintEqualToAnchor:key.trailingAnchor constant:-2], [badge.topAnchor constraintEqualToAnchor:key.topAnchor constant:2]]];
++    }
+ }
+ static void vp_lock(UIView *key, BOOL enabled, BOOL locked) {
+     UIImageView *badge = (UIImageView *)[key viewWithTag:kLockBadgeTag]; if (!badge) return;
+@@ -252,7 +258,7 @@ static void vp_lock(UIView *key, BOOL enabled, BOOL locked) {
+     key.accessibilityValue = !enabled ? nil : locked ? S2AL(@"vpad.a11y.locked") : S2AL(@"vpad.a11y.unlocked");
+ }
+ static NSArray<NSString *> *button_ids(void) {
+-    return @[@"A", @"B", @"X", @"Y", @"LS", @"RS", @"L", @"R", @"ZL", @"ZR", @"PLUS", @"MINUS", @"LEFT", @"UP", @"RIGHT", @"DOWN"];
++    return S2AVPadAllButtonIdentifiers();
+ }
+ static NSString *button_label(NSString *identifier) {
+     NSDictionary *labels = @{@"PLUS": @"＋", @"MINUS": @"－", @"UP": @"▲", @"DOWN": @"▼", @"LEFT": @"◀︎", @"RIGHT": @"▶︎"};
+@@ -376,6 +382,46 @@ typedef BOOL (^VPFlag)(void);
+     for (S2AVPadLayout *l in st.layouts) if (![S2AVPadLayout isBuiltinIdentifier:l.identifier]) addLayout(l.identifier, l.displayName, nil);
+     [lay addObject:vp_inline(@[vp_act(S2AL(@"vpad.menu.manageLayouts"), @"folder", NO, ^{ [ws afterMenu:^{ [ws openLayouts]; }]; })])];
+     [items addObject:vp_sub(S2AL(@"vpad.layout.buttons"), @"square.grid.2x2", lay)];
++    // Button toggle (instant tap-to-hold for any button, per-game)
++    NSArray<NSArray<NSString *> *> *toggleGroups = @[
++        @[@"ZL", @"ZR", @"L", @"R"],
++        @[@"A", @"B", @"X", @"Y"],
++        @[@"LS", @"RS", @"PLUS", @"MINUS"],
++        @[@"UP", @"DOWN", @"LEFT", @"RIGHT"],
++    ];
++    NSMutableArray<UIMenuElement *> *toggleItems = [NSMutableArray array];
++    for (NSArray<NSString *> *group in toggleGroups) {
++        NSMutableArray<UIMenuElement *> *groupActions = [NSMutableArray array];
++        for (NSString *bid in group) {
++            [groupActions addObject:[self live:[@"vp.toggle." stringByAppendingString:bid]
++                                         title:S2AVPadButtonDisplayName(bid)
++                                          note:nil
++                                            on:^BOOL{ return [st isToggleEnabledForButton:bid]; }
++                                      disabled:nil
++                                           run:^{
++                NSError *e;
++                if (![st setToggleEnabled:![st isToggleEnabledForButton:bid] forButton:bid error:&e]) [ws menuError:S2AL(@"vpad.error.toggleNotSaved") error:e];
++                else [ws toggleButtonsChanged];
++            }]];
++        }
++        [toggleItems addObject:vp_inline(groupActions)];
++    }
++    [toggleItems addObject:vp_inline(@[[self live:@"vp.toggle.clear"
++                                            title:S2AL(@"vpad.toggle.clearAll")
++                                             note:nil
++                                               on:^BOOL{ return NO; }
++                                         disabled:^BOOL{ return st.toggleButtonMask == 0; }
++                                              run:^{
++        NSError *e;
++        if (![st setToggleButtonMask:0 error:&e]) [ws menuError:S2AL(@"vpad.error.toggleNotSaved") error:e];
++        else [ws toggleButtonsChanged];
++    }]])];
++    UIMenu *toggleMenu = vp_sub(S2AL(@"vpad.menu.toggle"), @"lock.circle", toggleItems);
++    NSArray<NSString *> *activeToggle = [st toggleButtonIdentifiers];
++    if (@available(iOS 15.0, *)) {
++        toggleMenu.subtitle = activeToggle.count ? [activeToggle componentsJoinedByString:@", "] : S2AL(@"vpad.menu.toggle.note");
++    }
++    [items addObject:toggleMenu];
+     // 摇杆
+     UIAction *fixed = [self live:@"vp.stick.fixed" title:S2AL(@"vpad.stick.fixed") note:S2AL(@"vpad.menu.stickFixed.note") on:^BOOL{ return st.stickFixed; } disabled:nil run:^{ NSError *e;
+         if (![st setStickFixed:!st.stickFixed sensitivity:st.stickSensitivity error:&e]) [ws menuError:S2AL(@"vpad.error.stickNotSaved") error:e]; else [ws stickModeChanged]; }];
+@@ -385,7 +431,8 @@ typedef BOOL (^VPFlag)(void);
+                                 on:^BOOL{ return fabs(st.stickSensitivity - x) < 0.05; } disabled:nil run:^{ NSError *e;
+             if (![st setStickFixed:st.stickFixed sensitivity:x error:&e]) [ws menuError:S2AL(@"vpad.error.stickNotSaved") error:e]; else [ws stickModeChanged]; }]]; }
+     UIAction *lock = [self live:@"vp.stick.holdlock" title:S2AL(@"vpad.holdLock") note:S2AL(@"vpad.menu.holdLock.note") on:^BOOL{ return st.holdLockEnabled; } disabled:nil run:^{ NSError *e;
+-        if (![st setHoldLockEnabled:!st.holdLockEnabled error:&e]) [ws menuError:S2AL(@"vpad.error.lockNotSaved") error:e]; }];
++        if (![st setHoldLockEnabled:!st.holdLockEnabled error:&e]) [ws menuError:S2AL(@"vpad.error.lockNotSaved") error:e];
++        else [ws toggleButtonsChanged]; }];
+     UIAction *fine = vp_act(S2AL(@"vpad.menu.stickTuning"), nil, NO, ^{ [ws afterMenu:^{ [ws openLayouts]; }]; }); fine.subtitle = S2AL(@"vpad.menu.stickTuning.note");
+     [items addObject:vp_sub(S2AL(@"vpad.menu.sticks"), @"circle.circle", @[fixed, vp_sub(S2AL(@"vpad.stick.sensitivity"), nil, sens), fine, lock])];
+     // 震动：档位单选、选了就按那一档试震；关掉游戏震动时档位变灰
+@@ -435,13 +482,20 @@ typedef BOOL (^VPFlag)(void);
+     [_held removeAllObjects]; _stickPress = 0;
+     _hapticState = (S2AVPadHapticState){0}; memset(_stickTravel, 0, sizeof _stickTravel); _impactFeedback = nil;
+     _holdLock = (S2AVPadHoldLockState){0}; [_holdLockTimer invalidate]; _holdLockTimer = nil; _holdLockDue = 0;   // 失焦 / 接手柄 / 开设置都放开：不留看不见的按住
++    _toggleState = (S2AVPadToggleState){0};
+     memset(_ax, 0, sizeof _ax); memset(_lastUp, 0, sizeof _lastUp);
+     for (int i = 0; i < 2; i++) { _stick[i] = nil; [self restStick:i]; }
+     [_slot removeAllObjects];
+     @synchronized(self) {
+         for (int i = 0; i < 16; i++) if (_slotState[i] == 1) _slotState[i] = 2;   // 按住的手指补一帧 End 再释放
+     }
+-    for (UILabel *key in _keys) { vp_fill(key, NO); vp_lock(key, _layoutStore.holdLockEnabled, NO); }
++    uint32_t toggleMask = _layoutStore.toggleButtonMask;
++    for (UILabel *key in _keys) {
++        BOOL hasToggle = (toggleMask >> key.tag & 1) != 0;
++        BOOL hasHoldLock = !hasToggle && _layoutStore.holdLockEnabled && ((kHoldLockKeys >> key.tag & 1) != 0);
++        vp_fill(key, NO); vp_lock(key, hasToggle || hasHoldLock, NO);
++        key.layer.borderColor = vp_line().CGColor; key.layer.borderWidth = 1.6;
++    }
+     int32_t axes[4] = {0};
+     // Disconnect clears pad.c's short-press latch as well as held state. Merely
+     // publishing zero buttons leaves a press queued for the next HID read.
+@@ -480,7 +534,10 @@ typedef BOOL (^VPFlag)(void);
+         key.textColor = face ? vp_face() : vp_text(); key.font = [UIFont boldSystemFontOfSize:(key.tag >= B_LEFT || key.tag == B_LS || key.tag == B_RS) ? 13 : face ? 17 : 14];
+         key.backgroundColor = UIColor.clearColor; vp_fill(key, NO); key.layer.borderWidth = 1.6; key.layer.borderColor = vp_line().CGColor;
+         key.layer.masksToBounds = NO; vp_shadow(key.layer);   // 投影要画在框外：不裁边
+-        if (kHoldLockKeys >> key.tag & 1) { vp_add_lock_badge(key); vp_lock(key, _layoutStore.holdLockEnabled, NO); }
++        vp_add_lock_badge(key);
++        BOOL hasToggle = (_layoutStore.toggleButtonMask >> key.tag & 1) != 0;
++        BOOL hasHoldLock = !hasToggle && _layoutStore.holdLockEnabled && ((kHoldLockKeys >> key.tag & 1) != 0);
++        vp_lock(key, hasToggle || hasHoldLock, NO);
+         key.hidden = [_layoutStore keyStyle:identifier].hidden;
+         [self addSubview:key]; [keys addObject:key];
+     }
+@@ -631,12 +688,13 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+     UIStackView *alpha = [self sliderRow:S2AL(@"vpad.edit.opacity") low:0.2 high:1 value:1 id:@"vpad.edit.alpha" changed:@selector(panelChanged:) commit:@selector(panelCommit) slider:&_alphaSlider valueLabel:&v1];
+     _sizeValue = v0; _alphaValue = v1;
+     UIStackView *hide = [self switchRow:S2AL(@"vpad.edit.hideKey") note:S2AL(@"vpad.edit.hideKey.note") on:NO id:@"vpad.edit.hide" action:@selector(hideChanged) control:&_hideSwitch];
++    UIStackView *toggle = [self switchRow:S2AL(@"vpad.edit.toggleKey") note:S2AL(@"vpad.edit.toggleKey.note") on:NO id:@"vpad.edit.toggle" action:@selector(toggleKeyChanged) control:&_toggleSwitch];
+     UIButton *resetKey = [UIButton buttonWithType:UIButtonTypeSystem]; [resetKey setTitle:S2AL(@"vpad.edit.resetKey") forState:UIControlStateNormal]; resetKey.accessibilityIdentifier = @"vpad.edit.key.reset";
+     [resetKey addTarget:self action:@selector(resetSelectedKey) forControlEvents:UIControlEventTouchUpInside];
+     UIButton *back = [UIButton buttonWithType:UIButtonTypeSystem]; [back setTitle:S2AL(@"vpad.edit.backToAll") forState:UIControlStateNormal]; back.accessibilityIdentifier = @"vpad.edit.key.back";
+     [back addTarget:self action:@selector(deselectKey) forControlEvents:UIControlEventTouchUpInside];
+     UIStackView *buttons = vp_row(@[resetKey, back]); buttons.distribution = UIStackViewDistributionFillEqually;
+-    vp_fill_glass(g, vp_column(@[_keyTitle, size, alpha, hide, buttons])); [self addSubview:g];
++    vp_fill_glass(g, vp_column(@[_keyTitle, size, alpha, hide, toggle, buttons])); [self addSubview:g];
+ }
+ - (void)selectKey:(UILabel *)key {
+     _selected = key; _keyPanel.hidden = !key || _panelHidden; _card.hidden = key != nil || _panelHidden;
+@@ -644,6 +702,7 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+     if (!key) return;
+     S2AVPadKeyStyle s = [self styleOf:key];
+     _keyTitle.text = [NSString stringWithFormat:S2AL(@"vpad.edit.keyTitle"), key.text]; _sizeSlider.value = s.scale; _alphaSlider.value = s.opacity; _hideSwitch.on = s.hidden;
++    _toggleSwitch.on = [_layoutStore isToggleEnabledForButton:key.accessibilityLabel];
+     [self refreshPanelValues]; [self setNeedsLayout];
+ }
+ - (void)deselectKey { [self selectKey:nil]; }
+@@ -652,7 +711,10 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+     [self selectKey:_selected];
+ }
+ - (void)resetSelectedKey {   // 只复位这个键的大小 / 透明度 / 隐藏，位置不动（位置在「全部重置」里回默认）
+-    if (!_selected) return; _sizeSlider.value = 1; _alphaSlider.value = 1; _hideSwitch.on = NO; [self applySelected:YES]; [self refreshPanelValues];
++    if (!_selected) return; _sizeSlider.value = 1; _alphaSlider.value = 1; _hideSwitch.on = NO; _toggleSwitch.on = NO;
++    NSError *error;
++    if (![_layoutStore setToggleEnabled:NO forButton:_selected.accessibilityLabel error:&error]) LOG("【红】按键开关保存失败：%s", error.localizedDescription.UTF8String);
++    [self refreshKeyBadges]; [self applySelected:YES]; [self refreshPanelValues];
+ }
+ - (void)applySelected:(BOOL)persist {   // 改完当场生效：绕键中心缩放，不动位置；游戏继续跑
+     if (!_selected) return;
+@@ -666,6 +728,16 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+ - (void)panelChanged:(UISlider *)slider { (void)slider; [self applySelected:NO]; }
+ - (void)panelCommit { [self applySelected:YES]; }
+ - (void)hideChanged { [self applySelected:YES]; }
++- (void)toggleKeyChanged {
++    if (!_selected) return;
++    NSError *error;
++    if (![_layoutStore setToggleEnabled:_toggleSwitch.on forButton:_selected.accessibilityLabel error:&error]) {
++        _toggleSwitch.on = [_layoutStore isToggleEnabledForButton:_selected.accessibilityLabel];
++        LOG("【红】按键开关保存失败：%s", error.localizedDescription.UTF8String);
++        return;
++    }
++    [self refreshKeyBadges];
++}
+ - (void)applyGlobal:(BOOL)persist {   // 整体大小 / 透明度：所有键当场跟着变，位置不动
+     NSError *error;
+     if (![_layoutStore setGlobalScale:_gSize.value opacity:_gAlpha.value persist:persist error:&error]) { LOG("【红】按键外观保存失败：%s", error.localizedDescription.UTF8String); return; }
+@@ -690,11 +762,11 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+ }
+ - (void)endEditing {
+     _editing = NO; [_editBar removeFromSuperview]; _editBar = nil; [_card removeFromSuperview]; _card = nil; _drag = nil; _dragOffset = nil;
+-    [_keyPanel removeFromSuperview]; _keyPanel = nil; _selected = nil; _swatches = nil; [self refreshScales];
++    [_keyPanel removeFromSuperview]; _keyPanel = nil; _selected = nil; _toggleSwitch = nil; _swatches = nil; [self refreshScales];
+     for (UILabel *l in _keys) { l.layer.borderColor = vp_line().CGColor; l.layer.borderWidth = 1.5; }
+ }
+ - (void)editReset {   // 全部重置：外观回默认、切回内置默认布局（本款「我的布局」文件保留，同管理页的恢复默认），留在编辑里接着调
+-    NSError *error; [_layoutStore resetKeyStyles:&error]; g_theme = 0; [self endEditing];
++    NSError *error; [_layoutStore resetKeyStyles:&error]; [_layoutStore setToggleButtonMask:0 error:&error]; g_theme = 0; [self endEditing];
+     if (![_layoutStore selectIdentifier:S2AVPadLayoutDefaultIdentifier error:&error]) LOG("【红】触屏布局：全部重置失败：%s", error.localizedDescription.UTF8String);
+     else { [_layoutStore markManual:nil]; LOG("触屏布局：本款游戏全部重置为默认按键位置与外观"); }
+     // 重建的按键视图尺寸是 0，要经 layoutSubviews 按布局摆位；编辑中 layoutSubviews 不摆键（位置归手指），
+@@ -755,6 +827,7 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+         S2AVPadView *view = weakSelf; if (!view) return;
+         view->_settingsOpen = NO; [view clearTouches]; [view wake];
+     }];
++    settings.toggleChanged = ^{ [weakSelf toggleButtonsChanged]; };
+     UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:settings];
+     navigation.modalInPresentation = YES;
+     [controller presentViewController:navigation animated:YES completion:nil];
+@@ -815,6 +888,7 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+     settings.embeddedInSettings = YES;
+     settings.editRequested = ^{ [weakSelf beginEditing]; };
+     settings.stickModeChanged = ^{ [weakSelf stickModeChanged]; };
++    settings.toggleChanged = ^{ [weakSelf toggleButtonsChanged]; };
+     settings.currentLayout = ^S2AVPadLayout *{ S2AVPadView *view = weakSelf; return view ? view->_layout : nil; };
+     return settings;
+ }
+@@ -870,35 +944,69 @@ static NSString *const kSlideSwitchKey = @"S2AVPadSlideSwitch";   // 滑动切
+         S2AVPadView *view = weakSelf; if (!view) return;
+         view->_holdLockTimer = nil; view->_holdLockDue = 0; [view publish]; }];
+ }
++- (void)refreshKeyBadges {
++    uint32_t toggleMask = _layoutStore.toggleButtonMask;
++    uint32_t latched = _toggleState.latched | _holdLock.locked;
++    for (UILabel *l in _keys) {
++        BOOL hasToggle = (toggleMask >> l.tag & 1) != 0;
++        BOOL hasHoldLock = !hasToggle && _layoutStore.holdLockEnabled && ((kHoldLockKeys >> l.tag & 1) != 0);
++        BOOL isLatched = (latched >> l.tag & 1) != 0;
++        vp_lock(l, hasToggle || hasHoldLock, isLatched);
++        if (!_editing) {
++            l.layer.borderColor = (isLatched ? vp_face() : vp_line()).CGColor;
++            l.layer.borderWidth = isLatched ? 2.4 : 1.6;
++        }
++    }
++}
++- (void)toggleButtonsChanged {
++    [self publish];
++    [self refreshKeyBadges];
++    [self wake];
++}
+ - (void)publish {
+     if (self.hidden || !_inputEnabled || _settingsOpen || _editing) return;
+     uint32_t held = 0; for (NSNumber *n in _held.objectEnumerator) if (n.intValue >= kDpadHeld) held |= dpad_bits(n.intValue - kDpadHeld); else if (n.intValue >= 0) held |= 1u << n.intValue;
+-    uint32_t lockChanged = S2AVPadHoldLockStep(&_holdLock, held, kHoldLockKeys, CACurrentMediaTime(), _layoutStore.holdLockEnabled && !_touchOnly);
+-    uint32_t b = _stickPress | held | _holdLock.locked;
++    uint32_t toggleMask = _layoutStore.toggleButtonMask;
++    uint32_t toggleChanged = S2AVPadToggleStep(&_toggleState, held, toggleMask, !_touchOnly);
++    uint32_t lockable = kHoldLockKeys & ~toggleMask;
++    uint32_t lockChanged = S2AVPadHoldLockStep(&_holdLock, held, lockable, CACurrentMediaTime(), _layoutStore.holdLockEnabled && !_touchOnly);
++    uint32_t heldOut = held & ~_toggleState.suppressHeld;
++    uint32_t latched = _toggleState.latched | _holdLock.locked;
++    uint32_t b = _stickPress | heldOut | latched;
+     int32_t axes[4]; for (int i = 0; i < 4; i++) axes[i] = _ax[i];
+     s2a_pad_update(S2A_PAD_TOUCH, 1, b, axes);
+-    for (UILabel *l in _keys) { vp_fill(l, b >> l.tag & 1); vp_lock(l, _layoutStore.holdLockEnabled, _holdLock.locked >> l.tag & 1); }
++    for (UILabel *l in _keys) {
++        BOOL hasToggle = (toggleMask >> l.tag & 1) != 0;
++        BOOL hasHoldLock = !hasToggle && _layoutStore.holdLockEnabled && ((kHoldLockKeys >> l.tag & 1) != 0);
++        BOOL isLatched = (latched >> l.tag & 1) != 0;
++        vp_fill(l, b >> l.tag & 1);
++        vp_lock(l, hasToggle || hasHoldLock, isLatched);
++        l.layer.borderColor = (isLatched ? vp_face() : vp_line()).CGColor;
++        l.layer.borderWidth = isLatched ? 2.4 : 1.6;
++    }
+     // pad_update 已释放输入锁；UIKit 反馈只在主线程触屏事件上运行，不进入 HID / 游戏震动链。
+     uint8_t active = (_stick[0] ? 1 : 0) | (_stick[1] ? 2 : 0);
+     uint8_t edges = (_stickTravel[0] >= 1 ? 1 : 0) | (_stickTravel[1] >= 1 ? 2 : 0);
+     BOOL pulse = S2AVPadHapticStep(&_hapticState, b, active, edges, _layoutStore.hapticFeedbackEnabled && !_touchOnly);
+-    if (pulse || (lockChanged && _layoutStore.hapticFeedbackEnabled)) {
++    if (pulse || ((toggleChanged | lockChanged) && _layoutStore.hapticFeedbackEnabled)) {
+         if (!_impactFeedback) _impactFeedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+         [_impactFeedback impactOccurred]; [_impactFeedback prepare];
+     }
+-    if (lockChanged) [self wake];
++    if (toggleChanged | lockChanged) [self wake];
+     [self armHoldLock];
+ }
+ // 碰屏恢复按键高亮；闲置 3 秒后降至玩家设定的最低透明度（缺省 25%）。
+ - (void)wake {
+     if (self.hidden || _touchOnly || _editing) return;   // 纯触屏没有要显示 / 淡出的按键；编辑中按键常亮
++    uint32_t latched = _toggleState.latched | _holdLock.locked;
+     [_fade invalidate]; for (UILabel *l in _keys) {
+         [l.layer removeAnimationForKey:@"opacity"];
+-        l.alpha = _holdLock.locked >> l.tag & 1 ? 1 : [self keyAlpha:l active:YES];   // 锁定的键不淡出，闭锁标记始终看得清
++        l.alpha = latched >> l.tag & 1 ? 1 : [self keyAlpha:l active:YES];   // 锁定的键不淡出，闭锁标记始终看得清
+     }
+     _fade = [NSTimer scheduledTimerWithTimeInterval:3 repeats:NO block:^(NSTimer *t) { (void)t;
+         if (self->_held.count) { [self wake]; return; }
+-        [UIView animateWithDuration:0.4 animations:^{ for (UILabel *l in self->_keys) if (!(self->_holdLock.locked >> l.tag & 1)) l.alpha = [self keyAlpha:l active:NO]; }]; }];
++        uint32_t fadeLatched = self->_toggleState.latched | self->_holdLock.locked;
++        [UIView animateWithDuration:0.4 animations:^{ for (UILabel *l in self->_keys) if (!(fadeLatched >> l.tag & 1)) l.alpha = [self keyAlpha:l active:NO]; }]; }];
+ }
+ - (void)setInputEnabled:(BOOL)enabled {
+     BOOL hide = !enabled && !_touchOnly;   // 纯触屏模式下接了实体手柄也留着这一层：手指和手柄是两条独立输入
+diff --git a/ios/vpad_layout.h b/ios/vpad_layout.h
+index 6b981ad7f..03b59fd05 100644
+--- a/ios/vpad_layout.h
++++ b/ios/vpad_layout.h
+@@ -66,6 +66,14 @@ uint32_t S2AVPadHoldLockStep(S2AVPadHoldLockState *state, uint32_t held, uint32_
+ // 下一次要检查的时刻（最早的「按着、没锁」键满 2 秒）；没有返回 0。手指不动时没有触屏事件，靠它定时。
+ double S2AVPadHoldLockDeadline(const S2AVPadHoldLockState *state);
+ 
++// Instant tap-to-hold toggle for any button (0 ms delay): first tap latches pressed,
++// next tap releases immediately and suppresses held output until finger lifts.
++NSArray<NSString *> *S2AVPadAllButtonIdentifiers(void);
++uint32_t S2AVPadButtonBitForIdentifier(NSString *identifier);
++NSString *S2AVPadButtonDisplayName(NSString *identifier);
++typedef struct { uint32_t held, latched, suppressHeld; } S2AVPadToggleState;
++uint32_t S2AVPadToggleStep(S2AVPadToggleState *state, uint32_t held, uint32_t toggleable, BOOL enabled);
++
+ // 输入为相对落点 / 摇杆半径的 UIKit 坐标；返回单位圆内的同向值，Y 翻转由调用方处理。
+ // t = clamp((length - deadzone) / (saturation - deadzone), 0, 1)，输出长度 t^exponent。
+ CGPoint S2AVPadStickResponse(CGPoint input, CGFloat deadzone, CGFloat saturation, CGFloat exponent);
+@@ -101,6 +109,12 @@ static const NSInteger kS2AVPadKeyThemeCount = 5;   // 0 = 默认描线，1–4
+ // ZL / ZR 按住锁定：按游戏存在 directory，默认 YES。
+ @property(nonatomic, readonly) BOOL holdLockEnabled;
+ - (BOOL)setHoldLockEnabled:(BOOL)enabled error:(NSError **)error;
++// Per-game instant tap-to-hold button toggle mask (stored in .toggle_buttons.json, default 0).
++@property(nonatomic, readonly) uint32_t toggleButtonMask;
++- (BOOL)isToggleEnabledForButton:(NSString *)identifier;
++- (BOOL)setToggleEnabled:(BOOL)enabled forButton:(NSString *)identifier error:(NSError **)error;
++- (BOOL)setToggleButtonMask:(uint32_t)mask error:(NSError **)error;
++- (NSArray<NSString *> *)toggleButtonIdentifiers;
+ // 按键外观：按游戏存在 directory。没设过的键是 1 / 1 / 不隐藏。persist = NO 只改内存（拖滑杆时预览），松手再 persist
+ - (S2AVPadKeyStyle)keyStyle:(NSString *)identifier;
+ - (BOOL)setKeyStyle:(S2AVPadKeyStyle)style forKey:(NSString *)identifier persist:(BOOL)persist error:(NSError **)error;
+diff --git a/ios/vpad_layout.m b/ios/vpad_layout.m
+index e96dcc258..e34094ac6 100644
+--- a/ios/vpad_layout.m
++++ b/ios/vpad_layout.m
+@@ -249,6 +249,51 @@ double S2AVPadHoldLockDeadline(const S2AVPadHoldLockState *state) {
+     return due;
+ }
+ 
++NSArray<NSString *> *S2AVPadAllButtonIdentifiers(void) {
++    static NSArray<NSString *> *ids;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        ids = @[@"A", @"B", @"X", @"Y", @"LS", @"RS", @"L", @"R", @"ZL", @"ZR", @"PLUS", @"MINUS", @"LEFT", @"UP", @"RIGHT", @"DOWN"];
++    });
++    return ids;
++}
++uint32_t S2AVPadButtonBitForIdentifier(NSString *identifier) {
++    if (![identifier isKindOfClass:NSString.class]) return 0;
++    NSUInteger index = [S2AVPadAllButtonIdentifiers() indexOfObject:identifier];
++    return index < 16 ? (1u << index) : 0;
++}
++NSString *S2AVPadButtonDisplayName(NSString *identifier) {
++    NSDictionary<NSString *, NSString *> *names = @{
++        @"PLUS": @"＋ (PLUS)",
++        @"MINUS": @"－ (MINUS)",
++        @"UP": @"▲ (UP)",
++        @"DOWN": @"▼ (DOWN)",
++        @"LEFT": @"◀︎ (LEFT)",
++        @"RIGHT": @"▶︎ (RIGHT)",
++        @"LS": @"LS (L3)",
++        @"RS": @"RS (R3)",
++    };
++    return names[identifier] ?: identifier;
++}
++uint32_t S2AVPadToggleStep(S2AVPadToggleState *state, uint32_t held, uint32_t toggleable, BOOL enabled) {
++    if (!enabled) { *state = (S2AVPadToggleState){0}; return 0; }
++    toggleable &= 0xFFFFu;
++    uint32_t before = state->latched;
++    state->latched &= toggleable;
++    state->suppressHeld &= toggleable;
++    state->held &= toggleable;
++    uint32_t tHeld = held & toggleable;
++    uint32_t down = tHeld & ~state->held;
++    uint32_t up = state->held & ~tHeld;
++    state->suppressHeld &= ~up;
++    uint32_t turnOff = down & state->latched;
++    uint32_t turnOn = down & ~state->latched;
++    state->latched = (state->latched & ~turnOff) | turnOn;
++    state->suppressHeld |= turnOff;
++    state->held = tHeld;
++    return before ^ state->latched;
++}
++
+ static BOOL stick_values(CGFloat deadzone, CGFloat saturation, CGFloat exponent) {
+     return isfinite(deadzone) && deadzone >= 0 && deadzone <= .4 &&
+         isfinite(saturation) && saturation >= .5 && saturation <= 1 &&
+@@ -283,6 +328,7 @@ static int read_enabled(NSURL *file, BOOL *enabled) {
+     NSString *_selectionProblem;
+     NSString *_hapticProblem;
+     NSString *_holdLockProblem;
++    NSString *_toggleButtonsProblem;
+     NSString *_keyStyleProblem;
+     NSString *_stickModeProblem;
+     CGPoint _stickCenters[2];
+@@ -301,6 +347,7 @@ static int read_enabled(NSURL *file, BOOL *enabled) {
+     _holdLockEnabled = YES;
+     if (read_enabled([_directory URLByAppendingPathComponent:@".hold_lock.json"], &_holdLockEnabled) < 0)
+         _holdLockProblem = [NSString stringWithFormat:S2AL(@"vpad.layout.error"), @"F01.holdLock", S2AL(@"vpad.layout.problem.holdLock")];
++    [self loadToggleButtons];
+     [self loadKeyStyles]; [self loadStickMode];
+     _idleKeyOpacity = 0.25;
+     NSURL *visibility = [_settingsDirectory URLByAppendingPathComponent:@".visibility.json"];
+@@ -365,6 +412,7 @@ static int read_enabled(NSURL *file, BOOL *enabled) {
+     if (_selectionProblem) [problems addObject:_selectionProblem];
+     if (_hapticProblem) [problems addObject:_hapticProblem];
+     if (_holdLockProblem) [problems addObject:_holdLockProblem];
++    if (_toggleButtonsProblem) [problems addObject:_toggleButtonsProblem];
+     if (_keyStyleProblem) [problems addObject:_keyStyleProblem];
+     if (_stickModeProblem) [problems addObject:_stickModeProblem];
+     if (_stickProblem) [problems addObject:_stickProblem];
+@@ -412,6 +460,61 @@ static int read_enabled(NSURL *file, BOOL *enabled) {
+     if (!data || ![data writeToURL:[_directory URLByAppendingPathComponent:@".hold_lock.json"] options:NSDataWritingAtomic error:error]) return NO;
+     _holdLockEnabled = enabled; _holdLockProblem = nil; return YES;
+ }
++- (NSURL *)toggleButtonsFile { return [_directory URLByAppendingPathComponent:@".toggle_buttons.json"]; }
++- (void)loadToggleButtons {
++    _toggleButtonMask = 0; _toggleButtonsProblem = nil;
++    NSURL *file = self.toggleButtonsFile;
++    NSFileManager *fm = NSFileManager.defaultManager;
++    if (![fm fileExistsAtPath:file.path]) return;
++    NSDictionary *attributes = [fm attributesOfItemAtPath:file.path error:nil];
++    NSData *data = nil;
++    if ([attributes[NSFileType] isEqualToString:NSFileTypeRegular] && [attributes[NSFileSize] unsignedLongLongValue] <= 4096)
++        data = [NSData dataWithContentsOfURL:file options:0 error:nil];
++    id doc = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
++    if (!fields(doc, @[@"schemaVersion", @"buttons"]) || !number(doc[@"schemaVersion"], 1, 1) || ![doc[@"buttons"] isKindOfClass:NSArray.class]) {
++        _toggleButtonsProblem = [NSString stringWithFormat:S2AL(@"vpad.layout.error"), @"F01.toggleButtons", S2AL(@"vpad.layout.problem.toggleButtons")];
++        return;
++    }
++    uint32_t mask = 0;
++    for (id item in doc[@"buttons"]) {
++        uint32_t bit = [item isKindOfClass:NSString.class] ? S2AVPadButtonBitForIdentifier(item) : 0;
++        if (!bit || (mask & bit)) {
++            _toggleButtonsProblem = [NSString stringWithFormat:S2AL(@"vpad.layout.error"), @"F01.toggleButtons", S2AL(@"vpad.layout.problem.toggleButtons")];
++            return;
++        }
++        mask |= bit;
++    }
++    _toggleButtonMask = mask;
++}
++- (NSArray<NSString *> *)toggleButtonIdentifiersForMask:(uint32_t)mask {
++    NSMutableArray<NSString *> *list = [NSMutableArray array];
++    NSArray<NSString *> *all = S2AVPadAllButtonIdentifiers();
++    for (NSUInteger i = 0; i < all.count && i < 16; i++) {
++        if (mask >> i & 1) [list addObject:all[i]];
++    }
++    return list;
++}
++- (NSArray<NSString *> *)toggleButtonIdentifiers {
++    return [self toggleButtonIdentifiersForMask:_toggleButtonMask];
++}
++- (BOOL)isToggleEnabledForButton:(NSString *)identifier {
++    uint32_t bit = S2AVPadButtonBitForIdentifier(identifier);
++    return bit != 0 && (_toggleButtonMask & bit) != 0;
++}
++- (BOOL)setToggleButtonMask:(uint32_t)mask error:(NSError **)error {
++    mask &= 0xFFFFu;
++    if (![self prepareDirectory:error]) return NO;
++    NSArray<NSString *> *buttons = [self toggleButtonIdentifiersForMask:mask];
++    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"schemaVersion": @1, @"buttons": buttons} options:0 error:error];
++    if (!data || ![data writeToURL:self.toggleButtonsFile options:NSDataWritingAtomic error:error]) return NO;
++    _toggleButtonMask = mask; _toggleButtonsProblem = nil; return YES;
++}
++- (BOOL)setToggleEnabled:(BOOL)enabled forButton:(NSString *)identifier error:(NSError **)error {
++    uint32_t bit = S2AVPadButtonBitForIdentifier(identifier);
++    if (!bit) return fail(error, @"F01.toggleButtons", S2AL(@"vpad.layout.err.toggleButton"));
++    uint32_t next = enabled ? (_toggleButtonMask | bit) : (_toggleButtonMask & ~bit);
++    return [self setToggleButtonMask:next error:error];
++}
+ - (NSURL *)stickModeFile { return [_directory URLByAppendingPathComponent:@".stick_mode.json"]; }
+ - (void)loadStickMode {
+     _stickFixed = NO; _stickSensitivity = 1; _stickCenters[0] = CGPointMake(0.12, 0.66); _stickCenters[1] = CGPointMake(0.63, 0.66);
+diff --git a/ios/vpad_settings.h b/ios/vpad_settings.h
+index 02399d1ee..11a8b5121 100644
+--- a/ios/vpad_settings.h
++++ b/ios/vpad_settings.h
+@@ -4,6 +4,7 @@
+ @interface S2AVPadSettings : UITableViewController
+ @property(nonatomic) BOOL embeddedInSettings;
+ @property(nonatomic, copy) void (^stickModeChanged)(void);   // 摇杆模式改了，当场生效
++@property(nonatomic, copy) void (^toggleChanged)(void);      // per-game button toggle changed
+ @property(nonatomic, copy) void (^editRequested)(void);   // 收起设置后进入按键编辑（游戏不退出）
+ @property(nonatomic, copy) S2AVPadLayout *(^currentLayout)(void);
+ - (instancetype)initWithStore:(S2AVPadLayoutStore *)store current:(S2AVPadLayout *)layout
+diff --git a/ios/vpad_settings.m b/ios/vpad_settings.m
+index cecb4e0bd..df5514dd8 100644
+--- a/ios/vpad_settings.m
++++ b/ios/vpad_settings.m
+@@ -3,6 +3,96 @@
+ #import "s2a_l10n.h"
+ #include <math.h>
+ 
++@interface S2AVPadToggleSettings : UITableViewController
++@property(nonatomic) BOOL embeddedInSettings;
++- (instancetype)initWithStore:(S2AVPadLayoutStore *)store changed:(void (^)(void))changed;
++@end
++@implementation S2AVPadToggleSettings {
++    S2AVPadLayoutStore *_store;
++    NSArray<NSString *> *_orderedButtons;
++    void (^_changed)(void);
++}
++- (instancetype)initWithStore:(S2AVPadLayoutStore *)store changed:(void (^)(void))changed {
++    if (!(self = [super initWithStyle:UITableViewStyleInsetGrouped])) return nil;
++    _store = store; _changed = [changed copy];
++    _orderedButtons = @[@"ZL", @"ZR", @"L", @"R", @"A", @"B", @"X", @"Y", @"LS", @"RS", @"PLUS", @"MINUS", @"UP", @"DOWN", @"LEFT", @"RIGHT"];
++    self.title = S2AL(@"vpad.toggle.title");
++    return self;
++}
++- (void)viewDidLoad {
++    [super viewDidLoad];
++    if (self.embeddedInSettings) {
++        self.tableView.backgroundColor = UIColor.clearColor;
++        [self updateMaterial];
++        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateMaterial) name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
++    }
++}
++- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
++- (void)updateMaterial {
++    BOOL solid = UIAccessibilityIsReduceTransparencyEnabled();
++    UIVisualEffectView *material = [[UIVisualEffectView alloc] initWithEffect:solid ? nil : [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
++    material.backgroundColor = solid ? UIColor.systemGroupedBackgroundColor : UIColor.clearColor;
++    self.tableView.backgroundView = material; [self.tableView reloadData];
++}
++- (void)showError:(NSError *)error {
++    UIAlertController *alert = [UIAlertController alertControllerWithTitle:S2AL(@"vpad.error.toggleNotSaved") message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
++    [alert addAction:[UIAlertAction actionWithTitle:S2AL(@"common.gotIt") style:UIAlertActionStyleCancel handler:nil]];
++    [self presentViewController:alert animated:YES completion:nil];
++}
++- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { (void)tableView; return 2; }
++- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
++    (void)tableView; return section == 0 ? (NSInteger)_orderedButtons.count : 1;
++}
++- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
++    (void)tableView; return section == 0 ? S2AL(@"vpad.toggle.footer") : nil;
++}
++- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
++    (void)tableView;
++    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
++    if (indexPath.section == 0) {
++        NSString *bid = _orderedButtons[(NSUInteger)indexPath.row];
++        cell.textLabel.text = S2AVPadButtonDisplayName(bid);
++        cell.selectionStyle = UITableViewCellSelectionStyleNone;
++        UISwitch *sw = [[UISwitch alloc] init];
++        sw.tag = indexPath.row;
++        sw.on = [_store isToggleEnabledForButton:bid];
++        sw.accessibilityIdentifier = [@"vpad.toggle." stringByAppendingString:bid];
++        sw.accessibilityLabel = S2AVPadButtonDisplayName(bid);
++        [sw addTarget:self action:@selector(buttonToggled:) forControlEvents:UIControlEventValueChanged];
++        cell.accessoryView = sw;
++    } else {
++        BOOL hasAny = _store.toggleButtonMask != 0;
++        cell.textLabel.text = S2AL(@"vpad.toggle.clearAll");
++        cell.textLabel.textColor = hasAny ? UIColor.systemRedColor : UIColor.secondaryLabelColor;
++        cell.selectionStyle = hasAny ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
++        cell.accessibilityIdentifier = @"vpad.toggle.clearAll";
++    }
++    cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
++    cell.textLabel.adjustsFontForContentSizeCategory = YES;
++    if (self.embeddedInSettings) cell.backgroundColor = [UIColor.secondarySystemGroupedBackgroundColor colorWithAlphaComponent:UIAccessibilityIsReduceTransparencyEnabled() ? 1 : 0.75];
++    return cell;
++}
++- (void)buttonToggled:(UISwitch *)sw {
++    NSString *bid = _orderedButtons[(NSUInteger)sw.tag];
++    NSError *error;
++    if (![_store setToggleEnabled:sw.on forButton:bid error:&error]) {
++        sw.on = [_store isToggleEnabledForButton:bid];
++        [self showError:error];
++        return;
++    }
++    if (_changed) _changed();
++    [self.tableView reloadData];
++}
++- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
++    [tableView deselectRowAtIndexPath:indexPath animated:YES];
++    if (indexPath.section != 1 || _store.toggleButtonMask == 0) return;
++    NSError *error;
++    if (![_store setToggleButtonMask:0 error:&error]) { [self showError:error]; return; }
++    if (_changed) _changed();
++    [self.tableView reloadData];
++}
++@end
++
+ @interface S2AVPadSettings () <UIDocumentPickerDelegate>
+ @end
+ @implementation S2AVPadSettings {
+@@ -34,6 +124,7 @@
+     }
+     [self reload];
+ }
++- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self reload]; }
+ - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+ - (void)updateMaterial {
+     BOOL solid = UIAccessibilityIsReduceTransparencyEnabled();
+@@ -52,7 +143,7 @@
+ }
+ - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return _store.diagnostics.count ? 5 : 4; }
+ - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+-    return section == 0 ? _layouts.count + 3 : section == 1 ? 5 : section == 2 ? 5 : section == 3 ? 5 : _store.diagnostics.count;
++    return section == 0 ? _layouts.count + 3 : section == 1 ? 5 : section == 2 ? 6 : section == 3 ? 5 : _store.diagnostics.count;
+ }
+ // 0 = 默认布局，1 = 触屏直通，2 = 2D 布局（#268），之后是用户布局（内置三项没有对应文件，所以固定占前三行）
+ - (NSString *)identifierAtRow:(NSInteger)row {
+@@ -84,23 +175,31 @@
+         cell.textLabel.text = @[S2AL(@"vpad.layouts.edit"), S2AL(@"vpad.layouts.import"), S2AL(@"vpad.layouts.saveAs"), S2AL(@"vpad.layouts.export"), S2AL(@"vpad.layouts.reset")][indexPath.row];
+         cell.accessibilityIdentifier = @[@"vpad.layouts.edit", @"vpad.layouts.import", @"vpad.layouts.save", @"vpad.layouts.export", @"vpad.layouts.reset"][indexPath.row];
+         cell.textLabel.textColor = self.view.tintColor;
+-    } else if (indexPath.section == 2 && indexPath.row == 3) {
++    } else if (indexPath.section == 2 && indexPath.row == 4) {
+         cell.textLabel.text = S2AL(@"vpad.rumble"); cell.detailTextLabel.text = S2AL(@"vpad.layouts.rumble.note"); cell.selectionStyle = UITableViewCellSelectionStyleNone;
+         id on = [NSUserDefaults.standardUserDefaults objectForKey:@"S2ARumbleOn"];
+         UISwitch *toggle = [[UISwitch alloc] init]; toggle.on = on ? [on boolValue] : YES; toggle.accessibilityIdentifier = @"vpad.rumble.on"; toggle.accessibilityLabel = S2AL(@"vpad.rumble");
+         [toggle addTarget:self action:@selector(rumbleSwitch:) forControlEvents:UIControlEventValueChanged]; cell.accessoryView = toggle;
+-    } else if (indexPath.section == 2 && indexPath.row == 4) {
++    } else if (indexPath.section == 2 && indexPath.row == 5) {
+         id level = [NSUserDefaults.standardUserDefaults objectForKey:@"S2ARumbleLevel"]; NSInteger lv = level ? [level integerValue] : 2;
+         cell.textLabel.text = S2AL(@"vpad.rumble.strength"); cell.detailTextLabel.text = @[S2AL(@"vpad.rumble.level.0"), S2AL(@"vpad.rumble.level.1"), S2AL(@"vpad.rumble.level.2"), S2AL(@"vpad.rumble.level.3"), S2AL(@"vpad.rumble.level.4"), S2AL(@"vpad.rumble.level.5")][MAX(0, MIN(5, lv))]; cell.selectionStyle = UITableViewCellSelectionStyleNone;
+         UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 150, 44)]; slider.minimumValue = 0; slider.maximumValue = 5; slider.value = lv; slider.continuous = NO;
+         slider.accessibilityIdentifier = @"vpad.rumble.level"; slider.accessibilityLabel = S2AL(@"vpad.rumble.strength"); [slider addTarget:self action:@selector(rumbleLevel:) forControlEvents:UIControlEventValueChanged]; cell.accessoryView = slider;
+-    } else if (indexPath.section == 2 && indexPath.row == 2) {
++    } else if (indexPath.section == 2 && indexPath.row == 3) {
+         cell.textLabel.text = S2AL(@"vpad.holdLock"); cell.detailTextLabel.text = S2AL(@"vpad.layouts.holdLock.note");
+         cell.selectionStyle = UITableViewCellSelectionStyleNone;
+         UISwitch *toggle = [[UISwitch alloc] init]; toggle.on = _store.holdLockEnabled;
+         toggle.accessibilityIdentifier = @"vpad.holdLock.enabled"; toggle.accessibilityLabel = S2AL(@"vpad.holdLock");
+         [toggle addTarget:self action:@selector(holdLockChanged:) forControlEvents:UIControlEventValueChanged];
+         cell.accessoryView = toggle;
++    } else if (indexPath.section == 2 && indexPath.row == 2) {
++        NSArray<NSString *> *active = [_store toggleButtonIdentifiers];
++        NSMutableArray<NSString *> *labels = [NSMutableArray arrayWithCapacity:active.count];
++        for (NSString *bid in active) [labels addObject:S2AVPadButtonDisplayName(bid)];
++        cell.textLabel.text = S2AL(@"vpad.toggle.title");
++        cell.detailTextLabel.text = labels.count ? [labels componentsJoinedByString:@", "] : S2AL(@"vpad.toggle.none");
++        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
++        cell.accessibilityIdentifier = @"vpad.toggle";
+     } else if (indexPath.section == 2 && indexPath.row == 1) {
+         cell.textLabel.text = S2AL(@"vpad.haptics"); cell.selectionStyle = UITableViewCellSelectionStyleNone;
+         UISwitch *toggle = [[UISwitch alloc] init]; toggle.on = _store.hapticFeedbackEnabled;
+@@ -159,6 +258,7 @@
+ - (void)holdLockChanged:(UISwitch *)toggle {
+     NSError *error;
+     if (![_store setHoldLockEnabled:toggle.on error:&error]) { toggle.on = _store.holdLockEnabled; [self showError:error]; return; }
++    if (self.toggleChanged) self.toggleChanged();
+     [self reload];
+ }
+ - (void)opacityChanged:(UISlider *)slider {
+@@ -207,6 +307,16 @@
+             case 3: [self exportCurrent]; break;
+             case 4: [self confirmReset]; break;
+         }
++    } else if (indexPath.section == 2 && indexPath.row == 2) {
++        __weak S2AVPadSettings *weakSelf = self;
++        S2AVPadToggleSettings *page = [[S2AVPadToggleSettings alloc] initWithStore:_store changed:^{
++            S2AVPadSettings *s = weakSelf;
++            if (!s) return;
++            if (s.toggleChanged) s.toggleChanged();
++            [s reload];
++        }];
++        page.embeddedInSettings = self.embeddedInSettings;
++        [self.navigationController pushViewController:page animated:YES];
+     }
+ }
+ - (void)requestEdit {
+diff --git a/runtime/tests/t_vpad_hold_lock.m b/runtime/tests/t_vpad_hold_lock.m
+index 113b334d7..37f9d31a1 100644
+--- a/runtime/tests/t_vpad_hold_lock.m
++++ b/runtime/tests/t_vpad_hold_lock.m
+@@ -71,6 +71,78 @@ int main(void) { @autoreleasepool {
+     NSURL *blocked = [root URLByAppendingPathComponent:@"blocked"]; [NSData.data writeToURL:blocked atomically:YES];
+     store = [[S2AVPadLayoutStore alloc] initWithDirectory:blocked settingsDirectory:app];
+     CK(![store setHoldLockEnabled:NO error:&error] && store.holdLockEnabled);
++
++    // Instant tap-to-hold toggle (0 ms delay, all 16 buttons)
++    S2AVPadToggleState ts = {0};
++    const uint32_t B_B = 1u << 1, B_DOWN = 1u << 15;
++    const uint32_t tmask = A | ZL | ZR | B_DOWN;
++    #define TSTEP(h, en) S2AVPadToggleStep(&ts, (h), tmask, (en))
++    #define TOUT(h) (((h) & ~ts.suppressHeld) | ts.latched)
++    // Tap 1 down -> instant latch (0 ms)
++    CK(TSTEP(A, YES) == A && ts.latched == A && TOUT(A) == A);
++    // Tap 1 up -> remains latched
++    CK(TSTEP(0, YES) == 0 && ts.latched == A && TOUT(0) == A);
++    // Tap 2 down -> instant release, held suppressed until finger lifts
++    CK(TSTEP(A, YES) == A && ts.latched == 0 && ts.suppressHeld == A && TOUT(A) == 0);
++    // Holding finger down on tap 2 -> stays released
++    CK(TSTEP(A, YES) == 0 && ts.latched == 0 && TOUT(A) == 0);
++    // Tap 2 up -> clears suppression, ready for tap 3
++    CK(TSTEP(0, YES) == 0 && ts.suppressHeld == 0 && TOUT(0) == 0);
++    // Multi-button independence (A + ZL + DOWN latched, B momentary)
++    CK(TSTEP(A | B_B, YES) == A && TOUT(A | B_B) == (A | B_B));
++    CK(TSTEP(ZL | B_DOWN, YES) == (ZL | B_DOWN) && ts.latched == (A | ZL | B_DOWN) && TOUT(ZL | B_DOWN) == (A | ZL | B_DOWN));
++    CK(TSTEP(0, YES) == 0 && TOUT(0) == (A | ZL | B_DOWN));
++    // All 16 button bits supported
++    for (uint32_t i = 0; i < 16; i++) {
++        S2AVPadToggleState one = {0}; uint32_t bit = 1u << i;
++        CK(S2AVPadToggleStep(&one, bit, 0xFFFFu, YES) == bit && one.latched == bit);
++        CK(S2AVPadToggleStep(&one, 0, 0xFFFFu, YES) == 0 && one.latched == bit);
++        CK(S2AVPadToggleStep(&one, bit, 0xFFFFu, YES) == bit && one.latched == 0 && ((bit & ~one.suppressHeld) | one.latched) == 0);
++        CK(S2AVPadToggleStep(&one, 0, 0xFFFFu, YES) == 0 && one.suppressHeld == 0);
++    }
++    // Removing a bit from toggleable immediately clears its latch/suppression
++    CK(S2AVPadToggleStep(&ts, 0, ZL, YES) == (A | B_DOWN) && ts.latched == ZL && ts.suppressHeld == 0);
++    // Disabled clears state without reporting a change
++    CK(S2AVPadToggleStep(&ts, ZL, 0xFFFFu, NO) == 0 && ts.latched == 0 && ts.held == 0 && ts.suppressHeld == 0);
++    // No conflict with legacy 2 s hold-lock when lockable excludes toggle mask
++    {
++        S2AVPadHoldLockState hl = {0}; S2AVPadToggleState tg = {0}; uint32_t tgMask = ZL;
++        uint32_t chT = S2AVPadToggleStep(&tg, ZL, tgMask, YES);
++        uint32_t chH = S2AVPadHoldLockStep(&hl, ZL, KEYS & ~tgMask, 10, YES);
++        CK(chT == ZL && chH == 0 && tg.latched == ZL && hl.locked == 0 && S2AVPadHoldLockDeadline(&hl) == 0);
++        CK(S2AVPadHoldLockStep(&hl, ZL, KEYS & ~tgMask, 20, YES) == 0 && hl.locked == 0);
++    }
++
++    // Per-game persistence: .toggle_buttons.json
++    NSURL *tg1 = [root URLByAppendingPathComponent:@"tg1" isDirectory:YES];
++    NSURL *tg2 = [root URLByAppendingPathComponent:@"tg2" isDirectory:YES];
++    NSURL *tapp = [root URLByAppendingPathComponent:@"tapp" isDirectory:YES];
++    S2AVPadLayoutStore *tstore = [[S2AVPadLayoutStore alloc] initWithDirectory:tg1 settingsDirectory:tapp];
++    CK(tstore.toggleButtonMask == 0 && ![fm fileExistsAtPath:tg1.path]);
++    CK([tstore setToggleEnabled:YES forButton:@"A" error:&error] && [tstore isToggleEnabledForButton:@"A"]);
++    CK([tstore setToggleEnabled:YES forButton:@"ZR" error:&error] && [tstore isToggleEnabledForButton:@"ZR"]);
++    NSURL *tfile = [tg1 URLByAppendingPathComponent:@".toggle_buttons.json"];
++    CK([fm fileExistsAtPath:tfile.path] && ![fm fileExistsAtPath:[tapp URLByAppendingPathComponent:@".toggle_buttons.json"].path]);
++    // Reload + canonical ordering + isolation from tg2
++    tstore = [[S2AVPadLayoutStore alloc] initWithDirectory:tg1 settingsDirectory:tapp];
++    CK(tstore.toggleButtonMask == (A | ZR) && [[tstore toggleButtonIdentifiers] isEqualToArray:@[@"A", @"ZR"]]);
++    CK([[S2AVPadLayoutStore alloc] initWithDirectory:tg2 settingsDirectory:tapp].toggleButtonMask == 0);
++    // Reject unknown button id
++    CK(![tstore setToggleEnabled:YES forButton:@"INVALID" error:&error] && tstore.toggleButtonMask == (A | ZR));
++    // Clear all
++    CK([tstore setToggleButtonMask:0 error:&error] && tstore.toggleButtonMask == 0 && tstore.toggleButtonIdentifiers.count == 0);
++    // Corrupted JSON preserves original file and exposes diagnostic
++    for (NSString *text in @[@"{}", @"{\"schemaVersion\":1,\"buttons\":[\"NOPE\"]}", @"{\"schemaVersion\":1,\"buttons\":[\"A\",\"A\"]}", @"{\"schemaVersion\":2,\"buttons\":[\"A\"]}"]) {
++        NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding]; [data writeToURL:tfile atomically:YES];
++        tstore = [[S2AVPadLayoutStore alloc] initWithDirectory:tg1 settingsDirectory:tapp]; [tstore layouts];
++        CK(tstore.toggleButtonMask == 0 && tstore.diagnostics.count == 1 && [[NSData dataWithContentsOfURL:tfile] isEqual:data]);
++    }
++    CK([tstore setToggleEnabled:YES forButton:@"ZL" error:&error]); [tstore layouts];
++    CK(tstore.toggleButtonMask == ZL && tstore.diagnostics.count == 0);
++    // Write failure keeps in-memory state unchanged
++    tstore = [[S2AVPadLayoutStore alloc] initWithDirectory:blocked settingsDirectory:tapp];
++    CK(![tstore setToggleEnabled:YES forButton:@"A" error:&error] && tstore.toggleButtonMask == 0);
++
+     [fm removeItemAtURL:root error:nil];
+     printf("%s t_vpad_hold_lock: %u checks, %u failures\n", bad ? "✗" : "✓", checks, bad);
+     return bad != 0;

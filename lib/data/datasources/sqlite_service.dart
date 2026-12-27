@@ -5146,8 +5146,18 @@ class SqliteService {
       final seed = (await rootBundle.load(_raSeedAsset)).buffer.asUint8List();
       final seedHash = await compute(_sha256Hex, seed);
       final current = await _raGameCount(db);
-      final stored = await _seedFingerprint(db, 'ra_insert');
-      if (current > 0 && stored == '$seedHash:$current') {
+      final storedSeed = await _seedFingerprint(db, 'ra_insert_seed');
+      final storedLegacy = await _seedFingerprint(db, 'ra_insert');
+      final storedLive = await _seedFingerprint(db, 'ra_insert_live');
+      final seedApplied =
+          storedSeed == seedHash ||
+          storedLegacy == '$seedHash:$current' ||
+          ((storedLive != null && storedLive.isNotEmpty) &&
+              (storedLegacy?.startsWith('$seedHash:') ?? false));
+      if (current > 0 && seedApplied) {
+        if (storedSeed != seedHash) {
+          await _saveSeedFingerprint(db, 'ra_insert_seed', seedHash);
+        }
         _log.i(
           'RetroAchievements database already current ($current games): refresh skipped',
         );
@@ -5158,11 +5168,15 @@ class SqliteService {
 
         // Purge existing data to ensure a clean sync.
         await txn.execute('DELETE FROM app_ra_game_list');
+        try {
+          await txn.execute('DELETE FROM ra_catalogue_sync');
+        } catch (_) {}
         _raHashGameIdCache.clear();
 
         // Batch insert data from the SQL seed file.
         await _executeSqlFileOptimized(txn, _raSeedAsset, 'ra_insert');
       });
+      await _saveSeedFingerprint(db, 'ra_insert_seed', seedHash);
       await _saveSeedFingerprint(
         db,
         'ra_insert',
@@ -5209,6 +5223,13 @@ class SqliteService {
       'INSERT OR REPLACE INTO app_seed_fingerprints (name, fingerprint) VALUES (?, ?)',
       [name, fingerprint],
     );
+  }
+
+  /// Marks `app_ra_game_list` as live-synced so future startups keep refreshed
+  /// catalogues without overwriting them with the bundled SQL seed.
+  static Future<void> recordLiveRaCatalogueSync(String marker) async {
+    final db = await instance.database;
+    await _saveSeedFingerprint(db, 'ra_insert_live', marker);
   }
 
   static const String _seedFingerprintTable =

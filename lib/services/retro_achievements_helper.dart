@@ -7,6 +7,7 @@ import '../models/retro_achievements_game_info.dart';
 import '../models/system_model.dart';
 import '../providers/retro_achievements_provider.dart';
 import '../repositories/retro_achievements_repository.dart';
+import '../services/libretro_internal_service.dart';
 import '../services/logger_service.dart';
 import '../services/retroachievements_hash_service.dart';
 import 'retro_achievements_identity.dart';
@@ -27,6 +28,17 @@ class RetroAchievementsHelper {
   /// Replaces the bundled hash list (application database) in tests.
   @visibleForTesting
   static Future<int?> Function(String hash)? bundledLookupOverride;
+  /// Overrides the active libretro core lookup in tests.
+  @visibleForTesting
+  static Future<String?> Function(String systemFolder, String romName)?
+  coreChoiceOverride;
+  /// Overrides the non-binding title candidate lookup in tests.
+  @visibleForTesting
+  static Future<({int gameId, String title, int numAchievements})?> Function(
+    String systemFolderName,
+    String rawTitle,
+  )?
+  candidateLookupOverride;
   static RetroAchievementsIdentityStore get _store =>
       storeOverride ?? RetroAchievementsHashService.identityStore;
 
@@ -59,6 +71,7 @@ class RetroAchievementsHelper {
       summary: provider.userSummary,
       effectiveSystem: effectiveSystem,
       isAllMode: isAllMode,
+      forceRefresh: forceRefresh,
     );
     final gameId = identity.gameId;
     if (gameId == null) return (null, identity);
@@ -100,7 +113,7 @@ class RetroAchievementsHelper {
   ///    dumps added after the app was built.
   /// Returns null when the file is not recognized this way.
   static Future<RetroAchievementsIdentity?> fileIdentity(GameModel game, String? hash,
-      {bool online = true}) async {
+      {bool online = true, bool forceRefresh = false}) async {
     final romPath = game.romPath;
     if (romPath != null) {
       try {
@@ -126,7 +139,11 @@ class RetroAchievementsHelper {
       _log.e('Hash lookup failure: $e');
     }
     if (!online) return null;
-    final gameId = await RetroAchievementsHashLookup.resolve(hash, _store);
+    final gameId = await RetroAchievementsHashLookup.resolve(
+      hash,
+      _store,
+      forceRefresh: forceRefresh,
+    );
     if (gameId != null && gameId > 0) {
       if (romPath != null) {
         try {
@@ -140,31 +157,116 @@ class RetroAchievementsHelper {
     return null;
   }
 
-  /// Full identification: by the file first, then (systems without a
-  /// specific hash rule only) by title and recent history.
+  static Future<bool> _isNestopiaActive(GameModel game, SystemModel system) async {
+    final sysKey = (game.systemFolderName ?? system.folderName).toLowerCase();
+    if (!const {'nes', 'fc', 'nes-hacks', 'fds'}.contains(sysKey)) {
+      return false;
+    }
+    try {
+      final choice = await (coreChoiceOverride ?? LibretroInternalService.coreChoiceFor)(
+        sysKey,
+        game.romname,
+      );
+      return choice == null || choice.isEmpty || choice == 'nestopia';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Full identification: by the file first, then an explicit manual link,
+  /// then (systems without a specific hash rule only) by title and recent history.
   static Future<RetroAchievementsIdentity> identify({
     required GameModel game,
     required dynamic summary,
     required SystemModel effectiveSystem,
     bool isAllMode = false,
+    bool forceRefresh = false,
   }) async {
     final hash = await hashFor(game);
-    final byFile = await fileIdentity(game, hash);
-    if (byFile != null) return byFile;
-
-    if (RetroAchievementsHashService.hasSpecificHashGenerator(game.systemFolderName)) {
-      return RetroAchievementsIdentity(hash: hash, match: RetroAchievementsMatch.none);
+    final nestopiaHint = await _isNestopiaActive(game, effectiveSystem);
+    final byFile = await fileIdentity(game, hash, forceRefresh: forceRefresh);
+    if (byFile != null) {
+      return nestopiaHint
+          ? RetroAchievementsIdentity(
+              gameId: byFile.gameId,
+              hash: byFile.hash,
+              match: byFile.match,
+              nestopiaHint: true,
+            )
+          : byFile;
     }
 
-    final byName = await _findGameIdByName(game: game, effectiveSystem: effectiveSystem, isAllMode: isAllMode);
-    if (byName != null) {
-      return RetroAchievementsIdentity(gameId: byName, hash: hash, match: RetroAchievementsMatch.name);
+    // Explicit manual association chosen by the player (preview only).
+    final romPath = game.romPath;
+    if (romPath != null) {
+      try {
+        final record = await _store.rom(romPath);
+        if (record?.source == 'manual' && (record?.gameId ?? 0) > 0) {
+          return RetroAchievementsIdentity(
+            gameId: record!.gameId,
+            hash: hash,
+            match: RetroAchievementsMatch.manual,
+            nestopiaHint: nestopiaHint,
+          );
+        }
+      } catch (e) {
+        _log.w('RetroAchievements manual link read failed: $e');
+      }
     }
-    final byHistory = _findGameIdInHistory(game: game, summary: summary);
-    if (byHistory != null) {
-      return RetroAchievementsIdentity(gameId: byHistory, hash: hash, match: RetroAchievementsMatch.history);
+
+    if (!RetroAchievementsHashService.hasSpecificHashGenerator(game.systemFolderName)) {
+      final byName = await _findGameIdByName(
+        game: game,
+        effectiveSystem: effectiveSystem,
+        isAllMode: isAllMode,
+      );
+      if (byName != null) {
+        return RetroAchievementsIdentity(
+          gameId: byName,
+          hash: hash,
+          match: RetroAchievementsMatch.name,
+          nestopiaHint: nestopiaHint,
+        );
+      }
+      final byHistory = _findGameIdInHistory(game: game, summary: summary);
+      if (byHistory != null) {
+        return RetroAchievementsIdentity(
+          gameId: byHistory,
+          hash: hash,
+          match: RetroAchievementsMatch.history,
+          nestopiaHint: nestopiaHint,
+        );
+      }
     }
-    return RetroAchievementsIdentity(hash: hash, match: RetroAchievementsMatch.none);
+
+    // Non-binding title candidate so the player can view accepted dumps.
+    int? candidateId;
+    String? candidateTitle;
+    try {
+      final systemFolderName = isAllMode && game.systemFolderName != null
+          ? game.systemFolderName!
+          : effectiveSystem.primaryFolderName;
+      final lookupCandidate =
+          candidateLookupOverride ?? RetroAchievementsRepository.findCandidateGameByTitle;
+      final candidate = await lookupCandidate(
+        systemFolderName,
+        game.name.isNotEmpty ? game.name : game.romname,
+      );
+      if (candidate != null && candidate.gameId > 0) {
+        candidateId = candidate.gameId;
+        candidateTitle = candidate.title;
+      }
+    } catch (e) {
+      _log.w('RetroAchievements candidate lookup failed: $e');
+    }
+
+    return RetroAchievementsIdentity(
+      hash: hash,
+      match: RetroAchievementsMatch.none,
+      candidateGameId: candidateId,
+      candidateTitle: candidateTitle,
+      nestopiaHint: nestopiaHint,
+    );
   }
 
   /// Evicts previously cached achievement badge images so a forced refresh

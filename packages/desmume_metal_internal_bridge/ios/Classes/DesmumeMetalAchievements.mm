@@ -55,17 +55,31 @@ static NSString* DMRAResolveIdentifyPath(NSString* romPath, NSString* cacheDir) 
     NSString* extractRoot = cacheDir.length > 0
         ? [cacheDir stringByAppendingPathComponent:@"Extracted"]
         : [NSTemporaryDirectory() stringByAppendingPathComponent:@"DesmumeMetalExtracted"];
-    NSArray<NSString*>* entries = [NSFileManager.defaultManager contentsOfDirectoryAtPath:extractRoot error:nil];
+    NSFileManager* fm = NSFileManager.defaultManager;
+    NSURL* rootURL = [NSURL fileURLWithPath:extractRoot isDirectory:YES];
+    NSArray<NSURL*>* entries = [fm contentsOfDirectoryAtURL:rootURL
+                                  includingPropertiesForKeys:@[NSURLContentModificationDateKey]
+                                                     options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                       error:nil];
     NSSet<NSString*>* romExts = [NSSet setWithObjects:@"nds", @"dsi", @"srl", @"ids", @"bin", nil];
-    for (NSString* name in entries) {
-        if ([romExts containsObject:name.pathExtension.lowercaseString]) {
-            NSString* candidate = [extractRoot stringByAppendingPathComponent:name];
-            if ([NSFileManager.defaultManager isReadableFileAtPath:candidate]) {
-                return candidate;
-            }
+    NSString* expectedStem = romPath.lastPathComponent.stringByDeletingPathExtension;
+    NSURL* bestURL = nil;
+    NSDate* bestDate = nil;
+    for (NSURL* url in entries) {
+        if (![romExts containsObject:url.pathExtension.lowercaseString]) continue;
+        if (![fm isReadableFileAtPath:url.path]) continue;
+        NSString* stem = url.lastPathComponent.stringByDeletingPathExtension;
+        if (expectedStem.length > 0 && [stem caseInsensitiveCompare:expectedStem] == NSOrderedSame) {
+            return url.path;
+        }
+        NSDate* modDate = nil;
+        [url getResourceValue:&modDate forKey:NSURLContentModificationDateKey error:nil];
+        if (bestURL == nil || (modDate != nil && (bestDate == nil || [modDate compare:bestDate] == NSOrderedDescending))) {
+            bestURL = url;
+            bestDate = modDate;
         }
     }
-    return romPath;
+    return bestURL != nil ? bestURL.path : romPath;
 }
 
 @interface DesmumeMetalAchievements ()
@@ -93,6 +107,7 @@ static NSString* DMRAResolveIdentifyPath(NSString* romPath, NSString* cacheDir) 
     NSString* _errorCode;
     BOOL _started;
     BOOL _loadStarted;
+    BOOL _triedFileFallback;
     uint32_t _idleDivider;
     std::atomic<bool> _shutdown;
     std::atomic<bool> _failed;
@@ -286,6 +301,28 @@ static void DMRAGameLoaded(int result, const char* message, rc_client_t* client,
     }
     ra->_loadStarted = NO;
     if (result != RC_OK) {
+        if ((result == RC_NO_GAME_LOADED || result == RC_INVALID_STATE) &&
+            ra->_preHashHint.length == 32 &&
+            !ra->_triedFileFallback) {
+            NSString* identifyPath = DMRAResolveIdentifyPath(ra->_romPath, ra->_cacheDir);
+            if (identifyPath.length > 0) {
+                ra->_triedFileFallback = YES;
+                [ra note:@"ra.identify" detail:@"source=file_fallback"];
+                const uint64_t generation = ra->_generation.load();
+                dispatch_async(ra->_queue, ^{
+                    if (ra->_shutdown.load() || ra->_failed.load() || ra->_gameReady.load() ||
+                        generation != ra->_generation.load()) return;
+                    std::lock_guard<std::mutex> lock(ra->_clientMutex);
+                    if (ra->_client == NULL) return;
+                    ra->_loadStarted = YES;
+                    rc_client_begin_identify_and_load_game(ra->_client, RC_CONSOLE_NINTENDO_DS,
+                                                           identifyPath.fileSystemRepresentation,
+                                                           NULL, 0, DMRAGameLoaded,
+                                                           (void*)(uintptr_t)generation);
+                });
+                return;
+            }
+        }
         NSString* detail = [NSString stringWithFormat:@"load_failed result=%d", result];
         if (result == RC_NO_GAME_LOADED) {
             const rc_client_game_t* unknown = rc_client_get_game_info(client);
@@ -594,6 +631,7 @@ static void DMRATokenLogin(int result, const char* message, rc_client_t* client,
     } else {
         NSString* identifyPath = DMRAResolveIdentifyPath(_romPath, _cacheDir);
         if (identifyPath.length > 0) {
+            _triedFileFallback = YES;
             [self note:@"ra.identify" detail:@"source=file"];
             rc_client_begin_identify_and_load_game(_client, RC_CONSOLE_NINTENDO_DS,
                                                    identifyPath.fileSystemRepresentation,

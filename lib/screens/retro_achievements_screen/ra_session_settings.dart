@@ -4,7 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 
 import '../../l10n/app_locale.dart';
+import '../../l10n/ra_recognition_locale.dart';
+import '../../repositories/retro_achievements_repository.dart';
 import '../../services/game_service.dart' show GamepadNavigationManager;
+import '../../services/ra_catalogue_service.dart';
+import '../../services/ra_library_match_runner.dart';
 import '../../services/retro_achievements_session_service.dart';
 import '../../utils/gamepad_nav.dart';
 import '../../utils/login_form_selection.dart';
@@ -86,6 +90,15 @@ class _RASessionSettingsState extends State<RASessionSettings>
   /// A local refusal (the Web API key pasted as password); never sent.
   String? _localErrorKey;
 
+  final RaLibraryMatchRunner _matcher = RaLibraryMatchRunner.shared;
+  bool _recheckUnknown = false;
+  bool _updatingCatalogue = false;
+  String? _catalogueStatus;
+  ({int totalRoms, int raCompatibleRoms})? _localStats;
+  DateTime? _lastCatalogueSync;
+
+  bool get _hasWebApiKey => widget.webApiKey.trim().isNotEmpty;
+
   int get _migrationSlots => !service.authenticated && service.migrationCandidates.isNotEmpty
       ? service.migrationCandidates.length + 1 : 0;
 
@@ -100,14 +113,34 @@ class _RASessionSettingsState extends State<RASessionSettings>
 
   int get _passwordSlot => _migrationSlots + (_usesSharedAccount ? 0 : 1);
   int get _loginSlot => _passwordSlot + 1;
+  int get _recognitionStartSlot => _showForm ? _loginSlot + 1 : 3;
+  int get _updateCatalogueSlot => _recognitionStartSlot;
+  int get _scanSlot => _hasWebApiKey ? _recognitionStartSlot + 1 : _recognitionStartSlot;
+  int get _recheckSlot => _scanSlot + 1;
 
   @override
   List<FocusNode?> get selectionSlots => !_showForm
-      ? [null, null, null, null]
-      : [for (var i = 0; i < _migrationSlots; i++) null,
-         if (!_usesSharedAccount) usernameFocus, passwordFocus, null, null];
+      ? [
+          null,
+          null,
+          null,
+          if (_hasWebApiKey) null,
+          null,
+          null,
+          null,
+        ]
+      : [
+          for (var i = 0; i < _migrationSlots; i++) null,
+          if (!_usesSharedAccount) usernameFocus,
+          passwordFocus,
+          null,
+          if (_hasWebApiKey) null,
+          null,
+          null,
+          null,
+        ];
 
-  int get _closeSlot => _showForm ? _loginSlot + 1 : 3;
+  int get _closeSlot => _recheckSlot + 1;
   @override
   List<FocusNode> get ownedFocusNodes => [usernameFocus, passwordFocus];
 
@@ -117,7 +150,9 @@ class _RASessionSettingsState extends State<RASessionSettings>
     service = widget.service ?? RetroAchievementsSessionService.shared;
     username = TextEditingController(text: service.username.isNotEmpty ? service.username : widget.initialUsername);
     service.addListener(_changed);
+    _matcher.addListener(_onMatcherChanged);
     unawaited(service.initialize());
+    unawaited(_loadRecognitionStats());
     attachFocusSelectionListeners();
     navigation = GamepadNavigation(
       onNavigateUp: () => moveSelection(-1), onNavigateDown: () => moveSelection(1),
@@ -135,23 +170,95 @@ class _RASessionSettingsState extends State<RASessionSettings>
 
   void _changed() { if (mounted) setState(() {}); }
 
+  void _onMatcherChanged() {
+    if (!mounted) return;
+    if (!_matcher.running) {
+      unawaited(_loadRecognitionStats());
+    }
+    setState(() {});
+  }
+
+  Future<void> _loadRecognitionStats() async {
+    try {
+      final stats = await RetroAchievementsRepository.getLocalRomStats();
+      final lastSync = await RetroAchievementsRepository.getCatalogueLastSync();
+      if (!mounted) return;
+      setState(() {
+        _localStats = stats;
+        _lastCatalogueSync = lastSync;
+      });
+    } catch (_) {
+      // Tests or pre-init environments may not have SQLite opened yet.
+    }
+  }
+
+  Future<void> _updateCatalogue() async {
+    if (_updatingCatalogue || _matcher.running || !_hasWebApiKey) return;
+    setState(() {
+      _updatingCatalogue = true;
+      _catalogueStatus = null;
+    });
+    final catalogue = RaCatalogueService();
+    try {
+      final count = await catalogue.refresh(
+        apiKey: widget.webApiKey,
+        force: true,
+      );
+      await _loadRecognitionStats();
+      if (mounted) {
+        setState(() {
+          _catalogueStatus = RaRecognitionLocale.format(
+            context,
+            RaRecognitionLocale.catalogueUpdated,
+            {'count': '$count'},
+          );
+        });
+      }
+    } catch (_) {
+      // Local catalogue is preserved on failure.
+    } finally {
+      catalogue.close();
+      if (mounted) {
+        setState(() => _updatingCatalogue = false);
+      }
+    }
+  }
+
+  void _toggleScan() {
+    if (_matcher.running) {
+      _matcher.pause();
+      return;
+    }
+    unawaited(
+      _matcher.start(
+        apiKey: _hasWebApiKey ? widget.webApiKey : null,
+        recheckUnknown: _recheckUnknown,
+      ),
+    );
+  }
+
   void _select() {
     if (service.busy || focusSelectedField()) return;
-    if (!_showForm) {
+    if (!_showForm && selectedSlot < 3) {
       switch (selectedSlot) {
         case 0: unawaited(service.setEnabled(!service.preferences.enabled));
         case 1: unawaited(service.setHardcore(!service.preferences.hardcore));
         case 2: unawaited(_logout());
-        default: Navigator.of(context).pop();
       }
-    } else if (selectedSlot < _migrationSlots) {
+    } else if (_showForm && selectedSlot < _migrationSlots) {
       if (selectedSlot < service.migrationCandidates.length) {
         unawaited(_importLegacy(service.migrationCandidates[selectedSlot].id));
       } else {
         unawaited(_ignoreLegacy());
       }
-    } else if (selectedSlot == _loginSlot) {
+    } else if (_showForm && selectedSlot == _loginSlot) {
       unawaited(_login());
+    } else if (_hasWebApiKey && selectedSlot == _updateCatalogueSlot) {
+      unawaited(_updateCatalogue());
+    } else if (selectedSlot == _scanSlot) {
+      _toggleScan();
+    } else if (selectedSlot == _recheckSlot) {
+      setState(() => _recheckUnknown = !_recheckUnknown);
     } else {
       Navigator.of(context).pop();
     }
@@ -356,6 +463,164 @@ class _RASessionSettingsState extends State<RASessionSettings>
               ListTile(title: const Text('Gearcoleco · Genesis Plus GX Wide · PicoDrive (SMS/Game Gear)'),
                 subtitle: Text(text(AppLocale.raSessionUnverified))),
             ]),
+          const Divider(),
+          Text(
+            RaRecognitionLocale.text(context, RaRecognitionLocale.sectionTitle),
+            style: theme.textTheme.titleSmall,
+          ),
+          const SizedBox(height: 6),
+          if (_localStats != null)
+            Text(
+              RaRecognitionLocale.format(
+                context,
+                RaRecognitionLocale.localStats,
+                {
+                  'matched': '${_localStats!.raCompatibleRoms}',
+                  'total': '${_localStats!.totalRoms}',
+                },
+              ),
+              style: theme.textTheme.bodySmall,
+            ),
+          Text(
+            _lastCatalogueSync == null
+                ? RaRecognitionLocale.text(
+                    context,
+                    RaRecognitionLocale.catalogueNeverSynced,
+                  )
+                : RaRecognitionLocale.format(
+                    context,
+                    RaRecognitionLocale.catalogueLastSync,
+                    {
+                      'date':
+                          '${_lastCatalogueSync!.toLocal().year}-${_lastCatalogueSync!.toLocal().month.toString().padLeft(2, '0')}-${_lastCatalogueSync!.toLocal().day.toString().padLeft(2, '0')}',
+                    },
+                  ),
+            style: theme.textTheme.bodySmall,
+          ),
+          if (!_hasWebApiKey)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                RaRecognitionLocale.text(
+                  context,
+                  RaRecognitionLocale.scanNeedsKeyNote,
+                ),
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          if (_catalogueStatus != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(_catalogueStatus!, style: theme.textTheme.bodySmall),
+            ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (_hasWebApiKey)
+                _highlight(
+                  _updateCatalogueSlot,
+                  OutlinedButton(
+                    key: const ValueKey('ra-update-catalogue'),
+                    onPressed: (_updatingCatalogue || _matcher.running)
+                        ? null
+                        : _updateCatalogue,
+                    child: Text(
+                      RaRecognitionLocale.text(
+                        context,
+                        _updatingCatalogue
+                            ? RaRecognitionLocale.updatingCatalogue
+                            : RaRecognitionLocale.updateCatalogue,
+                      ),
+                    ),
+                  ),
+                ),
+              _highlight(
+                _scanSlot,
+                FilledButton.tonal(
+                  key: const ValueKey('ra-scan-library'),
+                  onPressed: _updatingCatalogue ? null : _toggleScan,
+                  child: Text(
+                    RaRecognitionLocale.text(
+                      context,
+                      _matcher.running
+                          ? RaRecognitionLocale.pauseScan
+                          : RaRecognitionLocale.scanLibrary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          _highlight(
+            _recheckSlot,
+            CheckboxListTile(
+              key: const ValueKey('ra-recheck-unknown'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: _recheckUnknown,
+              onChanged: _matcher.running
+                  ? null
+                  : (v) => setState(() => _recheckUnknown = v ?? false),
+              title: Text(
+                RaRecognitionLocale.text(
+                  context,
+                  RaRecognitionLocale.recheckUnknown,
+                ),
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          ),
+          if (_matcher.running || _matcher.processed > 0 || _matcher.lastCompletedAt != null) ...[
+            if (_matcher.running) ...[
+              LinearProgressIndicator(
+                value: _matcher.total > 0
+                    ? (_matcher.processed / _matcher.total).clamp(0.0, 1.0)
+                    : null,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                _matcher.syncingCatalogue
+                    ? RaRecognitionLocale.text(
+                        context,
+                        RaRecognitionLocale.updatingCatalogue,
+                      )
+                    : RaRecognitionLocale.format(
+                        context,
+                        RaRecognitionLocale.scanProgress,
+                        {
+                          'done': '${_matcher.processed}',
+                          'total': '${_matcher.total}',
+                          'name': _matcher.currentGameName,
+                        },
+                      ),
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+            if (_matcher.processed > 0)
+              Text(
+                RaRecognitionLocale.format(
+                  context,
+                  RaRecognitionLocale.scanSummary,
+                  {
+                    'matched': '${_matcher.matched}',
+                    'unmatched': '${_matcher.unmatched}',
+                  },
+                ),
+                style: theme.textTheme.bodySmall,
+              ),
+            if (!_matcher.running && _matcher.pauseRequested)
+              Text(
+                RaRecognitionLocale.text(context, RaRecognitionLocale.scanPaused),
+                style: theme.textTheme.bodySmall,
+              )
+            else if (!_matcher.running && _matcher.lastCompletedAt != null)
+              Text(
+                RaRecognitionLocale.text(context, RaRecognitionLocale.scanDone),
+                style: theme.textTheme.bodySmall,
+              ),
+          ],
           if (service.busy) const LinearProgressIndicator(),
         ]))),
     );
@@ -367,6 +632,7 @@ class _RASessionSettingsState extends State<RASessionSettings>
     navigation.dispose();
     detachFocusSelectionListeners();
     service.removeListener(_changed);
+    _matcher.removeListener(_onMatcherChanged);
     username.dispose(); password.dispose(); usernameFocus.dispose(); passwordFocus.dispose(); scroll.dispose();
     super.dispose();
   }

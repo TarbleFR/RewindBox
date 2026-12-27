@@ -267,12 +267,18 @@ class OptimizedMd5Utils {
         }
       }
 
-      // Check for iNES header ("NES\x1a").
-      if (romBytes.length >= 4 &&
+      // Check for iNES ("NES\x1a") or FDS ("FDS\x1a") 16-byte header.
+      final hasNesHeader = romBytes.length >= 4 &&
           romBytes[0] == 0x4E &&
           romBytes[1] == 0x45 &&
           romBytes[2] == 0x53 &&
-          romBytes[3] == 0x1A) {
+          romBytes[3] == 0x1A;
+      final hasFdsHeader = romBytes.length >= 4 &&
+          romBytes[0] == 0x46 &&
+          romBytes[1] == 0x44 &&
+          romBytes[2] == 0x53 &&
+          romBytes[3] == 0x1A;
+      if (hasNesHeader || hasFdsHeader) {
         // Strip 16-byte header.
         return crypto.md5
             .convert(romBytes.length > 16 ? romBytes.sublist(16) : romBytes)

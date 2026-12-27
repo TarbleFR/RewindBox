@@ -15,10 +15,17 @@ import 'logger_service.dart';
 /// will recognize the game too. [name] and [history] are guesses from the
 /// title; the achievements shown are the right game's, but RetroAchievements
 /// may not accept this particular file in game.
-enum RetroAchievementsMatch { launch, hash, online, name, history, none }
+enum RetroAchievementsMatch { launch, hash, online, manual, name, history, none }
 
 class RetroAchievementsIdentity {
-  const RetroAchievementsIdentity({this.gameId, this.hash, required this.match});
+  const RetroAchievementsIdentity({
+    this.gameId,
+    this.hash,
+    required this.match,
+    this.candidateGameId,
+    this.candidateTitle,
+    this.nestopiaHint = false,
+  });
 
   static const unknown = RetroAchievementsIdentity(match: RetroAchievementsMatch.none);
 
@@ -28,13 +35,24 @@ class RetroAchievementsIdentity {
   final String? hash;
   final RetroAchievementsMatch match;
 
+  /// Non-binding title match suggested when the file hash is not recognized.
+  /// Never sets [gameId] or [recognizedByFile].
+  final int? candidateGameId;
+  final String? candidateTitle;
+
+  /// True when a NES/FDS game is currently routed to Nestopia (unsupported by
+  /// RetroAchievements) so the UI can recommend switching to Mesen.
+  final bool nestopiaHint;
+
   /// The file itself is known to RetroAchievements (not only its title).
   bool get recognizedByFile => match == RetroAchievementsMatch.launch ||
       match == RetroAchievementsMatch.hash || match == RetroAchievementsMatch.online;
 
-  /// A set was found from the title only: the file may not track in game.
+  /// A set was found from the title or manual link only: the file may not track in game.
   bool get matchedByTitleOnly =>
-      match == RetroAchievementsMatch.name || match == RetroAchievementsMatch.history;
+      match == RetroAchievementsMatch.manual ||
+      match == RetroAchievementsMatch.name ||
+      match == RetroAchievementsMatch.history;
 }
 
 /// What the app remembers about one library file.
@@ -59,6 +77,9 @@ abstract class RetroAchievementsIdentityStore {
   Future<RomIdentityRecord?> rom(String romPath);
   Future<void> saveHash(String romPath, String hash, {int? consoleId, required int algorithm});
   Future<void> saveGameId(String romPath, int gameId, {required String source});
+
+  /// Clears a manual game association only (never erases `launch`/`online`).
+  Future<void> clearManualGameId(String romPath);
 
   /// A cached online answer: a game id, 0 for "unknown to RetroAchievements",
   /// or null when nothing fresh is cached.
@@ -86,6 +107,17 @@ class MemoryRetroAchievementsIdentityStore implements RetroAchievementsIdentityS
     final previous = roms[romPath];
     roms[romPath] = RomIdentityRecord(hash: previous?.hash, consoleId: previous?.consoleId,
       algorithm: previous?.algorithm ?? 0, gameId: gameId, source: source);
+  }
+
+  @override
+  Future<void> clearManualGameId(String romPath) async {
+    final previous = roms[romPath];
+    if (previous?.source != 'manual') return;
+    roms[romPath] = RomIdentityRecord(
+      hash: previous?.hash,
+      consoleId: previous?.consoleId,
+      algorithm: previous?.algorithm ?? 0,
+    );
   }
 
   @override
@@ -160,6 +192,24 @@ class SqlRetroAchievementsIdentityStore implements RetroAchievementsIdentityStor
   }
 
   @override
+  Future<void> clearManualGameId(String romPath) async {
+    final db = await _database();
+    final rows = await db.query(
+      'ra_rom_identity',
+      where: 'rom_path = ? AND source = ?',
+      whereArgs: [romPath, 'manual'],
+      limit: 1,
+    );
+    if (rows.isEmpty) return;
+    await db.rawUpdate(
+      '''UPDATE ra_rom_identity SET game_id = NULL, source = NULL, updated_at = ?
+      WHERE rom_path = ? AND source = ?''',
+      [DateTime.now().millisecondsSinceEpoch, romPath, 'manual'],
+    );
+    await db.rawUpdate('UPDATE user_roms SET id_ra = NULL WHERE rom_path = ?', [romPath]);
+  }
+
+  @override
   Future<int?> cachedLookup(String hash, DateTime now) async {
     final db = await _database();
     final rows = await db.query('ra_hash_lookup', where: 'hash = ?', whereArgs: [hash], limit: 1);
@@ -186,9 +236,9 @@ class SqlRetroAchievementsIdentityStore implements RetroAchievementsIdentityStor
 class RetroAchievementsNativeHash {
   RetroAchievementsNativeHash._();
 
-  /// Stored with each hash; older hashes (Dart, whole-file MD5 for discs) are
-  /// recomputed once when this is available.
-  static const int algorithm = 2;
+  /// Stored with each hash; older hashes (Dart, whole-file MD5 for discs, or
+  /// algorithm < 3 when not yet recognized) are recomputed once when available.
+  static const int algorithm = 3;
 
   static const MethodChannel _channel = MethodChannel('neostation/libretro_internal');
   static const MethodChannel _dolphinChannel = MethodChannel('neostation/dolphin_internal');
@@ -252,13 +302,18 @@ class RetroAchievementsHashLookup {
 
   /// The game id (> 0), 0 when RetroAchievements does not know the hash, or
   /// null when it could not be asked (offline, server error).
-  static Future<int?> resolve(String hash, RetroAchievementsIdentityStore store) async {
+  /// When [forceRefresh] is true, a cached negative result (0) is bypassed.
+  static Future<int?> resolve(
+    String hash,
+    RetroAchievementsIdentityStore store, {
+    bool forceRefresh = false,
+  }) async {
     final normalized = hash.toLowerCase();
     if (!_md5.hasMatch(normalized)) return null;
     final now = clock();
     try {
       final cached = await store.cachedLookup(normalized, now);
-      if (cached != null) return cached;
+      if (cached != null && !(forceRefresh && cached == 0)) return cached;
     } catch (error) {
       _log.w('RetroAchievements hash cache unavailable: $error');
     }

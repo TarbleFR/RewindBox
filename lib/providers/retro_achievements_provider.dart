@@ -5,6 +5,7 @@ import 'package:neostation/services/logger_service.dart';
 import '../models/retro_achievements_user.dart';
 import '../models/retro_achievements_summary.dart';
 import '../services/retro_achievements_service.dart';
+import '../services/ra_catalogue_service.dart';
 import '../l10n/app_locale.dart';
 import '../services/retro_achievements_session_service.dart';
 import 'retro_achievements_dashboard_source.dart';
@@ -37,8 +38,29 @@ class RetroAchievementsProvider extends ChangeNotifier {
   int _restoreGeneration = 0;
   bool _disposed = false;
   bool _observeCentralAccount = false;
+  bool _catalogueSyncStarted = false;
   String? _centralIdentity;
   String? _accountErrorKey;
+
+  /// Triggers a background catalogue sync (only stale consoles > 24 h) once
+  /// per session after connecting with a valid Web API key.
+  @visibleForTesting
+  static bool autoSyncCatalogue = true;
+
+  void _maybeSyncCatalogueInBackground() {
+    if (!autoSyncCatalogue || _catalogueSyncStarted || _disposed || !hasResolvedApiKey) {
+      return;
+    }
+    _catalogueSyncStarted = true;
+    final key = _apiKey;
+    final service = RaCatalogueService();
+    unawaited(
+      service
+          .refresh(apiKey: key, isCancelled: () => _disposed || !_isConnected)
+          .catchError((_) => 0)
+          .whenComplete(service.close),
+    );
+  }
 
   /// Localized by the UI; Web API diagnostics remain separate.
   String? get accountErrorKey => _accountErrorKey;
@@ -288,6 +310,7 @@ class RetroAchievementsProvider extends ChangeNotifier {
         _isConnected = true;
         _log.i('RetroAchievements dashboard signed in');
         unawaited(loadUserSummary());
+        _maybeSyncCatalogueInBackground();
         _notify();
         return true;
       }
@@ -645,6 +668,7 @@ class RetroAchievementsProvider extends ChangeNotifier {
     ++_accountGeneration;
     _accountErrorKey = null;
     _isLoading = false;
+    _catalogueSyncStarted = false;
     _gameInfoCache.clear();
     _user = null;
     _isConnected = false;

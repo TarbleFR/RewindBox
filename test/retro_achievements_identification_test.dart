@@ -13,10 +13,13 @@ import 'package:http/testing.dart';
 import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/models/retro_achievements_session.dart';
 import 'package:neostation/models/game_model.dart';
+import 'package:neostation/models/system_model.dart';
 import 'package:neostation/screens/game_screen/game_details_card/tabs/ra_identity_note.dart';
 import 'package:neostation/services/archive_service.dart';
+import 'package:neostation/services/ra_catalogue_service.dart';
 import 'package:neostation/services/retro_achievements_helper.dart';
 import 'package:neostation/services/retro_achievements_identity.dart';
+import 'package:neostation/services/retro_achievements_service.dart';
 import 'package:neostation/services/retro_achievements_session_service.dart';
 import 'package:neostation/services/retroachievements_hash_service.dart';
 import 'package:neostation/utils/optimized_md5_utils.dart';
@@ -82,6 +85,8 @@ void main() {
     RetroAchievementsHashService.bundledLookupOverride = null;
     RetroAchievementsHelper.storeOverride = null;
     RetroAchievementsHelper.bundledLookupOverride = null;
+    RetroAchievementsHelper.coreChoiceOverride = null;
+    RetroAchievementsHelper.candidateLookupOverride = null;
     RetroAchievementsHashLookup.clientOverride = null;
     RetroAchievementsHashLookup.clock = DateTime.now;
     folder.deleteSync(recursive: true);
@@ -348,5 +353,201 @@ void main() {
     } finally {
       workDir.deleteSync(recursive: true);
     }
+  });
+
+  group('enhanced recognition, catalogues, and hints', () {
+    test('selective rehash upgrades unrecognized algorithm 2 cache but keeps recognized hash', () async {
+      final unknown = game('Unknown.chd');
+      await store.saveHash(unknown.romPath!, hashB, consoleId: 12, algorithm: 2);
+      nativeAnswer = hashA;
+      expect(await RetroAchievementsHashService.generateHashForGame(unknown), hashA);
+      expect(nativeCalls, hasLength(1));
+      expect(store.roms[unknown.romPath]!.algorithm, RetroAchievementsNativeHash.algorithm);
+
+      final known = game('Known.chd');
+      await store.saveHash(known.romPath!, hashB, consoleId: 12, algorithm: 2);
+      await store.saveGameId(known.romPath!, 999, source: 'launch');
+      expect(await RetroAchievementsHashService.generateHashForGame(known), hashB);
+      expect(nativeCalls, hasLength(1));
+    });
+
+    test('forceRefresh bypasses cached negative lookup (0)', () async {
+      expect(await RetroAchievementsHashLookup.resolve(hashB, store), 0);
+      expect(requests, hasLength(1));
+      expect(await RetroAchievementsHashLookup.resolve(hashB, store), 0);
+      expect(requests, hasLength(1));
+
+      RetroAchievementsHashLookup.clientOverride = MockClient((request) async {
+        requests.add(request);
+        return http.Response(jsonEncode({'Success': true, 'GameID': 4242}), 200);
+      });
+      expect(
+        await RetroAchievementsHashLookup.resolve(hashB, store, forceRefresh: true),
+        4242,
+      );
+      expect(requests, hasLength(2));
+    });
+
+    test('sister consoles map symmetrically for NES/FDS, DS/DSi, and PCE/PCE-CD', () {
+      expect(RetroAchievementsService.relatedConsoleIds(7), containsAll([7, 81]));
+      expect(RetroAchievementsService.relatedConsoleIds(81), containsAll([7, 81]));
+      expect(RetroAchievementsService.relatedConsoleIds(18), containsAll([18, 78]));
+      expect(RetroAchievementsService.relatedConsoleIds(78), containsAll([18, 78]));
+      expect(RetroAchievementsService.relatedConsoleIds(8), containsAll([8, 76]));
+      expect(RetroAchievementsService.relatedConsoleIds(76), containsAll([8, 76]));
+    });
+
+    test('manual link is preview-only and clearManualGameId restores auto lookup', () async {
+      final rom = game('Manual.chd');
+      await store.saveGameId(rom.romPath!, 777, source: 'manual');
+      final manual = await RetroAchievementsHelper.fileIdentity(rom, hashB, online: false);
+      expect(manual!.match, RetroAchievementsMatch.manual);
+      expect(manual.gameId, 777);
+      expect(manual.recognizedByFile, isFalse);
+      expect(manual.matchedByTitleOnly, isTrue);
+
+      await store.clearManualGameId(rom.romPath!);
+      expect(await RetroAchievementsHelper.fileIdentity(rom, hashB, online: false), isNull);
+    });
+
+    test('Nestopia active hint and non-binding candidate work through identify()', () async {
+      final nesSystem = SystemModel(
+        folderName: 'nes',
+        realName: 'NES',
+        iconImage: '',
+        color: '#ffffff',
+      );
+      final nes = game('Mario.nes', system: 'nes');
+      RetroAchievementsHashService.consoleIdOverride = (folder) async => 7;
+      RetroAchievementsHelper.candidateLookupOverride = (sys, title) async =>
+          (gameId: 500, title: 'Super Mario Bros.', numAchievements: 10);
+      RetroAchievementsHelper.coreChoiceOverride = (sys, rom) async => 'nestopia';
+
+      final withNestopia = await RetroAchievementsHelper.identify(
+        game: nes,
+        summary: null,
+        effectiveSystem: nesSystem,
+      );
+      expect(withNestopia.match, RetroAchievementsMatch.none);
+      expect(withNestopia.recognizedByFile, isFalse);
+      expect(withNestopia.nestopiaHint, isTrue);
+      expect(withNestopia.candidateGameId, 500);
+      expect(withNestopia.candidateTitle, 'Super Mario Bros.');
+
+      RetroAchievementsHelper.coreChoiceOverride = (sys, rom) async => 'mesen';
+      RetroAchievementsHelper.bundledLookupOverride = (hash) async => hash == hashA ? 500 : null;
+      final withMesen = await RetroAchievementsHelper.identify(
+        game: nes,
+        summary: null,
+        effectiveSystem: nesSystem,
+      );
+      expect(withMesen.gameId, 500);
+      expect(withMesen.recognizedByFile, isTrue);
+      expect(withMesen.nestopiaHint, isFalse);
+    });
+
+    test('RaCatalogueService paginates API_GetGameList and keeps local data on error', () async {
+      final requestedOffsets = <String?>[];
+      final replaced = <(int, int)>[];
+      final page0 = List.generate(
+        RaCatalogueService.pageSize,
+        (i) => {
+          'ID': i + 1,
+          'Title': 'Game ${i + 1}',
+          'ConsoleID': 12,
+          'ConsoleName': 'PlayStation',
+          'Hashes': ['${(i + 1).toRadixString(16).padLeft(32, '0')}'],
+        },
+      );
+      final page1 = [
+        {
+          'ID': 9999,
+          'Title': 'Final Game',
+          'ConsoleID': 12,
+          'ConsoleName': 'PlayStation',
+          'Hashes': [hashA],
+        },
+      ];
+      final service = RaCatalogueService(
+        client: MockClient((req) async {
+          requestedOffsets.add(req.url.queryParameters['o']);
+          final offset = req.url.queryParameters['o'];
+          return http.Response(jsonEncode(offset == '0' ? page0 : page1), 200);
+        }),
+        pace: () async {},
+        loadConsoles: () async => const [RaLibraryConsoleSync(consoleId: 12)],
+        replaceConsole: (consoleId, entries, _) async => replaced.add((consoleId, entries.length)),
+      );
+      final updated = await service.refresh(apiKey: 'TESTKEY1234567890TESTKEY12345678');
+      expect(updated, 1);
+      expect(requestedOffsets, ['0', '500']);
+      expect(replaced, [(12, 501)]);
+
+      final failingService = RaCatalogueService(
+        client: MockClient((_) async => http.Response('error', 500)),
+        pace: () async {},
+        loadConsoles: () async => const [RaLibraryConsoleSync(consoleId: 12)],
+        replaceConsole: (consoleId, entries, _) async => replaced.add((consoleId, entries.length)),
+      );
+      String? failure;
+      final failedCount = await failingService.refresh(
+        apiKey: 'TESTKEY1234567890TESTKEY12345678',
+        onFailure: (err) => failure = err,
+      );
+      expect(failedCount, 0);
+      expect(failure, contains('500'));
+      expect(replaced, hasLength(1));
+    });
+
+    test('RetroAchievementsService.getGameHashes parses accepted MD5 entries', () async {
+      final hashes = await RetroAchievementsService.getGameHashes(
+        11234,
+        apiKey: 'TESTKEY1234567890TESTKEY12345678',
+        client: MockClient((req) async {
+          expect(req.url.path, '/API/API_GetGameHashes.php');
+          expect(req.url.queryParameters['i'], '11234');
+          return http.Response(
+            jsonEncode({
+              'Results': [
+                {'MD5': hashA.toUpperCase(), 'Name': 'Game (USA).chd', 'Labels': ['nointro']},
+                {'MD5': hashB, 'Name': 'Game (EU).chd', 'Labels': []},
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      expect(hashes, hasLength(2));
+      expect(hashes.first.md5, hashA);
+      expect(hashes.first.labels, ['nointro']);
+    });
+
+    test('ArchiveService extracts full cue+bin set and skips large non-ROM PDFs', () async {
+      final workDir = Directory.systemTemp.createTempSync('ra-zip-disc-');
+      try {
+        final discZip = File('${workDir.path}/disc.zip');
+        final discArchive = Archive()
+          ..addFile(ArchiveFile('game.cue', 10, utf8.encode('FILE "game.bin" BINARY')))
+          ..addFile(ArchiveFile('game.bin', 128, List<int>.filled(128, 0x11)));
+        discZip.writeAsBytesSync(ZipEncoder().encode(discArchive));
+        final outDisc = Directory('${workDir.path}/out_disc')..createSync();
+        final pickedCue = await ArchiveService.extractZipForTesting(discZip.path, outDisc.path);
+        expect(pickedCue, isNotNull);
+        expect(pickedCue!.endsWith('game.cue'), isTrue);
+        expect(File('${outDisc.path}/game.bin').existsSync(), isTrue);
+
+        final romZip = File('${workDir.path}/rom.zip');
+        final romArchive = Archive()
+          ..addFile(ArchiveFile('manual.pdf', 512, List<int>.filled(512, 0x20)))
+          ..addFile(ArchiveFile('game.gba', 64, List<int>.filled(64, 0x55)));
+        romZip.writeAsBytesSync(ZipEncoder().encode(romArchive));
+        final outRom = Directory('${workDir.path}/out_rom')..createSync();
+        final pickedRom = await ArchiveService.extractZipForTesting(romZip.path, outRom.path);
+        expect(pickedRom, isNotNull);
+        expect(pickedRom!.endsWith('game.gba'), isTrue);
+      } finally {
+        workDir.deleteSync(recursive: true);
+      }
+    });
   });
 }

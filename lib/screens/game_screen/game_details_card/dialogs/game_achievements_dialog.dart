@@ -13,6 +13,7 @@ import 'package:neostation/services/gamepad/gamepad_navigation_manager.dart';
 import 'package:neostation/themes/corner_radii.dart';
 import 'package:neostation/utils/gamepad_nav.dart';
 import '../tabs/game_details_achievements_tab.dart';
+import 'ra_match_picker_dialog.dart';
 
 /// A full-screen dialog that displays RetroAchievements progress for a single game.
 ///
@@ -102,6 +103,19 @@ class _GameAchievementsDialogState extends State<GameAchievementsDialog> {
     }
   }
 
+  Future<void> _openManualRaMatch() async {
+    final changed = await RaMatchPickerDialog.show(
+      context,
+      game: widget.game,
+      system: widget.system,
+      currentGameId: _identity?.gameId,
+      isManualMatch: _identity?.match == RetroAchievementsMatch.manual,
+    );
+    if (changed && mounted) {
+      _loadAchievements(forceRefresh: true);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -144,6 +158,8 @@ class _GameAchievementsDialogState extends State<GameAchievementsDialog> {
               GameDetailsAchievementsTab(
                 gameInfo: _gameInfo,
                 identity: _identity,
+                apiKey: widget.retroAchievementsProvider.apiKey,
+                onPickManualMatch: _openManualRaMatch,
                 isLoading: _isLoading,
                 topOffset: 0,
                 bottomOffset: 0,

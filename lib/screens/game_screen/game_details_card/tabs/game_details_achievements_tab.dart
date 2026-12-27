@@ -28,10 +28,18 @@ class GameDetailsAchievementsTab extends StatefulWidget {
   /// recognized): shown with the achievements or in place of them.
   final RetroAchievementsIdentity? identity;
 
+  /// Optional personal Web API key used by the accepted-hashes dialog.
+  final String? apiKey;
+
+  /// Optional callback opening the manual RetroAchievements game picker.
+  final VoidCallback? onPickManualMatch;
+
   const GameDetailsAchievementsTab({
     super.key,
     this.gameInfo,
     this.identity,
+    this.apiKey,
+    this.onPickManualMatch,
     required this.isLoading,
     required this.onRefresh,
     this.topOffset = 55.0,
@@ -251,7 +259,11 @@ class GameDetailsAchievementsTabState
                   ),
                 ),
                 if (widget.identity != null)
-                  RetroAchievementsIdentityNote(identity: widget.identity!),
+                  RetroAchievementsIdentityNote(
+                    identity: widget.identity!,
+                    apiKey: widget.apiKey,
+                    onPickManualMatch: widget.onPickManualMatch,
+                  ),
               ],
             ),
           ),
@@ -379,7 +391,12 @@ class GameDetailsAchievementsTabState
                   ),
                   // Found from the title only: this file may not track in game.
                   if (RetroAchievementsIdentityNote.hasContent(widget.identity))
-                    RetroAchievementsIdentityNote(identity: widget.identity!, compact: true),
+                    RetroAchievementsIdentityNote(
+                      identity: widget.identity!,
+                      compact: true,
+                      apiKey: widget.apiKey,
+                      onPickManualMatch: widget.onPickManualMatch,
+                    ),
                   Divider(
                     color: Theme.of(
                       context,

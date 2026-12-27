@@ -8,6 +8,53 @@ import 'config_service.dart';
 import '../utils/optimized_md5_utils.dart';
 import 'package:neostation/services/logger_service.dart';
 
+const List<String> _discDescriptorPriority = [
+  '.m3u',
+  '.cue',
+  '.gdi',
+  '.ccd',
+  '.toc',
+];
+
+const Set<String> _nonRomAuxiliaryExtensions = {
+  '.txt',
+  '.nfo',
+  '.md',
+  '.pdf',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.bmp',
+  '.gif',
+  '.xml',
+  '.json',
+  '.sav',
+  '.srm',
+  '.rtc',
+  '.ips',
+  '.bps',
+  '.ups',
+  '.xdelta',
+  '.cht',
+  '.sbi',
+  '.sub',
+};
+
+const int _maxArchiveDiscEntries = 512;
+const int _maxArchiveDiscBytes = 2 * 1024 * 1024 * 1024;
+
+String? _pickPreferredDescriptor(Iterable<String> paths) {
+  for (final ext in _discDescriptorPriority) {
+    for (final p in paths) {
+      if (path.extension(p).toLowerCase() == ext) return p;
+    }
+  }
+  return null;
+}
+
+bool _isAuxiliaryEntry(String name) =>
+    _nonRomAuxiliaryExtensions.contains(path.extension(name).toLowerCase());
+
 String? _safeExtractTarget(String tempDirPath, String entryName) {
   final normalizedRoot = path.normalize(path.absolute(tempDirPath));
   final candidate = path.normalize(path.join(normalizedRoot, entryName));
@@ -18,32 +65,69 @@ String? _safeExtractTarget(String tempDirPath, String entryName) {
 String? _extract7zFileInIsolate(String archivePath, String tempDirPath) {
   final archive = f7z.SZArchive.open(archivePath);
   try {
-    String? largestFilePath;
-    int largestSize = -1;
-    int largestIndex = -1;
+    bool hasDescriptor = false;
+    int fileCount = 0;
+    int totalBytes = 0;
+    int bestRomIndex = -1;
+    int bestRomSize = -1;
+    int fallbackIndex = -1;
+    int fallbackSize = -1;
 
     for (int i = 0; i < archive.numFiles; i++) {
       final file = archive.getFile(i);
-      if (!file.isDirectory && file.size > largestSize) {
-        largestSize = file.size;
-        largestIndex = i;
+      if (file.isDirectory) continue;
+      if (_safeExtractTarget(tempDirPath, file.name) == null) continue;
+      fileCount++;
+      totalBytes += file.size;
+      final ext = path.extension(file.name).toLowerCase();
+      if (_discDescriptorPriority.contains(ext)) {
+        hasDescriptor = true;
+      }
+      if (file.size > fallbackSize) {
+        fallbackSize = file.size;
+        fallbackIndex = i;
+      }
+      if (!_isAuxiliaryEntry(file.name) && file.size > bestRomSize) {
+        bestRomSize = file.size;
+        bestRomIndex = i;
       }
     }
 
-    if (largestIndex != -1) {
-      final file = archive.getFile(largestIndex);
+    if (hasDescriptor &&
+        fileCount <= _maxArchiveDiscEntries &&
+        totalBytes <= _maxArchiveDiscBytes) {
+      final extracted = <String>[];
+      for (int i = 0; i < archive.numFiles; i++) {
+        final file = archive.getFile(i);
+        if (file.isDirectory) continue;
+        final outPath = _safeExtractTarget(tempDirPath, file.name);
+        if (outPath == null) continue;
+        final outFile = File(outPath);
+        if (!outFile.parent.existsSync()) {
+          outFile.parent.createSync(recursive: true);
+        }
+        archive.extractToFile(i, outPath);
+        extracted.add(outPath);
+      }
+      final preferred = _pickPreferredDescriptor(extracted);
+      if (preferred != null) return preferred;
+    }
+
+    final chosenIndex = bestRomIndex != -1 ? bestRomIndex : fallbackIndex;
+    if (chosenIndex != -1) {
+      final file = archive.getFile(chosenIndex);
       final outPath = _safeExtractTarget(tempDirPath, file.name);
       if (outPath != null) {
         final outFile = File(outPath);
         if (!outFile.parent.existsSync()) {
           outFile.parent.createSync(recursive: true);
         }
-        archive.extractToFile(largestIndex, outPath);
-        largestFilePath = outPath;
+        archive.extractToFile(chosenIndex, outPath);
+        return outPath;
       }
     }
 
-    return largestFilePath;
+    return null;
   } finally {
     archive.dispose();
   }
@@ -55,30 +139,73 @@ String? _extractZipFileInIsolate(String zipPath, String tempDirPath) {
     input = InputFileStream(zipPath);
     final archive = ZipDecoder().decodeStream(input);
 
-    ArchiveFile? largestFile;
-    String? largestOutPath;
+    bool hasDescriptor = false;
+    int fileCount = 0;
+    int totalBytes = 0;
+    ArchiveFile? bestRomFile;
+    String? bestRomOutPath;
+    ArchiveFile? fallbackFile;
+    String? fallbackOutPath;
+    final candidates = <(ArchiveFile, String)>[];
+
     for (final file in archive) {
       if (!file.isFile) continue;
       final candidate = _safeExtractTarget(tempDirPath, file.name);
       if (candidate == null) continue;
-      if (largestFile == null || file.size > largestFile.size) {
-        largestFile = file;
-        largestOutPath = candidate;
+      candidates.add((file, candidate));
+      fileCount++;
+      totalBytes += file.size;
+      if (_discDescriptorPriority.contains(
+        path.extension(file.name).toLowerCase(),
+      )) {
+        hasDescriptor = true;
+      }
+      if (fallbackFile == null || file.size > fallbackFile.size) {
+        fallbackFile = file;
+        fallbackOutPath = candidate;
+      }
+      if (!_isAuxiliaryEntry(file.name) &&
+          (bestRomFile == null || file.size > bestRomFile.size)) {
+        bestRomFile = file;
+        bestRomOutPath = candidate;
       }
     }
 
-    if (largestFile != null && largestOutPath != null) {
-      final outFile = File(largestOutPath);
+    if (hasDescriptor &&
+        fileCount <= _maxArchiveDiscEntries &&
+        totalBytes <= _maxArchiveDiscBytes) {
+      final extracted = <String>[];
+      for (final (file, outPath) in candidates) {
+        final outFile = File(outPath);
+        if (!outFile.parent.existsSync()) {
+          outFile.parent.createSync(recursive: true);
+        }
+        final output = OutputFileStream(outPath);
+        try {
+          file.writeContent(output);
+        } finally {
+          output.closeSync();
+        }
+        extracted.add(outPath);
+      }
+      final preferred = _pickPreferredDescriptor(extracted);
+      if (preferred != null) return preferred;
+    }
+
+    final chosenFile = bestRomFile ?? fallbackFile;
+    final chosenOutPath = bestRomFile != null ? bestRomOutPath : fallbackOutPath;
+    if (chosenFile != null && chosenOutPath != null) {
+      final outFile = File(chosenOutPath);
       if (!outFile.parent.existsSync()) {
         outFile.parent.createSync(recursive: true);
       }
-      final output = OutputFileStream(largestOutPath);
+      final output = OutputFileStream(chosenOutPath);
       try {
-        largestFile.writeContent(output);
+        chosenFile.writeContent(output);
       } finally {
         output.closeSync();
       }
-      return largestOutPath;
+      return chosenOutPath;
     }
     return null;
   } finally {
@@ -181,27 +308,61 @@ class ArchiveService {
       final bytes = await OptimizedMd5Utils.readAllBytes(zipPath);
       final archive = ZipDecoder().decodeBytes(bytes);
 
-      ArchiveFile? largestFile;
-      String? filePath;
+      bool hasDescriptor = false;
+      int fileCount = 0;
+      int totalBytes = 0;
+      ArchiveFile? bestRomFile;
+      String? bestRomPath;
+      ArchiveFile? fallbackFile;
+      String? fallbackPath;
+      final candidates = <(ArchiveFile, String)>[];
 
       for (final file in archive) {
-        if (file.isFile) {
-          final candidate = _safeExtractTarget(tempDirPath, file.name);
-          if (candidate == null) continue;
-          if (largestFile == null || file.size > largestFile.size) {
-            largestFile = file;
-            filePath = candidate;
-          }
+        if (!file.isFile) continue;
+        final candidate = _safeExtractTarget(tempDirPath, file.name);
+        if (candidate == null) continue;
+        candidates.add((file, candidate));
+        fileCount++;
+        totalBytes += file.size;
+        if (_discDescriptorPriority.contains(
+          path.extension(file.name).toLowerCase(),
+        )) {
+          hasDescriptor = true;
+        }
+        if (fallbackFile == null || file.size > fallbackFile.size) {
+          fallbackFile = file;
+          fallbackPath = candidate;
+        }
+        if (!_isAuxiliaryEntry(file.name) &&
+            (bestRomFile == null || file.size > bestRomFile.size)) {
+          bestRomFile = file;
+          bestRomPath = candidate;
         }
       }
 
-      if (largestFile != null && filePath != null) {
-        final outFile = File(filePath);
+      if (hasDescriptor &&
+          fileCount <= _maxArchiveDiscEntries &&
+          totalBytes <= _maxArchiveDiscBytes) {
+        final extracted = <String>[];
+        for (final (file, outPath) in candidates) {
+          final outFile = File(outPath);
+          await outFile.create(recursive: true);
+          await outFile.writeAsBytes(file.content as List<int>);
+          extracted.add(outPath);
+        }
+        final preferred = _pickPreferredDescriptor(extracted);
+        if (preferred != null) return preferred;
+      }
+
+      final chosenFile = bestRomFile ?? fallbackFile;
+      final chosenPath = bestRomFile != null ? bestRomPath : fallbackPath;
+      if (chosenFile != null && chosenPath != null) {
+        final outFile = File(chosenPath);
         await outFile.create(recursive: true);
 
-        await outFile.writeAsBytes(largestFile.content as List<int>);
+        await outFile.writeAsBytes(chosenFile.content as List<int>);
 
-        return filePath;
+        return chosenPath;
       }
       return null;
     } catch (e) {

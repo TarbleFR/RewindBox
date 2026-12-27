@@ -22,6 +22,36 @@ class RetroAchievementsWebException implements Exception {
       '${statusCode == null ? '' : ', HTTP $statusCode'})';
 }
 
+/// One dump / MD5 hash accepted by RetroAchievements for a game
+/// (`API_GetGameHashes.php`).
+class RaSupportedHash {
+  const RaSupportedHash({
+    required this.md5,
+    this.name = '',
+    this.labels = const [],
+    this.patchUrl,
+  });
+
+  final String md5;
+  final String name;
+  final List<String> labels;
+  final String? patchUrl;
+
+  factory RaSupportedHash.fromJson(Map<String, dynamic> json) {
+    final rawLabels = json['Labels'];
+    final labels = rawLabels is List
+        ? rawLabels.map((e) => e.toString()).where((s) => s.isNotEmpty).toList()
+        : const <String>[];
+    final rawPatch = json['PatchUrl']?.toString();
+    return RaSupportedHash(
+      md5: (json['MD5'] ?? '').toString().trim().toLowerCase(),
+      name: (json['Name'] ?? '').toString().trim(),
+      labels: List<String>.unmodifiable(labels),
+      patchUrl: (rawPatch != null && rawPatch.isNotEmpty) ? rawPatch : null,
+    );
+  }
+}
+
 /// Service for interacting with the RetroAchievements API.
 ///
 /// Provides access to user profiles, game achievements, and global community
@@ -81,33 +111,155 @@ class RetroAchievementsService {
   /// Mapping of NeoStation system identifiers to RetroAchievements console IDs.
   static const Map<String, int> _systemMapping = {
     'nes': 7,
+    'fc': 7,
+    'nes-hacks': 7,
+    'fds': 81,
     'snes': 3,
+    'sfc': 3,
+    'snes-hacks': 3,
+    'sfc-hacks': 3,
+    'satellaview': 3,
     'gb': 4,
+    'gb-hacks': 4,
     'gbc': 6,
+    'gbc-hacks': 6,
     'gba': 5,
+    'gba-hacks': 5,
     'n64': 2,
     'gc': 16,
     'gcn': 16,
+    'gamecube': 16,
     'wii': 19,
+    'ds': 18,
     'nds': 18,
+    'dsi': 78,
     // Reserved console ID, not an assertion of native achievement support.
     // The central capability policy keeps 3DS disabled until official rollout.
     '3ds': 62,
     'genesis': 1,
+    'md': 1,
+    'md-hacks': 1,
+    'gen-hacks': 1,
+    'mcd': 9,
+    'scd': 9,
+    'segacd': 9,
+    '32x': 10,
     'sms': 11,
+    'mark3': 11,
     'gg': 15,
+    'gg-hacks': 15,
+    'sg1k': 33,
+    'sat': 39,
     'saturn': 39,
+    'dc': 40,
     'dreamcast': 40,
+    'ps1': 12,
     'psx': 12,
     'ps2': 21,
+    'ps3': 82,
     'psp': 41,
+    'pspminis': 41,
+    'pce': 8,
+    'tg16': 8,
+    'pccd': 76,
+    'tgcd': 76,
+    'pcfx': 49,
+    '3do': 43,
+    'ngcd': 56,
+    'ngp': 14,
+    'ngpc': 14,
+    'ws': 53,
+    'wsc': 53,
+    'vb': 28,
+    'cv': 44,
+    'intv': 45,
+    'mo2': 23,
+    'chf': 57,
+    'vect': 46,
+    'mini': 24,
+    'duck': 69,
+    'wsv': 63,
+    'ard': 71,
+    'wasm4': 72,
+    'uze': 80,
     'atari2600': 25,
+    '2600': 25,
     'atari7800': 51,
+    '7800': 51,
+    'jag': 17,
+    'jagcd': 77,
     'lynx': 13,
-    'neogeo': 56,
+    'neogeo': 27,
+    'arc': 27,
     'arcade': 27,
+    'fbneo': 27,
+    'cps1': 27,
+    'cps2': 27,
+    'cps3': 27,
+    'mame': 27,
     'msx': 29,
   };
+
+  /// Canonical sister consoles whose hashes share a folder in RewindBox
+  /// (e.g. NES/FDS, DS/DSi, PCE/PCE-CD).
+  static List<int> relatedConsoleIds(int consoleId) => switch (consoleId) {
+    7 => const [7, 81],
+    81 => const [81, 7],
+    18 => const [18, 78],
+    78 => const [78, 18],
+    8 => const [8, 76],
+    76 => const [76, 8],
+    _ => [consoleId],
+  };
+
+  /// Returns the MD5 hashes accepted by RetroAchievements for [gameId]
+  /// (`API_GetGameHashes.php`). Uses the user's own Web API key only.
+  static Future<List<RaSupportedHash>> getGameHashes(
+    int gameId, {
+    String? apiKey,
+    http.Client? client,
+  }) async {
+    final effectiveApiKey = resolveApiKey(apiKey);
+    if (effectiveApiKey.isEmpty || gameId <= 0) {
+      return const [];
+    }
+    final url = Uri.parse('$_baseUrl/API_GetGameHashes.php').replace(
+      queryParameters: {
+        'i': gameId.toString(),
+        'y': effectiveApiKey,
+      },
+    );
+    final headers = {
+      'User-Agent': 'NeoStation/1.0',
+      'Accept': 'application/json',
+    };
+    final http.Response response;
+    try {
+      response = await (client == null
+              ? http.get(url, headers: headers)
+              : client.get(url, headers: headers))
+          .timeout(const Duration(seconds: 15));
+    } catch (e) {
+      _log.w('RetroAchievements game hashes request failed (${e.runtimeType})');
+      return const [];
+    }
+    if (response.statusCode != 200) {
+      _log.w('RetroAchievements game hashes HTTP ${response.statusCode}');
+      return const [];
+    }
+    try {
+      final decoded = json.decode(response.body);
+      final results = decoded is Map ? decoded['Results'] : null;
+      if (results is! List) return const [];
+      return results
+          .whereType<Map>()
+          .map((item) => RaSupportedHash.fromJson(Map<String, dynamic>.from(item)))
+          .where((h) => h.md5.isNotEmpty)
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
 
   /// Returns the RetroAchievements console ID for a given NeoStation system name.
   static int? getConsoleIdForSystem(String systemFolderName) {

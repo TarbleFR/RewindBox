@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:neostation/services/logger_service.dart';
@@ -7,6 +9,7 @@ import '../repositories/system_repository.dart';
 import '../utils/optimized_md5_utils.dart';
 import 'archive_service.dart';
 import 'retro_achievements_identity.dart';
+import 'retro_achievements_service.dart';
 
 /// Service responsible for generating system-specific hashes required by
 /// RetroAchievements (RA) for game identification.
@@ -74,14 +77,35 @@ class RetroAchievementsHashService {
           _log.w('RetroAchievements identity unavailable: $e');
         }
         final stored = record?.hash;
-        if (stored != null && stored.isNotEmpty && record!.algorithm >= RetroAchievementsNativeHash.algorithm) {
-          return stored;
+        if (stored != null && stored.isNotEmpty) {
+          final isCurrent = record!.algorithm >= RetroAchievementsNativeHash.algorithm;
+          final alreadyRecognized =
+              record.algorithm >= 2 && record.gameId != null && record.gameId! > 0;
+          if (isCurrent || alreadyRecognized) {
+            return stored;
+          }
         }
       } else if (game.raHash != null && game.raHash!.isNotEmpty) {
         return game.raHash;
       }
 
-      if (!await OptimizedMd5Utils.fileExists(romPath)) {
+      // PS3 directory layouts: resolve .../PS3_GAME/USRDIR/EBOOT.BIN or .../USRDIR/EBOOT.BIN.
+      String resolvedRomPath = romPath;
+      if (Directory(romPath).existsSync()) {
+        final candidates = [
+          '$romPath/PS3_GAME/USRDIR/EBOOT.BIN',
+          '$romPath/USRDIR/EBOOT.BIN',
+        ];
+        String? foundEboot;
+        for (final candidate in candidates) {
+          if (File(candidate).existsSync()) {
+            foundEboot = candidate;
+            break;
+          }
+        }
+        if (foundEboot == null) return null;
+        resolvedRomPath = foundEboot;
+      } else if (!await OptimizedMd5Utils.fileExists(resolvedRomPath)) {
         return null;
       }
 
@@ -90,13 +114,13 @@ class RetroAchievementsHashService {
         if (existingHash != null && existingHash.isNotEmpty) {
           return existingHash;
         }
-        final fileSize = await OptimizedMd5Utils.getFileSize(romPath);
+        final fileSize = await OptimizedMd5Utils.getFileSize(resolvedRomPath);
         if (fileSize > maxFileSizeBytes) {
           return null;
         }
       }
 
-      String romPathToProcess = romPath;
+      String romPathToProcess = resolvedRomPath;
       final bool isArchive =
           (romPathToProcess.toLowerCase().endsWith('.zip') ||
               romPathToProcess.toLowerCase().endsWith('.7z')) &&
@@ -322,10 +346,7 @@ class RetroAchievementsHashService {
         await override(raHash, raConsoleId);
         return;
       }
-      final gameId = await RetroAchievementsRepository.getGameIdByHash(
-        raHash,
-        raConsoleId,
-      );
+      final gameId = await _resolveBundledGameId(raHash, raConsoleId);
 
       if (gameId != null) {
         await RetroAchievementsRepository.updateRomRaGameId(
@@ -338,5 +359,31 @@ class RetroAchievementsHashService {
     } catch (e) {
       _log.e('Error looking up game ID by hash: $e');
     }
+  }
+
+  static Future<int?> _resolveBundledGameId(
+    String raHash,
+    String raConsoleId,
+  ) async {
+    final primary = await RetroAchievementsRepository.getGameIdByHash(
+      raHash,
+      raConsoleId,
+    );
+    if (primary != null && primary > 0) return primary;
+
+    final parsed = int.tryParse(raConsoleId);
+    if (parsed != null) {
+      for (final sister in RetroAchievementsService.relatedConsoleIds(parsed)) {
+        if (sister == parsed) continue;
+        final match = await RetroAchievementsRepository.getGameIdByHash(
+          raHash,
+          sister.toString(),
+        );
+        if (match != null && match > 0) return match;
+      }
+    }
+
+    final any = await RetroAchievementsRepository.findGameIdByHash(raHash);
+    return (any != null && any > 0) ? any : null;
   }
 }

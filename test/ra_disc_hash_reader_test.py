@@ -111,6 +111,101 @@ def write_cso(iso, target, version=1, align=0, block_size=2048):
     pathlib.Path(target).write_bytes(header + b''.join(struct.pack('<I', e) for e in index) + payload)
 
 
+def _lz4_literal_only(block):
+    out = bytearray()
+    n = len(block)
+    if n < 15:
+        out.append(n << 4)
+    else:
+        out.append(0xF0)
+        rem = n - 15
+        while rem >= 255:
+            out.append(0xFF)
+            rem -= 255
+        out.append(rem)
+    out += block
+    return bytes(out)
+
+
+def _lz4_encode_block(block):
+    # Test both literal-only and overlapping RLE-style LZ4 match encoding.
+    if len(block) >= 16 and block == (block[:3] * ((len(block) + 2) // 3))[:len(block)]:
+        match_len = len(block) - 3
+        rem = match_len - 4
+        out = bytearray([(3 << 4) | (15 if rem >= 15 else rem)])
+        out += block[:3]
+        out += struct.pack('<H', 3)
+        if rem >= 15:
+            rem -= 15
+            while rem >= 255:
+                out.append(0xFF)
+                rem -= 255
+            out.append(rem)
+        return bytes(out)
+    return _lz4_literal_only(block)
+
+
+def write_zso(iso, target, align=0, block_size=2048):
+    """ZISO (LZ4-compressed CSO) with raw fallback for incompressible blocks."""
+    data = pathlib.Path(iso).read_bytes()
+    blocks = [data[i:i + block_size] for i in range(0, len(data), block_size)]
+    header = b'ZISO' + struct.pack('<IQIBBH', 24, len(data), block_size, 1, align, 0)
+    index_size = (len(blocks) + 1) * 4
+    position = 24 + index_size
+    index, payload = [], bytearray()
+    for block in blocks:
+        pad = (-position) % (1 << align)
+        payload += b'\x00' * pad
+        position += pad
+        packed = _lz4_encode_block(block)
+        if len(packed) >= len(block):
+            index.append((position >> align) | 0x80000000)
+            payload += block
+            position += len(block)
+        else:
+            index.append(position >> align)
+            payload += packed
+            position += len(packed)
+    pad = (-position) % (1 << align)
+    payload += b'\x00' * pad
+    position += pad
+    index.append(position >> align)
+    pathlib.Path(target).write_bytes(header + b''.join(struct.pack('<I', e) for e in index) + payload)
+
+
+def write_psx_pbp(raw_track_bytes, target, multi_disc=False, encrypted=False):
+    """Synthetic PS1 PBP (PSISOIMG0000 or PSTITLEIMG0000 Disc 1)."""
+    block_bytes = 16 * 2352
+    padded = raw_track_bytes + b'\x00' * (-len(raw_track_bytes) % block_bytes)
+    blocks = [padded[i:i + block_bytes] for i in range(0, len(padded), block_bytes)]
+    psisoimg = bytearray(0x100000)
+    psisoimg[0:12] = b'PSISOIMG0000'
+    if encrypted:
+        psisoimg[0x400:0x404] = b'\x00PGD'
+    image = bytearray()
+    for i, blk in enumerate(blocks):
+        comp = zlib.compressobj(9, zlib.DEFLATED, -15)
+        packed = comp.compress(blk) + comp.flush()
+        if len(packed) >= len(blk):
+            data = blk
+        else:
+            data = packed
+        entry_off = 0x4000 + i * 32
+        struct.pack_into('<IH', psisoimg, entry_off, len(image), len(data))
+        image += data
+    header = bytearray(40)
+    header[0:4] = b'\x00PBP'
+    psar_offset = len(header)
+    struct.pack_into('<I', header, 0x24, psar_offset)
+    if multi_disc:
+        pstitle = bytearray(0x220)
+        pstitle[0:14] = b'PSTITLEIMG0000'
+        struct.pack_into('<I', pstitle, 0x200, len(pstitle))
+        pathlib.Path(target).write_bytes(bytes(header + pstitle + psisoimg + image))
+    else:
+        pathlib.Path(target).write_bytes(bytes(header + psisoimg + image))
+
+
 @unittest.skipUnless(all(shutil.which(tool) for tool in ('gcc', 'chdman', 'genisoimage'))
                      and pathlib.Path('/usr/include/zlib.h').exists(),
                      'gcc, zlib, chdman and genisoimage are required')
@@ -218,8 +313,58 @@ class DiscHashReaderTest(unittest.TestCase):
         cue = self.psx_cue('psxm3u')
         chd = self.chd(cue)
         playlist = self.tmp / 'psxm3u.m3u'
-        playlist.write_text(chd.name + '\n')
+        playlist.write_bytes(
+            ('\ufeff#EXTM3U\r\n# Disc list\r\n.\\' + chd.name + '|Disc 1\r\n').encode('utf-8')
+        )
         self.assertEqual(self.hash(PSX, playlist), self.hash(PSX, cue, default_reader=True))
+
+    def test_playstation_pbp_single_multi_and_encrypted(self):
+        cue = self.psx_cue('psxpbp')
+        raw = (self.tmp / 'psxpbp.bin').read_bytes()
+        single = self.tmp / 'psxpbp-single.pbp'
+        multi = self.tmp / 'psxpbp-multi.pbp'
+        enc = self.tmp / 'psxpbp-enc.pbp'
+        write_psx_pbp(raw, single, multi_disc=False)
+        write_psx_pbp(raw, multi, multi_disc=True)
+        write_psx_pbp(raw, enc, encrypted=True)
+        self.assert_same(PSX, cue, single, multi)
+        self.assertEqual(self.hash(PSX, enc), 'FAIL')
+
+    def test_clonecd_ccd_img_psx_and_pce_cd(self):
+        psx_cue = self.psx_cue('psxccd')
+        psx_raw = (self.tmp / 'psxccd.bin').read_bytes()
+        (self.tmp / 'psxccd_img.img').write_bytes(psx_raw)
+        psx_ccd = self.tmp / 'psxccd_img.ccd'
+        psx_ccd.write_text(
+            '[Entry 1]\nPoint=0x01\nControl=0x04\nPLBA=0\n'
+            '[TRACK 1]\nMODE=2\n'
+        )
+        self.assert_same(PSX, psx_cue, psx_ccd)
+
+        pce_cue = self.pce_cue('pceccd', stored_pregap=True)
+        pce_raw = (self.tmp / 'pceccd.bin').read_bytes()
+        (self.tmp / 'pceccd_img.img').write_bytes(pce_raw)
+        pce_ccd = self.tmp / 'pceccd_img.ccd'
+        pce_ccd.write_text(
+            '[Entry 1]\nPoint=0x01\nControl=0x00\nPLBA=0\n'
+            '[Entry 2]\nPoint=0x02\nControl=0x04\nPLBA=450\n'
+            '[TRACK 1]\nMODE=0\n'
+            '[TRACK 2]\nMODE=1\n'
+        )
+        self.assert_same(PCE_CD, pce_cue, pce_ccd)
+
+    def test_cue_case_mismatch_and_renamed_cue(self):
+        cue = self.psx_cue('casecue')
+        expected = self.hash(PSX, cue, default_reader=True)
+        upper_cue = self.tmp / 'casecue-upper.cue'
+        upper_cue.write_text(cue.read_text().replace('casecue.bin', 'CASECUE.BIN'))
+        self.assertEqual(self.hash(PSX, upper_cue), expected)
+
+        renamed_bin = self.tmp / 'renamed_game.bin'
+        renamed_bin.write_bytes((self.tmp / 'casecue.bin').read_bytes())
+        renamed_cue = self.tmp / 'renamed_game.cue'
+        renamed_cue.write_text(cue.read_text().replace('casecue.bin', 'old_name.bin'))
+        self.assertEqual(self.hash(PSX, renamed_cue), expected)
 
     def test_saturn_and_sega_cd_chd_match_cue(self):
         for console, marker, name in ((SATURN, b'SEGA SEGASATURN ', 'saturn'),
@@ -295,6 +440,9 @@ class DiscHashReaderTest(unittest.TestCase):
             target = self.tmp / ('psp-v%d-a%d.cso' % (version, align))
             write_cso(iso, target, version=version, align=align)
             variants.append(target)
+        zso = self.tmp / 'psp.zso'
+        write_zso(iso, zso, align=2)
+        variants.append(zso)
         self.assert_same(PSP, iso, *variants, self.chd(iso, 'createdvd'))
 
     # -------------------------------------------------------- robustness
@@ -332,8 +480,28 @@ class DiscReaderWiringContractTest(unittest.TestCase):
     def test_in_game_client_and_library_use_the_same_reader(self):
         client = self.read('packages/libretro_internal_bridge/ios/Classes/LibretroAchievements.m')
         self.assertIn('rb_hash_install_disc_reader(&hashCallbacks);', client)
+        self.assertIn('rb_hash_resolve_playlist(', client)
         self.assertIn('rc_client_set_hash_callbacks(_client, &hashCallbacks);', client)
         self.assertNotIn('rc_hash_init_default_cdreader', client)
+        header = self.read('packages/libretro_internal_bridge/ios/Classes/RBDiscHashReader.h')
+        self.assertIn('rb_hash_resolve_playlist(', header)
+        reader = self.read('packages/libretro_internal_bridge/ios/Classes/RBDiscHashReader.c')
+        for field in (
+            'callbacks->filereader.open = rb_filereader_open;',
+            'callbacks->filereader.seek = rb_filereader_seek;',
+            'callbacks->filereader.tell = rb_filereader_tell;',
+            'callbacks->filereader.read = rb_filereader_read;',
+            'callbacks->filereader.close = rb_filereader_close;',
+        ):
+            self.assertIn(field, reader)
+        beetle = self.read('packages/beetle_metal_internal_bridge/ios/Classes/BeetleMetalAchievements.mm')
+        self.assertIn('BMRAResolvePlaylist', beetle)
+        self.assertIn('rc_client_set_hash_callbacks(client, &hashCallbacks);', beetle)
+        self.assertIn('_triedFileFallback', beetle)
+        self.assertNotIn('rc_hash_init_default_cdreader', beetle)
+        desmume = self.read('packages/desmume_metal_internal_bridge/ios/Classes/DesmumeMetalAchievements.mm')
+        self.assertIn('_triedFileFallback', desmume)
+        self.assertIn('NSURLContentModificationDateKey', desmume)
         plugin = self.read('packages/libretro_internal_bridge/ios/Classes/LibretroInternalBridgePlugin.m')
         self.assertIn('[call.method isEqualToString:@"retroAchievementsHash"]', plugin)
         self.assertIn('rb_hash_generate_for_file(hash, consoleId, file.fileSystemRepresentation)', plugin)

@@ -8,6 +8,7 @@ import '../l10n/retro_achievements_status_locale.dart';
 import '../models/retro_achievements_session.dart';
 import '../repositories/retro_achievements_repository.dart';
 import 'retroachievements_hash_service.dart';
+import 'ra_library_match_runner.dart';
 import 'logger_service.dart';
 
 /// Session error codes meaning RetroAchievements refused the stored in-game
@@ -284,6 +285,8 @@ class RetroAchievementsSessionService extends ChangeNotifier {
   Future<Map<String, Object?>> prepareLaunch({required String engine,
     required String system, String? core, required String language, bool systemMenu = false,
     String? contentPath}) async {
+    // Pause any background library matching so launching a game stays responsive.
+    RaLibraryMatchRunner.shared.pause();
     await initialize();
     await _writes;
     final capability = RetroAchievementsCapabilities.forEngine(engine,

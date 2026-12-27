@@ -84,12 +84,18 @@ class JsonConfigService {
 
             final systemId = systemData['id']?.toString().toLowerCase();
             final rawRaId = systemData['ids']?['retroachievements'];
-            // Preserve Wii RetroAchievements console ID (19) even when an older
+            // Preserve RetroAchievements console IDs even when an older
             // upstream systems cache file still reports null.
-            final resolvedRaId =
-                (rawRaId == null || rawRaId.toString() == '0' || rawRaId.toString().isEmpty) &&
-                    systemId == 'wii'
-                ? 19
+            final bool missingRaId = rawRaId == null ||
+                rawRaId.toString() == '0' ||
+                rawRaId.toString().isEmpty;
+            final resolvedRaId = missingRaId
+                ? switch (systemId) {
+                    'wii' => 19,
+                    'pspminis' => 41,
+                    'satellaview' => 3,
+                    _ => rawRaId,
+                  }
                 : rawRaId;
 
             final flatMap = <String, dynamic>{

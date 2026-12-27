@@ -3,6 +3,29 @@ import '../data/datasources/sqlite_service.dart';
 import '../models/database_game_model.dart';
 import '../models/retro_achievements_dashboard_models.dart';
 import '../models/retro_achievements_session.dart';
+import '../services/ra_catalogue_service.dart';
+import '../services/retro_achievements_service.dart';
+
+/// Compact game entry returned by title searches against `app_ra_game_list`.
+class RaGameListEntry {
+  const RaGameListEntry({
+    required this.gameId,
+    required this.title,
+    required this.consoleId,
+    required this.consoleName,
+    this.numAchievements = 0,
+    this.points = 0,
+    this.hashCount = 0,
+  });
+
+  final int gameId;
+  final String title;
+  final int consoleId;
+  final String consoleName;
+  final int numAchievements;
+  final int points;
+  final int hashCount;
+}
 
 /// Repository for RetroAchievements data access.
 class RetroAchievementsRepository {
@@ -130,6 +153,280 @@ class RetroAchievementsRepository {
   /// Resolves RA game_id by MD5 hash and console ID string.
   static Future<int?> getGameIdByHash(String raHash, String raConsoleId) =>
       SqliteService.getRetroAchievementsGameIdByHash(raHash, raConsoleId);
+
+  static Future<void> _ensureCatalogueSyncTable(DatabaseExecutorAdapter db) =>
+      db.execute('''CREATE TABLE IF NOT EXISTS ra_catalogue_sync (
+        console_id INTEGER PRIMARY KEY,
+        refreshed_at INTEGER NOT NULL,
+        game_count INTEGER NOT NULL DEFAULT 0,
+        hash_count INTEGER NOT NULL DEFAULT 0
+      )''');
+
+  /// Lists distinct RetroAchievements console IDs present in the user's ROM
+  /// library (expanded with canonical sister consoles) and their last sync time.
+  static Future<List<RaLibraryConsoleSync>> getLibraryRaConsoles() async {
+    final db = await SqliteService.getDatabase();
+    await _ensureCatalogueSyncTable(db);
+    final rows = await db.rawQuery('''
+      SELECT DISTINCT s.ra_id AS console_id, sync.refreshed_at AS refreshed_at
+      FROM user_roms ur
+      JOIN app_systems s ON ur.app_system_id = s.id
+      LEFT JOIN ra_catalogue_sync sync ON sync.console_id = s.ra_id
+      WHERE s.ra_id IS NOT NULL AND s.ra_id > 0
+      ORDER BY s.ra_id ASC
+    ''');
+    final syncMap = <int, DateTime?>{};
+    final result = <RaLibraryConsoleSync>[];
+    for (final row in rows) {
+      final cid = int.tryParse(row['console_id']?.toString() ?? '') ?? 0;
+      if (cid <= 0) continue;
+      final ts = int.tryParse(row['refreshed_at']?.toString() ?? '');
+      final refreshedAt = ts != null && ts > 0
+          ? DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true)
+          : null;
+      syncMap[cid] = refreshedAt;
+      result.add(RaLibraryConsoleSync(consoleId: cid, refreshedAt: refreshedAt));
+    }
+    final existing = syncMap.keys.toSet();
+    final extras = <int>{};
+    for (final cid in existing) {
+      for (final sister in RetroAchievementsService.relatedConsoleIds(cid)) {
+        if (sister > 0 && !existing.contains(sister)) extras.add(sister);
+      }
+    }
+    if (extras.isNotEmpty) {
+      final placeholders = List.filled(extras.length, '?').join(',');
+      final extraRows = await db.rawQuery(
+        'SELECT console_id, refreshed_at FROM ra_catalogue_sync WHERE console_id IN ($placeholders)',
+        extras.toList(),
+      );
+      final extraTimes = <int, DateTime?>{
+        for (final r in extraRows)
+          (int.tryParse(r['console_id']?.toString() ?? '') ?? 0): () {
+            final ts = int.tryParse(r['refreshed_at']?.toString() ?? '');
+            return ts != null && ts > 0
+                ? DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true)
+                : null;
+          }(),
+      };
+      for (final cid in extras) {
+        result.add(
+          RaLibraryConsoleSync(consoleId: cid, refreshedAt: extraTimes[cid]),
+        );
+      }
+    }
+    return result;
+  }
+
+  /// Atomically replaces one console's entries in `app_ra_game_list`.
+  static Future<void> replaceRaCatalogue(
+    int consoleId,
+    List<RaCatalogueEntry> entries,
+    DateTime refreshedAt,
+  ) async {
+    final db = await SqliteService.getDatabase();
+    var hashCount = 0;
+    await db.transaction((txn) async {
+      await _ensureCatalogueSyncTable(txn);
+      await txn.execute('DELETE FROM app_ra_game_list WHERE console_id = ?', [
+        consoleId,
+      ]);
+      for (final entry in entries) {
+        for (final hash in entry.hashes) {
+          hashCount++;
+          await txn.rawInsert(
+            '''INSERT INTO app_ra_game_list (
+              game_id, title, console_id, console_name, image_icon,
+              num_achievements, num_leaderboards, points, date_modified,
+              forum_topic_id, hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            [
+              entry.gameId,
+              entry.title,
+              consoleId,
+              entry.consoleName,
+              entry.imageIcon,
+              entry.numAchievements,
+              entry.numLeaderboards,
+              entry.points,
+              entry.dateModified,
+              entry.forumTopicId,
+              hash,
+            ],
+          );
+        }
+      }
+      await txn.rawInsert(
+        '''INSERT INTO ra_catalogue_sync (console_id, refreshed_at, game_count, hash_count)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(console_id) DO UPDATE SET
+          refreshed_at = excluded.refreshed_at,
+          game_count = excluded.game_count,
+          hash_count = excluded.hash_count''',
+        [
+          consoleId,
+          refreshedAt.toUtc().millisecondsSinceEpoch,
+          entries.length,
+          hashCount,
+        ],
+      );
+    });
+    await SqliteService.recordLiveRaCatalogueSync(
+      '$consoleId:${refreshedAt.toUtc().millisecondsSinceEpoch}:$hashCount',
+    );
+    clearHashLookupCache();
+  }
+
+  /// Most recent successful live catalogue sync timestamp, or null if never synced.
+  static Future<DateTime?> getCatalogueLastSync() async {
+    final db = await SqliteService.getDatabase();
+    await _ensureCatalogueSyncTable(db);
+    final rows = await db.rawQuery(
+      'SELECT MAX(refreshed_at) AS latest FROM ra_catalogue_sync',
+    );
+    if (rows.isEmpty) return null;
+    final ts = int.tryParse(rows.first['latest']?.toString() ?? '');
+    if (ts == null || ts <= 0) return null;
+    return DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true);
+  }
+
+  /// Strips diacritics, leading "the ", punctuation and extra spaces for fuzzy
+  /// title matching.
+  static String normalizeSearchTitle(String value) {
+    var s = value.toLowerCase();
+    const accents = {
+      'à': 'a', 'á': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a', 'å': 'a',
+      'è': 'e', 'é': 'e', 'ê': 'e', 'ë': 'e',
+      'ì': 'i', 'í': 'i', 'î': 'i', 'ï': 'i',
+      'ò': 'o', 'ó': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o',
+      'ù': 'u', 'ú': 'u', 'û': 'u', 'ü': 'u',
+      'ý': 'y', 'ÿ': 'y', 'ñ': 'n', 'ç': 'c', 'œ': 'oe', 'æ': 'ae',
+    };
+    accents.forEach((k, v) => s = s.replaceAll(k, v));
+    s = s
+        .replaceAll(RegExp(r'\([^)]*\)'), ' ')
+        .replaceAll(RegExp(r'\[[^\]]*\]'), ' ')
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (s.startsWith('the ')) s = s.substring(4);
+    return s;
+  }
+
+  /// Searches `app_ra_game_list` for [query] in [consoleId] and its canonical
+  /// sister consoles. Base games are ordered ahead of hacks and subsets.
+  static Future<List<RaGameListEntry>> searchRaGamesByTitle(
+    String consoleId,
+    String query, {
+    int limit = 40,
+  }) async {
+    final parsedConsole = int.tryParse(consoleId);
+    if (parsedConsole == null || parsedConsole <= 0) return const [];
+    final consoles = RetroAchievementsService.relatedConsoleIds(parsedConsole);
+    final placeholders = List.filled(consoles.length, '?').join(',');
+    final normalized = normalizeSearchTitle(query);
+    final tokens = normalized
+        .split(' ')
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    final db = await SqliteService.getDatabase();
+
+    final whereParts = <String>['g.console_id IN ($placeholders)'];
+    final args = <Object?>[...consoles];
+    if (tokens.isNotEmpty) {
+      for (final token in tokens.take(6)) {
+        whereParts.add('LOWER(g.title) LIKE ?');
+        args.add('%$token%');
+      }
+    }
+    final preferHack = normalized.contains('hack');
+    args.addAll([
+      preferHack ? 1 : 0,
+      preferHack ? 1 : 0,
+      preferHack ? 1 : 0,
+      limit,
+    ]);
+
+    final rows = await db.rawQuery('''
+      SELECT
+        g.game_id,
+        MAX(g.title) AS title,
+        g.console_id,
+        MAX(g.console_name) AS console_name,
+        MAX(g.num_achievements) AS num_achievements,
+        MAX(g.points) AS points,
+        COUNT(*) AS hash_count
+      FROM app_ra_game_list g
+      WHERE ${whereParts.join(' AND ')}
+      GROUP BY g.game_id, g.console_id
+      ORDER BY
+        CASE
+          WHEN ? = 1 AND MAX(g.title) LIKE '~Hack~%' THEN 0
+          WHEN ? = 1 THEN 1
+          WHEN ? = 0 AND MAX(g.title) LIKE '~Hack~%' THEN 1
+          ELSE 0
+        END,
+        CASE WHEN MAX(g.title) LIKE '%[Subset%' THEN 1 ELSE 0 END,
+        LENGTH(MAX(g.title)) ASC,
+        MAX(g.title) ASC
+      LIMIT ?
+    ''', args);
+
+    return rows
+        .map(
+          (row) => RaGameListEntry(
+            gameId: int.tryParse(row['game_id']?.toString() ?? '0') ?? 0,
+            title: row['title']?.toString() ?? '',
+            consoleId: int.tryParse(row['console_id']?.toString() ?? '0') ?? 0,
+            consoleName: row['console_name']?.toString() ?? '',
+            numAchievements:
+                int.tryParse(row['num_achievements']?.toString() ?? '0') ?? 0,
+            points: int.tryParse(row['points']?.toString() ?? '0') ?? 0,
+            hashCount: int.tryParse(row['hash_count']?.toString() ?? '0') ?? 0,
+          ),
+        )
+        .where((e) => e.gameId > 0)
+        .toList(growable: false);
+  }
+
+  /// Non-binding title suggestion when a ROM's hash is not recognized.
+  static Future<({int gameId, String title, int numAchievements})?>
+  findCandidateGameByTitle(String systemFolderName, String rawTitle) async {
+    final cleaned = rawTitle.contains('.')
+        ? rawTitle.substring(0, rawTitle.lastIndexOf('.'))
+        : rawTitle;
+    final normalized = normalizeSearchTitle(cleaned);
+    if (normalized.length < 3) return null;
+
+    final db = await SqliteService.getDatabase();
+    final sysRows = await db.rawQuery(
+      'SELECT ra_id FROM app_systems WHERE folder_name = ? LIMIT 1',
+      [systemFolderName],
+    );
+    int? cid = sysRows.isEmpty
+        ? null
+        : int.tryParse(sysRows.first['ra_id']?.toString() ?? '');
+    cid ??= RetroAchievementsService.getConsoleIdForSystem(systemFolderName);
+    if (cid == null || cid <= 0) return null;
+
+    final matches = await searchRaGamesByTitle(cid.toString(), cleaned, limit: 8);
+    if (matches.isEmpty) return null;
+    for (final entry in matches) {
+      if (normalizeSearchTitle(entry.title) == normalized) {
+        return (
+          gameId: entry.gameId,
+          title: entry.title,
+          numAchievements: entry.numAchievements,
+        );
+      }
+    }
+    final first = matches.first;
+    return (
+      gameId: first.gameId,
+      title: first.title,
+      numAchievements: first.numAchievements,
+    );
+  }
 
   // ── ROM RA-data update ─────────────────────────────────────────────────────
 

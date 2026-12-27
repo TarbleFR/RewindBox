@@ -1070,14 +1070,26 @@ abstract final class BeetleMetalInternalService {
           raGameHash = rec.hash;
         }
       } catch (_) {}
+      final lowerRom = normalizedRom.toLowerCase();
+      final isArchive = lowerRom.endsWith('.zip') || lowerRom.endsWith('.7z');
+      if ((raGameHash == null || raGameHash.isEmpty) && isArchive) {
+        try {
+          raGameHash = await RetroAchievementsHashService.generateHashForGame(
+            game,
+          ).timeout(const Duration(seconds: 15), onTimeout: () => null);
+        } catch (e) {
+          _log.w('[BeetleMetal] RA archive hash failed ($e); falling back.');
+        }
+      }
       if ((raGameHash == null || raGameHash.isEmpty) &&
+          !isArchive &&
           RetroAchievementsNativeHash.available) {
         try {
-          // 2. Direct native rcheevos + RBDiscHashReader (.chd/.cue/.bin/.pbp) for PS1 (console 12)
+          // 2. Direct native rcheevos + RBDiscHashReader (.chd/.cue/.bin/.pbp/.ccd/.m3u) for PS1 (console 12)
           raGameHash = await RetroAchievementsNativeHash.hash(
             normalizedRom,
             kRaConsolePlayStation,
-          ).timeout(const Duration(seconds: 6), onTimeout: () => null);
+          ).timeout(const Duration(seconds: 15), onTimeout: () => null);
           if (raGameHash != null && raGameHash.isNotEmpty) {
             try {
               await RetroAchievementsHashService.identityStore.saveHash(
@@ -1093,11 +1105,12 @@ abstract final class BeetleMetalInternalService {
         }
       }
       if ((raGameHash == null || raGameHash.isEmpty) &&
+          !isArchive &&
           !RetroAchievementsNativeHash.available) {
         try {
           raGameHash = await RetroAchievementsHashService.generateHashForGame(
             game,
-          ).timeout(const Duration(seconds: 6), onTimeout: () => null);
+          ).timeout(const Duration(seconds: 15), onTimeout: () => null);
         } catch (e) {
           _log.w('[BeetleMetal] RA pre-hash skipped ($e); native rcheevos will identify file.');
         }

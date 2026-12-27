@@ -13,8 +13,15 @@
 #import <retro_achievements_session/RBRASession.h>
 
 #include <atomic>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <dirent.h>
+#include <limits.h>
 #include <mutex>
+#include <strings.h>
+#include <zlib.h>
 
 #include "rc_api_request.h"
 #include "rc_client.h"
@@ -66,6 +73,7 @@ static BOOL BMRAIsValidMd5Hex(NSString* hash) {
     NSString* _errorCode;
     BOOL _started;
     BOOL _loadStarted;
+    BOOL _triedFileFallback;
     uint32_t _idleDivider;
     std::atomic<bool> _shutdown;
     std::atomic<bool> _failed;
@@ -82,6 +90,570 @@ static BOOL BMRAIsValidMd5Hex(NSString* hash) {
     std::atomic<unsigned> _gameId;
     std::atomic<uint64_t> _framesProcessed;
 }
+
+#pragma mark - Standalone PS1 Disc Hash Reader (M3U / APFS CI / PBP / CCD / renamed CUE)
+
+namespace {
+
+constexpr uint32_t kBMRACdSectorBytes = 2352u;
+constexpr uint32_t kBMRAPbpBlockSectors = 16u;
+constexpr uint32_t kBMRAPbpBlockBytes = kBMRAPbpBlockSectors * kBMRACdSectorBytes;
+constexpr uint32_t kBMRAPbpMaxBlocks = 22500u;
+constexpr uint32_t kBMRAPbpIndexBase = 0x4000u;
+constexpr uint32_t kBMRAPbpImageBase = 0x100000u;
+constexpr uint32_t kBMRAPbpEntryBytes = 32u;
+
+enum {
+    kBMRATrackDefault = 1,
+    kBMRATrackPbp = 2,
+    kBMRATrackCcd = 3,
+};
+
+struct BMRADiscTrack {
+    int kind = 0;
+    void* inner = nullptr;
+    rc_hash_cdreader_t fallback{};
+    FILE* file = nullptr;
+    uint32_t lba_start = 0;
+    uint32_t units = 0;
+    int audio = 0;
+    int ccd_mode = 2;
+    uint64_t pbp_image_base = 0;
+    uint32_t block_count = 0;
+    uint32_t cached_block = UINT32_MAX;
+    uint32_t cached_length = 0;
+    uint32_t* pbp_offsets = nullptr;
+    uint16_t* pbp_sizes = nullptr;
+    uint8_t* block = nullptr;
+    uint8_t* packed = nullptr;
+    uint32_t packed_capacity = 0;
+};
+
+static uint32_t BMRALe32(const uint8_t* b) {
+    return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+}
+
+static uint16_t BMRALe16(const uint8_t* b) {
+    return (uint16_t)((uint16_t)b[0] | ((uint16_t)b[1] << 8));
+}
+
+static bool BMRAHasExt(const char* path, const char* ext) {
+    if (!path || !ext) return false;
+    const size_t len = std::strlen(path);
+    const size_t elen = std::strlen(ext);
+    if (len <= elen + 1 || path[len - elen - 1] != '.') return false;
+    return strcasecmp(path + len - elen, ext) == 0;
+}
+
+static bool BMRAIsSpecialOrFirstTrack(uint32_t track) {
+    return track == 1 || track == RC_HASH_CDTRACK_FIRST_DATA ||
+           track == RC_HASH_CDTRACK_LAST || track == RC_HASH_CDTRACK_LARGEST;
+}
+
+static bool BMRAResolvePathCI(const char* path, char* out, size_t outSize) {
+    if (!path || !*path || !out || outSize == 0) return false;
+    if (FILE* probe = std::fopen(path, "rb")) {
+        std::fclose(probe);
+        const size_t len = std::strlen(path);
+        if (len + 1 > outSize) return false;
+        std::memcpy(out, path, len + 1);
+        return true;
+    }
+    const char* slash = std::strrchr(path, '/');
+    char dirBuf[PATH_MAX];
+    const char* targetName = nullptr;
+    size_t dirLen = 0;
+    if (slash) {
+        dirLen = (size_t)(slash - path);
+        if (dirLen == 0) {
+            dirBuf[0] = '/';
+            dirBuf[1] = '\0';
+            dirLen = 1;
+        } else if (dirLen >= sizeof(dirBuf)) {
+            return false;
+        } else {
+            std::memcpy(dirBuf, path, dirLen);
+            dirBuf[dirLen] = '\0';
+        }
+        targetName = slash + 1;
+    } else {
+        dirBuf[0] = '.';
+        dirBuf[1] = '\0';
+        targetName = path;
+    }
+    if (!*targetName) return false;
+    DIR* dir = opendir(dirBuf);
+    if (!dir) return false;
+    struct dirent* entry = nullptr;
+    while ((entry = readdir(dir)) != nullptr) {
+        if (strcasecmp(entry->d_name, targetName) == 0) {
+            const size_t nameLen = std::strlen(entry->d_name);
+            bool ok = false;
+            if (slash) {
+                const size_t needSep = (dirLen == 1 && dirBuf[0] == '/') ? 0 : 1;
+                if (dirLen + needSep + nameLen + 1 <= outSize) {
+                    std::memcpy(out, dirBuf, dirLen);
+                    if (needSep) out[dirLen] = '/';
+                    std::memcpy(out + dirLen + needSep, entry->d_name, nameLen + 1);
+                    ok = true;
+                }
+            } else if (nameLen + 1 <= outSize) {
+                std::memcpy(out, entry->d_name, nameLen + 1);
+                ok = true;
+            }
+            closedir(dir);
+            return ok;
+        }
+    }
+    closedir(dir);
+    return false;
+}
+
+static FILE* BMRAFopenCI(const char* path) {
+    if (!path || !*path) return nullptr;
+    if (FILE* fp = std::fopen(path, "rb")) return fp;
+    char resolved[PATH_MAX];
+    if (!BMRAResolvePathCI(path, resolved, sizeof(resolved))) return nullptr;
+    return std::fopen(resolved, "rb");
+}
+
+static bool BMRAResolvePlaylist(const char* path, char* out, size_t outSize) {
+    if (!path || !out || outSize == 0 || !BMRAHasExt(path, "m3u")) return false;
+    FILE* fp = BMRAFopenCI(path);
+    if (!fp) return false;
+    char buf[4096];
+    const size_t n = std::fread(buf, 1, sizeof(buf) - 1, fp);
+    std::fclose(fp);
+    buf[n] = '\0';
+    char* p = buf;
+    if (n >= 3 && (uint8_t)p[0] == 0xEF && (uint8_t)p[1] == 0xBB && (uint8_t)p[2] == 0xBF) p += 3;
+    char* line = nullptr;
+    size_t len = 0;
+    for (;;) {
+        while (*p == '\r' || *p == '\n' || *p == ' ' || *p == '\t') ++p;
+        if (!*p) return false;
+        if (*p == '#') {
+            while (*p && *p != '\n') ++p;
+            continue;
+        }
+        line = p;
+        while (*p && *p != '\n') ++p;
+        char* next = p;
+        *p = '\0';
+        if (char* pipe = std::strchr(line, '|')) *pipe = '\0';
+        len = std::strlen(line);
+        while (len > 0 && std::isspace((unsigned char)line[len - 1])) line[--len] = '\0';
+        if (len > 0) break;
+        p = (next < buf + n) ? (next + 1) : next;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        if (line[i] == '\\') line[i] = '/';
+    }
+    char candidate[PATH_MAX];
+    const bool isAbs = (line[0] == '/' || line[0] == '\\' ||
+                        (std::isalpha((unsigned char)line[0]) && line[1] == ':' && (line[2] == '\\' || line[2] == '/')));
+    if (isAbs) {
+        if (len + 1 > sizeof(candidate)) return false;
+        std::memcpy(candidate, line, len + 1);
+    } else {
+        const char* slash = std::strrchr(path, '/');
+        const size_t dirLen = slash ? (size_t)(slash - path + 1) : 0;
+        if (dirLen + len + 1 > sizeof(candidate)) return false;
+        if (dirLen > 0) std::memcpy(candidate, path, dirLen);
+        std::memcpy(candidate + dirLen, line, len + 1);
+    }
+    if (BMRAResolvePathCI(candidate, out, outSize)) return true;
+    const size_t clen = std::strlen(candidate);
+    if (clen + 1 > outSize) return false;
+    std::memcpy(out, candidate, clen + 1);
+    return true;
+}
+
+static void BMRACloseTrackStruct(BMRADiscTrack* track) {
+    if (!track) return;
+    if (track->kind == kBMRATrackDefault && track->inner && track->fallback.close_track) {
+        track->fallback.close_track(track->inner);
+    }
+    if (track->file) std::fclose(track->file);
+    std::free(track->pbp_offsets);
+    std::free(track->pbp_sizes);
+    std::free(track->block);
+    std::free(track->packed);
+    std::free(track);
+}
+
+static void* BMRAFileOpen(const char* path) { return BMRAFopenCI(path); }
+static void BMRAFileSeek(void* handle, int64_t offset, int origin) {
+    if (handle) fseeko((FILE*)handle, (off_t)offset, origin);
+}
+static int64_t BMRAFileTell(void* handle) {
+    return handle ? (int64_t)ftello((FILE*)handle) : 0;
+}
+static size_t BMRAFileRead(void* handle, void* buffer, size_t bytes) {
+    return (handle && buffer && bytes > 0) ? std::fread(buffer, 1, bytes, (FILE*)handle) : 0;
+}
+static void BMRAFileClose(void* handle) {
+    if (handle) std::fclose((FILE*)handle);
+}
+
+static BMRADiscTrack* BMRAOpenPbp(const char* path, uint32_t trackNumber) {
+    if (!BMRAIsSpecialOrFirstTrack(trackNumber)) return nullptr;
+    auto* track = (BMRADiscTrack*)std::calloc(1, sizeof(BMRADiscTrack));
+    if (!track) return nullptr;
+    track->kind = kBMRATrackPbp;
+    track->cached_block = UINT32_MAX;
+    track->file = BMRAFopenCI(path);
+    if (!track->file) { BMRACloseTrackStruct(track); return nullptr; }
+    off_t endPos = 0;
+    if (fseeko(track->file, 0, SEEK_END) != 0 || (endPos = ftello(track->file)) < 0) {
+        BMRACloseTrackStruct(track);
+        return nullptr;
+    }
+    const uint64_t fileSize = (uint64_t)endPos;
+    uint8_t header[40], sig[12], check[4], entry[kBMRAPbpEntryBytes];
+    if (fileSize < sizeof(header) || fseeko(track->file, 0, SEEK_SET) != 0 ||
+        std::fread(header, 1, sizeof(header), track->file) != sizeof(header) ||
+        std::memcmp(header, "\0PBP", 4) != 0) {
+        BMRACloseTrackStruct(track);
+        return nullptr;
+    }
+    const uint64_t psar = (uint64_t)BMRALe32(header + 0x24);
+    uint64_t psiso = psar;
+    if (fileSize <= psar || fileSize - psar < sizeof(sig) ||
+        fseeko(track->file, (off_t)psar, SEEK_SET) != 0 ||
+        std::fread(sig, 1, sizeof(sig), track->file) != sizeof(sig)) {
+        BMRACloseTrackStruct(track);
+        return nullptr;
+    }
+    if (std::memcmp(sig, "PSTITLEIMG00", 12) == 0) {
+        if (fileSize - psar < 0x204 || fseeko(track->file, (off_t)(psar + 0x200), SEEK_SET) != 0 ||
+            std::fread(check, 1, 4, track->file) != 4 || std::memcmp(check, "\0PGD", 4) == 0) {
+            BMRACloseTrackStruct(track);
+            return nullptr;
+        }
+        const uint32_t disc0 = BMRALe32(check);
+        if (disc0 == 0 || (uint64_t)disc0 > fileSize - psar) { BMRACloseTrackStruct(track); return nullptr; }
+        psiso = psar + (uint64_t)disc0;
+        if (fileSize - psiso < sizeof(sig) || fseeko(track->file, (off_t)psiso, SEEK_SET) != 0 ||
+            std::fread(sig, 1, sizeof(sig), track->file) != sizeof(sig)) {
+            BMRACloseTrackStruct(track);
+            return nullptr;
+        }
+    }
+    if (std::memcmp(sig, "PSISOIMG0000", 12) != 0 || fileSize - psiso < (uint64_t)kBMRAPbpImageBase ||
+        fseeko(track->file, (off_t)(psiso + 0x400), SEEK_SET) != 0 ||
+        std::fread(check, 1, 4, track->file) != 4 || std::memcmp(check, "\0PGD", 4) == 0) {
+        BMRACloseTrackStruct(track);
+        return nullptr;
+    }
+    const uint64_t imageBase = psiso + (uint64_t)kBMRAPbpImageBase;
+    const uint64_t avail = fileSize - imageBase;
+    track->pbp_image_base = imageBase;
+    track->pbp_offsets = (uint32_t*)std::malloc(kBMRAPbpMaxBlocks * sizeof(uint32_t));
+    track->pbp_sizes = (uint16_t*)std::malloc(kBMRAPbpMaxBlocks * sizeof(uint16_t));
+    track->block = (uint8_t*)std::malloc(kBMRAPbpBlockBytes);
+    if (!track->pbp_offsets || !track->pbp_sizes || !track->block ||
+        fseeko(track->file, (off_t)(psiso + (uint64_t)kBMRAPbpIndexBase), SEEK_SET) != 0) {
+        BMRACloseTrackStruct(track);
+        return nullptr;
+    }
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < kBMRAPbpMaxBlocks; ++i) {
+        if (std::fread(entry, 1, sizeof(entry), track->file) != sizeof(entry)) break;
+        const uint32_t off = BMRALe32(entry);
+        const uint16_t sz = BMRALe16(entry + 4);
+        if (sz == 0) break;
+        if (sz > kBMRAPbpBlockBytes || (uint64_t)off > avail || (uint64_t)sz > avail - off) {
+            BMRACloseTrackStruct(track);
+            return nullptr;
+        }
+        track->pbp_offsets[count] = off;
+        track->pbp_sizes[count] = sz;
+        ++count;
+    }
+    if (count == 0) { BMRACloseTrackStruct(track); return nullptr; }
+    track->block_count = count;
+    track->units = count * kBMRAPbpBlockSectors;
+    return track;
+}
+
+static size_t BMRAReadPbp(BMRADiscTrack* track, uint32_t sector, uint8_t* out, size_t requested) {
+    static const uint8_t kSync[12] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
+    size_t total = 0;
+    while (requested > 0 && sector < track->units) {
+        const uint32_t blk = sector / kBMRAPbpBlockSectors;
+        const uint32_t within = (sector % kBMRAPbpBlockSectors) * kBMRACdSectorBytes;
+        if (blk != track->cached_block) {
+            track->cached_block = UINT32_MAX;
+            const uint32_t sz = track->pbp_sizes[blk];
+            if (fseeko(track->file, (off_t)(track->pbp_image_base + track->pbp_offsets[blk]), SEEK_SET) != 0) break;
+            if (sz == kBMRAPbpBlockBytes) {
+                if (std::fread(track->block, 1, kBMRAPbpBlockBytes, track->file) != kBMRAPbpBlockBytes) break;
+                track->cached_length = kBMRAPbpBlockBytes;
+            } else {
+                if (sz > track->packed_capacity) {
+                    auto* p = (uint8_t*)std::realloc(track->packed, sz);
+                    if (!p) break;
+                    track->packed = p;
+                    track->packed_capacity = sz;
+                }
+                if (std::fread(track->packed, 1, sz, track->file) != sz) break;
+                z_stream strm{};
+                if (inflateInit2(&strm, -15) != Z_OK) break;
+                strm.next_in = track->packed;
+                strm.avail_in = sz;
+                strm.next_out = track->block;
+                strm.avail_out = kBMRAPbpBlockBytes;
+                const int rc = inflate(&strm, Z_FINISH);
+                track->cached_length = kBMRAPbpBlockBytes - strm.avail_out;
+                inflateEnd(&strm);
+                if (rc != Z_STREAM_END || track->cached_length == 0) break;
+            }
+            track->cached_block = blk;
+        }
+        if (within + kBMRACdSectorBytes > track->cached_length) break;
+        const uint8_t* raw = track->block + within;
+        const size_t off = std::memcmp(raw, kSync, sizeof(kSync)) == 0 ? (raw[15] == 2 ? 24 : 16) : 24;
+        const size_t chunk = requested < 2048 ? requested : 2048;
+        std::memcpy(out, raw + off, chunk);
+        out += chunk;
+        total += chunk;
+        requested -= chunk;
+        ++sector;
+    }
+    return total;
+}
+
+static bool BMRACcdParseInt(const char* val, int* out) {
+    if (!val || !*val) return false;
+    while (std::isspace((unsigned char)*val)) ++val;
+    char* end = nullptr;
+    const long parsed = (val[0] == '0' && (val[1] == 'x' || val[1] == 'X'))
+                            ? std::strtol(val + 2, &end, 16)
+                            : std::strtol(val, &end, 10);
+    if (end == val) return false;
+    *out = (int)parsed;
+    return true;
+}
+
+static BMRADiscTrack* BMRAOpenCcd(const char* path, uint32_t trackNumber) {
+    struct Entry { int point = 0; bool has = false; bool isData = false; uint32_t lba = 0; int mode = 2; bool hasMode = false; };
+    Entry entries[100];
+    FILE* ccd = BMRAFopenCI(path);
+    if (!ccd) return nullptr;
+    char line[512];
+    bool inEntry = false, inTrack = false;
+    int ep = -1, ec = 0, elba = 0, curTrack = -1;
+    auto flush = [&]() {
+        if (inEntry && ep >= 1 && ep <= 99) {
+            entries[ep].point = ep;
+            entries[ep].has = true;
+            entries[ep].isData = (ec & 0x04) != 0;
+            entries[ep].lba = elba > 0 ? (uint32_t)elba : 0;
+        }
+    };
+    while (std::fgets(line, sizeof(line), ccd)) {
+        char* p = line;
+        while (std::isspace((unsigned char)*p)) ++p;
+        size_t len = std::strlen(p);
+        while (len > 0 && std::isspace((unsigned char)p[len - 1])) p[--len] = '\0';
+        if (len == 0) continue;
+        if (p[0] == '[' && p[len - 1] == ']') {
+            flush();
+            inEntry = inTrack = false;
+            ep = -1; ec = 0; elba = 0; curTrack = -1;
+            p[len - 1] = '\0';
+            if (strncasecmp(p + 1, "Entry ", 6) == 0) {
+                inEntry = true;
+            } else if (strncasecmp(p + 1, "TRACK ", 6) == 0) {
+                int num = 0;
+                if (BMRACcdParseInt(p + 7, &num) && num >= 1 && num <= 99) {
+                    inTrack = true;
+                    curTrack = num;
+                }
+            }
+            continue;
+        }
+        char* eq = std::strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        int n = 0;
+        if (inEntry) {
+            if (strcasecmp(p, "Point") == 0 && BMRACcdParseInt(eq + 1, &n)) ep = n;
+            else if (strcasecmp(p, "Control") == 0 && BMRACcdParseInt(eq + 1, &n)) ec = n;
+            else if (strcasecmp(p, "PLBA") == 0 && BMRACcdParseInt(eq + 1, &n)) elba = n;
+        } else if (inTrack && curTrack >= 1 && curTrack <= 99) {
+            if (strcasecmp(p, "MODE") == 0 && BMRACcdParseInt(eq + 1, &n)) {
+                entries[curTrack].mode = n;
+                entries[curTrack].hasMode = true;
+            }
+        }
+    }
+    flush();
+    std::fclose(ccd);
+
+    Entry list[99];
+    int count = 0;
+    for (int i = 1; i <= 99 && count < 99; ++i) {
+        if (!entries[i].has) continue;
+        Entry e = entries[i];
+        if (!e.hasMode) e.mode = e.isData ? 2 : 0;
+        if (e.mode == 0) e.isData = false;
+        list[count++] = e;
+    }
+    if (count == 0) return nullptr;
+    for (int i = 1; i < count; ++i) {
+        Entry key = list[i];
+        int j = i - 1;
+        while (j >= 0 && (list[j].lba > key.lba || (list[j].lba == key.lba && list[j].point > key.point))) {
+            list[j + 1] = list[j];
+            --j;
+        }
+        list[j + 1] = key;
+    }
+
+    const char* dot = std::strrchr(path, '.');
+    if (!dot) return nullptr;
+    char imgPath[PATH_MAX];
+    const size_t stemLen = (size_t)(dot - path);
+    if (stemLen + 5 > sizeof(imgPath)) return nullptr;
+    std::memcpy(imgPath, path, stemLen);
+    std::memcpy(imgPath + stemLen, ".img", 5);
+    FILE* img = BMRAFopenCI(imgPath);
+    if (!img) return nullptr;
+    off_t imgSize = 0;
+    if (fseeko(img, 0, SEEK_END) != 0 || (imgSize = ftello(img)) < 0) { std::fclose(img); return nullptr; }
+    const uint32_t totalSectors = (uint32_t)((uint64_t)imgSize / kBMRACdSectorBytes);
+    if (totalSectors == 0) { std::fclose(img); return nullptr; }
+
+    int sel = -1;
+    if (trackNumber == RC_HASH_CDTRACK_FIRST_DATA) {
+        for (int i = 0; i < count && sel < 0; ++i) if (list[i].isData) sel = i;
+    } else if (trackNumber == RC_HASH_CDTRACK_LAST) {
+        sel = count - 1;
+    } else if (trackNumber == RC_HASH_CDTRACK_LARGEST) {
+        uint32_t best = 0;
+        for (int i = 0; i < count; ++i) {
+            const uint32_t nextLba = (i + 1 < count) ? list[i + 1].lba : totalSectors;
+            const uint32_t len = nextLba > list[i].lba ? (nextLba - list[i].lba) : 0;
+            if (list[i].isData && (sel < 0 || len > best)) { sel = i; best = len; }
+        }
+        if (sel < 0) sel = 0;
+    } else if (trackNumber != RC_HASH_CDTRACK_FIRST_OF_SECOND_SESSION) {
+        for (int i = 0; i < count && sel < 0; ++i) if ((uint32_t)list[i].point == trackNumber) sel = i;
+    }
+    if (sel < 0 || list[sel].lba >= totalSectors) { std::fclose(img); return nullptr; }
+
+    const uint32_t endLba = (sel + 1 < count && list[sel + 1].lba <= totalSectors) ? list[sel + 1].lba : totalSectors;
+    if (endLba <= list[sel].lba) { std::fclose(img); return nullptr; }
+    auto* track = (BMRADiscTrack*)std::calloc(1, sizeof(BMRADiscTrack));
+    if (!track) { std::fclose(img); return nullptr; }
+    track->kind = kBMRATrackCcd;
+    track->file = img;
+    track->lba_start = list[sel].lba;
+    track->units = endLba - list[sel].lba;
+    track->ccd_mode = list[sel].mode;
+    track->audio = list[sel].isData ? 0 : 1;
+    return track;
+}
+
+static size_t BMRAReadCcd(BMRADiscTrack* track, uint32_t sector, uint8_t* out, size_t requested) {
+    static const uint8_t kSync[12] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
+    uint8_t raw[kBMRACdSectorBytes];
+    size_t total = 0;
+    if (sector < track->lba_start) return 0;
+    while (requested > 0 && (sector - track->lba_start) < track->units) {
+        if (fseeko(track->file, (off_t)((uint64_t)sector * kBMRACdSectorBytes), SEEK_SET) != 0 ||
+            std::fread(raw, 1, sizeof(raw), track->file) != sizeof(raw)) break;
+        size_t off = 0, avail = kBMRACdSectorBytes;
+        if (!track->audio) {
+            off = std::memcmp(raw, kSync, sizeof(kSync)) == 0 ? (raw[15] == 2 ? 24 : 16) : (track->ccd_mode == 1 ? 16 : 24);
+            avail = 2048;
+        }
+        const size_t chunk = requested < avail ? requested : avail;
+        std::memcpy(out, raw + off, chunk);
+        out += chunk;
+        total += chunk;
+        requested -= chunk;
+        ++sector;
+    }
+    return total;
+}
+
+static BMRADiscTrack* BMRAWrapDefault(void* inner, const rc_hash_cdreader_t& fb) {
+    if (!inner) return nullptr;
+    auto* wrapper = (BMRADiscTrack*)std::calloc(1, sizeof(BMRADiscTrack));
+    if (!wrapper) {
+        if (fb.close_track) fb.close_track(inner);
+        return nullptr;
+    }
+    wrapper->kind = kBMRATrackDefault;
+    wrapper->inner = inner;
+    wrapper->fallback = fb;
+    return wrapper;
+}
+
+static void* BMRAOpenTrackIterator(const char* path, uint32_t track, const rc_hash_iterator_t* iterator) {
+    if (track == 0) track = RC_HASH_CDTRACK_LARGEST;
+    if (BMRAHasExt(path, "pbp")) return BMRAOpenPbp(path, track);
+    if (BMRAHasExt(path, "ccd")) return BMRAOpenCcd(path, track);
+    if (!iterator) return nullptr;
+    rc_hash_cdreader_t fb{};
+    rc_hash_get_default_cdreader(&fb);
+    if (!fb.open_track_iterator) return nullptr;
+    if (void* inner = fb.open_track_iterator(path, track, iterator)) return BMRAWrapDefault(inner, fb);
+    if (BMRAHasExt(path, "cue") && BMRAIsSpecialOrFirstTrack(track)) {
+        if (const char* dot = std::strrchr(path, '.')) {
+            static const char* const kExts[] = {".bin", ".img", ".iso"};
+            const size_t stemLen = (size_t)(dot - path);
+            char cand[PATH_MAX], resolved[PATH_MAX];
+            for (const char* ext : kExts) {
+                if (stemLen + 5 > sizeof(cand)) continue;
+                std::memcpy(cand, path, stemLen);
+                std::memcpy(cand + stemLen, ext, 5);
+                if (BMRAResolvePathCI(cand, resolved, sizeof(resolved))) {
+                    if (void* inner = fb.open_track_iterator(resolved, track, iterator)) {
+                        return BMRAWrapDefault(inner, fb);
+                    }
+                }
+            }
+        }
+    }
+    return nullptr;
+}
+
+static void* BMRAOpenTrack(const char* path, uint32_t track) { return BMRAOpenTrackIterator(path, track, nullptr); }
+static size_t BMRAReadSector(void* handle, uint32_t sector, void* buffer, size_t bytes) {
+    auto* t = (BMRADiscTrack*)handle;
+    if (!t || !buffer) return 0;
+    if (t->kind == kBMRATrackPbp) return BMRAReadPbp(t, sector, (uint8_t*)buffer, bytes);
+    if (t->kind == kBMRATrackCcd) return BMRAReadCcd(t, sector, (uint8_t*)buffer, bytes);
+    return t->fallback.read_sector ? t->fallback.read_sector(t->inner, sector, buffer, bytes) : 0;
+}
+static uint32_t BMRAFirstTrackSector(void* handle) {
+    auto* t = (BMRADiscTrack*)handle;
+    if (!t) return 0;
+    if (t->kind == kBMRATrackCcd) return t->lba_start;
+    if (t->kind == kBMRATrackDefault && t->fallback.first_track_sector) return t->fallback.first_track_sector(t->inner);
+    return 0;
+}
+static void BMRACloseTrack(void* handle) { BMRACloseTrackStruct((BMRADiscTrack*)handle); }
+
+static void BMRAInstallDiscReader(rc_hash_callbacks_t* callbacks) {
+    if (!callbacks) return;
+    callbacks->filereader.open = BMRAFileOpen;
+    callbacks->filereader.seek = BMRAFileSeek;
+    callbacks->filereader.tell = BMRAFileTell;
+    callbacks->filereader.read = BMRAFileRead;
+    callbacks->filereader.close = BMRAFileClose;
+    callbacks->cdreader.open_track = BMRAOpenTrack;
+    callbacks->cdreader.read_sector = BMRAReadSector;
+    callbacks->cdreader.close_track = BMRACloseTrack;
+    callbacks->cdreader.first_track_sector = BMRAFirstTrackSector;
+    callbacks->cdreader.open_track_iterator = BMRAOpenTrackIterator;
+}
+
+}  // namespace
 
 #pragma mark - rcheevos C Callbacks
 
@@ -258,6 +830,34 @@ static void BMRAGameLoaded(int result, const char* message, rc_client_t* client,
     }
     ra->_loadStarted = NO;
     if (result != RC_OK) {
+        if ((result == RC_NO_GAME_LOADED || result == RC_INVALID_STATE) &&
+            ra->_preHashHint.length == 32 &&
+            !ra->_triedFileFallback &&
+            ra->_romPath.length > 0) {
+            ra->_triedFileFallback = YES;
+            [ra note:@"ra.identify" detail:@"source=file_fallback"];
+            const uint64_t generation = ra->_generation.load();
+            dispatch_async(ra->_queue, ^{
+                if (ra->_shutdown.load() || ra->_failed.load() || ra->_gameReady.load() ||
+                    generation != ra->_generation.load()) return;
+                std::lock_guard<std::mutex> lock(ra->_clientMutex);
+                if (ra->_client == NULL) return;
+                char resolvedPlaylist[PATH_MAX];
+                const char* rawPath = ra->_romPath.fileSystemRepresentation;
+                const char* identifyPath = (rawPath && BMRAResolvePlaylist(rawPath, resolvedPlaylist, sizeof(resolvedPlaylist)))
+                                               ? resolvedPlaylist
+                                               : rawPath;
+                if (identifyPath != NULL) {
+                    ra->_loadStarted = YES;
+                    rc_client_begin_identify_and_load_game(ra->_client, RC_CONSOLE_PLAYSTATION,
+                                                           identifyPath, NULL, 0,
+                                                           BMRAGameLoaded, (void*)(uintptr_t)generation);
+                } else {
+                    [ra failWithCode:@"RA_GAME_HASH_FAILED"];
+                }
+            });
+            return;
+        }
         NSString* detail = [NSString stringWithFormat:@"load_failed result=%d", result];
         if (result == RC_NO_GAME_LOADED) {
             const rc_client_game_t* unknown = rc_client_get_game_info(client);
@@ -507,14 +1107,14 @@ static void BMRATokenLogin(int result, const char* message, rc_client_t* client,
         const BOOL applyHardcore = requestedHardcore && !cheatsEnabled;
         self->_restrictions.store(applyHardcore);
 
-        static dispatch_once_t cdreaderOnce;
-        dispatch_once(&cdreaderOnce, ^{ rc_hash_init_default_cdreader(); });
-
         rc_client_t* client = rc_client_create(BMRAReadMemory, BMRAServerCall);
         if (client == NULL) {
             [self failWithCode:@"RA_CLIENT_UNAVAILABLE"];
             return;
         }
+        rc_hash_callbacks_t hashCallbacks{};
+        BMRAInstallDiscReader(&hashCallbacks);
+        rc_client_set_hash_callbacks(client, &hashCallbacks);
         rc_client_set_userdata(client, (__bridge void*)self);
         rc_client_set_event_handler(client, BMRAEventHandler);
         rc_client_set_allow_background_memory_reads(client, 0);
@@ -567,11 +1167,21 @@ static void BMRATokenLogin(int result, const char* message, rc_client_t* client,
         rc_client_begin_load_game(_client, _preHashHint.UTF8String, BMRAGameLoaded,
                                   (void*)(uintptr_t)generation);
     } else if (_romPath.length > 0) {
+        _triedFileFallback = YES;
         [self note:@"ra.identify" detail:@"source=file"];
-        rc_client_begin_identify_and_load_game(_client, RC_CONSOLE_PLAYSTATION,
-                                               _romPath.fileSystemRepresentation,
-                                               NULL, 0, BMRAGameLoaded,
-                                               (void*)(uintptr_t)generation);
+        char resolvedPlaylist[PATH_MAX];
+        const char* rawPath = _romPath.fileSystemRepresentation;
+        const char* identifyPath = (rawPath && BMRAResolvePlaylist(rawPath, resolvedPlaylist, sizeof(resolvedPlaylist)))
+                                       ? resolvedPlaylist
+                                       : rawPath;
+        if (identifyPath != NULL) {
+            rc_client_begin_identify_and_load_game(_client, RC_CONSOLE_PLAYSTATION,
+                                                   identifyPath,
+                                                   NULL, 0, BMRAGameLoaded,
+                                                   (void*)(uintptr_t)generation);
+        } else {
+            [self failWithCode:@"RA_GAME_HASH_FAILED"];
+        }
     } else {
         [self failWithCode:@"RA_GAME_HASH_FAILED"];
     }

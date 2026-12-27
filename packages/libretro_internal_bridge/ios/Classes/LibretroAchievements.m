@@ -4,6 +4,7 @@
 
 #import "LibretroCoreHost.h"
 
+#include <limits.h>
 #include <stdatomic.h>
 
 #include "rc_api_request.h"
@@ -465,7 +466,13 @@ static void TokenLogin(int result, const char *message, rc_client_t *client, voi
   // touch the client or drain responses. Background memory reads are disabled.
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     if (!atomic_load(&self->_shutdown) && generation == atomic_load(&self->_callbackGeneration)) {
-      rc_client_begin_identify_and_load_game(client, self->_consoleId, path.fileSystemRepresentation,
+      char resolvedPlaylist[PATH_MAX];
+      const char *identifyPath = path.fileSystemRepresentation;
+      if (identifyPath != NULL &&
+          rb_hash_resolve_playlist(identifyPath, resolvedPlaylist, sizeof(resolvedPlaylist))) {
+        identifyPath = resolvedPlaylist;
+      }
+      rc_client_begin_identify_and_load_game(client, self->_consoleId, identifyPath,
           NULL, 0, GameLoaded, (void *)(uintptr_t)generation);
     }
     [self->_lifecycleLock lock];
