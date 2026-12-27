@@ -1497,32 +1497,43 @@ kernel void nds3d_post_enhance(
         const half2 sh11 = inShadowDepth.read(uint2(s1.x, s1.y)).rg;
         const half vMin = min(min(sh00.r, sh10.r), min(sh01.r, sh11.r));
         if (vMin < 0.996h) {
-            const float dC = inDepth.read(gid).r;
-            if (!sh_is_sky_depth(dC, p.clearDepth)) {
-                const float zC = sh_linear_depth(dC, p.useWBuffer);
-                const float2 fr = saturate(shCoord - float2(s0));
-                const half2 shd[4] = { sh00, sh10, sh01, sh11 };
-                const float bw[4] = {
-                    (1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
-                    (1.0f - fr.x) * fr.y,          fr.x * fr.y
-                };
-
-                float shAcc = 0.0f;
-                float wAcc = 0.0f;
-                const float invTol = 1.0f / (0.050f * zC + 1e-4f);
-                for (int i = 0; i < 4; ++i) {
-                    const float zs = float(shd[i].g);
-                    const float dx = abs(zs - zC) * invTol;
-                    const float dw = (zs > 0.0f) ? (1.0f / (1.0f + dx + 0.5f * dx * dx)) : 0.01f;
-                    const float w = bw[i] * dw + 1e-4f;
-                    shAcc += float(shd[i].r) * w;
-                    wAcc += w;
-                }
-                const half vis = half(saturate(shAcc / max(wAcc, 1e-5f)));
-                const half3 deepShadow = ((p.shadowMode & 4u) != 0u)
-                                             ? (rgb * half3(0.44h, 0.48h, 0.58h))
-                                             : (rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h)));
+            const half vMax = max(max(sh00.r, sh10.r), max(sh01.r, sh11.r));
+            const half zMin = min(min(sh00.g, sh10.g), min(sh01.g, sh11.g));
+            const half zMax = max(max(sh00.g, sh10.g), max(sh01.g, sh11.g));
+            const float2 fr = saturate(shCoord - float2(s0));
+            const half3 deepShadow = ((p.shadowMode & 4u) != 0u)
+                                         ? (rgb * half3(0.44h, 0.48h, 0.58h))
+                                         : (rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h)));
+            if (zMin > 0.0h && ((vMax - vMin) <= 0.035h || float(zMax) <= float(zMin) * 1.12f)) {
+                const half vis = half(saturate(mix(
+                    mix(float(sh00.r), float(sh10.r), fr.x),
+                    mix(float(sh01.r), float(sh11.r), fr.x),
+                    fr.y)));
                 rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
+            } else {
+                const float dC = inDepth.read(gid).r;
+                if (!sh_is_sky_depth(dC, p.clearDepth)) {
+                    const float zC = sh_linear_depth(dC, p.useWBuffer);
+                    const half2 shd[4] = { sh00, sh10, sh01, sh11 };
+                    const float bw[4] = {
+                        (1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
+                        (1.0f - fr.x) * fr.y,          fr.x * fr.y
+                    };
+
+                    float shAcc = 0.0f;
+                    float wAcc = 0.0f;
+                    const float invTol = 1.0f / (0.050f * zC + 1e-4f);
+                    for (int i = 0; i < 4; ++i) {
+                        const float zs = float(shd[i].g);
+                        const float dx = abs(zs - zC) * invTol;
+                        const float dw = (zs > 0.0f) ? (1.0f / (1.0f + dx + 0.5f * dx * dx)) : 0.01f;
+                        const float w = bw[i] * dw + 1e-4f;
+                        shAcc += float(shd[i].r) * w;
+                        wAcc += w;
+                    }
+                    const half vis = half(saturate(shAcc / max(wAcc, 1e-5f)));
+                    rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
+                }
             }
         }
     }
@@ -1665,34 +1676,47 @@ fragment half4 nds3d_post_enhance_fragment(
         const half4 gV = inShadowDepth.gather(sNear, shGatherUv, int2(0), component::x);
         const half vMin = min(min(gV.w, gV.z), min(gV.x, gV.y));
         if (vMin < 0.996h) {
-            const float dC = inDepth.read(gid).r;
-            if (!sh_is_sky_depth(dC, p.clearDepth)) {
-                const half4 gZ = inShadowDepth.gather(sNear, shGatherUv, int2(0), component::y);
-                const float zC = sh_linear_depth(dC, p.useWBuffer);
-                const float2 fr = saturate(shCoord - float2(s0));
-                const half vis4[4] = { gV.w, gV.z, gV.x, gV.y };
-                const half z4[4]   = { gZ.w, gZ.z, gZ.x, gZ.y };
-                const float bw[4] = {
-                    (1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
-                    (1.0f - fr.x) * fr.y,          fr.x * fr.y
-                };
-
-                float shAcc = 0.0f;
-                float wAcc = 0.0f;
-                const float invTol = 1.0f / (0.050f * zC + 1e-4f);
-                for (int i = 0; i < 4; ++i) {
-                    const float zs = float(z4[i]);
-                    const float dx = abs(zs - zC) * invTol;
-                    const float dw = (zs > 0.0f) ? (1.0f / (1.0f + dx + 0.5f * dx * dx)) : 0.01f;
-                    const float w = bw[i] * dw + 1e-4f;
-                    shAcc += float(vis4[i]) * w;
-                    wAcc += w;
-                }
-                const half vis = half(saturate(shAcc / max(wAcc, 1e-5f)));
-                const half3 deepShadow = ((p.shadowMode & 4u) != 0u)
-                                             ? (rgb * half3(0.44h, 0.48h, 0.58h))
-                                             : (rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h)));
+            const half4 gZ = inShadowDepth.gather(sNear, shGatherUv, int2(0), component::y);
+            const half vMax = max(max(gV.w, gV.z), max(gV.x, gV.y));
+            const half zMin = min(min(gZ.w, gZ.z), min(gZ.x, gZ.y));
+            const half zMax = max(max(gZ.w, gZ.z), max(gZ.x, gZ.y));
+            const float2 fr = saturate(shCoord - float2(s0));
+            const half3 deepShadow = ((p.shadowMode & 4u) != 0u)
+                                         ? (rgb * half3(0.44h, 0.48h, 0.58h))
+                                         : (rgb * (rgb * 0.22h + half3(0.14h, 0.17h, 0.28h)));
+            if (zMin > 0.0h && ((vMax - vMin) <= 0.035h || float(zMax) <= float(zMin) * 1.12f)) {
+                // Smooth surface with no sky texel and no depth discontinuity:
+                // bilinear L2 shadow upsample matches bilateral without reading 19.66 MiB depthTex_.
+                const half vis = half(saturate(mix(
+                    mix(float(gV.w), float(gV.z), fr.x),
+                    mix(float(gV.x), float(gV.y), fr.x),
+                    fr.y)));
                 rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
+            } else {
+                const float dC = inDepth.read(gid).r;
+                if (!sh_is_sky_depth(dC, p.clearDepth)) {
+                    const float zC = sh_linear_depth(dC, p.useWBuffer);
+                    const half vis4[4] = { gV.w, gV.z, gV.x, gV.y };
+                    const half z4[4]   = { gZ.w, gZ.z, gZ.x, gZ.y };
+                    const float bw[4] = {
+                        (1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
+                        (1.0f - fr.x) * fr.y,          fr.x * fr.y
+                    };
+
+                    float shAcc = 0.0f;
+                    float wAcc = 0.0f;
+                    const float invTol = 1.0f / (0.050f * zC + 1e-4f);
+                    for (int i = 0; i < 4; ++i) {
+                        const float zs = float(z4[i]);
+                        const float dx = abs(zs - zC) * invTol;
+                        const float dw = (zs > 0.0f) ? (1.0f / (1.0f + dx + 0.5f * dx * dx)) : 0.01f;
+                        const float w = bw[i] * dw + 1e-4f;
+                        shAcc += float(vis4[i]) * w;
+                        wAcc += w;
+                    }
+                    const half vis = half(saturate(shAcc / max(wAcc, 1e-5f)));
+                    rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
+                }
             }
         }
     }
