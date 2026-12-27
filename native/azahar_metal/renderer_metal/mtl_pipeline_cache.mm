@@ -2779,7 +2779,7 @@ MTLRenderPipelineDescriptor* PipelineCache::MakeRenderPipelineDescriptor(
         }
         ca.writeMask = PicaToMTL::ColorWriteMask(mask);
 
-        const bool hw_blend = (st.blending.blend_enable != 0) && !uses_fb_fetch &&
+        const bool hw_blend = (st.blending.blend_enable != 0) &&
                               !st.blending.rgb_blend_emulation &&
                               !st.blending.alpha_blend_emulation;
         if (hw_blend) {
@@ -3050,7 +3050,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
             desc4.vertexDescriptor = MakeVertexDescriptor(st.vertex_layout, st.is_trivial_vs);
             desc4.rasterSampleCount = std::max<NSUInteger>(1u, st.attachments.sample_count);
 
-            const bool hw_blend = (st.blending.blend_enable != 0) && !uses_fb_fetch &&
+            const bool hw_blend = (st.blending.blend_enable != 0) &&
                                   !st.blending.rgb_blend_emulation &&
                                   !st.blending.alpha_blend_emulation;
             if (!st.is_shadow_rendering && color_fmt != MTLPixelFormatInvalid) {
