@@ -103,6 +103,15 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
     return (NSInteger)llround(bps);
 }
 
+static NSInteger RBRecHevcBitrateForSize(size_t w, size_t h) {
+    // 8 Mbps at 1080p, proportional to pixel area, clamped to [4, 8] Mbps.
+    double ratio = ((double)w * (double)h) / (1920.0 * 1080.0);
+    double bps = 8000000.0 * ratio;
+    if (bps < 4000000.0) bps = 4000000.0;
+    if (bps > 8000000.0) bps = 8000000.0;
+    return (NSInteger)llround(bps);
+}
+
 @interface RBReplayKitCaptureSource : NSObject <RBVideoRecordingCaptureSource>
 @end
 
@@ -228,10 +237,11 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
     self = [super init];
     if (!self) return nil;
     _source = source;
-    // Stay below QOS_CLASS_USER_INTERACTIVE emulation threads (P-cores) while avoiding
-    // Darwin's QOS_CLASS_UTILITY deferral on backgrounding or thermal pressure.
+    // Run background sample handling and writer feeding on E-cores (QOS_CLASS_UTILITY) so
+    // emulation threads keep P-core headroom; RBRecDispatchStop elevates stop/finalization
+    // to QOS_CLASS_USER_INITIATED so closing a clip is never deferred.
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
-        DISPATCH_QUEUE_SERIAL, QOS_CLASS_DEFAULT, 0);
+        DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
     _queue = dispatch_queue_create("com.rewindbox.video.recording", attr);
     _stopCompletions = [NSMutableArray array];
     _lastURLsByEngine = [NSMutableDictionary dictionary];
@@ -716,8 +726,21 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
         return NO;
     }
 
+    NSInteger hevcBitrate = RBRecHevcBitrateForSize(_width, _height);
+    NSDictionary *hevcSettings = @{
+        AVVideoCodecKey: AVVideoCodecTypeHEVC,
+        AVVideoWidthKey: @(_width),
+        AVVideoHeightKey: @(_height),
+        AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
+        AVVideoCompressionPropertiesKey: @{
+            AVVideoAverageBitRateKey: @(hevcBitrate),
+            AVVideoAllowFrameReorderingKey: @NO,
+            AVVideoMaxKeyFrameIntervalKey: @120,
+            AVVideoExpectedSourceFrameRateKey: @60,
+        },
+    };
     NSInteger bitrate = RBRecBitrateForSize(_width, _height);
-    NSDictionary *videoSettings = @{
+    NSDictionary *h264Settings = @{
         AVVideoCodecKey: AVVideoCodecTypeH264,
         AVVideoWidthKey: @(_width),
         AVVideoHeightKey: @(_height),
@@ -730,6 +753,10 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
             AVVideoExpectedSourceFrameRateKey: @60,
         },
     };
+    NSDictionary *videoSettings =
+        [_writer canApplyOutputSettings:hevcSettings forMediaType:AVMediaTypeVideo]
+            ? hevcSettings
+            : h264Settings;
     NSDictionary *audioSettings = @{
         AVFormatIDKey: @(kAudioFormatMPEG4AAC),
         AVSampleRateKey: @48000,
