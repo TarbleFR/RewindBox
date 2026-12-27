@@ -271,9 +271,11 @@ public:
             if (need_tc0w) {
                 out += "    float texcoord0_w [[user(locn4)]];\n";
             }
-            if (emit_lighting) {
-                out += "    float4 normquat [[user(locn5)]];\n"
-                       "    float3 view [[user(locn6)]];\n";
+            if (emit_lighting && config.lighting.src_num > 0) {
+                out += "    float4 normquat [[user(locn5)]];\n";
+                if (lighting_needs_in_view) {
+                    out += "    float3 view [[user(locn6)]];\n";
+                }
             }
         }
         out += "};\n\n";
@@ -515,6 +517,55 @@ public:
             }
         }
 
+        last_alpha_stage = -1;
+        for (u32 i = 0; i < config.texture.tev_stages.size(); ++i) {
+            const TexturingRegs::TevStageConfig st = config.texture.tev_stages[i];
+            if (st.color_op == TexturingRegs::TevStageConfig::Operation::Dot3_RGBA ||
+                !IsPassThroughAlphaStage(st, i)) {
+                last_alpha_stage = static_cast<int>(i);
+            }
+        }
+        skip_last_alpha_byteround = false;
+        if (last_alpha_stage >= 0 && !is_shadow && !strict_alpha_fp32 && !cur_need_final_round &&
+            !alpha_is_early_compatible &&
+            config.framebuffer.alpha_test_func == FramebufferRegs::CompareFunc::Always) {
+            const TexturingRegs::TevStageConfig last_st =
+                config.texture.tev_stages[last_alpha_stage];
+            const bool updates_buf_a =
+                uses_combiner_buffer && last_alpha_stage <= 3 &&
+                config.TevStageUpdatesCombinerBufferAlpha(static_cast<u32>(last_alpha_stage));
+            if (!updates_buf_a && last_st.GetAlphaMultiplier() == 1 &&
+                last_st.color_op != TexturingRegs::TevStageConfig::Operation::Dot3_RGBA) {
+                bool later_color_reads_prev_a = false;
+                using Src = TexturingRegs::TevStageConfig::Source;
+                using CMod = TexturingRegs::TevStageConfig::ColorModifier;
+                for (u32 j = static_cast<u32>(last_alpha_stage) + 1u;
+                     j < config.texture.tev_stages.size(); ++j) {
+                    const TexturingRegs::TevStageConfig st = config.texture.tev_stages[j];
+                    if (IsPassThroughColorStage(st, j)) {
+                        continue;
+                    }
+                    const u32 cn = TevOpOperandCount(st.color_op);
+                    const Src csrcs[3] = {st.color_source1, st.color_source2, st.color_source3};
+                    const CMod cmods[3] = {st.color_modifier1, st.color_modifier2,
+                                           st.color_modifier3};
+                    for (u32 k = 0; k < cn; ++k) {
+                        const Src raw = csrcs[k];
+                        const Src eff =
+                            (j == 0 && raw == Src::Previous) ? st.color_source3.Value() : raw;
+                        if (eff == Src::Previous && ColorModReadsAlpha(cmods[k])) {
+                            later_color_reads_prev_a = true;
+                            break;
+                        }
+                    }
+                    if (later_color_reads_prev_a) {
+                        break;
+                    }
+                }
+                skip_last_alpha_byteround = !later_color_reads_prev_a;
+            }
+        }
+
         for (u32 i = 0; i < config.texture.tev_stages.size(); ++i) {
             WriteTevStage(i, alpha_is_early_compatible);
         }
@@ -748,6 +799,77 @@ private:
                     used_tex_mask |= 0x08u;
                     emit_proctex = true;
                 }
+            }
+            if (lighting.src_num > 0) {
+                const bool sup_spot = LightingRegs::IsLightingSamplerSupported(
+                    lighting.config, LightingRegs::LightingSampler::SpotlightAttenuation);
+                const bool use_d0 = uses_secondary_frag && lighting.lut_d0.enable &&
+                                    LightingRegs::IsLightingSamplerSupported(
+                                        lighting.config,
+                                        LightingRegs::LightingSampler::Distribution0);
+                const bool use_d1 = uses_secondary_frag && lighting.lut_d1.enable &&
+                                    LightingRegs::IsLightingSamplerSupported(
+                                        lighting.config,
+                                        LightingRegs::LightingSampler::Distribution1);
+                const bool use_rr = uses_secondary_frag && lighting.lut_rr.enable &&
+                                    LightingRegs::IsLightingSamplerSupported(
+                                        lighting.config,
+                                        LightingRegs::LightingSampler::ReflectRed);
+                const bool use_rg = uses_secondary_frag && lighting.lut_rg.enable &&
+                                    LightingRegs::IsLightingSamplerSupported(
+                                        lighting.config,
+                                        LightingRegs::LightingSampler::ReflectGreen);
+                const bool use_rb = uses_secondary_frag && lighting.lut_rb.enable &&
+                                    LightingRegs::IsLightingSamplerSupported(
+                                        lighting.config,
+                                        LightingRegs::LightingSampler::ReflectBlue);
+                const bool any_fr = lighting.lut_fr.enable &&
+                                    LightingRegs::IsLightingSamplerSupported(
+                                        lighting.config, LightingRegs::LightingSampler::Fresnel) &&
+                                    ((uses_primary_frag && lighting.enable_primary_alpha) ||
+                                     (uses_secondary_frag && lighting.enable_secondary_alpha));
+                const bool need_tangent = (lighting.config == LightingRegs::LightingConfig::Config7);
+                auto is_half_in = [](LightingRegs::LightingLutInput in_t) noexcept -> bool {
+                    return in_t == LightingRegs::LightingLutInput::NH ||
+                           in_t == LightingRegs::LightingLutInput::VH ||
+                           in_t == LightingRegs::LightingLutInput::CP;
+                };
+                bool any_positional = false;
+                bool any_nv = false;
+                bool any_half_vec = false;
+                for (u32 li = 0; li < lighting.src_num; ++li) {
+                    const auto& lc = lighting.lights[li];
+                    if (!lc.directional) {
+                        any_positional = true;
+                    }
+                    const bool use_spot = lc.spot_atten_enable && sup_spot;
+                    const bool use_fr = (li == lighting.src_num - 1) && any_fr;
+                    auto uses_in = [&](LightingRegs::LightingLutInput in_t) noexcept -> bool {
+                        return (use_spot && lighting.lut_sp.type == in_t) ||
+                               (use_d0 && lighting.lut_d0.type == in_t) ||
+                               (use_d1 && lighting.lut_d1.type == in_t) ||
+                               (use_rr && lighting.lut_rr.type == in_t) ||
+                               (use_rg && lighting.lut_rg.type == in_t) ||
+                               (use_rb && lighting.lut_rb.type == in_t) ||
+                               (use_fr && lighting.lut_fr.type == in_t);
+                    };
+                    if (uses_in(LightingRegs::LightingLutInput::NV)) {
+                        any_nv = true;
+                    }
+                    const bool need_cp =
+                        need_tangent && uses_in(LightingRegs::LightingLutInput::CP);
+                    const bool need_nh = need_cp || uses_in(LightingRegs::LightingLutInput::NH);
+                    const bool need_vh = uses_in(LightingRegs::LightingLutInput::VH);
+                    const bool need_geo =
+                        uses_secondary_frag && (lc.geometric_factor_0 || lc.geometric_factor_1);
+                    if (need_nh || need_vh || need_cp || need_geo ||
+                        (use_spot && is_half_in(lighting.lut_sp.type)) ||
+                        (use_fr && is_half_in(lighting.lut_fr.type))) {
+                        any_half_vec = true;
+                    }
+                }
+                lighting_needs_view_norm = any_nv || any_half_vec;
+                lighting_needs_in_view = lighting_needs_view_norm || any_positional;
             }
         }
 
@@ -1364,7 +1486,9 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 break;
             }
         }
-        out += "    half3 view_norm = half3(in.view * rsqrt(max(dot(in.view, in.view), 1e-12f)));\n";
+        if (lighting_needs_view_norm) {
+            out += "    half3 view_norm = half3(in.view * rsqrt(max(dot(in.view, in.view), 1e-12f)));\n";
+        }
 
         const bool shadow_from_const_2d =
             lighting.enable_shadow && shadow2d_const_one && (lighting.shadow_selector.Value() == 0u);
@@ -1540,7 +1664,8 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 }
                 if (needs_half_norm) {
                     out += fmt::format(
-                        "{}half3 half_norm = half_vector * rsqrt(max(dot(half_vector, half_vector), 1e-4h));\n",
+                        "{0}half _hv_len_sq = dot(half_vector, half_vector);\n"
+                        "{0}half3 half_norm = half_vector * rsqrt(max(_hv_len_sq, 1e-4h));\n",
                         ind);
                 }
                 if (need_nh_dot) {
@@ -1638,7 +1763,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                                "        float light_distance = lv_len_sq * lv_inv_len;\n"
                                "        half3 light_vector = half3(lv_f * lv_inv_len);\n";
                     } else {
-                        out += "        half3 light_vector = half3(normalize(lv_f));\n";
+                        out += "        half3 light_vector = half3(lv_f * rsqrt(max(dot(lv_f, lv_f), 1e-12f)));\n";
                     }
                 }
 
@@ -1754,10 +1879,10 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 }
                 if (needs_geo) {
                     out += fmt::format(
-                        "{0}half geo_factor = dot(half_vector, half_vector);\n"
+                        "{0}half geo_factor = {1};\n"
                         "{0}geo_factor = (geo_factor == 0.0h) ? 0.0h : min(dot_product / "
                         "geo_factor, 1.0h);\n",
-                        sind);
+                        sind, needs_half_norm ? "_hv_len_sq" : "dot(half_vector, half_vector)");
                 }
                 std::string d0 = "1.0h";
                 if (use_d0) {
@@ -2243,6 +2368,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     out += ";\n";
                 }
                 const bool skip_alpha_round =
+                    (skip_last_alpha_byteround && static_cast<int>(index) == last_alpha_stage) ||
                     (stage.alpha_op == TexturingRegs::TevStageConfig::Operation::Replace &&
                      IsExactByteSource(stage.alpha_source1, stage.alpha_source3, index));
                 if (skip_alpha_round) {
@@ -2491,6 +2617,10 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
     bool cur_need_final_round{false};
     bool skip_last_color_byteround{false};
     int last_color_stage{-1};
+    bool skip_last_alpha_byteround{false};
+    int last_alpha_stage{-1};
+    bool lighting_needs_view_norm{false};
+    bool lighting_needs_in_view{false};
 };
 
 } // namespace
