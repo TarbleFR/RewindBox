@@ -64,6 +64,8 @@ METAL_ENGINES_TRANSLATION_REVIEW = "docs/evidence/metal-engines-translation-decl
 DESMUME_METAL_REVIEW = "docs/evidence/desmume-metal-declarations-2026-12-19.json"
 EXTERNAL_FOLDER_ACCESS_PODSPEC = "packages/external_folder_access/ios/external_folder_access.podspec"
 EXTERNAL_FOLDER_ACCESS_OAUTH_REVIEW = "docs/evidence/external-folder-access-oauth-declarations-2026-12-24.json"
+REWIND_TRANSLATION_PODSPEC = "packages/rewind_translation/ios/rewind_translation.podspec"
+REWIND_TRANSLATION_RECORDING_REVIEW = "docs/evidence/rewind-translation-recording-declarations-2026-12-27.json"
 STIKJIT_BRIDGE_PODSPEC = "packages/stikjit_bridge/ios/stikjit_bridge.podspec"
 STIKJIT_BRIDGE_ON_DEVICE_PAIRING_REVIEW = "docs/evidence/stikjit-bridge-on-device-pairing-declarations-2026-12-25.json"
 XENIOS_CORE_PIN = "build-utils/xenia/core-pin.json"
@@ -212,9 +214,46 @@ def check_metal_engines_translation_declarations(root: Path, pubspec_lock_sha256
         if update.get("before") != declarations.get(name):
             raise SystemExit(f"Wrong previous declaration identity: {name}")
         current = sha256(read_input(root, root / name))
-        if not (name == "pubspec.yaml" and (root / DESMUME_METAL_REVIEW).is_file()) and update.get("after") != current:
+        if (not (name == "pubspec.yaml" and (root / DESMUME_METAL_REVIEW).is_file()) and
+                not (name == REWIND_TRANSLATION_PODSPEC and (root / REWIND_TRANSLATION_RECORDING_REVIEW).is_file()) and
+                update.get("after") != current):
             raise SystemExit(f"Metal engines/translation source/license declaration changed since review: {name}")
         declarations[name] = update["after"]
+
+
+def check_rewind_translation_recording_declarations(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
+    """Shared 60 fps ReplayKit recorder system framework change on rewind_translation.podspec, chained after Metal engines/translation."""
+    review = json.loads(read_input(root, root / REWIND_TRANSLATION_RECORDING_REVIEW))
+    expected_deps = {
+        "external_packages_added": [],
+        "external_packages_removed": [],
+        "system_frameworks_added": {
+            REWIND_TRANSLATION_PODSPEC: [
+                "CoreMedia",
+                "CoreImage",
+                "VideoToolbox",
+                "ReplayKit",
+                "AVFoundation",
+                "AudioToolbox",
+            ]
+        },
+    }
+    if (review.get("schema") != 1 or
+            review.get("baseline_inventory") != METAL_ENGINES_TRANSLATION_REVIEW or
+            review.get("baseline_inventory_sha256") != sha256(read_input(root, root / METAL_ENGINES_TRANSLATION_REVIEW)) or
+            review.get("pubspec_lock_sha256") != pubspec_lock_sha256 or
+            review.get("complete_corresponding_source_attested") is not False or
+            review.get("dependency_changes") != expected_deps):
+        raise SystemExit("rewind_translation recording review has a different baseline or dependency scope")
+    updates = review.get("declarations", {})
+    if set(updates) != {REWIND_TRANSLATION_PODSPEC}:
+        raise SystemExit("rewind_translation recording declaration review scope changed")
+    update = updates[REWIND_TRANSLATION_PODSPEC]
+    if update.get("before") != declarations.get(REWIND_TRANSLATION_PODSPEC):
+        raise SystemExit(f"Wrong previous declaration identity: {REWIND_TRANSLATION_PODSPEC}")
+    if update.get("after") != sha256(read_input(root, root / REWIND_TRANSLATION_PODSPEC)):
+        raise SystemExit(f"rewind_translation recording source/license declaration changed since review: {REWIND_TRANSLATION_PODSPEC}")
+    declarations[REWIND_TRANSLATION_PODSPEC] = update["after"]
 
 
 def check_desmume_metal_declarations(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
@@ -946,6 +985,8 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         declarations[XENIA_BRIDGE_PODSPEC] = update["after"]
     if (root / METAL_ENGINES_TRANSLATION_REVIEW).is_file():
         check_metal_engines_translation_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
+        if (root / REWIND_TRANSLATION_RECORDING_REVIEW).is_file():
+            check_rewind_translation_recording_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
     if (root / DESMUME_METAL_REVIEW).is_file():
         check_desmume_metal_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
     if (root / EXTERNAL_FOLDER_ACCESS_OAUTH_REVIEW).is_file():

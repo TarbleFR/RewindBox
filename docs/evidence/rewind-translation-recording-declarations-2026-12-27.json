@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "review_date": "2026-12-27",
+  "scope": "Shared zero-copy hardware 60 fps ReplayKit recorder in rewind_translation (7df669494, 6466fdaf8, c3c183c8f): the rewind_translation podspec links Apple's CoreMedia, CoreImage, VideoToolbox, ReplayKit, AVFoundation and AudioToolbox system frameworks only. No third-party code, hosted package, engine or Core source changes; pubspec.lock is unchanged.",
+  "baseline_inventory": "docs/evidence/metal-engines-translation-declarations-2026-12-11.json",
+  "baseline_inventory_sha256": "8ff553c1a8d40a11b372f3f0a39573ee4b25ee4aa5aa298e4b6d909974afcaa5",
+  "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
+  "declarations": {
+    "packages/rewind_translation/ios/rewind_translation.podspec": {
+      "before": "2b2b8d8032c23a3e912f40c2e637c763f7af94e08cc1645cd9c3c9bdd06d0f38",
+      "after": "073c638bff1bedb1a589e0119bcc79dd4f42eab7e1af07542156bfe98895476d"
+    }
+  },
+  "dependency_changes": {
+    "external_packages_added": [],
+    "external_packages_removed": [],
+    "system_frameworks_added": {
+      "packages/rewind_translation/ios/rewind_translation.podspec": [
+        "CoreMedia",
+        "CoreImage",
+        "VideoToolbox",
+        "ReplayKit",
+        "AVFoundation",
+        "AudioToolbox"
+      ]
+    }
+  },
+  "host_license": "GPL-3.0-or-later; Apple system frameworks only, no external hosted packages added.",
+  "complete_corresponding_source_attested": false
+}
