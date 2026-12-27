@@ -604,9 +604,11 @@ internal sealed class MetalRenderer : IRenderer
     {
         if (Volatile.Read(ref _disposed) != 0) return;
         _pipeline.BindRenderThread();
-        bool hasUnflushedQueries = _counterPool.HasUnflushedQueries;
+        // Only bypass TBDR/inter-pass pacing when an uncommitted occlusion query has aged >= 8 ms,
+        // preventing 250 ms menu stalls without shattering 33 ms outdoor TBDR passes on every query.
+        bool hasAgedUnflushedQueries = _counterPool.HasAgedUnflushedQueries(Stopwatch.Frequency / 125L);
         bool flushNow = strict;
-        if (strict && _pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !_pipeline.HasPendingBufferCopy && !hasUnflushedQueries)
+        if (strict && _pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !hasAgedUnflushedQueries)
         {
             long lastCommit = _pipeline.LastCommitTicks;
             long minInterval = Stopwatch.Frequency / 250L; // 4 ms TBDR render-pass pacing
@@ -615,7 +617,7 @@ internal sealed class MetalRenderer : IRenderer
                 flushNow = false;
             }
         }
-        else if (strict && !_pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !_pipeline.HasPendingBufferCopy && !_pipeline.HasPendingComputeWrite && !hasUnflushedQueries)
+        else if (strict && !_pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !_pipeline.HasPendingBufferCopy && !_pipeline.HasPendingComputeWrite && !hasAgedUnflushedQueries)
         {
             long lastCommit = _pipeline.LastCommitTicks;
             long minInterPassInterval = Stopwatch.Frequency / 500L; // 2 ms inter-pass commit coalescing
@@ -651,10 +653,8 @@ internal sealed class MetalRenderer : IRenderer
         if (flushNow)
         {
             _pipeline.NotifyCommandBufferCommitted();
-            _counterPool.Update();
-            Volatile.Write(ref _lastCounterPollTicks, Stopwatch.GetTimestamp());
         }
-        else if (_counterPool.HasPending)
+        if (_counterPool.HasPending)
         {
             long pollNow = Stopwatch.GetTimestamp();
             long prevPoll = Volatile.Read(ref _lastCounterPollTicks);

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using Ryujinx.Graphics.GAL;
 
@@ -207,11 +208,24 @@ internal sealed class MetalCounterPool : IDisposable
     private long _openSamplesQueryDrawSeq;
     private int _pendingCount;
     private int _unflushedQueryCount;
+    private long _oldestUnflushedQueryTicks;
     private bool _disposed;
 
     internal bool HasPending => Volatile.Read(ref _pendingCount) > 0;
     internal bool HasUnflushedQueries => Volatile.Read(ref _unflushedQueryCount) > 0;
-    internal void NoteCommandBufferCommitted() => Interlocked.Exchange(ref _unflushedQueryCount, 0);
+
+    internal bool HasAgedUnflushedQueries(long minAgeTicks)
+    {
+        if (Volatile.Read(ref _unflushedQueryCount) <= 0) return false;
+        long oldest = Volatile.Read(ref _oldestUnflushedQueryTicks);
+        return oldest != 0L && (Stopwatch.GetTimestamp() - oldest) >= minAgeTicks;
+    }
+
+    internal void NoteCommandBufferCommitted()
+    {
+        Interlocked.Exchange(ref _unflushedQueryCount, 0);
+        Volatile.Write(ref _oldestUnflushedQueryTicks, 0L);
+    }
 
     private MetalCounterEvent RentEventLocked(
         CounterType type,
@@ -318,6 +332,10 @@ internal sealed class MetalCounterPool : IDisposable
                     qh = _openSamplesQuery;
                     _openSamplesQuery = 0;
                     Interlocked.Increment(ref _unflushedQueryCount);
+                    if (Volatile.Read(ref _oldestUnflushedQueryTicks) == 0L)
+                    {
+                        Interlocked.CompareExchange(ref _oldestUnflushedQueryTicks, Stopwatch.GetTimestamp(), 0L);
+                    }
                 }
                 // Re-open continuously so subsequent draws continue accumulating samples until Reset or another Report.
                 EnsureOpenSamplesQueryLocked();
@@ -565,6 +583,7 @@ internal sealed class MetalCounterPool : IDisposable
             _pending.Clear();
             Volatile.Write(ref _pendingCount, 0);
             Interlocked.Exchange(ref _unflushedQueryCount, 0);
+            Volatile.Write(ref _oldestUnflushedQueryTicks, 0L);
             _eventPool.Clear();
         }
     }
