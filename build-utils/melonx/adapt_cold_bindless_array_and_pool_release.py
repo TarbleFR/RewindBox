@@ -41,6 +41,7 @@ GPU_CONTEXT = 'src/Ryujinx.Graphics.Gpu/GpuContext.cs'
 TEXTURE_POOL = 'src/Ryujinx.Graphics.Gpu/Image/TexturePool.cs'
 AUTO_DELETE_CACHE = 'src/Ryujinx.Graphics.Gpu/Image/AutoDeleteCache.cs'
 TEXTURE_CACHE = 'src/Ryujinx.Graphics.Gpu/Image/TextureCache.cs'
+KTHREAD = 'src/Ryujinx.HLE/HOS/Kernel/Threading/KThread.cs'
 
 BASELINE = {
     ARRAY_CACHE: '8cd914ed62b01ba4931b49112ece75170f01eb6557143bc397e19491e48d02d4',
@@ -48,6 +49,7 @@ BASELINE = {
     TEXTURE_POOL: '8aecffd320338bed71f94089456947083467eb2e960d96e163a3f649f2ee946c',
     AUTO_DELETE_CACHE: '3761feac1985f1b80ac16e5d49553adfa878c8e558aaab4ca40b39e241d86f81',
     TEXTURE_CACHE: 'd6e8226a23035446af5c2a2234268a0105e173e57f4cbf752bbf027c888daebf',
+    KTHREAD: 'e7e1cfe6579c60323e06d4c7a50d1c611a66d33b6ba55b5b8d0820f9f9c12537',
 }
 
 # --- Step 1 (Segment 77 P0 #1B): target compatibility filter for direct bindless pools + cold unreferenced GPU flush ---
@@ -715,6 +717,103 @@ GPU_HOT_FB_SYNC_NEW = '''                bool hotFeedback = false;
                     strict = false;
                 }'''
 
+KTHREAD_START_OLD = '''        private void ThreadStart()
+        {
+            Ryujinx.Common.HostThreadClass.RaiseCurrentThread(); // RewindBox (adapt_host_thread_class)
+            _schedulerWaitEvent.Wait();'''
+
+KTHREAD_START_NEW = '''        // RewindBox (Segment 82): 3-tier Apple Silicon QoS hierarchy so Render/GPU.MainThread (p47)
+        // stay ahead of frame-critical guest threads (USER_INTERACTIVE -2 = p45), while non-frame
+        // audio/taskgraph/IO guest workers run on E-cores (USER_INITIATED 0 = p37) instead of stealing P-cores.
+        private System.Threading.Thread _rbxGuestHostThread;
+        private int _rbxQosTierApplied;
+
+        [System.Runtime.InteropServices.DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "pthread_set_qos_class_self_np")]
+        private static extern int RbxSetQosClassSelf(uint qosClass, int relativePriority);
+
+        private static bool IsBackgroundOrAudioGuestThread(string name)
+        {
+            return name.IndexOf("AK__", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("TaskGraph", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("PoolThread", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("AsyncLoading", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("FAsync", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("IOThread", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("FileIO", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("StatsThread", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("Audio", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("Http", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("Online", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("Background", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("Compression", System.StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private void ApplyGuestHostQosTier(string guestName)
+        {
+            if (!System.OperatingSystem.IsIOS() && !System.OperatingSystem.IsMacOS() && !System.OperatingSystem.IsMacCatalyst())
+            {
+                return;
+            }
+
+            if (string.IsNullOrEmpty(guestName))
+            {
+                if (System.Threading.Interlocked.CompareExchange(ref _rbxQosTierApplied, 1, 0) == 0)
+                {
+                    try { RbxSetQosClassSelf(0x21u, -2); } catch { }
+                }
+                return;
+            }
+
+            if (System.Threading.Interlocked.Exchange(ref _rbxQosTierApplied, 2) == 2)
+            {
+                return;
+            }
+
+            try
+            {
+                if (IsBackgroundOrAudioGuestThread(guestName))
+                {
+                    RbxSetQosClassSelf(0x19u, 0);
+                }
+                else
+                {
+                    RbxSetQosClassSelf(0x21u, -2);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void ThreadStart()
+        {
+            Ryujinx.Common.HostThreadClass.RaiseCurrentThread(); // RewindBox (adapt_host_thread_class)
+            _schedulerWaitEvent.Wait();
+            _rbxGuestHostThread = System.Threading.Thread.CurrentThread;
+            ApplyGuestHostQosTier(null);
+            try
+            {
+                string initialName = GetThreadName();
+                if (!string.IsNullOrEmpty(initialName))
+                {
+                    ApplyGuestHostQosTier(initialName);
+                }
+            }
+            catch
+            {
+            }'''
+
+KTHREAD_NAME_OLD = '''                return Encoding.UTF8.GetString(nameBytes[..nameLength]);'''
+
+KTHREAD_NAME_NEW = '''                string resolvedName = Encoding.UTF8.GetString(nameBytes[..nameLength]);
+                if (resolvedName.Length > 0 &&
+                    System.Threading.Volatile.Read(ref _rbxQosTierApplied) < 2 &&
+                    ReferenceEquals(System.Threading.Thread.CurrentThread, _rbxGuestHostThread))
+                {
+                    ApplyGuestHostQosTier(resolvedName);
+                }
+                return resolvedName;'''
+
 def once(path: Path, old: str, new: str) -> None:
     text = path.read_text(encoding='utf-8').replace('\r\n', '\n')
     count = text.count(old)
@@ -762,5 +861,9 @@ def apply(source):
     once(gpu_context, GPU_HOT_FB_GUARD_OLD, GPU_HOT_FB_GUARD_NEW)
     once(gpu_context, GPU_HOT_FB_SYNC_OLD, GPU_HOT_FB_SYNC_NEW)
     once(gpu_context, GPU_QUEUED_POLL_OLD, GPU_QUEUED_POLL_NEW)
+
+    kthread = source / KTHREAD
+    once(kthread, KTHREAD_START_OLD, KTHREAD_START_NEW)
+    once(kthread, KTHREAD_NAME_OLD, KTHREAD_NAME_NEW)
 
     return [source / rel for rel in BASELINE]
