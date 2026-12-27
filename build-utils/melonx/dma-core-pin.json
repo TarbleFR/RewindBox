@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "0ccbdfcb96c8668eb400bbef50bb80c35919c689",
-  "run": 52106837955,
-  "job": 161120475813,
+  "source": "dbe12b7df0cc39331d50ed4223262016335a0df2",
+  "run": 52133792759,
+  "job": 161206563963,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17976260528,
-  "name": "MeloNX-engine-0ccbdfcb96c8668eb400bbef50bb80c35919c689",
-  "bytes": 105636318,
-  "sha256": "f3a09d2dd84e599fcf06eb31a53f3cbe69520c992822895e507bb448c50cf3bf",
-  "expiresAt": "2027-03-27T12:13:52Z",
+  "artifact": 17986552860,
+  "name": "MeloNX-engine-dbe12b7df0cc39331d50ed4223262016335a0df2",
+  "bytes": 105650625,
+  "sha256": "daa2ef65205228cf31221745c6eed2f40a9abbffa1a42d56624410e1cea146ec",
+  "expiresAt": "2027-03-27T15:57:12Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "284c8ee4c14a9e82d88c1c1003d9423f74c5a9435efd1a4623e0f83acb21ec81",
+      "sha256": "a06744a9d04f8e765f07c0e4237fe60c91474ef5493f4f0d61d8c6f557d73170",
       "bytes": 43040760
     },
     "iossimulator-arm64": {
-      "sha256": "bbd61332611f533e3463ec5f72ef2173393800f9611faa2fa73e03f89f3741f6",
-      "bytes": 43276488
+      "sha256": "d914caa2c5ccec20e5423b91deb1ceec8c14bea61c44c206c9a288ce9e17046a",
+      "bytes": 43293000
     }
   },
   "identities": {
-    "ios-arm64": "4966b53f8f8fc4bcf83041af4050f81907a19d382f4b67d5c3a4eaa6ab9e2a0f",
-    "iossimulator-arm64": "49df5ca1639ef2e72bcee5b10b501fba3618f6fb287837724e6a904a68adf5bb"
+    "ios-arm64": "cc68617f02fe94191124658596eee826efb586de637f5cc62171346c86ce5a14",
+    "iossimulator-arm64": "398a0567104b7c7761c00a7b78e732f5224db121393f08bd7e46c3ec486f0241"
   },
-  "contractSha256": "d0f8b0fd2b2ac4739149a974618483b79338847db8ca56dafeea356a6ffa5a42",
-  "resultSha256": "1d3080230368594630cf8ff838bd1bdddc37a5860aec3c0d139568638c184860",
-  "packagedFingerprint": "7ddda1d20f2b0922824e0040acc66b7c2625b104f9efd7d4645b6a901b033593",
+  "contractSha256": "9d06b88fd3da8ba711e701cbf9bd17de9419b294caa5598da2b117346fb2a5c8",
+  "resultSha256": "4e7f1c266bc23167b79bd59615302c252b198ea6838ece3b8f40e6731a264ce7",
+  "packagedFingerprint": "f0ef09d78b4b90ed635bed50d3b859de6ea77b514d3d781284fbc4a3d7a83d41",
   "replaces": {
-    "source": "4699be81c0676b45bac2b31a9c336c2d99be791a",
-    "run": 52043197349,
-    "artifact": 17948744914,
-    "packagedFingerprint": "3583b20ff8bd65024d404825f381a7469a63e21cf8b3e5e4645b282515e7c37d",
-    "reason": "Segment 5 (IPA 984 / core 4699be81c067, Hogwarts Legacy 0100F7E00C70E000, pid 763, th=0 nominal, P-core med 1.41 GHz, 0 crash, 0 visual defect, 0 gameplay stalls): (1) 5c53616aa: lower DOTNET_GCgen0size 32 MiB (2000000) -> 16 MiB (1000000) in MeloNXRuntimeAPI.swift after 18 ephemeral STW pauses (24.2-110.7 ms) fired in 34 s of gameplay (gen0 32 MiB 33.0-42.1 ms > 33.3 ms frame budget vs gen0 16 MiB 24.5-31.2 ms; promoted 3.9-6.7 MiB -> 1.8-3.0 MiB driving 54.9-110.7 ms gen1 freezes); (2) 0ccbdfcb9 [temp-probe, revert after next physical IPA]: per-site attribution for Metal 4 334-420 barriers/frame (17/17 sites in m4B=...), encoder splits/overflows (m4Enc=...), ctx-free GPUStartTime/GPUEndTime (m4Gpu=...), and 10 s managed alloc split (alloc={tot}/{rt}M in MetalRenderer.cs), plus synced dma-core-contract.json. Verified in CI: MeloNX Metal RHI checks run 52106838052 (success, 94 C-ABI + macOS GPU probe + iOS/sim archives + .NET 10) and MeloNX embedded engine run 52106837955 (success, ABI + 2/2 simulator guest sessions + 2/2 backing release). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "0ccbdfcb96c8668eb400bbef50bb80c35919c689",
+    "run": 52106837955,
+    "artifact": 17976260528,
+    "packagedFingerprint": "7ddda1d20f2b0922824e0040acc66b7c2625b104f9efd7d4645b6a901b033593",
+    "reason": "Segment 84 (IPA 985 / core 0ccbdfcb96c8, SSBU 01006A800016E000, pid 2204, th=0 nominal, P-core med 1.90-2.09 GHz dropping to P-share 0% / E-core 1.1-1.5 GHz late combat, 0 crash, 0 visual defect on 3 MP4 clips, confirmed 5c53616aa gen0=16 MiB win with 0 GC pauses > 30 ms / 0 fullBlocking GC): (0) 97c94c27c clean revert of [temp-probe]; (1) 6c14a344e Metal 4 archive fast-lookup guard & threshold fix + AOT queue cap 2048->24576; (2) 8dd2355f0 real bounded gameplay compile waits (10 ms budget) + async whole-cleared dynamic square/MRT passes; (3) 5800efe5b eliminate inPassShadow mid-pass render-pass shattering (rp=60.8-65.0/f, shd=30.2-35.9/f, GPU=8.24->11.39-14.96 ms/f) via exact draw-time VB ranges, activeCmdRanges 256->512, <=64 KiB coalescing & coherent partial read materialization; (4) dbe12b7df preparedMembers contract sync. Verified CI runs 52132184451 (RHI checks) and 52133792759 (embedded engine). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
