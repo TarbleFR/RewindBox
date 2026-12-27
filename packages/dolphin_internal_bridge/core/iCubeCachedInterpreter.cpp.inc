@@ -8128,7 +8128,8 @@ struct CachedInterpreter::FastFpHandlers
   // --- Scalar single arithmetic (op: 0=add, 1=sub, 2=mul, 3=div; Rc==0 guaranteed at emit) ---
   // Matches JitArm64 (!m_accurate_nans): no NaN/subnormal/FI/FR traps on add/sub/mul; div keeps
   // strict normal divisor check. Gated by !s_accurate_nans in Pick().
-  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction)>
+  // When force25==false, DoJit proved inst.FC holds a single-precision double(float) (bits 0..28==0).
+  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool force25 = true>
   static s32 ScalarSingleBin(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
@@ -8146,8 +8147,15 @@ struct CachedInterpreter::FastFpHandlers
     }
     else if constexpr (op == 2)
     {
-      const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
-      vr = a * CI_Force25BitNormalBits(cb);
+      if constexpr (force25)
+      {
+        const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
+        vr = a * CI_Force25BitNormalBits(cb);
+      }
+      else
+      {
+        vr = a * ppc_state.ps[inst.FC].PS0AsDouble();
+      }
     }
     else
     {
@@ -8162,17 +8170,25 @@ struct CachedInterpreter::FastFpHandlers
   }
 
   // --- Scalar single FMA (op: 0=fmaddsx, 1=fmsubsx, 2=fnmaddsx, 3=fnmsubsx; Rc==0 at emit) ---
-  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction)>
+  template <int op, void (*Handler)(Interpreter&, UGeckoInstruction), bool force25 = true>
   static s32 ScalarSingleFma(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
     if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
       CI_MUSTTAIL return Cold<Handler, true>(ppc_state, payload, ci_pages, ci_dbat);
-    const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
     constexpr bool sub = (op == 1 || op == 3);
     const double a = ppc_state.ps[inst.FA].PS0AsDouble();
     const double b = ppc_state.ps[inst.FB].PS0AsDouble();
-    const double vr = CI_FastFma(a, CI_Force25BitNormalBits(cb), sub ? -b : b);
+    double vr;
+    if constexpr (force25)
+    {
+      const u64 cb = ppc_state.ps[inst.FC].PS0AsU64();
+      vr = CI_FastFma(a, CI_Force25BitNormalBits(cb), sub ? -b : b);
+    }
+    else
+    {
+      vr = CI_FastFma(a, ppc_state.ps[inst.FC].PS0AsDouble(), sub ? -b : b);
+    }
     float res = static_cast<float>(vr);
     if constexpr (op == 2 || op == 3)
       res = -res;
@@ -8325,7 +8341,7 @@ struct CachedInterpreter::FastFpHandlers
 
   template <bool no_fprf>
   [[gnu::cold]] static AnyCallback Pick(void (*func)(Interpreter&, UGeckoInstruction), bool use_neon,
-                          bool rc_zero = true)
+                          bool rc_zero = true, bool fc_is_single = false)
   {
     // Compares have no Rc bit and always update CRFD + FPCC.
     if (func == &Interpreter::fcmpu) return AnyCallback{FpCmp<0, &Interpreter::fcmpu>};
@@ -8369,17 +8385,22 @@ struct CachedInterpreter::FastFpHandlers
     if (func == &Interpreter::fsubsx)
       return AnyCallback{ScalarSingleBin<1, &Interpreter::fsubsx>};
     if (func == &Interpreter::fmulsx)
-      return AnyCallback{ScalarSingleBin<2, &Interpreter::fmulsx>};
+      return fc_is_single ? AnyCallback{ScalarSingleBin<2, &Interpreter::fmulsx, false>} :
+                            AnyCallback{ScalarSingleBin<2, &Interpreter::fmulsx, true>};
     if (func == &Interpreter::fdivsx)
       return AnyCallback{ScalarSingleBin<3, &Interpreter::fdivsx>};
     if (func == &Interpreter::fmaddsx)
-      return AnyCallback{ScalarSingleFma<0, &Interpreter::fmaddsx>};
+      return fc_is_single ? AnyCallback{ScalarSingleFma<0, &Interpreter::fmaddsx, false>} :
+                            AnyCallback{ScalarSingleFma<0, &Interpreter::fmaddsx, true>};
     if (func == &Interpreter::fmsubsx)
-      return AnyCallback{ScalarSingleFma<1, &Interpreter::fmsubsx>};
+      return fc_is_single ? AnyCallback{ScalarSingleFma<1, &Interpreter::fmsubsx, false>} :
+                            AnyCallback{ScalarSingleFma<1, &Interpreter::fmsubsx, true>};
     if (func == &Interpreter::fnmaddsx)
-      return AnyCallback{ScalarSingleFma<2, &Interpreter::fnmaddsx>};
+      return fc_is_single ? AnyCallback{ScalarSingleFma<2, &Interpreter::fnmaddsx, false>} :
+                            AnyCallback{ScalarSingleFma<2, &Interpreter::fnmaddsx, true>};
     if (func == &Interpreter::fnmsubsx)
-      return AnyCallback{ScalarSingleFma<3, &Interpreter::fnmsubsx>};
+      return fc_is_single ? AnyCallback{ScalarSingleFma<3, &Interpreter::fnmsubsx, false>} :
+                            AnyCallback{ScalarSingleFma<3, &Interpreter::fnmsubsx, true>};
     if (func == &Interpreter::faddx)
       return AnyCallback{ScalarDoubleBin<0, &Interpreter::faddx>};
     if (func == &Interpreter::fsubx)
@@ -8454,8 +8475,13 @@ struct CachedInterpreter::FastFpHandlers
   [[gnu::cold]] static void AppendDisasmCallbacks(std::vector<AnyCallback>& out)
   {
     const auto push_all = [&](void (*fn)(Interpreter&, UGeckoInstruction), bool use_neon) {
-      if (const AnyCallback c = Pick<false>(fn, use_neon)) out.push_back(c);
-      if (const AnyCallback c = Pick<true>(fn, use_neon)) out.push_back(c);
+      if (const AnyCallback c = Pick<false>(fn, use_neon, true, false)) out.push_back(c);
+      if (const AnyCallback c = Pick<true>(fn, use_neon, true, false)) out.push_back(c);
+      if (use_neon)
+      {
+        if (const AnyCallback c = Pick<false>(fn, use_neon, true, true)) out.push_back(c);
+        if (const AnyCallback c = Pick<true>(fn, use_neon, true, true)) out.push_back(c);
+      }
     };
 #define CIR_FASTFP_REG_ON(name) push_all(&Interpreter::name, true);
 #define CIR_FASTFP_REG_OFF(name) push_all(&Interpreter::name, false);
@@ -8957,11 +8983,12 @@ struct CachedInterpreter::FastFpHandlers
 
 [[gnu::cold]] CachedInterpreter::AnyCallback
 CachedInterpreter::GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                              bool rc_zero)
+                                              bool rc_zero, bool fc_is_single)
 {
   if (func == &Interpreter::mfmsr)
     return AnyCallback{MfmsrFast};
-  if (const AnyCallback fast = FastFpHandlers::Pick<false>(func, s_ps_neon_direct, rc_zero))
+  if (const AnyCallback fast =
+          FastFpHandlers::Pick<false>(func, s_ps_neon_direct, rc_zero, fc_is_single))
     return fast;
 #define CIR_DIRECT_PICK(name)                                                                      \
   if (func == &Interpreter::name)                                                                  \
@@ -8973,9 +9000,10 @@ CachedInterpreter::GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoI
 
 [[gnu::cold]] CachedInterpreter::AnyCallback
 CachedInterpreter::GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                                    bool rc_zero)
+                                                    bool rc_zero, bool fc_is_single)
 {
-  if (const AnyCallback fast = FastFpHandlers::Pick<true>(func, s_ps_neon_direct, rc_zero))
+  if (const AnyCallback fast =
+          FastFpHandlers::Pick<true>(func, s_ps_neon_direct, rc_zero, fc_is_single))
     return fast;
 #define CIR_NOFPRF_PICK(name)                                                                      \
   if (func == &Interpreter::name)                                                                  \
@@ -9880,6 +9908,151 @@ void CachedInterpreter::ResetFreeMemoryRanges()
   StackFrameOpOperands last_epilogue_ops{};
   u32 last_epilogue_index = 0;
 
+  // RewindBox CIR+: track FPRs proven to hold IEEE-754 single-precision values converted to double
+  // (bits 0..28 == 0), so fmulsx/fmaddsx/fmsubsx/fnmaddsx/fnmsubsx can skip CI_Force25BitNormalBits
+  // on inst.FC (identical math, avoids GPR<->FPR domain crossing).
+  u32 single_fpr_mask = 0;
+  auto update_single_fpr_mask = [&](const PPCAnalyst::CodeOp& c) {
+    if (c.skip)
+      return;
+    if (c.canEndBlock)
+    {
+      single_fpr_mask = 0;
+      return;
+    }
+    const u32 opcd = c.inst.OPCD;
+    const u32 subop5 = (c.inst.hex >> 1) & 0x1Fu;
+    const u32 subop6 = c.inst.SUBOP6;
+    const u32 subop10 = c.inst.SUBOP10;
+    if (opcd == 48 || opcd == 49 || opcd == 56 || opcd == 57)  // lfs/lfsu/psq_l/psq_lu
+    {
+      single_fpr_mask |= (1u << c.inst.FD);
+      return;
+    }
+    if (opcd == 50 || opcd == 51)  // lfd/lfdu
+    {
+      single_fpr_mask &= ~(1u << c.inst.FD);
+      return;
+    }
+    if (opcd == 52 || opcd == 53 || opcd == 54 || opcd == 55 || opcd == 60 || opcd == 61)
+      return;  // stfs/stfsu/stfd/stfdu/psq_st/psq_stu
+    if (opcd == 31)
+    {
+      if (subop10 == 535 || subop10 == 567)  // lfsx/lfsux
+        single_fpr_mask |= (1u << c.inst.FD);
+      else if (subop10 == 599 || subop10 == 631)  // lfdx/lfdux
+        single_fpr_mask &= ~(1u << c.inst.FD);
+      else if ((c.opinfo->flags & FL_USE_FPU) != 0 && subop10 != 663 && subop10 != 695 &&
+               subop10 != 727 && subop10 != 759)  // not stfsx/stfsux/stfdx/stfdux
+        single_fpr_mask = 0;
+      return;
+    }
+    if (opcd == 59)  // single-precision FP arithmetic
+    {
+      if (subop5 == 24)  // fres: conservative
+        single_fpr_mask &= ~(1u << c.inst.FD);
+      else
+        single_fpr_mask |= (1u << c.inst.FD);
+      return;
+    }
+    if (opcd == 4)  // paired-single
+    {
+      if (subop6 == 6 || subop6 == 38)  // psq_lx/psq_lux
+      {
+        single_fpr_mask |= (1u << c.inst.FD);
+        return;
+      }
+      if (subop6 == 7 || subop6 == 39)  // psq_stx/psq_stux
+        return;
+      if (subop10 == 0 || subop10 == 32 || subop10 == 64 || subop10 == 96)  // ps_cmp*
+        return;
+      if (subop10 == 72 || subop10 == 40 || subop10 == 264 || subop10 == 136)  // ps_mr/neg/abs/nabs
+      {
+        const bool fb_s = (single_fpr_mask & (1u << c.inst.FB)) != 0;
+        if (fb_s)
+          single_fpr_mask |= (1u << c.inst.FD);
+        else
+          single_fpr_mask &= ~(1u << c.inst.FD);
+        return;
+      }
+      if (subop5 == 23)  // ps_sel
+      {
+        const bool both_s =
+            ((single_fpr_mask & (1u << c.inst.FB)) != 0) &&
+            ((single_fpr_mask & (1u << c.inst.FC)) != 0);
+        if (both_s)
+          single_fpr_mask |= (1u << c.inst.FD);
+        else
+          single_fpr_mask &= ~(1u << c.inst.FD);
+        return;
+      }
+      if (subop10 == 528 || subop10 == 560 || subop10 == 592 || subop10 == 624)  // ps_merge*
+      {
+        const bool both_s =
+            ((single_fpr_mask & (1u << c.inst.FA)) != 0) &&
+            ((single_fpr_mask & (1u << c.inst.FB)) != 0);
+        if (both_s)
+          single_fpr_mask |= (1u << c.inst.FD);
+        else
+          single_fpr_mask &= ~(1u << c.inst.FD);
+        return;
+      }
+      if (subop5 == 10 || subop5 == 11 || subop5 == 12 || subop5 == 13 || subop5 == 14 ||
+          subop5 == 15 || subop5 == 18 || subop5 == 20 || subop5 == 21 || subop5 == 25 ||
+          subop5 == 28 || subop5 == 29 || subop5 == 30 || subop5 == 31)
+      {
+        single_fpr_mask |= (1u << c.inst.FD);
+        return;
+      }
+      if (subop5 == 24 || subop5 == 26)  // ps_res/ps_rsqrte: conservative
+      {
+        single_fpr_mask &= ~(1u << c.inst.FD);
+        return;
+      }
+      single_fpr_mask = 0;
+      return;
+    }
+    if (opcd == 63)  // double-precision FP
+    {
+      if (subop10 == 0 || subop10 == 32 || subop10 == 64 || subop10 == 583 || subop10 == 70 ||
+          subop10 == 38 || subop10 == 134 || subop10 == 711)
+        return;  // fcmp*/mcrfs/mffs/mtfs*
+      if (subop10 == 12)  // frspx
+      {
+        single_fpr_mask |= (1u << c.inst.FD);
+        return;
+      }
+      if (subop10 == 72 || subop10 == 40 || subop10 == 264 || subop10 == 136)  // fmr/neg/abs/nabs
+      {
+        const bool fb_s = (single_fpr_mask & (1u << c.inst.FB)) != 0;
+        if (fb_s)
+          single_fpr_mask |= (1u << c.inst.FD);
+        else
+          single_fpr_mask &= ~(1u << c.inst.FD);
+        return;
+      }
+      if (subop5 == 23)  // fsel
+      {
+        const bool both_s =
+            ((single_fpr_mask & (1u << c.inst.FB)) != 0) &&
+            ((single_fpr_mask & (1u << c.inst.FC)) != 0);
+        if (both_s)
+          single_fpr_mask |= (1u << c.inst.FD);
+        else
+          single_fpr_mask &= ~(1u << c.inst.FD);
+        return;
+      }
+      single_fpr_mask &= ~(1u << c.inst.FD);
+      return;
+    }
+    if ((c.opinfo->flags & FL_USE_FPU) != 0)
+      single_fpr_mask = 0;
+  };
+  auto mark_single_range = [&](u32 from, u32 to) {
+    for (u32 idx = from; idx <= to; ++idx)
+      update_single_fpr_mask(m_code_buffer[idx]);
+  };
+
   // iCube: the direct-pointer load/store handlers bypass the MMU, so they are off whenever an access
   // must be observed (memchecks / MMU mode) or routed through the emulated d-cache.
   const bool load_store_fast = s_pic_loadstore && !jo.memcheck && !m_ppc_state.m_enable_dcache &&
@@ -10026,6 +10199,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                                  CallbackCast(InterpretAndCheckExceptions<false>),
                 operands);
         }
+        update_single_fpr_mask(op);
       }
       else
       {
@@ -10175,6 +10349,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 }
                 last_micro_record = nullptr;
                 WriteChainable(AnyCallback{ExecuteFusedGpCopyChained}, &fop, sizeof(fop));
+                mark_single_range(i, i + pairs * 2 - 1);
                 i += pairs * 2 - 1;
                 continue;
               }
@@ -10214,6 +10389,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
                 WriteChainable(AnyCallback{FctiwzStfdLwz}, &f2i, sizeof(f2i));
+                mark_single_range(i, i + 2);
                 i += 2;
                 continue;
               }
@@ -10274,6 +10450,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
                 WriteChainable(GetQuadMemCallback(qkind), &qops, sizeof(qops));
+                mark_single_range(i, i + n - 1);
                 i += n - 1;
                 continue;
               }
@@ -10312,6 +10489,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                   ++js.numFloatingPointInst;
                 last_micro_record = nullptr;
                 WriteChainable(pair_cb, &pair_ops, sizeof(pair_ops));
+                mark_single_range(i, i + 1);
                 i += 1;
                 continue;
               }
@@ -10348,6 +10526,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                   js.downcountAmount += m_code_buffer[i + k].opinfo->num_cycles;
               }
               WriteChainable(AnyCallback{ExecuteFusedPsqSeqChained}, &fop, sizeof(fop));
+              mark_single_range(i, i + fuse_count - 1);
               i += fuse_count - 1;
             };
 
@@ -10522,16 +10701,67 @@ void CachedInterpreter::ResetFreeMemoryRanges()
           auto emit_fused = [&](const ExecuteMicroOpsOperands& mop, u32 first_idx, u32 last_idx) {
             if (!s_microop_fusion_validate)
             {
-              // Close the run with the END sentinel and write only the used part of the record.
-              // One direct-threaded record per micro-op; WriteChainable links each to the next.
+              // RewindBox CIR+: compile-time constant/offset peepholes (0 B L1I cost).
+              // Runs strictly without altering js.downcountAmount (already charged).
+              MicroOp opt[ExecuteMicroOpsOperands::kMaxOps];
+              u32 opt_count = 0;
               for (u32 k = 0; k < mop.count; ++k)
               {
-                const MicroOp& packed = mop.ops[k];
-                // RewindBox CIR+: 3-op PowerPC function prologue / epilogue fusion (16 B record).
-                if (s_micro_pairs && k + 2 < mop.count)
+                MicroOp cur = mop.ops[k];
+                if (opt_count > 0)
                 {
-                  const MicroOp& m1 = mop.ops[k + 1];
-                  const MicroOp& m2 = mop.ops[k + 2];
+                  MicroOp& prev = opt[opt_count - 1];
+                  if (prev.op == MicroOpCode::CONST32 && cur.op == MicroOpCode::ADD_IMM32 &&
+                      cur.ra == prev.rd)
+                  {
+                    const u32 folded = prev.imm + cur.imm;
+                    if (cur.rd == prev.rd)
+                    {
+                      prev.imm = folded;
+                      continue;
+                    }
+                    cur.op = MicroOpCode::CONST32;
+                    cur.ra = 0;
+                    cur.imm = folded;
+                  }
+                  else if (prev.op == MicroOpCode::CONST32 && cur.op == MicroOpCode::ORI &&
+                           cur.rd == prev.rd && cur.ra == prev.rd)
+                  {
+                    prev.imm |= (cur.imm & 0xFFFFu);
+                    continue;
+                  }
+                  else if (prev.op == MicroOpCode::ADD_IMM32 && cur.op == MicroOpCode::ADD_IMM32 &&
+                           cur.rd == prev.rd && cur.ra == prev.rd)
+                  {
+                    const u32 sum = prev.imm + cur.imm;
+                    if (prev.rd == prev.ra && sum == 0)
+                    {
+                      --opt_count;
+                      continue;
+                    }
+                    prev.imm = sum;
+                    continue;
+                  }
+                }
+                opt[opt_count++] = cur;
+              }
+              if (opt_count == 0)
+              {
+                prev_micro_record = nullptr;
+                last_micro_record = nullptr;
+                last_epilogue_record = nullptr;
+                return;
+              }
+              // Close the run with the END sentinel and write only the used part of the record.
+              // One direct-threaded record per micro-op; WriteChainable links each to the next.
+              for (u32 k = 0; k < opt_count; ++k)
+              {
+                const MicroOp& packed = opt[k];
+                // RewindBox CIR+: 3-op PowerPC function prologue / epilogue fusion (16 B record).
+                if (s_micro_pairs && k + 2 < opt_count)
+                {
+                  const MicroOp& m1 = opt[k + 1];
+                  const MicroOp& m2 = opt[k + 2];
                   if (packed.op == MicroOpCode::MEM_STWU && packed.rd == packed.ra &&
                       m1.op == MicroOpCode::MFSPR_RAW && m1.imm == SPR_LR && m1.rd != packed.ra &&
                       m2.op == MicroOpCode::MEM_STW && m2.rd == m1.rd && m2.ra == packed.ra)
@@ -10572,16 +10802,16 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                     u32 n = 1;
                     if (!is_load || packed.rd != shared_ra)
                     {
-                      while (n < 4 && (k + n) < mop.count)
+                      while (n < 4 && (k + n) < opt_count)
                       {
-                        const MicroOp& mk = mop.ops[k + n];
+                        const MicroOp& mk = opt[k + n];
                         if (mk.op != target_op || mk.ra != shared_ra)
                           break;
                         // Do not steal a trailing lwz that starts an EpilogueLwzMtlrAddi (+blr).
-                        if (is_load && n == 3 && (k + n + 2) < mop.count && mk.rd != mk.ra)
+                        if (is_load && n == 3 && (k + n + 2) < opt_count && mk.rd != mk.ra)
                         {
-                          const MicroOp& e1 = mop.ops[k + n + 1];
-                          const MicroOp& e2 = mop.ops[k + n + 2];
+                          const MicroOp& e1 = opt[k + n + 1];
+                          const MicroOp& e2 = opt[k + n + 2];
                           if (e1.op == MicroOpCode::MTSPR_RAW && e1.imm == SPR_LR &&
                               e1.rd == mk.rd && e2.op == MicroOpCode::ADD_IMM32 &&
                               e2.rd == mk.ra && e2.ra == mk.ra &&
@@ -10603,7 +10833,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                       qops.count = static_cast<u8>(n);
                       for (u32 q = 0; q < n; ++q)
                       {
-                        const MicroOp& mk = mop.ops[k + q];
+                        const MicroOp& mk = opt[k + q];
                         qops.regs[q] = mk.rd;
                         qops.off[q] = static_cast<s16>(mk.imm & 0xFFFFu);
                       }
@@ -10621,9 +10851,9 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                       static_cast<u32>(s32{static_cast<s16>(packed.imm)}) == packed.imm)
                   {
                     u32 n = 1;
-                    while (n < 4 && (k + n) < mop.count)
+                    while (n < 4 && (k + n) < opt_count)
                     {
-                      const MicroOp& mk = mop.ops[k + n];
+                      const MicroOp& mk = opt[k + n];
                       if (mk.op != MicroOpCode::ADD_IMM32 ||
                           static_cast<u32>(s32{static_cast<s16>(mk.imm)}) != mk.imm)
                         break;
@@ -10634,7 +10864,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                       QuadAddImmOperands qops{};
                       for (u32 q = 0; q < n; ++q)
                       {
-                        const MicroOp& mk = mop.ops[k + q];
+                        const MicroOp& mk = opt[k + q];
                         qops.rd[q] = mk.rd;
                         qops.ra[q] = mk.ra;
                         qops.imm[q] = static_cast<s16>(mk.imm);
@@ -10656,9 +10886,9 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 }
                 // Greedy pairing: this op and the next one as a single fused record when the pair
                 // has one (s_micro_pairs: MAIN_CIR_MICRO_PAIRS).
-                if (s_micro_pairs && k + 1 < mop.count)
+                if (s_micro_pairs && k + 1 < opt_count)
                 {
-                  const MicroOp& next_packed = mop.ops[k + 1];
+                  const MicroOp& next_packed = opt[k + 1];
                   if (const AnyCallback pair =
                           MicroOpHandlers::GetPair(packed.op, next_packed.op))
                   {
@@ -11492,6 +11722,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
         const auto func = Interpreter::GetInterpreterOp(op.inst);
         const InterpretOperands operands = {interpreter, func, js.compilerPC, elim_inst};
         const CompactInstOperands compact_operands = {elim_inst, 0};
+        const bool fc_single = (single_fpr_mask & (1u << op.inst.FC)) != 0;
         bool emitted = false;
         // iCube: direct-pointer load/store (MAIN_CIR_PIC_LOADSTORE). Emitted FIRST and supersedes the
         // specialized path for the ops it covers. The handler is picked here, per opcode/form, so the
@@ -11553,7 +11784,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
           else if (const AnyCallback direct =
                        op.canEndBlock ?
                            nullptr :
-                           GetInterpretDirectNoFPRFCallback(func, elim_inst.Rc == 0))
+                           GetInterpretDirectNoFPRFCallback(func, elim_inst.Rc == 0, fc_single))
           {
             WriteChainable(direct, &compact_operands, sizeof(compact_operands));
           }
@@ -11598,7 +11829,8 @@ void CachedInterpreter::ResetFreeMemoryRanges()
           if (!op.canEndBlock && !s_specialized_ops_validate)
           {
             // The direct record replaces the op-id switch for every op on the specialized list.
-            if (const AnyCallback direct = GetInterpretDirectCallback(func, elim_inst.Rc == 0))
+            if (const AnyCallback direct =
+                    GetInterpretDirectCallback(func, elim_inst.Rc == 0, fc_single))
             {
               WriteChainable(direct, &compact_operands, sizeof(compact_operands));
             }
@@ -12053,11 +12285,13 @@ void CachedInterpreter::ResetFreeMemoryRanges()
             WriteChainable(AnyCallback{InterpretBcctr}, &operands, sizeof(operands));
           else if (op.canEndBlock)
             WriteChainable(AnyCallback{InterpretWritePcChained}, &operands, sizeof(operands));
-          else if (const AnyCallback direct = GetInterpretDirectCallback(func, elim_inst.Rc == 0))
+          else if (const AnyCallback direct =
+                       GetInterpretDirectCallback(func, elim_inst.Rc == 0, fc_single))
             WriteChainable(direct, &compact_operands, sizeof(compact_operands));
           else
             WriteChainable(AnyCallback{InterpretChained}, &operands, sizeof(operands));
         }
+        update_single_fpr_mask(op);
       }
 
       // iCube: long blocks. Decide what follows a mid-block terminal:

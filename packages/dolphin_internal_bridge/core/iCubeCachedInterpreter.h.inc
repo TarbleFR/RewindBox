@@ -595,10 +595,10 @@ private:
   template <void (*Handler)(Interpreter&, UGeckoInstruction)>
   [[gnu::cold]] static s32 InterpretDirectNoFPRF(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static AnyCallback GetInterpretDirectNoFPRFCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                                      bool rc_zero = true);
+                                                      bool rc_zero = true, bool fc_is_single = false);
   // Null when `func` has no direct instantiation.
   [[gnu::cold]] static AnyCallback GetInterpretDirectCallback(void (*func)(Interpreter&, UGeckoInstruction),
-                                                bool rc_zero = true);
+                                                bool rc_zero = true, bool fc_is_single = false);
   [[gnu::cold]] static std::vector<AnyCallback> GetInterpretDirectCallbacks();
   // iCube WIN#2: execute a fused run of pure-register integer/immediate micro-ops via a computed-goto
   // dispatch over the packed MicroOp array (MAIN_CIR_MICROOP_FUSION). Each handler reproduces the
