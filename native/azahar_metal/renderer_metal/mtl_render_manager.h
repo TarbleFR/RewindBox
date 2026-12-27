@@ -10,6 +10,7 @@
 
 #include <array>
 #include <functional>
+#include <string>
 
 #include "common/common_types.h"
 #include "common/math_util.h"
@@ -178,6 +179,15 @@ private:
     u32 pass_draws{0};
     u32 kept_open_frames{0};
     u64 pass_generation{0};
+    // Temporary rc89 zero-flush pass layout dump (1 Title3D frame + 1 gameplay frame).
+    u64 dump_cur_frame{0};
+    u32 dump_cur_frame_passes{0};
+    u32 dump_cur_frame_draws{0};
+    u32 dump_active_bucket{0};
+    u32 dump_emitted_in_frame{0};
+    bool dump_done_title{false};
+    bool dump_done_game{false};
+    std::string dump_pending_line;
     std::function<void()> on_end_rendering;
     bool in_end_rendering_callback{false};
 };
