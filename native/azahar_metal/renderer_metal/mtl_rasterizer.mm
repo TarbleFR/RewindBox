@@ -2691,13 +2691,13 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
         while (m_lo != 0u) {
             const u32 r = static_cast<u32>(__builtin_ctzll(m_lo));
             m_lo &= (m_lo - 1ULL);
-            mix_f4(raw_pica.f[r]);
+            mix_f4(raw_pica.f[r].data());
         }
         u32 m_hi = ce.used_f_hi;
         while (m_hi != 0u) {
             const u32 r = 64u + static_cast<u32>(__builtin_ctz(m_hi));
             m_hi &= (m_hi - 1u);
-            mix_f4(raw_pica.f[r]);
+            mix_f4(raw_pica.f[r].data());
         }
         u32 m_fix = ce.used_fix_mask;
         while (m_fix != 0u) {
