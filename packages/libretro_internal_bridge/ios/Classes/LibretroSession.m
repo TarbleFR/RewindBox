@@ -1023,6 +1023,7 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
 }
 
 - (void)finishStop {
+  [RBVideoRecordingController.sharedController stopIfActiveForEngine:@"Libretro"];
   [self endLiveTelemetrySession];
   [self endAchievementSession];
   [NSNotificationCenter.defaultCenter removeObserver:self];
@@ -1078,6 +1079,7 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
 }
 
 - (void)failStartWithResult:(NSDictionary<NSString *, id> *)result {
+  [RBVideoRecordingController.sharedController stopIfActiveForEngine:@"Libretro"];
   [self endLiveTelemetrySession];
   [self endAchievementSession];
   [NSNotificationCenter.defaultCenter removeObserver:self];
@@ -5152,6 +5154,21 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
   translationRow.identifier = @"libretro-menu-auto-translation";
   translationRow.detail = RBTranslationMenuSummary(translationGameId, [self uiLocale]);
   [extras addObject:translationRow];
+  LibretroMenuRow *recordingRow = [LibretroMenuRow
+      rowWithTitle:RBRecordingMenuTitle([self uiLocale])
+            action:^(LibretroMenuPage *page) {
+              LibretroSession *session = weakSelf;
+              if (session == nil) return;
+              UIViewController *vc = [RBRecordingMenuViewController
+                  controllerForEngine:@"Libretro"
+                               locale:[session uiLocale]
+                     onCloseAndResume:^{ [weakSelf closeMenu]; }];
+              [page.navigationController pushViewController:vc animated:YES];
+            }];
+  recordingRow.disclosure = YES;
+  recordingRow.identifier = @"libretro-menu-recording";
+  recordingRow.detail = RBRecordingMenuSummary([self uiLocale]);
+  [extras addObject:recordingRow];
   if (_achievements != nil && [_achievementSession[@"enabled"] boolValue]) {
     LibretroMenuRow *achievementsRow = [LibretroMenuRow
         rowWithTitle:RBAchievementMenuTitle([self uiLocale])

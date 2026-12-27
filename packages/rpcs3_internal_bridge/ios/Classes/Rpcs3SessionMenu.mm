@@ -210,6 +210,7 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
     @"graphicsMenu", @"systemMenu", @"controlsMenu", @"touchControls", @"cheatsMenu",
   ]];
   if (self.makeTranslationSettings) [keys addObject:@"translationMenu"];
+  [keys addObject:@"recordingMenu"];
   if (self.makeAchievementsList) [keys addObject:@"achievementsMenu"];
   [keys addObjectsFromArray:@[@"createState", @"loadState"]];
   // REWINDBOX_INCIDENT_REPORT_621: "Report a problem" before resume and quit.
@@ -483,6 +484,10 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
       cell.textLabel.text = RBTranslationMenuTitle(self.localeIdentifier);
       cell.detailTextLabel.text = self.readTranslationSummary ? self.readTranslationSummary() : nil;
       cell.accessibilityIdentifier = @"rpcs3.menu.autoTranslation";
+    } else if ([key isEqual:@"recordingMenu"]) {
+      cell.textLabel.text = RBRecordingMenuTitle(self.localeIdentifier);
+      cell.detailTextLabel.text = RBRecordingMenuSummary(self.localeIdentifier);
+      cell.accessibilityIdentifier = @"rpcs3.menu.recording";
     } else if ([key isEqual:@"achievementsMenu"]) {
       cell.textLabel.text = self.achievementsTitle.length ? self.achievementsTitle : @"Achievements";
       cell.detailTextLabel.text = self.readAchievementsSummary ? self.readAchievementsSummary() : nil;
@@ -501,6 +506,7 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
       @"touchControls": @"hand.tap",
       @"cheatsMenu": @"bolt.shield",
       @"translationMenu": @"translate",
+      @"recordingMenu": @"record.circle",
       @"achievementsMenu": @"trophy",
       @"createState": @"square.and.arrow.down",
       @"loadState": @"square.and.arrow.up",
@@ -734,6 +740,23 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
     } else if ([key isEqual:@"translationMenu"]) {
       UIViewController* vc = self.makeTranslationSettings ? self.makeTranslationSettings() : nil;
       if (vc) [self.navigationController pushViewController:vc animated:YES];
+    } else if ([key isEqual:@"recordingMenu"]) {
+      __weak Rpcs3SessionMenu* weakRecMenu = self;
+      UIViewController* vc = [RBRecordingMenuViewController
+          controllerForEngine:@"RPCS3"
+                       locale:self.localeIdentifier
+             onCloseAndResume:^{
+               Rpcs3SessionMenu* m = weakRecMenu;
+               if (!m) return;
+               if (m.navigationController.presentingViewController) {
+                 [m.navigationController dismissViewControllerAnimated:YES completion:^{
+                   if (m.menuDismissed) m.menuDismissed();
+                 }];
+               } else if (m.menuDismissed) {
+                 m.menuDismissed();
+               }
+             }];
+      [self.navigationController pushViewController:vc animated:YES];
     } else if ([key isEqual:@"achievementsMenu"]) {
       UIViewController* vc = self.makeAchievementsList ? self.makeAchievementsList() : nil;
       if (vc) [self.navigationController pushViewController:vc animated:YES];

@@ -945,6 +945,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
     [RBMenuGamepadNavigator detachFromMenuRoot:nil];
     [controller.menuGamepadTrigger invalidate];
     controller.menuGamepadTrigger = nil;
+    [RBVideoRecordingController.sharedController stopIfActiveForEngine:@"ARMSX2"];
     [controller.translationSession invalidate];
     controller.translationSession = nil;
     controller.menuHandler = nil;

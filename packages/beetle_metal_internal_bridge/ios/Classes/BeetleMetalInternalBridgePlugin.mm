@@ -3542,6 +3542,22 @@ static NSString* AspectModeLabel(uint32_t m, NSString* loc) {
             [s->_menuNav pushViewController:trVC animated:YES];
         }
     }]];
+    [sysRows addObject:[RBBeetleMetalMenuRow
+        rowWithTitle:RBRecordingMenuTitle(loc)
+              detail:[RBRecordingMenuSummary(loc) stringByAppendingString:@" ›"]
+         destructive:NO
+             handler:^{
+        __typeof__(self) s = weakSelf;
+        if (!s || !s->_menuNav) return;
+        UIViewController* recVC = [RBRecordingMenuViewController
+            controllerForEngine:@"Beetle"
+                         locale:[s translationLocale]
+               onCloseAndResume:^{
+                   __typeof__(self) inner = weakSelf;
+                   if (inner) [inner closeQuickMenuAndResume];
+               }];
+        [s->_menuNav pushViewController:recVC animated:YES];
+    }]];
     NSString* raTitle = RBAchievementMenuTitle(loc);
     NSString* raDetail = _achievements
         ? [(_achievements.statusSummary ?: @"") stringByAppendingString:@" ›"]
@@ -3815,6 +3831,7 @@ static NSString* AspectModeLabel(uint32_t m, NSString* loc) {
     [_overlay releaseAllTouches];
     [_skinOverlay releaseAllInputs];
     [BeetleMetalSkinOverlay clearImageCache];
+    [RBVideoRecordingController.sharedController stopIfActiveForEngine:@"Beetle"];
     [_translationSession invalidate];
     _translationSession = nil;
     [_slangHost invalidate];

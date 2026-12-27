@@ -176,6 +176,7 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
     @"graphics", @"cheats", @"controls", @"touchControls",
   ]];
   if (self.makeTranslationSettings) [keys addObject:@"translation"];
+  [keys addObject:@"recording"];
   if (self.makeAchievementsList) [keys addObject:@"achievements"];
   [keys addObjectsFromArray:@[@"save", @"load", @"resume", @"quit"]];
   return keys;
@@ -1120,6 +1121,7 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
       @"controls": ARMSX2MenuText(@"Controls", @"Commandes"),
       @"touchControls": [self touchText:@"touchControls"],
       @"translation": RBTranslationMenuTitle(self.localeIdentifier),
+      @"recording": RBRecordingMenuTitle(self.localeIdentifier),
       @"achievements": self.achievementsTitle.length ? self.achievementsTitle : ARMSX2MenuText(@"Achievements", @"Succès"),
       @"save": ARMSX2MenuText(@"Save State", @"Sauvegarder un état"),
       @"load": ARMSX2MenuText(@"Load State", @"Charger un état"),
@@ -1132,6 +1134,7 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
       @"controls": @"gamecontroller",
       @"touchControls": @"hand.tap",
       @"translation": @"translate",
+      @"recording": @"record.circle",
       @"achievements": @"trophy",
       @"save": @"square.and.arrow.down",
       @"load": @"square.and.arrow.up",
@@ -1149,6 +1152,10 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
     if ([key isEqual:@"translation"]) {
       cell.detailTextLabel.text = self.readTranslationSummary ? self.readTranslationSummary() : nil;
       cell.accessibilityIdentifier = @"armsx2.menu.autoTranslation";
+    }
+    if ([key isEqual:@"recording"]) {
+      cell.detailTextLabel.text = RBRecordingMenuSummary(self.localeIdentifier);
+      cell.accessibilityIdentifier = @"armsx2.menu.recording";
     }
     if ([key isEqual:@"achievements"]) {
       cell.detailTextLabel.text = self.readAchievementsSummary ? self.readAchievementsSummary() : nil;
@@ -1444,6 +1451,13 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
     } else if ([key isEqual:@"translation"]) {
       UIViewController* vc = self.makeTranslationSettings ? self.makeTranslationSettings() : nil;
       if (vc) [self.navigationController pushViewController:vc animated:YES];
+    } else if ([key isEqual:@"recording"]) {
+      __weak Armsx2SessionMenu* weakRecMenu = self;
+      UIViewController* vc = [RBRecordingMenuViewController
+          controllerForEngine:@"ARMSX2"
+                       locale:self.localeIdentifier
+             onCloseAndResume:^{ [weakRecMenu resumePressed]; }];
+      [self.navigationController pushViewController:vc animated:YES];
     } else if ([key isEqual:@"achievements"]) {
       UIViewController* vc = self.makeAchievementsList ? self.makeAchievementsList() : nil;
       if (vc) [self.navigationController pushViewController:vc animated:YES];

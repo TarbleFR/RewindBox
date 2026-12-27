@@ -2256,6 +2256,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 - (void)onAppWillTerminate:(NSNotification*)note {
     (void)note;
     AzaharMetalNeutralizeCoreEvents(nil);
+    [RBVideoRecordingController.sharedController stopIfActiveForEngine:@"Azahar"];
     [_translationSession invalidate];
     _translationSession = nil;
     [_hudTimer invalidate];
@@ -3774,6 +3775,23 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
                      [weakSelf pushTranslationPage];
                  }];
         [catalogRows addObject:trRow];
+    }
+    {
+        NSString* recSummary = RBRecordingMenuSummary(loc);
+        RBAzaharMetalMenuRow* recRow = [RBAzaharMetalMenuRow
+            rowWithTitle:RBRecordingMenuTitle(loc)
+                  detail:[recSummary stringByAppendingString:@" ›"]
+             destructive:NO
+                 handler:^{
+                     __strong __typeof__(weakSelf) s = weakSelf;
+                     if (!s || !s->_menuNav) return;
+                     UIViewController* recVC = [RBRecordingMenuViewController
+                         controllerForEngine:@"Azahar"
+                                      locale:[s effectiveLocale]
+                            onCloseAndResume:^{ [weakSelf closeQuickMenuAndResume]; }];
+                     [s->_menuNav pushViewController:recVC animated:YES];
+                 }];
+        [catalogRows addObject:recRow];
     }
 
     NSString* skinDetail =

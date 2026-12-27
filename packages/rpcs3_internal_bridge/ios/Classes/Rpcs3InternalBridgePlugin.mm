@@ -2789,6 +2789,7 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
       // No game was submitted to the Core. Release the just-presented view
       // directly so a later user launch is not rejected as already running.
       [controller.inputController stop];
+      [RBVideoRecordingController.sharedController stopIfActiveForEngine:@"RPCS3"];
       [controller.translationSession invalidate];
       controller.translationSession = nil;
       [controller dismissViewControllerAnimated:NO completion:nil];
@@ -2987,6 +2988,7 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
     dispatch_async(dispatch_get_main_queue(), ^{
       RPCS3GameViewController* controller = self.gameController;
       [controller.inputController stop];
+      [RBVideoRecordingController.sharedController stopIfActiveForEngine:@"RPCS3"];
       [controller.translationSession invalidate];
       controller.translationSession = nil;
       controller.performanceToggleHandler = nil;

@@ -511,6 +511,7 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
 
 - (void)detach {
 #if RB_S2ARM_HAS_TRANSLATION
+  [RBVideoRecordingController.sharedController stopIfActiveForEngine:@"S2Arm"];
   [self.perfTimer invalidate];
   self.perfTimer = nil;
   [self.perfHudView reset];
@@ -916,6 +917,14 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
     trItem.handler = ^{ [weakSelf showTranslationSettings]; };
     [mainItems addObject:trItem];
   }
+  {
+    S2ArmMenuItem *recItem = [S2ArmMenuItem new];
+    recItem.title = RBRecordingMenuTitle(nil);
+    recItem.detail = RBRecordingMenuSummary(nil);
+    recItem.symbolName = @"record.circle";
+    recItem.handler = ^{ [weakSelf showRecordingMenu]; };
+    [mainItems addObject:recItem];
+  }
 #endif
   if (benchmark && [[self benchmarkStatus][@"available"] boolValue]) {
     S2ArmMenuItem *benchItem = [S2ArmMenuItem new];
@@ -945,6 +954,21 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
 }
 
 #if RB_S2ARM_HAS_TRANSLATION
+- (void)showRecordingMenu {
+  __weak S2ArmSessionMenu *weakSelf = self;
+  UINavigationController *existingNav =
+      [self.presented isKindOfClass:S2ArmMenuNavigationController.class]
+          ? (UINavigationController *)self.presented
+          : nil;
+  UIViewController *recVC = [RBRecordingMenuViewController
+      controllerForEngine:@"S2Arm"
+                   locale:nil
+         onCloseAndResume:^{ [weakSelf closeMenuAndResume]; }];
+  if (existingNav != nil) {
+    [existingNav pushViewController:recVC animated:YES];
+  }
+}
+
 - (void)showTranslationSettings {
   if (!self.translationSession) return;
   [self.translationSession setPaused:YES];

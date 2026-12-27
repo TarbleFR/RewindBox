@@ -1154,6 +1154,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         endBackgroundDrainTask()
         #if canImport(rewind_translation)
         RBMenuGamepadNavigator.detach(fromMenuRoot: nil)
+        RBVideoRecordingController.shared().stopIfActive(forEngine: "MeloNX")
         surface.metalLayer.translationWantsFrame = nil
         surface.metalLayer.translationFrameTap = nil
         translationSession?.invalidate()

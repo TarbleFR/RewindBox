@@ -584,6 +584,7 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
 }
 
 - (void)stopInput {
+  [RBVideoRecordingController.sharedController stopIfActiveForEngine:@"Xenia"];
   [_overlayTimer invalidate];
   _overlayTimer = nil;
   [_liveTelemetryTimer invalidate];

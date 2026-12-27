@@ -1560,6 +1560,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [NSNotificationCenter.defaultCenter removeObserver:self];
         _inputActivated = NO;
     }
+    [RBVideoRecordingController.sharedController stopIfActiveForEngine:@"DeSmuME"];
     [_translationSession invalidate];
     _translationSession = nil;
     if (_liveTelemetryGen != 0) {
@@ -2457,6 +2458,18 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         [s->_translationSession presentSettingsFromViewController:presenter
                                                         onDismiss:^{ [s reloadMenuData]; }
                                                  onCloseAndResume:^{ [s closeQuickMenuAndResume]; }];
+    }]];
+    [toolRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:RBRecordingMenuTitle(self.localeTag)
+              detail:RBRecordingMenuSummary(self.localeTag)
+         destructive:NO handler:^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s || !s->_menuNav) return;
+        UIViewController* recVC = [RBRecordingMenuViewController
+            controllerForEngine:@"DeSmuME"
+                         locale:s.localeTag
+               onCloseAndResume:^{ [weakSelf closeQuickMenuAndResume]; }];
+        [s->_menuNav pushViewController:recVC animated:YES];
     }]];
     NSString* raDetail = _achievements
         ? [(_achievements.statusSummary ?: @"") stringByAppendingString:@" ›"]

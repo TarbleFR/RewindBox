@@ -191,7 +191,7 @@ final class MeloNXSessionNavigationController: UINavigationController, UIAdaptiv
 
 final class MeloNXSessionMenuController: UITableViewController {
     private enum RootRow {
-        case enhancements, mods, graphics, translation
+        case enhancements, mods, graphics, translation, recording
         case touchAndSkins, mapping
         case system
         case resume, quit
@@ -228,6 +228,9 @@ final class MeloNXSessionMenuController: UITableViewController {
         if context.makeTranslationSettings != nil {
             gameRows.append(.translation)
         }
+        #if canImport(rewind_translation)
+        gameRows.append(.recording)
+        #endif
         var result: [(String?, [RootRow])] = [(MeloNXText("Game & Catalogs"), gameRows)]
         if context.isReady && context.hasRouter() {
             result.append((MeloNXText("Controls & Skins"), [.touchAndSkins, .mapping]))
@@ -282,6 +285,13 @@ final class MeloNXSessionMenuController: UITableViewController {
             cell.detailTextLabel?.text = context.readTranslationSummary?()
             cell.imageView?.image = MeloNXMenuStyle.icon("translate")
             cell.accessibilityIdentifier = "melonx.menu.autoTranslation"
+        case .recording:
+            #if canImport(rewind_translation)
+            cell.textLabel?.text = RBRecordingMenuTitle(MeloNXStrings.locale)
+            cell.detailTextLabel?.text = RBRecordingMenuSummary(MeloNXStrings.locale)
+            #endif
+            cell.imageView?.image = MeloNXMenuStyle.icon("record.circle")
+            cell.accessibilityIdentifier = "melonx.menu.recording"
         case .touchAndSkins:
             cell.textLabel?.text = MeloNXText("Touch controls & skins")
             cell.detailTextLabel?.text = activeSkinSummary()
@@ -329,6 +339,11 @@ final class MeloNXSessionMenuController: UITableViewController {
             if let vc = context.makeTranslationSettings?() {
                 navigationController?.pushViewController(vc, animated: true)
             }
+        case .recording:
+            #if canImport(rewind_translation)
+            let vc = RBRecordingMenuViewController(forEngine: "MeloNX", locale: MeloNXStrings.locale, onCloseAndResume: context.resumeGame)
+            navigationController?.pushViewController(vc, animated: true)
+            #endif
         case .touchAndSkins:
             navigationController?.pushViewController(MeloNXTouchControlsMenuController(context: context), animated: true)
         case .mapping:
