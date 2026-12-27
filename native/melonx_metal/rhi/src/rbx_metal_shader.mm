@@ -4684,9 +4684,19 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 archiveWriteQueue = ait->second.writeQueue;
             }
         }
-        psoHash = ComputeRenderPsoHash(canonDesc, vit->second, fsRec, /*depthStencilAgnostic=*/ctx->useMetal4Commands);
+        const MTLPixelFormat reqDepthFmt =
+            (canonDesc.depth_format != RBX_METAL_FMT_INVALID && rbx_metal::HasDepthAspect(canonDesc.depth_format))
+                ? rbx_metal::ToMetalPixelFormat(canonDesc.depth_format)
+                : MTLPixelFormatInvalid;
+        const MTLPixelFormat reqStencilFmt =
+            (canonDesc.stencil_format != RBX_METAL_FMT_INVALID && rbx_metal::HasStencilAspect(canonDesc.stencil_format))
+                ? rbx_metal::ToMetalPixelFormat(canonDesc.stencil_format)
+                : MTLPixelFormatInvalid;
+        psoHash = ComputeRenderPsoHash(canonDesc, vit->second, fsRec, /*depthStencilAgnostic=*/useM4Pipelines);
         auto sit = ctx->sharedRenderPsos.find(psoHash);
-        if (sit != ctx->sharedRenderPsos.end() && sit->second.pso) {
+        if (sit != ctx->sharedRenderPsos.end() && sit->second.pso &&
+            (sit->second.depthStencilAgnostic != 0u ||
+             (sit->second.depthFormat == reqDepthFmt && sit->second.stencilFormat == reqStencilFmt))) {
             sit->second.refCount++;
             const auto &cs = sit->second;
             rbx_metal::PipelineRecord rec;
@@ -4698,6 +4708,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             rec.depthFormat = cs.depthFormat;
             rec.stencilFormat = cs.stencilFormat;
             rec.sampleCount = cs.sampleCount;
+            rec.depthStencilAgnostic = cs.depthStencilAgnostic;
             rec.requiredVertexBufMask = cs.requiredVertexBufMask;
             rec.requiredFragmentBufMask = cs.requiredFragmentBufMask;
             std::memcpy(rec.vbLayouts, cs.vbLayouts, sizeof(rec.vbLayouts));
@@ -4753,7 +4764,17 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             {
                 std::lock_guard<std::mutex> lock(ctx->mutex);
                 auto sit = ctx->sharedRenderPsos.find(psoHash);
-                if (sit != ctx->sharedRenderPsos.end() && sit->second.pso) {
+                const MTLPixelFormat waitReqDepthFmt =
+                    (desc->depth_format != RBX_METAL_FMT_INVALID && rbx_metal::HasDepthAspect(desc->depth_format))
+                        ? rbx_metal::ToMetalPixelFormat(desc->depth_format)
+                        : MTLPixelFormatInvalid;
+                const MTLPixelFormat waitReqStencilFmt =
+                    (desc->stencil_format != RBX_METAL_FMT_INVALID && rbx_metal::HasStencilAspect(desc->stencil_format))
+                        ? rbx_metal::ToMetalPixelFormat(desc->stencil_format)
+                        : MTLPixelFormatInvalid;
+                if (sit != ctx->sharedRenderPsos.end() && sit->second.pso &&
+                    (sit->second.depthStencilAgnostic != 0u ||
+                     (sit->second.depthFormat == waitReqDepthFmt && sit->second.stencilFormat == waitReqStencilFmt))) {
                     sit->second.refCount++;
                     const auto &cs = sit->second;
                     rbx_metal::PipelineRecord rec;
@@ -4765,6 +4786,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                     rec.depthFormat = cs.depthFormat;
                     rec.stencilFormat = cs.stencilFormat;
                     rec.sampleCount = cs.sampleCount;
+                    rec.depthStencilAgnostic = cs.depthStencilAgnostic;
                     rec.requiredVertexBufMask = cs.requiredVertexBufMask;
                     rec.requiredFragmentBufMask = cs.requiredFragmentBufMask;
                     std::memcpy(rec.vbLayouts, cs.vbLayouts, sizeof(rec.vbLayouts));
@@ -5474,32 +5496,53 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             return RBX_METAL_ERR_NO_DEVICE;
         }
         auto &sharedEntry = ctx->sharedRenderPsos[psoHash];
+        const bool compiledDepthStencilAgnostic = handledByMetal4;
+        bool useSharedEntry = false;
         if (!sharedEntry.pso) {
             sharedEntry.pso = pso;
             for (uint32_t i = 0u; i < 8u; ++i) sharedEntry.colorFormats[i] = psoColorFormats[i];
             sharedEntry.depthFormat = psoDepthFormat;
             sharedEntry.stencilFormat = psoStencilFormat;
             sharedEntry.sampleCount = static_cast<uint32_t>(sampleCount);
+            sharedEntry.depthStencilAgnostic = compiledDepthStencilAgnostic ? 1u : 0u;
             sharedEntry.requiredVertexBufMask = reqVertMask;
             sharedEntry.requiredFragmentBufMask = reqFragMask;
             std::memcpy(sharedEntry.vbLayouts, vbLayoutInfo, sizeof(sharedEntry.vbLayouts));
-        } else {
+            useSharedEntry = true;
+        } else if (sharedEntry.depthStencilAgnostic != 0u ||
+                   (sharedEntry.depthFormat == psoDepthFormat &&
+                    sharedEntry.stencilFormat == psoStencilFormat)) {
             pso = sharedEntry.pso;
+            useSharedEntry = true;
         }
-        sharedEntry.refCount++;
+        if (useSharedEntry) {
+            sharedEntry.refCount++;
+        }
 
         rbx_metal::PipelineRecord rec;
         rec.renderPso = pso;
         rec.psoKeyHash = psoHash;
         rec.isCompute = 0;
-        rec.sharedKey = 1;
-        for (uint32_t i = 0u; i < 8u; ++i) rec.colorFormats[i] = sharedEntry.colorFormats[i];
-        rec.depthFormat = sharedEntry.depthFormat;
-        rec.stencilFormat = sharedEntry.stencilFormat;
-        rec.sampleCount = sharedEntry.sampleCount;
-        rec.requiredVertexBufMask = sharedEntry.requiredVertexBufMask;
-        rec.requiredFragmentBufMask = sharedEntry.requiredFragmentBufMask;
-        std::memcpy(rec.vbLayouts, sharedEntry.vbLayouts, sizeof(rec.vbLayouts));
+        rec.sharedKey = useSharedEntry ? 1 : 0;
+        if (useSharedEntry) {
+            for (uint32_t i = 0u; i < 8u; ++i) rec.colorFormats[i] = sharedEntry.colorFormats[i];
+            rec.depthFormat = sharedEntry.depthFormat;
+            rec.stencilFormat = sharedEntry.stencilFormat;
+            rec.sampleCount = sharedEntry.sampleCount;
+            rec.depthStencilAgnostic = sharedEntry.depthStencilAgnostic;
+            rec.requiredVertexBufMask = sharedEntry.requiredVertexBufMask;
+            rec.requiredFragmentBufMask = sharedEntry.requiredFragmentBufMask;
+            std::memcpy(rec.vbLayouts, sharedEntry.vbLayouts, sizeof(rec.vbLayouts));
+        } else {
+            for (uint32_t i = 0u; i < 8u; ++i) rec.colorFormats[i] = psoColorFormats[i];
+            rec.depthFormat = psoDepthFormat;
+            rec.stencilFormat = psoStencilFormat;
+            rec.sampleCount = static_cast<uint32_t>(sampleCount);
+            rec.depthStencilAgnostic = compiledDepthStencilAgnostic ? 1u : 0u;
+            rec.requiredVertexBufMask = reqVertMask;
+            rec.requiredFragmentBufMask = reqFragMask;
+            std::memcpy(rec.vbLayouts, vbLayoutInfo, sizeof(rec.vbLayouts));
+        }
         auto vit2 = ctx->shaders.find(desc->vertex_shader);
         rec.vsReadsTextures = (vit2 != ctx->shaders.end()) ? vit2->second.readsTextures : true;
         uint64_t handle = ctx->pipelines.insert(std::move(rec));

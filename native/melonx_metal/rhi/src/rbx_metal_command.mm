@@ -6896,8 +6896,9 @@ static rbx_metal_status_t ApplyRenderPipelineLocked(
     }
     const auto &prec = it->second;
     bool compatible = (prec.sampleCount == ctx->activeSampleCount) &&
-                      (prec.depthFormat == ctx->activeDepthFormat) &&
-                      (prec.stencilFormat == ctx->activeStencilFormat);
+                      (prec.depthStencilAgnostic != 0u ||
+                       ((prec.depthFormat == ctx->activeDepthFormat) &&
+                        (prec.stencilFormat == ctx->activeStencilFormat)));
     for (uint32_t i = 0u; i < 8u && compatible; ++i) {
         if (prec.colorFormats[i] != ctx->activeColorFormats[i]) {
             compatible = false;

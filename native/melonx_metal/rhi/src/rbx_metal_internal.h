@@ -675,6 +675,7 @@ struct SharedPsoEntry {
     MTLPixelFormat depthFormat = MTLPixelFormatInvalid;
     MTLPixelFormat stencilFormat = MTLPixelFormatInvalid;
     uint32_t sampleCount = 1u;
+    uint8_t depthStencilAgnostic = 0u;
     uint32_t requiredVertexBufMask = 0u;
     uint32_t requiredFragmentBufMask = 0u;
     RenderPipelineVbLayoutInfo vbLayouts[31]{};
@@ -699,6 +700,7 @@ struct PipelineRecord {
     MTLPixelFormat depthFormat = MTLPixelFormatInvalid;
     MTLPixelFormat stencilFormat = MTLPixelFormatInvalid;
     uint32_t sampleCount = 1u;
+    uint8_t depthStencilAgnostic = 0u;
     uint32_t requiredVertexBufMask = 0u;
     uint32_t requiredFragmentBufMask = 0u;
     uint32_t requiredComputeBufMask = 0u;
