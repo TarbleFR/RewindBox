@@ -1695,7 +1695,7 @@ public:
                                 }
                             };
 
-                            for (const DrawBatch& b : batches_) {
+                            auto emitBatch = [&](const DrawBatch& b) {
                                 if (b.viewportVal != lastVp) {
                                     [enc setViewport:makeViewport(b.viewportVal)];
                                     lastVp = b.viewportVal;
@@ -1710,7 +1710,7 @@ public:
                                 if (b.isShadow) {
                                     bindDepthBias(false);
                                     const int de = b.depthEqual ? 1 : 0;
-                                    if (!activeShadowPso) continue;
+                                    if (!activeShadowPso) return;
                                     if (b.polyID == 0u) {
                                         // Pass 1: Shadow volume mask — set stencil bit 0x80 on depth-fail only (no color)
                                         bindPso(activeShadowPso);
@@ -1738,7 +1738,7 @@ public:
 
                                         // Pass 5: Draw shadow color only where bit 0x80 is set, then clear bit 0x80
                                         id<MTLRenderPipelineState> colorPso = b.blend ? activeBlendPso : activeOpaquePso;
-                                        if (!colorPso) continue;
+                                        if (!colorPso) return;
                                         bindPso(colorPso);
                                         bindDss(selectShadowPass5Dss(b.depthEqual, b.depthWrite));
                                         bindStencil(0x80u);
@@ -1758,7 +1758,7 @@ public:
                                                           ? (b.noDiscard ? (activeEnhOpaqueNoDiscardPso ?: activeOpaqueNoDiscardPso)
                                                                          : (activeEnhOpaquePso ?: activeOpaquePso))
                                                           : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso)));
-                                    if (!pso) continue;
+                                    if (!pso) return;
                                     bindPso(pso);
                                     bindDepthBias(useZBufFast && b.depthEqual);
                                     if (b.isTranslucent) {
@@ -1770,6 +1770,23 @@ public:
                                     }
                                     bindTex(b.texture ?: whiteTex_);
                                     [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                                }
+                            };
+                            if (useZBufFast) {
+                                // Emit solid discard-free opaque geometry first to unlock TBDR HSR/Early-Z
+                                // rejection for occluded cutout/alpha-test polygons in Pass 2.
+                                auto isSolidOpaque = [](const DrawBatch& b) -> bool {
+                                    return !b.isShadow && !b.isTranslucent && !b.depthEqual && !b.wireframe && b.noDiscard;
+                                };
+                                for (const DrawBatch& b : batches_) {
+                                    if (isSolidOpaque(b)) emitBatch(b);
+                                }
+                                for (const DrawBatch& b : batches_) {
+                                    if (!isSolidOpaque(b)) emitBatch(b);
+                                }
+                            } else {
+                                for (const DrawBatch& b : batches_) {
+                                    emitBatch(b);
                                 }
                             }
                         }
@@ -2279,7 +2296,7 @@ public:
                             }
                         };
 
-                        for (const DrawBatch& b : batches_) {
+                        auto emitBatch = [&](const DrawBatch& b) {
                             if (b.viewportVal != lastVp) {
                                 [enc setViewport:makeViewport(b.viewportVal)];
                                 lastVp = b.viewportVal;
@@ -2294,7 +2311,7 @@ public:
                             if (b.isShadow) {
                                 bindDepthBias(false);
                                 const int de = b.depthEqual ? 1 : 0;
-                                if (!activeShadowPso) continue;
+                                if (!activeShadowPso) return;
                                 if (b.polyID == 0u) {
                                     bindPso(activeShadowPso);
                                     bindDss(dssShadowMask_[de]);
@@ -2317,7 +2334,7 @@ public:
                                     [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
 
                                     id<MTLRenderPipelineState> colorPso = b.blend ? activeBlendPso : activeOpaquePso;
-                                    if (!colorPso) continue;
+                                    if (!colorPso) return;
                                     bindPso(colorPso);
                                     bindDss(selectShadowPass5Dss(b.depthEqual, b.depthWrite));
                                     bindStencil(0x80u);
@@ -2337,7 +2354,7 @@ public:
                                                       ? (b.noDiscard ? (activeEnhOpaqueNoDiscardPso ?: activeOpaqueNoDiscardPso)
                                                                      : (activeEnhOpaquePso ?: activeOpaquePso))
                                                       : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso)));
-                                if (!pso) continue;
+                                if (!pso) return;
                                 bindPso(pso);
                                 bindDepthBias(useZBufFast && b.depthEqual);
                                 if (b.isTranslucent) {
@@ -2349,6 +2366,23 @@ public:
                                 }
                                 bindTex(b.texture ?: whiteTex_);
                                 [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                            }
+                        };
+                        if (useZBufFast) {
+                            // Emit solid discard-free opaque geometry first to unlock TBDR HSR/Early-Z
+                            // rejection for occluded cutout/alpha-test polygons in Pass 2.
+                            auto isSolidOpaque = [](const DrawBatch& b) -> bool {
+                                return !b.isShadow && !b.isTranslucent && !b.depthEqual && !b.wireframe && b.noDiscard;
+                            };
+                            for (const DrawBatch& b : batches_) {
+                                if (isSolidOpaque(b)) emitBatch(b);
+                            }
+                            for (const DrawBatch& b : batches_) {
+                                if (!isSolidOpaque(b)) emitBatch(b);
+                            }
+                        } else {
+                            for (const DrawBatch& b : batches_) {
+                                emitBatch(b);
                             }
                         }
                     }
