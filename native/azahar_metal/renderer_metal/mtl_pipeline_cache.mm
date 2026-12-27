@@ -521,7 +521,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
       archive_worker{1, "AzaharMetal.Archive", 4u * 1024u * 1024u},
-      workers{3, "AzaharMetal.PSO", 4u * 1024u * 1024u} {
+      workers{2, "AzaharMetal.PSO", 4u * 1024u * 1024u} {
     profile.has_separable_shaders = false;
     profile.has_clip_planes = true;
     profile.has_geometry_shader = false;
@@ -606,8 +606,7 @@ PipelineCache::~PipelineCache() {
     ClearMemoryCaches();
     @autoreleasepool {
         std::scoped_lock c4_lk{compile4_mutex, sync_compile4_mutex, archive_lookup4_mutex,
-                               compile_lib4_mutexes[0], compile_lib4_mutexes[1],
-                               compile_lib4_mutexes[2]};
+                               compile_lib4_mutexes[0], compile_lib4_mutexes[1]};
         std::unique_lock clk{serializer4_mutex};
         std::unique_lock lk{archive_mutex};
         read_archives4.clear();
@@ -699,8 +698,7 @@ void PipelineCache::OpenBinaryArchive() {
     archive_worker.WaitForRequests();
     stop_prewarm.store(false, std::memory_order_release);
     std::scoped_lock c4_lk{compile4_mutex, sync_compile4_mutex, archive_lookup4_mutex,
-                           compile_lib4_mutexes[0], compile_lib4_mutexes[1],
-                           compile_lib4_mutexes[2]};
+                           compile_lib4_mutexes[0], compile_lib4_mutexes[1]};
     std::unique_lock clk{serializer4_mutex};
     std::unique_lock lk{archive_mutex};
     @autoreleasepool {
@@ -814,6 +812,7 @@ void PipelineCache::OpenBinaryArchive() {
                 last_observed_dirty_count = 0;
                 last_saved_dirty_count = 0;
                 frames_since_archive_add = 0;
+                burst_frames_since_save = 0;
                 LOG_INFO(Render, "Metal 4: MTL4Archive ready (read_shards={}, write_shard={})",
                          read_archives4.size(), active_write_shard_path);
                 instance.EmitDiagnostic(
@@ -1778,15 +1777,28 @@ void PipelineCache::TickFrame() {
     if (!archive_dirty.load(std::memory_order_acquire) &&
         !manifest_dirty.load(std::memory_order_acquire)) {
         frames_since_archive_add = 0;
+        burst_frames_since_save = 0;
+        return;
+    }
+    const u64 cur_count = archive_dirty_count.load(std::memory_order_acquire);
+    const u64 unsaved_count =
+        (cur_count >= last_saved_dirty_count) ? (cur_count - last_saved_dirty_count) : 0u;
+    // During sustained compile bursts, flush & recycle serializer4/compiler4_capturing every
+    // >=32 new PSOs (~4 s interval) even while workers stay busy so captured pipeline binaries
+    // never pile up unboundedly in RAM.
+    if (unsaved_count >= 32u && ++burst_frames_since_save >= 120u) {
+        burst_frames_since_save = 0;
+        frames_since_archive_add = 0;
+        last_saved_dirty_count = cur_count;
+        SaveBinaryArchiveAsync();
         return;
     }
     // Wait until background PSO compilation workers are idle so gpuarchiver never contends with
-    // MTLCompilerService during a cold boot or scene-transition compilation burst.
+    // MTLCompilerService during a short cold boot or scene-transition compilation burst.
     if (!workers.IsIdle()) {
         frames_since_archive_add = 0;
         return;
     }
-    const u64 cur_count = archive_dirty_count.load(std::memory_order_acquire);
     if (cur_count != last_observed_dirty_count) {
         last_observed_dirty_count = cur_count;
         frames_since_archive_add = 0;
@@ -1795,6 +1807,7 @@ void PipelineCache::TickFrame() {
     // Debounce ~2 seconds (120 idle frames) after the last new pipeline before persisting to disk.
     if (++frames_since_archive_add >= 120) {
         frames_since_archive_add = 0;
+        burst_frames_since_save = 0;
         last_saved_dirty_count = cur_count;
         SaveBinaryArchiveAsync();
     }
@@ -1852,7 +1865,9 @@ void PipelineCache::TrimTransientMemory() {
         }
     }
 #if RB_HAS_METAL4_SDK
-    if (instance.IsMetal4Active() && workers.IsIdle()) {
+    // Every compiler below is guarded by std::try_to_lock, so idle arenas are safely recycled
+    // during memory warnings / inter-scene trims even if another worker is mid-compile.
+    if (instance.IsMetal4Active()) {
         if (@available(iOS 26.0, *)) {
             {
                 std::unique_lock c4_lk{compile4_mutex, std::try_to_lock};

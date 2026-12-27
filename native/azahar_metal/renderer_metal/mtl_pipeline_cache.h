@@ -418,14 +418,15 @@ private:
     u64 last_observed_dirty_count{0};
     u64 last_saved_dirty_count{0};
     u32 frames_since_archive_add{0};
+    u32 burst_frames_since_save{0};
     u32 fallback_builds_this_frame{0};
     std::string active_write_shard_path;
     std::unordered_set<u64> archived_pso_keys;
     std::unordered_set<u64> session_captured_pso_keys4;
 
     // Strict lock hierarchy: compile4_mutex / sync_compile4_mutex / archive_lookup4_mutex ->
-    // compile_lib4_mutexes[0..2] -> serializer4_mutex; never nested with mutex/archive_mutex.
-    static constexpr std::size_t kAsyncCompileLib4Slots = 2;
+    // compile_lib4_mutexes[0..1] -> serializer4_mutex; never nested with mutex/archive_mutex.
+    static constexpr std::size_t kAsyncCompileLib4Slots = 1;
     static constexpr std::size_t kCompileLib4Slots = kAsyncCompileLib4Slots + 1;
     mutable std::mutex mutex;
     mutable std::shared_mutex archive_mutex;
