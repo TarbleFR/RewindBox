@@ -2713,7 +2713,16 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
     bool blitWritesBindlessTex = blitWritesTex &&
                                  (dstInBindless || dstRange.resource == nullptr || dstMayAliasTexture);
     bool blitReadsTex = srcRange.isTexture;
-    uint32_t rawStages = ctx->m4ComputeEncExplicitBarrierAfter;
+    bool canDropExplicit = !ctx->m4ComputeDispatchOpaque &&
+                           !ctx->m4ComputeBlitOverflow &&
+                           (dstRange.resource != nullptr) &&
+                           !ctx->m4ComputeDispatchReadTexOpaque &&
+                           !ctx->m4ComputeDispatchWriteTexOpaque;
+    uint32_t explicitStages = ctx->m4ComputeEncExplicitBarrierAfter;
+    uint32_t rawStages = canDropExplicit ? 0u : explicitStages;
+    if (canDropExplicit && explicitStages != 0u) {
+        ctx->m4ComputeEncExplicitBarrierAfter = 0u;
+    }
     uint32_t warStages = 0u;
     if ((ctx->m4ComputeEncDirtyStages & kM4StageDispatch) != 0u &&
         (rawStages & kM4StageDispatch) == 0u) {
@@ -2849,7 +2858,18 @@ void PrepareM4ComputeDispatchBarrierLocked(
             curWriteTexOpaque = true;
         }
     }
-    uint32_t rawStages = ctx->m4ComputeEncExplicitBarrierAfter;
+    bool canDropExplicit = !curOpaque &&
+                           !ctx->m4ComputeDispatchOpaque &&
+                           !ctx->m4ComputeBlitOverflow &&
+                           !curReadTexOpaque &&
+                           !curWriteTexOpaque &&
+                           !ctx->m4ComputeDispatchReadTexOpaque &&
+                           !ctx->m4ComputeDispatchWriteTexOpaque;
+    uint32_t explicitStages = ctx->m4ComputeEncExplicitBarrierAfter;
+    uint32_t rawStages = canDropExplicit ? 0u : explicitStages;
+    if (canDropExplicit && explicitStages != 0u) {
+        ctx->m4ComputeEncExplicitBarrierAfter = 0u;
+    }
     uint32_t warStages = 0u;
     if ((ctx->m4ComputeEncDirtyStages & kM4StageBlit) != 0u &&
         (rawStages & kM4StageBlit) == 0u) {
