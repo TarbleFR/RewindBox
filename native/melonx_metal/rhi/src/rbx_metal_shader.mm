@@ -31,9 +31,10 @@ namespace {
 constexpr uint64_t kStageCacheMagic        = 0x3143534D58425255ull; // "URBXMSC1"
 constexpr uint32_t kStageCacheVersion      = 1u;
 constexpr uint32_t kStageBlobMagic         = 0x3142534Du;           // "MSB1"
-constexpr size_t   kMaxStageCacheEntries   = 32768u;
-constexpr size_t   kMaxStagePendingBytes   = 6u * 1024u * 1024u;
-constexpr uint64_t kMaxStageDataFileBytes  = 96ull * 1024ull * 1024ull;
+constexpr size_t   kMaxStageCacheEntries   = 49152u;
+constexpr size_t   kMaxStagePendingBytes   = 32u * 1024u * 1024u;
+constexpr size_t   kStageAutoFlushBytes    = 8u * 1024u * 1024u;
+constexpr uint64_t kMaxStageDataFileBytes  = 256ull * 1024ull * 1024ull;
 
 struct StageDiskIndexHeader {
     uint64_t magic;
@@ -347,7 +348,9 @@ std::shared_ptr<rbx_metal::StageDiskCache> OpenStageDiskCache(
                     if (e.blobLength > 0u && e.blobLength <= (2u * 1024u * 1024u) &&
                         e.fileOffset <= existingFileSize &&
                         static_cast<uint64_t>(e.blobLength) <= (existingFileSize - e.fileOffset)) {
-                        cache->index[e.spirvHashHi].push_back(e);
+                        rbx_metal::StageDiskIndexRecord irec;
+                        irec.disk = e;
+                        cache->index[e.spirvHashHi].push_back(std::move(irec));
                     }
                 }
                 cache->fileEndOffset = existingFileSize;
@@ -367,9 +370,6 @@ std::shared_ptr<rbx_metal::StageDiskCache> OpenStageDiskCache(
     if (fd < 0) {
         return nullptr;
     }
-#ifdef F_NOCACHE
-    ::fcntl(fd, F_NOCACHE, 1);
-#endif
     cache->readFd = fd;
     size_t loadedCount = 0u;
     for (const auto &kv : cache->index) loadedCount += kv.second.size();
@@ -404,7 +404,8 @@ bool TryReadStageDiskCache(
         }
         auto it = cache->index.find(hashHi);
         if (it != cache->index.end()) {
-            for (const auto &e : it->second) {
+            for (const auto &irec : it->second) {
+                const auto &e = irec.disk;
                 if (e.spirvHashHi == hashHi &&
                     e.spirvHashLo == hashLo &&
                     e.spirvSize == spirvSize &&
@@ -495,12 +496,19 @@ bool TryReadStageDiskMeta(
         }
         auto it = cache->index.find(hashHi);
         if (it != cache->index.end()) {
-            for (const auto &e : it->second) {
+            for (const auto &irec : it->second) {
+                const auto &e = irec.disk;
                 if (e.spirvHashHi == hashHi &&
                     e.spirvHashLo == hashLo &&
                     e.spirvSize == spirvSize &&
                     e.compileFlags == compileFlags &&
                     e.blobLength > 0u) {
+                    if (irec.metaCached) {
+                        outFirstVbSlot = irec.cachedFirstVbSlot;
+                        outMslHash = irec.cachedMslHash;
+                        outEntryName = irec.cachedEntryName;
+                        return true;
+                    }
                     found = e;
                     fd = cache->readFd;
                     haveDiskEntry = (fd >= 0);
@@ -520,8 +528,31 @@ bool TryReadStageDiskMeta(
         if (n <= 0) return false;
         got += static_cast<size_t>(n);
     }
-    return DeserializeStageMetaHeader(raw, got, outFirstVbSlot, outMslHash, outEntryName);
+    if (!DeserializeStageMetaHeader(raw, got, outFirstVbSlot, outMslHash, outEntryName)) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(cache->mutex);
+        auto it = cache->index.find(hashHi);
+        if (it != cache->index.end()) {
+            for (auto &irec : it->second) {
+                if (irec.disk.spirvHashHi == hashHi &&
+                    irec.disk.spirvHashLo == hashLo &&
+                    irec.disk.spirvSize == spirvSize &&
+                    irec.disk.compileFlags == compileFlags) {
+                    irec.cachedFirstVbSlot = outFirstVbSlot;
+                    irec.cachedMslHash = outMslHash;
+                    irec.cachedEntryName = outEntryName;
+                    irec.metaCached = true;
+                    break;
+                }
+            }
+        }
+    }
+    return true;
 }
+
+void FlushStageDiskCache(const std::shared_ptr<rbx_metal::StageDiskCache> &cache);
 
 void QueueStageDiskCacheWrite(
     const std::shared_ptr<rbx_metal::StageDiskCache> &cache,
@@ -535,45 +566,62 @@ void QueueStageDiskCacheWrite(
     if (!SerializeStageBlob(payload, blob) || blob.empty()) return;
     uint32_t csum = ComputeBlobChecksum32(blob.data(), blob.size());
 
-    std::lock_guard<std::mutex> lk(cache->mutex);
-    if (cache->fileEndOffset + cache->pendingBytes + blob.size() > kMaxStageDataFileBytes) {
-        return;
-    }
-    if (cache->pendingBytes + blob.size() > kMaxStagePendingBytes) {
-        return;
-    }
-    size_t totalIndexed = 0u;
-    for (const auto &kv : cache->index) totalIndexed += kv.second.size();
-    if (totalIndexed + cache->pendingWrites.size() >= kMaxStageCacheEntries) {
-        return;
-    }
-    auto it = cache->index.find(hashHi);
-    if (it != cache->index.end()) {
-        for (const auto &e : it->second) {
-            if (e.spirvHashHi == hashHi && e.spirvHashLo == hashLo &&
-                e.spirvSize == spirvSize && e.compileFlags == compileFlags) {
+    bool triggerAutoFlush = false;
+    {
+        std::lock_guard<std::mutex> lk(cache->mutex);
+        if (cache->fileEndOffset + cache->pendingBytes + blob.size() > kMaxStageDataFileBytes) {
+            return;
+        }
+        if (cache->pendingBytes + blob.size() > kMaxStagePendingBytes) {
+            return;
+        }
+        size_t totalIndexed = 0u;
+        for (const auto &kv : cache->index) totalIndexed += kv.second.size();
+        if (totalIndexed + cache->pendingWrites.size() >= kMaxStageCacheEntries) {
+            return;
+        }
+        auto it = cache->index.find(hashHi);
+        if (it != cache->index.end()) {
+            for (const auto &irec : it->second) {
+                const auto &e = irec.disk;
+                if (e.spirvHashHi == hashHi && e.spirvHashLo == hashLo &&
+                    e.spirvSize == spirvSize && e.compileFlags == compileFlags) {
+                    return;
+                }
+            }
+        }
+        for (const auto &pw : cache->pendingWrites) {
+            if (pw.meta.spirvHashHi == hashHi && pw.meta.spirvHashLo == hashLo &&
+                pw.meta.spirvSize == spirvSize && pw.meta.compileFlags == compileFlags) {
                 return;
             }
         }
-    }
-    for (const auto &pw : cache->pendingWrites) {
-        if (pw.meta.spirvHashHi == hashHi && pw.meta.spirvHashLo == hashLo &&
-            pw.meta.spirvSize == spirvSize && pw.meta.compileFlags == compileFlags) {
-            return;
+        rbx_metal::PendingStageDiskRecord rec;
+        rec.meta.spirvHashHi = hashHi;
+        rec.meta.spirvHashLo = hashLo;
+        rec.meta.spirvSize = spirvSize;
+        rec.meta.compileFlags = compileFlags;
+        rec.meta.fileOffset = 0ull;
+        rec.meta.blobLength = static_cast<uint32_t>(blob.size());
+        rec.meta.blobChecksum = csum;
+        cache->pendingBytes += blob.size();
+        rec.blob = std::move(blob);
+        cache->pendingWrites.push_back(std::move(rec));
+        cache->pendingCount.store(static_cast<uint32_t>(cache->pendingWrites.size()), std::memory_order_release);
+        if (cache->pendingBytes >= kStageAutoFlushBytes) {
+            bool expected = false;
+            if (cache->flushInFlight.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+                triggerAutoFlush = true;
+            }
         }
     }
-    rbx_metal::PendingStageDiskRecord rec;
-    rec.meta.spirvHashHi = hashHi;
-    rec.meta.spirvHashLo = hashLo;
-    rec.meta.spirvSize = spirvSize;
-    rec.meta.compileFlags = compileFlags;
-    rec.meta.fileOffset = 0ull;
-    rec.meta.blobLength = static_cast<uint32_t>(blob.size());
-    rec.meta.blobChecksum = csum;
-    cache->pendingBytes += blob.size();
-    rec.blob = std::move(blob);
-    cache->pendingWrites.push_back(std::move(rec));
-    cache->pendingCount.store(static_cast<uint32_t>(cache->pendingWrites.size()), std::memory_order_release);
+    if (triggerAutoFlush) {
+        std::shared_ptr<rbx_metal::StageDiskCache> cacheCopy = cache;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            FlushStageDiskCache(cacheCopy);
+            cacheCopy->flushInFlight.store(false, std::memory_order_release);
+        });
+    }
 }
 
 void FlushStageDiskCache(const std::shared_ptr<rbx_metal::StageDiskCache> &cache) {
@@ -596,7 +644,7 @@ void FlushStageDiskCache(const std::shared_ptr<rbx_metal::StageDiskCache> &cache
         envHash = cache->envHash;
     }
 
-    std::vector<rbx_metal::StageDiskIndexEntry> committed;
+    std::vector<rbx_metal::StageDiskIndexRecord> committed;
     committed.reserve(batch.size());
     for (auto &rec : batch) {
         if (writeOffset + rec.blob.size() > kMaxStageDataFileBytes) break;
@@ -615,7 +663,17 @@ void FlushStageDiskCache(const std::shared_ptr<rbx_metal::StageDiskCache> &cache
         if (!ok) break;
         rec.meta.fileOffset = writeOffset;
         writeOffset += rec.blob.size();
-        committed.push_back(rec.meta);
+        rbx_metal::StageDiskIndexRecord irec;
+        irec.disk = rec.meta;
+        if (DeserializeStageMetaHeader(
+                rec.blob.data(),
+                std::min<size_t>(rec.blob.size(), 384u),
+                irec.cachedFirstVbSlot,
+                irec.cachedMslHash,
+                irec.cachedEntryName)) {
+            irec.metaCached = true;
+        }
+        committed.push_back(std::move(irec));
     }
     if (committed.empty()) return;
     (void)::fsync(fd);
@@ -624,14 +682,15 @@ void FlushStageDiskCache(const std::shared_ptr<rbx_metal::StageDiskCache> &cache
     {
         std::lock_guard<std::mutex> lk(cache->mutex);
         cache->fileEndOffset = std::max(cache->fileEndOffset, writeOffset);
-        for (const auto &e : committed) {
-            cache->index[e.spirvHashHi].push_back(e);
+        for (auto &irec : committed) {
+            uint64_t keyHi = irec.disk.spirvHashHi;
+            cache->index[keyHi].push_back(std::move(irec));
         }
         size_t total = 0u;
         for (const auto &kv : cache->index) total += kv.second.size();
         allEntries.reserve(total);
         for (const auto &kv : cache->index) {
-            for (const auto &e : kv.second) allEntries.push_back(e);
+            for (const auto &irec : kv.second) allEntries.push_back(irec.disk);
         }
         writeOffset = cache->fileEndOffset;
     }
@@ -872,9 +931,8 @@ bool WaitForActiveCompilesToQuiet(
     return false;
 }
 
-uint64_t HashBytesFnv1a(const void *data, size_t len, uint64_t seed = 14695981039346656037ull) {
+inline uint64_t HashBytesFnv1aStep(uint64_t h, const void *data, size_t len) {
     const uint8_t *p = static_cast<const uint8_t *>(data);
-    uint64_t h = seed;
     for (size_t i = 0; i < len; ++i) {
         h ^= p[i];
         h *= 1099511628211ull;
@@ -882,18 +940,30 @@ uint64_t HashBytesFnv1a(const void *data, size_t len, uint64_t seed = 1469598103
     return h;
 }
 
-uint64_t HashBytesAlt64(const void *data, size_t len) {
+uint64_t HashBytesFnv1a(const void *data, size_t len, uint64_t seed = 14695981039346656037ull) {
+    return HashBytesFnv1aStep(seed, data, len);
+}
+
+inline uint64_t HashBytesAlt64Step(uint64_t h, const void *data, size_t len) {
     const uint8_t *p = static_cast<const uint8_t *>(data);
-    uint64_t h = 0x9e3779b97f4a7c15ull ^ static_cast<uint64_t>(len);
     for (size_t i = 0; i < len; ++i) {
         h ^= static_cast<uint64_t>(p[i]) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
     }
+    return h;
+}
+
+inline uint64_t HashBytesAlt64Finalize(uint64_t h) {
     h ^= h >> 30;
     h *= 0xbf58476d1ce4e5b9ull;
     h ^= h >> 27;
     h *= 0x94d049bb133111ebull;
     h ^= h >> 31;
     return h;
+}
+
+uint64_t HashBytesAlt64(const void *data, size_t len) {
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ static_cast<uint64_t>(len);
+    return HashBytesAlt64Finalize(HashBytesAlt64Step(h, data, len));
 }
 
 void CopyErrorMsg(char *buf, int32_t cap, const char *msg) {
@@ -1328,40 +1398,6 @@ uint8_t InferMetalTextureType(const SPIRV_CROSS_NAMESPACE::SPIRType &t) {
     }
 }
 
-std::vector<uint8_t> BuildShaderCacheKey(const rbx_metal_shader_compile_desc_t *desc) {
-    std::vector<uint8_t> key;
-    const char *ep = desc->entry_point ? desc->entry_point : "";
-    uint32_t epLen = static_cast<uint32_t>(std::strlen(ep));
-    key.reserve(24u + epLen + desc->spec_const_count * 8u + desc->spirv_byte_length);
-
-    auto appendPod = [&](const auto &v) {
-        const uint8_t *p = reinterpret_cast<const uint8_t *>(&v);
-        key.insert(key.end(), p, p + sizeof(v));
-    };
-
-    appendPod(desc->stage);
-    appendPod(desc->precise_math);
-    appendPod(desc->flip_vert_y);
-    appendPod(desc->allow_discrete_sets_0_to_3);
-    const uint8_t shaderFlags = desc->reserved0 & RBX_METAL_SHADER_FLAG_ENABLE_POINT_SIZE;
-    appendPod(shaderFlags);
-    appendPod(epLen);
-    if (epLen > 0u) {
-        key.insert(key.end(), reinterpret_cast<const uint8_t *>(ep), reinterpret_cast<const uint8_t *>(ep) + epLen);
-    }
-    appendPod(desc->spec_const_count);
-    if (desc->spec_const_count > 0u && desc->spec_const_ids && desc->spec_const_values) {
-        for (uint32_t i = 0u; i < desc->spec_const_count; ++i) {
-            appendPod(desc->spec_const_ids[i]);
-            appendPod(desc->spec_const_values[i]);
-        }
-    }
-    appendPod(desc->spirv_byte_length);
-    const uint8_t *spv = static_cast<const uint8_t *>(desc->spirv_bytes);
-    key.insert(key.end(), spv, spv + desc->spirv_byte_length);
-    return key;
-}
-
 void ComputeShaderCompileKey(
     const rbx_metal_shader_compile_desc_t *desc,
     uint64_t &outHashHi,
@@ -1375,10 +1411,100 @@ void ComputeShaderCompileKey(
                       (desc->flip_vert_y ? (1u << 5) : 0u) |
                       (desc->allow_discrete_sets_0_to_3 ? (1u << 6) : 0u) |
                       (enablePointSize ? (1u << 7) : 0u);
-    const std::vector<uint8_t> cacheKey = BuildShaderCacheKey(desc);
-    outHashHi = HashBytesFnv1a(cacheKey.data(), cacheKey.size());
-    outHashLo = HashBytesAlt64(cacheKey.data(), cacheKey.size());
+
+    const char *ep = desc->entry_point ? desc->entry_point : "";
+    const uint32_t epLen = static_cast<uint32_t>(std::strlen(ep));
+    const uint8_t shaderFlags = desc->reserved0 & RBX_METAL_SHADER_FLAG_ENABLE_POINT_SIZE;
+    const bool hasSpecs = (desc->spec_const_count > 0u && desc->spec_const_ids && desc->spec_const_values);
+    const size_t totalLen =
+        sizeof(desc->stage) +
+        sizeof(desc->precise_math) +
+        sizeof(desc->flip_vert_y) +
+        sizeof(desc->allow_discrete_sets_0_to_3) +
+        sizeof(shaderFlags) +
+        sizeof(epLen) +
+        epLen +
+        sizeof(desc->spec_const_count) +
+        (hasSpecs ? static_cast<size_t>(desc->spec_const_count) * (sizeof(uint32_t) * 2u) : 0u) +
+        sizeof(desc->spirv_byte_length) +
+        static_cast<size_t>(desc->spirv_byte_length);
+
+    uint64_t fnv = 14695981039346656037ull;
+    uint64_t alt = 0x9e3779b97f4a7c15ull ^ static_cast<uint64_t>(totalLen);
+    auto feed = [&](const void *data, size_t len) {
+        fnv = HashBytesFnv1aStep(fnv, data, len);
+        alt = HashBytesAlt64Step(alt, data, len);
+    };
+
+    feed(&desc->stage, sizeof(desc->stage));
+    feed(&desc->precise_math, sizeof(desc->precise_math));
+    feed(&desc->flip_vert_y, sizeof(desc->flip_vert_y));
+    feed(&desc->allow_discrete_sets_0_to_3, sizeof(desc->allow_discrete_sets_0_to_3));
+    feed(&shaderFlags, sizeof(shaderFlags));
+    feed(&epLen, sizeof(epLen));
+    if (epLen > 0u) feed(ep, epLen);
+    feed(&desc->spec_const_count, sizeof(desc->spec_const_count));
+    if (hasSpecs) {
+        for (uint32_t i = 0u; i < desc->spec_const_count; ++i) {
+            feed(&desc->spec_const_ids[i], sizeof(uint32_t));
+            feed(&desc->spec_const_values[i], sizeof(uint32_t));
+        }
+    }
+    feed(&desc->spirv_byte_length, sizeof(desc->spirv_byte_length));
+    if (desc->spirv_byte_length > 0u) {
+        feed(desc->spirv_bytes, desc->spirv_byte_length);
+    }
+    outHashHi = fnv;
+    outHashLo = HashBytesAlt64Finalize(alt);
 }
+
+struct InFlightShaderGuard {
+    rbx_metal::DeviceContext *ctx = nullptr;
+    rbx_metal::ShaderFlightKey key{};
+    std::shared_ptr<rbx_metal::InFlightCompileWait> waiter;
+    bool active = false;
+    void finish() {
+        if (!active || !ctx) return;
+        active = false;
+        {
+            std::lock_guard<std::mutex> lk(ctx->inFlightShaderMutex);
+            auto it = ctx->inFlightShaders.find(key);
+            if (it != ctx->inFlightShaders.end() && it->second == waiter) {
+                ctx->inFlightShaders.erase(it);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> wl(waiter->m);
+            waiter->done = true;
+        }
+        waiter->cv.notify_all();
+    }
+    ~InFlightShaderGuard() { finish(); }
+};
+
+struct InFlightPsoGuard {
+    rbx_metal::DeviceContext *ctx = nullptr;
+    uint64_t key = 0ull;
+    std::shared_ptr<rbx_metal::InFlightCompileWait> waiter;
+    bool active = false;
+    void finish() {
+        if (!active || !ctx) return;
+        active = false;
+        {
+            std::lock_guard<std::mutex> lk(ctx->inFlightPsoMutex);
+            auto it = ctx->inFlightPsos.find(key);
+            if (it != ctx->inFlightPsos.end() && it->second == waiter) {
+                ctx->inFlightPsos.erase(it);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> wl(waiter->m);
+            waiter->done = true;
+        }
+        waiter->cv.notify_all();
+    }
+    ~InFlightPsoGuard() { finish(); }
+};
 
 void IndexLiveShaderLocked(rbx_metal::DeviceContext *ctx, uint64_t handle, uint64_t hashHi) {
     if (!ctx || handle == 0ull) return;
@@ -2918,6 +3044,119 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
     }
     if (!mtlDev) return RBX_METAL_ERR_NO_DEVICE;
 
+    // Single-flight deduplication: if another worker is already translating/compiling this exact
+    // stage (29,728 refs for 12,988 unique stages on SSBU), wait and reuse its MTLLibrary/ShaderRecord
+    // instead of running SPIRV-Cross + MTL4Compiler twice.
+    const rbx_metal::ShaderFlightKey flightKey{ cacheHash, cacheHashLo, desc->spirv_byte_length, compileFlags };
+    InFlightShaderGuard flightGuard;
+    while (true) {
+        std::shared_ptr<rbx_metal::InFlightCompileWait> waitTarget;
+        {
+            std::lock_guard<std::mutex> flk(ctx->inFlightShaderMutex);
+            auto fit = ctx->inFlightShaders.find(flightKey);
+            if (fit != ctx->inFlightShaders.end()) {
+                waitTarget = fit->second;
+            } else {
+                auto mine = std::make_shared<rbx_metal::InFlightCompileWait>();
+                ctx->inFlightShaders.emplace(flightKey, mine);
+                flightGuard.ctx = ctx;
+                flightGuard.key = flightKey;
+                flightGuard.waiter = std::move(mine);
+                flightGuard.active = true;
+                break;
+            }
+        }
+        {
+            std::unique_lock<std::mutex> wl(waitTarget->m);
+            while (!waitTarget->done) {
+                waitTarget->cv.wait_for(wl, std::chrono::milliseconds(20));
+                if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
+                    return RBX_METAL_ERR_CANCELLED;
+                }
+                if (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire)) {
+                    return RBX_METAL_ERR_NO_DEVICE;
+                }
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            auto lit = ctx->liveShaderIndex.find(cacheHash);
+            if (lit != ctx->liveShaderIndex.end()) {
+                for (uint64_t sh : lit->second) {
+                    auto sit = ctx->shaders.find(sh);
+                    if (sit != ctx->shaders.end()) {
+                        const auto &existing = sit->second;
+                        if (existing.spirvHashHi == cacheHash &&
+                            existing.spirvHashLo == cacheHashLo &&
+                            existing.spirvSize == desc->spirv_byte_length &&
+                            existing.compileFlags == compileFlags &&
+                            existing.library && existing.function) {
+                            rbx_metal::ShaderRecord rec = existing;
+                            uint64_t handle = ctx->shaders.insert(std::move(rec));
+                            IndexLiveShaderLocked(ctx, handle, cacheHash);
+                            *out_shader = handle;
+                            return RBX_METAL_OK;
+                        }
+                    }
+                }
+            }
+            auto cit = ctx->compiledShaderCache.find(cacheHash);
+            if (cit != ctx->compiledShaderCache.end()) {
+                for (auto &entry : cit->second) {
+                    if (entry.spirvHashHi == cacheHash &&
+                        entry.spirvHashLo == cacheHashLo &&
+                        entry.spirvSize == desc->spirv_byte_length &&
+                        entry.compileFlags == compileFlags &&
+                        entry.library && entry.function) {
+                        entry.lastUseTick = ++ctx->shaderCacheUseCounter;
+                        rbx_metal::ShaderRecord rec;
+                        rec.library = entry.library;
+                        rec.function = entry.function;
+                        rec.stage = entry.stage;
+                        rec.firstVbSlot = entry.firstVbSlot;
+                        rec.tgSizeX = entry.tgSizeX;
+                        rec.tgSizeY = entry.tgSizeY;
+                        rec.tgSizeZ = entry.tgSizeZ;
+                        rec.needsBufferSizes = entry.needsBufferSizes;
+                        rec.preciseMath = entry.preciseMath;
+                        rec.hasDualSourceOutput = entry.hasDualSourceOutput;
+                        rec.mslHash = entry.mslHash;
+                        rec.entryName = entry.entryName;
+                        rec.bindings = entry.bindings;
+                        for (uint32_t s = 0u; s < 8u; ++s) rec.setArgBufSlot[s] = entry.setArgBufSlot[s];
+                        rec.usedSetsMask = rbx_metal::ComputeShaderUsedSetsMask(rec);
+                        for (uint32_t s = 0u; s < 4u; ++s) {
+                            rec.extraSetKind[s] = entry.extraSetKind[s];
+                            rec.extraSetSamplerOffset[s] = entry.extraSetSamplerOffset[s];
+                            rec.setBufferSizesArgId[s] = entry.setBufferSizesArgId[s];
+                            rec.setArgEncoders[s] = entry.setArgEncoders[s];
+                            rec.setArgEncodedLength[s] = entry.setArgEncodedLength[s];
+                            rec.setArgAlignment[s] = entry.setArgAlignment[s];
+                            rec.setDefaults[s] = entry.setDefaults[s];
+                            rec.setArgDescs[s] = entry.setArgDescs[s];
+                            rec.setSlotKind[s] = entry.setSlotKind[s];
+                            rec.setSlotTexType[s] = entry.setSlotTexType[s];
+                            rec.setSlotWritable[s] = entry.setSlotWritable[s];
+                            rec.setDefaultBytes[s] = entry.setDefaultBytes[s];
+                            rec.setDefaultDummyBitmask[s] = entry.setDefaultDummyBitmask[s];
+                            rec.setSlotByteOffset[s] = entry.setSlotByteOffset[s];
+                            rec.setDirectArgWriteOk[s] = entry.setDirectArgWriteOk[s];
+                        }
+                        rec.readsTextures = rbx_metal::ComputeShaderReadsTextures(rec);
+                        rec.spirvHashHi = cacheHash;
+                        rec.spirvHashLo = cacheHashLo;
+                        rec.spirvSize = desc->spirv_byte_length;
+                        rec.compileFlags = compileFlags;
+                        uint64_t handle = ctx->shaders.insert(std::move(rec));
+                        IndexLiveShaderLocked(ctx, handle, cacheHash);
+                        *out_shader = handle;
+                        return RBX_METAL_OK;
+                    }
+                }
+            }
+        }
+    }
+
     std::string mslSource;
     std::string entryName = "main0";
     std::vector<rbx_metal_shader_binding_t> bindings;
@@ -4170,6 +4409,66 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
 
     if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
         return RBX_METAL_ERR_CANCELLED;
+    }
+
+    InFlightPsoGuard psoFlightGuard;
+    if (!desc->archive_only_fast_lookup && psoHash != 0ull) {
+        while (true) {
+            std::shared_ptr<rbx_metal::InFlightCompileWait> waitTarget;
+            {
+                std::lock_guard<std::mutex> flk(ctx->inFlightPsoMutex);
+                auto fit = ctx->inFlightPsos.find(psoHash);
+                if (fit != ctx->inFlightPsos.end()) {
+                    waitTarget = fit->second;
+                } else {
+                    auto mine = std::make_shared<rbx_metal::InFlightCompileWait>();
+                    ctx->inFlightPsos.emplace(psoHash, mine);
+                    psoFlightGuard.ctx = ctx;
+                    psoFlightGuard.key = psoHash;
+                    psoFlightGuard.waiter = std::move(mine);
+                    psoFlightGuard.active = true;
+                    break;
+                }
+            }
+            {
+                std::unique_lock<std::mutex> wl(waitTarget->m);
+                while (!waitTarget->done) {
+                    waitTarget->cv.wait_for(wl, std::chrono::milliseconds(20));
+                    if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
+                        return RBX_METAL_ERR_CANCELLED;
+                    }
+                    if (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire)) {
+                        return RBX_METAL_ERR_NO_DEVICE;
+                    }
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lock(ctx->mutex);
+                auto sit = ctx->sharedRenderPsos.find(psoHash);
+                if (sit != ctx->sharedRenderPsos.end() && sit->second.pso) {
+                    sit->second.refCount++;
+                    const auto &cs = sit->second;
+                    rbx_metal::PipelineRecord rec;
+                    rec.renderPso = cs.pso;
+                    rec.psoKeyHash = psoHash;
+                    rec.isCompute = 0;
+                    rec.sharedKey = 1;
+                    for (uint32_t i = 0u; i < 8u; ++i) rec.colorFormats[i] = cs.colorFormats[i];
+                    rec.depthFormat = cs.depthFormat;
+                    rec.stencilFormat = cs.stencilFormat;
+                    rec.sampleCount = cs.sampleCount;
+                    rec.requiredVertexBufMask = cs.requiredVertexBufMask;
+                    rec.requiredFragmentBufMask = cs.requiredFragmentBufMask;
+                    std::memcpy(rec.vbLayouts, cs.vbLayouts, sizeof(rec.vbLayouts));
+                    auto vitH = ctx->shaders.find(desc->vertex_shader);
+                    rec.vsReadsTextures = (vitH != ctx->shaders.end()) ? vitH->second.readsTextures : true;
+                    uint64_t handle = ctx->pipelines.insert(std::move(rec));
+                    ctx->pipelinesShared.fetch_add(1u, std::memory_order_relaxed);
+                    *out_pipeline = handle;
+                    return RBX_METAL_OK;
+                }
+            }
+        }
     }
 
     @autoreleasepool {

@@ -229,7 +229,7 @@ inline constexpr uint32_t kMaxFramesInFlight            = 2u;
 #if TARGET_OS_OSX
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
 #else
-inline constexpr size_t   kMaxCompiledShaderCache       = 256u;
+inline constexpr size_t   kMaxCompiledShaderCache       = 512u;
 #endif
 inline constexpr size_t   kMaxArgRingPoolChunks            = 4u;
 inline constexpr size_t   kMaxUploadRingPoolChunks         = 2u;
@@ -285,6 +285,41 @@ struct PendingStageDiskRecord {
     std::vector<uint8_t> blob;
 };
 
+struct StageDiskIndexRecord {
+    StageDiskIndexEntry disk{};
+    uint32_t cachedFirstVbSlot = 0u;
+    uint64_t cachedMslHash = 0ull;
+    std::string cachedEntryName;
+    bool metaCached = false;
+};
+
+struct ShaderFlightKey {
+    uint64_t hi = 0ull;
+    uint64_t lo = 0ull;
+    uint32_t size = 0u;
+    uint32_t flags = 0u;
+    bool operator==(const ShaderFlightKey &o) const {
+        return hi == o.hi && lo == o.lo && size == o.size && flags == o.flags;
+    }
+};
+
+struct ShaderFlightKeyHash {
+    size_t operator()(const ShaderFlightKey &k) const noexcept {
+        uint64_t h = k.hi ^ (k.lo * 0x9e3779b97f4a7c15ull);
+        h ^= (static_cast<uint64_t>(k.size) << 32) | k.flags;
+        h ^= h >> 30;
+        h *= 0xbf58476d1ce4e5b9ull;
+        h ^= h >> 27;
+        return static_cast<size_t>(h);
+    }
+};
+
+struct InFlightCompileWait {
+    std::mutex m;
+    std::condition_variable cv;
+    bool done = false;
+};
+
 struct StageDiskCache {
     std::mutex flushMutex;
     std::mutex mutex;
@@ -293,10 +328,11 @@ struct StageDiskCache {
     std::string indexPath;
     uint64_t envHash = 0ull;
     uint64_t fileEndOffset = 0ull;
-    std::unordered_map<uint64_t, std::vector<StageDiskIndexEntry>> index;
+    std::unordered_map<uint64_t, std::vector<StageDiskIndexRecord>> index;
     std::vector<PendingStageDiskRecord> pendingWrites;
     size_t pendingBytes = 0u;
     std::atomic<uint32_t> pendingCount{0u};
+    std::atomic<bool> flushInFlight{false};
     bool dirtyIndex = false;
 
     ~StageDiskCache();
@@ -1048,6 +1084,10 @@ struct DeviceContext {
     std::unordered_map<uint64_t, std::vector<uint64_t>> liveShaderIndex;
     std::unordered_map<uint64_t, std::vector<CompiledShaderCacheEntry>> compiledShaderCache;
     std::shared_ptr<StageDiskCache> stageDiskCache;
+    std::mutex inFlightShaderMutex;
+    std::unordered_map<ShaderFlightKey, std::shared_ptr<InFlightCompileWait>, ShaderFlightKeyHash> inFlightShaders;
+    std::mutex inFlightPsoMutex;
+    std::unordered_map<uint64_t, std::shared_ptr<InFlightCompileWait>> inFlightPsos;
     SlotMap<ArchiveRecord> archives;
     SlotMap<PipelineRecord> pipelines;
     std::unordered_map<uint64_t, SharedPsoEntry> sharedRenderPsos;

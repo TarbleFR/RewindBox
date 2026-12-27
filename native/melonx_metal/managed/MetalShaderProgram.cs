@@ -662,10 +662,6 @@ internal sealed class MetalDeferredStagePool : IDisposable
         }
         return readTotal == output.Length;
     }
-    [DllImport("libSystem.B.dylib", EntryPoint = "fcntl", SetLastError = true)]
-    private static extern int DarwinFcntlInt(int fd, int cmd, int arg);
-    private const int DarwinFNocache = 48;
-
     internal readonly record struct StageBlobKey(ulong HashHi, ulong HashLo, int RawLength);
 
     internal sealed class StageBlobEntry
@@ -692,9 +688,17 @@ internal sealed class MetalDeferredStagePool : IDisposable
 
     private readonly object _lock = new();
     private readonly Dictionary<StageBlobKey, StageBlobEntry> _entries = new();
+    private readonly Dictionary<StageBlobKey, (long Offset, bool DeclaresPointSize)> _diskIndex = new();
     private SafeFileHandle _spillHandle;
     private string _spillPath;
+    private string _diskIndexPath;
     private long _spillOffset;
+    private bool _indexDirty;
+
+    private const ulong DiskIndexMagic = 0x5354474958313031UL; // "STGIX101"
+    private const uint DiskIndexVersion = 1u;
+    private const long MaxSpillFileBytes = 256L * 1024L * 1024L;
+    private const int MaxDiskIndexEntries = 65536;
 
     public bool IsDiskBacked
     {
@@ -715,24 +719,81 @@ internal sealed class MetalDeferredStagePool : IDisposable
             {
                 Directory.CreateDirectory(cacheDir);
                 string path = Path.Combine(cacheDir, "stages_v1.bin");
+                string idxPath = Path.Combine(cacheDir, "stages_v1.idx");
                 SafeFileHandle handle = File.OpenHandle(
                     path,
-                    FileMode.Create,
+                    FileMode.OpenOrCreate,
                     FileAccess.ReadWrite,
                     FileShare.ReadWrite,
                     FileOptions.RandomAccess);
-                if (OperatingSystem.IsIOS() || OperatingSystem.IsMacOS())
+
+                long fileLen = 0L;
+                try { fileLen = RandomAccess.GetLength(handle); } catch { fileLen = 0L; }
+
+                bool indexLoaded = false;
+                _diskIndex.Clear();
+                if (fileLen > 0 && fileLen <= MaxSpillFileBytes && File.Exists(idxPath))
                 {
                     try
                     {
-                        _ = DarwinFcntlInt((int)handle.DangerousGetHandle(), DarwinFNocache, 1);
+                        byte[] rawIdx = File.ReadAllBytes(idxPath);
+                        if (rawIdx.Length >= 24)
+                        {
+                            ulong magic = BinaryPrimitives.ReadUInt64LittleEndian(rawIdx.AsSpan(0, 8));
+                            uint ver = BinaryPrimitives.ReadUInt32LittleEndian(rawIdx.AsSpan(8, 4));
+                            uint count = BinaryPrimitives.ReadUInt32LittleEndian(rawIdx.AsSpan(12, 4));
+                            long recordedLen = BinaryPrimitives.ReadInt64LittleEndian(rawIdx.AsSpan(16, 8));
+                            int recSize = 32; // hi(8) + lo(8) + rawLen(4) + pad/flags(4) + offset(8)
+                            int maxCount = (rawIdx.Length - 24) / recSize;
+                            if (magic == DiskIndexMagic &&
+                                ver == DiskIndexVersion &&
+                                recordedLen > 0 &&
+                                recordedLen <= fileLen &&
+                                count <= (uint)Math.Min(maxCount, MaxDiskIndexEntries))
+                            {
+                                _diskIndex.EnsureCapacity((int)count);
+                                bool ok = true;
+                                for (int i = 0; i < (int)count; i++)
+                                {
+                                    int off = 24 + i * recSize;
+                                    ulong hi = BinaryPrimitives.ReadUInt64LittleEndian(rawIdx.AsSpan(off, 8));
+                                    ulong lo = BinaryPrimitives.ReadUInt64LittleEndian(rawIdx.AsSpan(off + 8, 8));
+                                    int rawLen = BinaryPrimitives.ReadInt32LittleEndian(rawIdx.AsSpan(off + 16, 4));
+                                    byte declPs = rawIdx[off + 20];
+                                    long fOff = BinaryPrimitives.ReadInt64LittleEndian(rawIdx.AsSpan(off + 24, 8));
+                                    if (rawLen <= 0 || fOff < 0 || fOff > recordedLen || rawLen > (recordedLen - fOff))
+                                    {
+                                        ok = false;
+                                        break;
+                                    }
+                                    _diskIndex[new StageBlobKey(hi, lo, rawLen)] = (fOff, declPs != 0);
+                                }
+                                if (ok)
+                                {
+                                    fileLen = recordedLen;
+                                    indexLoaded = true;
+                                }
+                            }
+                        }
                     }
                     catch
                     {
+                        indexLoaded = false;
                     }
                 }
+
+                if (!indexLoaded)
+                {
+                    _diskIndex.Clear();
+                    fileLen = 0L;
+                    try { RandomAccess.SetLength(handle, 0L); } catch { }
+                    try { if (File.Exists(idxPath)) File.Delete(idxPath); } catch { }
+                }
+
                 _spillPath = path;
-                _spillOffset = 0;
+                _diskIndexPath = idxPath;
+                _spillOffset = fileLen;
+                _indexDirty = false;
                 Volatile.Write(ref _spillHandle, handle);
             }
             catch (Exception ex)
@@ -741,7 +802,51 @@ internal sealed class MetalDeferredStagePool : IDisposable
                 _spillHandle?.Dispose();
                 _spillHandle = null;
                 _spillPath = null;
+                _diskIndexPath = null;
             }
+        }
+    }
+
+    public void SaveDiskIndex()
+    {
+        string idxPath;
+        byte[] data;
+        lock (_lock)
+        {
+            if (!_indexDirty || !IsDiskBacked || string.IsNullOrWhiteSpace(_diskIndexPath) || _diskIndex.Count == 0)
+            {
+                return;
+            }
+            idxPath = _diskIndexPath;
+            int count = _diskIndex.Count;
+            const int recSize = 32;
+            data = new byte[24 + count * recSize];
+            BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(0, 8), DiskIndexMagic);
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(8, 4), DiskIndexVersion);
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(12, 4), (uint)count);
+            BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(16, 8), _spillOffset);
+            int i = 0;
+            foreach (var kv in _diskIndex)
+            {
+                int off = 24 + i * recSize;
+                BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(off, 8), kv.Key.HashHi);
+                BinaryPrimitives.WriteUInt64LittleEndian(data.AsSpan(off + 8, 8), kv.Key.HashLo);
+                BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(off + 16, 4), kv.Key.RawLength);
+                data[off + 20] = kv.Value.DeclaresPointSize ? (byte)1 : (byte)0;
+                BinaryPrimitives.WriteInt64LittleEndian(data.AsSpan(off + 24, 8), kv.Value.Offset);
+                i++;
+            }
+            _indexDirty = false;
+        }
+        try
+        {
+            string tmpPath = idxPath + ".tmp";
+            File.WriteAllBytes(tmpPath, data);
+            File.Move(tmpPath, idxPath, overwrite: true);
+        }
+        catch
+        {
+            lock (_lock) { _indexDirty = true; }
         }
     }
 
@@ -790,6 +895,18 @@ internal sealed class MetalDeferredStagePool : IDisposable
                 existing.RefCount++;
                 return existing;
             }
+            if (IsDiskBacked && _diskIndex.TryGetValue(key, out var diskLoc))
+            {
+                var reusedEntry = new StageBlobEntry(
+                    payload: null,
+                    fileOffset: diskLoc.Offset,
+                    storedLength: rawSpirv.Length,
+                    rawLength: rawSpirv.Length,
+                    compressed: false,
+                    declaresPointSize: isVertex && diskLoc.DeclaresPointSize);
+                _entries.Add(key, reusedEntry);
+                return reusedEntry;
+            }
         }
 
         bool declaresPointSize = isVertex && SpirvDeclaresPointSize(rawSpirv);
@@ -802,15 +919,31 @@ internal sealed class MetalDeferredStagePool : IDisposable
                     racedDisk.RefCount++;
                     return racedDisk;
                 }
+                if (_diskIndex.TryGetValue(key, out var racedLoc))
+                {
+                    var reusedEntry = new StageBlobEntry(
+                        payload: null,
+                        fileOffset: racedLoc.Offset,
+                        storedLength: rawSpirv.Length,
+                        rawLength: rawSpirv.Length,
+                        compressed: false,
+                        declaresPointSize: isVertex && racedLoc.DeclaresPointSize);
+                    _entries.Add(key, reusedEntry);
+                    return reusedEntry;
+                }
 
                 SafeFileHandle spill = Volatile.Read(ref _spillHandle);
-                if (spill != null && !spill.IsInvalid && !spill.IsClosed)
+                if (spill != null && !spill.IsInvalid && !spill.IsClosed &&
+                    _spillOffset + rawSpirv.Length <= MaxSpillFileBytes &&
+                    _diskIndex.Count < MaxDiskIndexEntries)
                 {
                     try
                     {
                         long writeOffset = _spillOffset;
                         RandomAccess.Write(spill, rawSpirv, writeOffset);
                         _spillOffset = writeOffset + rawSpirv.Length;
+                        _diskIndex[key] = (writeOffset, declaresPointSize);
+                        _indexDirty = true;
                         var diskEntry = new StageBlobEntry(
                             payload: null,
                             fileOffset: writeOffset,
@@ -1027,30 +1160,36 @@ internal sealed class MetalDeferredStagePool : IDisposable
 
     public void Clear()
     {
+        SaveDiskIndex();
         SafeFileHandle oldHandle;
-        string oldPath;
         lock (_lock)
         {
             _entries.Clear();
+            _diskIndex.Clear();
             oldHandle = Interlocked.Exchange(ref _spillHandle, null);
-            oldPath = _spillPath;
             _spillPath = null;
+            _diskIndexPath = null;
             _spillOffset = 0;
+            _indexDirty = false;
         }
         try { oldHandle?.Dispose(); } catch { }
-        if (!string.IsNullOrWhiteSpace(oldPath))
-        {
-            try { if (File.Exists(oldPath)) File.Delete(oldPath); } catch { }
-        }
     }
 
     public void Dispose() => Clear();
 
-    private static void ComputeStageHash(byte[] data, out ulong hi, out ulong lo)
+    internal static void ComputeStageHash(byte[] data, out ulong hi, out ulong lo)
     {
         ulong fnv = 14695981039346656037ul;
         ulong alt = 0x9e3779b97f4a7c15ul ^ (ulong)data.Length;
-        for (int i = 0; i < data.Length; i++)
+        ReadOnlySpan<ulong> words = MemoryMarshal.Cast<byte, ulong>(data.AsSpan());
+        for (int i = 0; i < words.Length; i++)
+        {
+            ulong w = words[i];
+            fnv = (fnv ^ w) * 1099511628211ul;
+            alt ^= w + 0x9e3779b97f4a7c15ul + (alt << 6) + (alt >> 2);
+        }
+        int remStart = words.Length * 8;
+        for (int i = remStart; i < data.Length; i++)
         {
             byte b = data[i];
             fnv = (fnv ^ b) * 1099511628211ul;
@@ -1275,8 +1414,13 @@ internal sealed class MetalShaderCache : IDisposable
             if (_disposed || _archiveHandle == 0 || string.IsNullOrWhiteSpace(_archivePath)) return;
             int pending = Interlocked.Exchange(ref _dirtyCompiles, 0);
             int pendingStages = Interlocked.Exchange(ref _dirtyStages, 0);
-            if (pending == 0 && pendingStages == 0) return;
+            if (pending == 0 && pendingStages == 0)
+            {
+                _stagePool.SaveDiskIndex();
+                return;
+            }
 
+            _stagePool.SaveDiskIndex();
             byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
             int status;
             fixed (byte* p = utf8Path)
