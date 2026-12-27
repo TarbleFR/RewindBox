@@ -341,12 +341,17 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
         }
 
-        // Attachmentless (UAV/SSBO-only), non-2D targets (1D LUT, 3D volume, cubemap, array),
-        // square color targets (e.g. 256x256 / 512x512 / 1024x1024 UE4 RVT tile/atlas bakes), and
-        // depthless multi-color-target passes (e.g. RVT BaseColor+Normal+Specular MRT bakes) must
-        // always compile synchronously so persistent cached tiles and LUTs never drop to black.
+        // Attachmentless (UAV/SSBO-only) and non-2D targets (1D LUT, 3D volume, cubemap, array)
+        // must always compile synchronously so persistent cached LUTs/volumes never drop to black.
+        // Square color targets and depthless multi-color-target passes also stay strictly synchronous
+        // unless they already completed a pass, ran on the previous frame, AND cleared in full
+        // (dynamic every-frame passes, unlike partial-subrect UE4 RVT atlas/tile bakes).
         bool isDepthlessColorMrt = colorCount >= 2 && !hasDepthTarget;
-        if (!anyAttachment || hasNon2D || hasSquareColor || isDepthlessColorMrt)
+        if (!anyAttachment || hasNon2D)
+        {
+            return true;
+        }
+        if ((hasSquareColor || isDepthlessColorMrt) && (incomplete || !allHadPrevPass || !anyClearedWhole))
         {
             return true;
         }
@@ -518,7 +523,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     internal void ResetFrameCompileBudget()
     {
-        _frameCriticalHoldBudgetMs = 80.0;
+        _frameCriticalHoldBudgetMs = _renderer.HasEnteredGameplay ? 10.0 : 80.0;
     }
 
     internal MetalProgram CurrentProgram => _program;
@@ -2133,20 +2138,28 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     return;
                 }
             }
+            else if (useBoundedHold && _program.IsAsyncCompileEnabled)
+            {
+                int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
+                _asyncHeldDraws++;
+                long ht0 = Stopwatch.GetTimestamp();
+                bool ok = _program.TryWaitNativeReady(remMs);
+                double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
+                _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - hElapsed);
+                if (!ok)
+                {
+                    _currentPassHadSkippedDraw = true;
+                    _skipDrawProgWait++;
+                    return;
+                }
+            }
             else
             {
                 if (_program.IsAsyncCompileEnabled)
                 {
                     _asyncHeldDraws++;
                 }
-                long ht0 = useBoundedHold ? Stopwatch.GetTimestamp() : 0L;
-                bool ok = _program.EnsureNativeReady(blocking: true);
-                if (useBoundedHold)
-                {
-                    double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
-                    _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - hElapsed);
-                }
-                if (!ok)
+                if (!_program.EnsureNativeReady(blocking: true))
                 {
                     _currentPassHadSkippedDraw = true;
                     _skipDrawProgWait++;
@@ -2167,25 +2180,42 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (vsHandle == 0)
         {
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-            long vst0 = (!canSkipAsync && useBoundedHold) ? Stopwatch.GetTimestamp() : 0L;
-            vsHandle = _program.GetVertexShaderForState(
-                _topology,
-                flipVertY,
-                out vsBindings,
-                out vsSetsMask,
-                out vsTboSetsMask,
-                out vsSetOffsets,
-                out firstVbSlot,
-                out vsNeedsSizes,
-                allowBlocking: !canSkipAsync,
-                asyncWaitMs: 0);
-            if (!canSkipAsync && useBoundedHold)
+            if (!canSkipAsync && useBoundedHold && _program.IsAsyncCompileEnabled)
             {
+                int remMs = _frameCriticalHoldBudgetMs > 0.5
+                    ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
+                    : 0;
+                long vst0 = Stopwatch.GetTimestamp();
+                vsHandle = _program.GetVertexShaderForState(
+                    _topology,
+                    flipVertY,
+                    out vsBindings,
+                    out vsSetsMask,
+                    out vsTboSetsMask,
+                    out vsSetOffsets,
+                    out firstVbSlot,
+                    out vsNeedsSizes,
+                    allowBlocking: false,
+                    asyncWaitMs: remMs);
                 double vsElapsed = (Stopwatch.GetTimestamp() - vst0) * 1000.0 / Stopwatch.Frequency;
                 if (vsElapsed > 0.1)
                 {
                     _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - vsElapsed);
                 }
+            }
+            else
+            {
+                vsHandle = _program.GetVertexShaderForState(
+                    _topology,
+                    flipVertY,
+                    out vsBindings,
+                    out vsSetsMask,
+                    out vsTboSetsMask,
+                    out vsSetOffsets,
+                    out firstVbSlot,
+                    out vsNeedsSizes,
+                    allowBlocking: !canSkipAsync,
+                    asyncWaitMs: 0);
             }
             if (vsHandle == 0)
             {
@@ -2261,22 +2291,27 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         // even with timeoutMs=0; on miss, enqueue urgently without sleeping the render thread.
                         pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, 0);
                     }
+                    else if (useBoundedHold && _program.IsAsyncCompileEnabled)
+                    {
+                        int remMs = _frameCriticalHoldBudgetMs > 0.5
+                            ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
+                            : 0;
+                        _asyncHeldDraws++;
+                        long pt0 = Stopwatch.GetTimestamp();
+                        pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, remMs);
+                        double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
+                        if (pElapsedMs > 0.1)
+                        {
+                            _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
+                        }
+                    }
                     else
                     {
                         if (_program.IsAsyncCompileEnabled)
                         {
                             _asyncHeldDraws++;
                         }
-                        long pt0 = useBoundedHold ? Stopwatch.GetTimestamp() : 0L;
                         pso = _program.GetOrCreateGraphicsPipeline(in desc, in psoKey);
-                        if (useBoundedHold)
-                        {
-                            double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
-                            if (pElapsedMs > 0.1)
-                            {
-                                _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
-                            }
-                        }
                     }
                 }
                 if (pso == 0)
@@ -2554,20 +2589,28 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     return false;
                 }
             }
+            else if (useBoundedHold && _program.IsAsyncCompileEnabled)
+            {
+                int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
+                _asyncHeldDraws++;
+                long ht0 = Stopwatch.GetTimestamp();
+                bool ok = _program.TryWaitNativeReady(remMs);
+                double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
+                _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - hElapsed);
+                if (!ok)
+                {
+                    _currentPassHadSkippedDraw = true;
+                    _skipDrawProgWait++;
+                    return false;
+                }
+            }
             else
             {
                 if (_program.IsAsyncCompileEnabled)
                 {
                     _asyncHeldDraws++;
                 }
-                long ht0 = useBoundedHold ? Stopwatch.GetTimestamp() : 0L;
-                bool ok = _program.EnsureNativeReady(blocking: true);
-                if (useBoundedHold)
-                {
-                    double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
-                    _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - hElapsed);
-                }
-                if (!ok)
+                if (!_program.EnsureNativeReady(blocking: true))
                 {
                     _currentPassHadSkippedDraw = true;
                     _skipDrawProgWait++;
@@ -2588,25 +2631,42 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (vsHandle == 0)
         {
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-            long vst0 = (!canSkipAsync && useBoundedHold) ? Stopwatch.GetTimestamp() : 0L;
-            vsHandle = _program.GetVertexShaderForState(
-                _topology,
-                flipVertY,
-                out vsBindings,
-                out vsSetsMask,
-                out vsTboSetsMask,
-                out vsSetOffsets,
-                out firstVbSlot,
-                out vsNeedsSizes,
-                allowBlocking: !canSkipAsync,
-                asyncWaitMs: 0);
-            if (!canSkipAsync && useBoundedHold)
+            if (!canSkipAsync && useBoundedHold && _program.IsAsyncCompileEnabled)
             {
+                int remMs = _frameCriticalHoldBudgetMs > 0.5
+                    ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
+                    : 0;
+                long vst0 = Stopwatch.GetTimestamp();
+                vsHandle = _program.GetVertexShaderForState(
+                    _topology,
+                    flipVertY,
+                    out vsBindings,
+                    out vsSetsMask,
+                    out vsTboSetsMask,
+                    out vsSetOffsets,
+                    out firstVbSlot,
+                    out vsNeedsSizes,
+                    allowBlocking: false,
+                    asyncWaitMs: remMs);
                 double vsElapsed = (Stopwatch.GetTimestamp() - vst0) * 1000.0 / Stopwatch.Frequency;
                 if (vsElapsed > 0.1)
                 {
                     _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - vsElapsed);
                 }
+            }
+            else
+            {
+                vsHandle = _program.GetVertexShaderForState(
+                    _topology,
+                    flipVertY,
+                    out vsBindings,
+                    out vsSetsMask,
+                    out vsTboSetsMask,
+                    out vsSetOffsets,
+                    out firstVbSlot,
+                    out vsNeedsSizes,
+                    allowBlocking: !canSkipAsync,
+                    asyncWaitMs: 0);
             }
             if (vsHandle == 0)
             {
@@ -2658,22 +2718,27 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     {
                         pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, 0);
                     }
+                    else if (useBoundedHold && _program.IsAsyncCompileEnabled)
+                    {
+                        int remMs = _frameCriticalHoldBudgetMs > 0.5
+                            ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
+                            : 0;
+                        _asyncHeldDraws++;
+                        long pt0 = Stopwatch.GetTimestamp();
+                        pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, remMs);
+                        double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
+                        if (pElapsedMs > 0.1)
+                        {
+                            _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
+                        }
+                    }
                     else
                     {
                         if (_program.IsAsyncCompileEnabled)
                         {
                             _asyncHeldDraws++;
                         }
-                        long pt0 = useBoundedHold ? Stopwatch.GetTimestamp() : 0L;
                         pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
-                        if (useBoundedHold)
-                        {
-                            double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
-                            if (pElapsedMs > 0.1)
-                            {
-                                _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
-                            }
-                        }
                     }
                 }
                 if (pso == 0)
