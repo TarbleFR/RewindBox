@@ -47,6 +47,9 @@
 # Run request: the dependency of RPCS3 Core 997 (same MoltenVK source and patch; the host bridge
 # carries c4ca660e after unified post-stop host memory relief commit a3f05ddcf, so
 # run 51493108829 from 24 December 2026 no longer authenticates), 26 December 2026; no IPA or release.
+# Run request: the dependency of RPCS3 Core 1001 (same MoltenVK source and patch; the host bridge
+# carries f1adbcca after ReplayKit recorder teardown hook commit a98be6856 / 97691d5b0, so
+# run 51995497994 from 26 December 2026 no longer authenticates), 27 December 2026; no IPA or release.
 name: RPCS3 MoltenVK cache candidate validation
 run-name: "RPCS3 MoltenVK cache candidate • ${{ github.sha }}"
 'on':
