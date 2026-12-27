@@ -1228,15 +1228,6 @@ static uint32_t ResolveEffectiveVisualTheme(const NeoDesmumeMetalInstance* inst)
     return (det >= 1u && det <= 5u) ? det : 3u;
 }
 
-static std::string ToLowerAscii(const std::string& in) {
-    std::string out;
-    out.reserve(in.size());
-    for (unsigned char c : in) {
-        out.push_back(char(std::tolower(c)));
-    }
-    return out;
-}
-
 static uint32_t DetectAutoVisualTheme(const std::string& ndsPath, std::string& outGameCode) {
     outGameCode.clear();
     std::string internalTitle;
