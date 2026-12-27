@@ -1531,12 +1531,35 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 }
             };
 
+            const bool spec_shadow_zeroed =
+                shadow_const_zero && lighting.shadow_secondary && lc.shadow_enable;
+            const bool emit_spec_block = uses_secondary_frag && !spec_shadow_zeroed;
+            const bool defer_half_to_spec =
+                !spot_needs_half && !fr_needs_half && (needs_half_norm || needs_geo);
+            const bool can_skip_dead_light =
+                !use_fr && (uses_primary_frag || uses_secondary_frag);
+
             const bool fr_needs_light =
                 use_fr && (lighting.lut_fr.type != LightingRegs::LightingLutInput::NV);
             const bool defer_light_vec = lc.dist_atten_enable && gate_on_atten && !fr_needs_light;
             const bool spot_after_dist = defer_light_vec && use_spot && !spot_needs_half;
 
             out += "    {\n";
+            if (can_skip_dead_light) {
+                std::string cond;
+                if (uses_primary_frag) {
+                    cond = fmt::format(
+                        "any({0}.diffuse != float3(0.0f)) || any({0}.ambient != float3(0.0f))",
+                        lsrc);
+                }
+                if (uses_secondary_frag) {
+                    if (!cond.empty()) cond += " || ";
+                    cond += fmt::format(
+                        "any({0}.specular_0 != float3(0.0f)) || any({0}.specular_1 != float3(0.0f))",
+                        lsrc);
+                }
+                out += fmt::format("    if ({}) {{\n", cond);
+            }
             if (defer_light_vec) {
                 out += lc.directional
                            ? fmt::format("        float3 lv_f = {}.position;\n", lsrc)
@@ -1579,7 +1602,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                                    ? "                half dot_product = abs(ln_dot);\n"
                                    : "                half dot_product = max(ln_dot, 0.0h);\n";
                     }
-                    if (!gate_spec_on_dot) {
+                    if (!gate_spec_on_dot && !defer_half_to_spec) {
                         emit_half_vectors("                ");
                     }
                 } else {
@@ -1587,7 +1610,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     out += lc.two_sided_diffuse
                                ? "            half dot_product = abs(ln_dot);\n"
                                : "            half dot_product = max(ln_dot, 0.0h);\n";
-                    if (!gate_spec_on_dot) {
+                    if (!gate_spec_on_dot && !defer_half_to_spec) {
                         emit_half_vectors("            ");
                     }
                     if (use_spot && spot_needs_half) {
@@ -1627,7 +1650,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                            ? "        half dot_product = abs(ln_dot);\n"
                            : "        half dot_product = max(ln_dot, 0.0h);\n";
 
-                if (!gate_on_atten && !gate_spec_on_dot) {
+                if (!gate_on_atten && !gate_spec_on_dot && !defer_half_to_spec) {
                     emit_half_vectors("        ");
                 }
 
@@ -1664,7 +1687,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
 
                 if (gate_on_atten) {
                     out += "        if (_atten != 0.0h) {\n";
-                    if (!gate_spec_on_dot) {
+                    if (!gate_spec_on_dot && !defer_half_to_spec) {
                         emit_half_vectors("            ");
                     }
                     if (lc.dist_atten_enable && use_spot && spot_needs_half) {
@@ -1718,14 +1741,16 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 }
             }
 
-            const bool spec_shadow_zeroed =
-                shadow_const_zero && lighting.shadow_secondary && lc.shadow_enable;
-            if (uses_secondary_frag && !spec_shadow_zeroed) {
+            if (emit_spec_block) {
+                out += fmt::format(
+                    "{0}if (any({1}.specular_0 != float3(0.0f)) || any({1}.specular_1 != float3(0.0f))) {{\n",
+                    ind, lsrc);
+                const std::string pind = std::string(ind) + "    ";
                 if (gate_spec_on_dot) {
-                    out += fmt::format("{}if (dot_product > 0.0h) {{\n", ind);
+                    out += fmt::format("{}if (dot_product > 0.0h) {{\n", pind);
                 }
-                const std::string sind = gate_spec_on_dot ? (std::string(ind) + "    ") : std::string(ind);
-                if (gate_spec_on_dot) {
+                const std::string sind = gate_spec_on_dot ? (pind + "    ") : pind;
+                if (gate_spec_on_dot || defer_half_to_spec) {
                     emit_half_vectors(sind.c_str());
                 }
                 if (needs_geo) {
@@ -1842,8 +1867,9 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     out += fmt::format("{}specular_sum.rgb += _spec;\n", sind);
                 }
                 if (gate_spec_on_dot) {
-                    out += fmt::format("{}}}\n", ind);
+                    out += fmt::format("{}}}\n", pind);
                 }
+                out += fmt::format("{}}}\n", ind);
             }
 
             if (spot_after_dist) {
@@ -1868,6 +1894,9 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 }
             }
 
+            if (can_skip_dead_light) {
+                out += "    }\n";
+            }
             out += "    }\n";
         }
 
