@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "d3796ea7efd7cd36154b8be3da3e52ece7f58ab9",
-  "run": 52032698759,
-  "job": 160882728742,
+  "source": "4699be81c0676b45bac2b31a9c336c2d99be791a",
+  "run": 52043197349,
+  "job": 160916539749,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17945358978,
-  "name": "MeloNX-engine-d3796ea7efd7cd36154b8be3da3e52ece7f58ab9",
-  "bytes": 105632191,
-  "sha256": "6ce0c8dac2033c8c5c760380b1b3b85bbb5fbe0cb873c09f8561aa50c3494ec5",
-  "expiresAt": "2027-03-27T00:38:46Z",
+  "artifact": 17948744914,
+  "name": "MeloNX-engine-4699be81c0676b45bac2b31a9c336c2d99be791a",
+  "bytes": 105635003,
+  "sha256": "ce4604a0eca1caf3f409ed75a7cb5f3641823480e93ff08f1eb3313222386ed0",
+  "expiresAt": "2027-03-27T02:16:30Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "6399facd4bba7fce9961d88c7c78b3f0ae12710851af410622cc5fdfbcff6435",
+      "sha256": "d9c46a9a2021aae92571bf88fba340f6f9a87361947419dcd7c181b101630022",
       "bytes": 43024376
     },
     "iossimulator-arm64": {
-      "sha256": "6f223c4ee57296b5fbc774a330f547e502515437e841d2084fb27f06e9b55f2c",
+      "sha256": "cd59ad3333bc6d8330c440154d2ea499d8e77d4b50c8179979fd2a8acf4ef835",
       "bytes": 43276488
     }
   },
   "identities": {
-    "ios-arm64": "47f4a1c0072f153599c8759fa04541da6ccbd31199ebe8c7183e7c00978f13cd",
-    "iossimulator-arm64": "0c5992d1a6eb9a8801eece8a299b39c86357f4aae0d1358f6818c2246eef80b5"
+    "ios-arm64": "f4d307a19b1e5af755b5bd6d69f6a9f79945620b7293b66ecbecd56d3f718eea",
+    "iossimulator-arm64": "f15f43b61837d9ed83e46211228b6eb116aeb9a38a4cd3a9e730a4f05d109495"
   },
-  "contractSha256": "fb075045683edd8c0e7cc6d48fce97983389864e67828b391e641da7f6e6bb3d",
-  "resultSha256": "faf3583fff343c979f2a7795ec4045c3d3705f485c670f356860a12a98317c07",
-  "packagedFingerprint": "ec26e16c64ffc5cc52407e46442ff613646ff2f0e8b27e11a8fd004d161427ef",
+  "contractSha256": "106bfb482d5ca7638d667ca1766a8b6dbbdca2a45d546c471e217a48759c7d94",
+  "resultSha256": "08f640df3b3ede7dd3f5ebdf3e9c0da6a7796509f7023c1e96cba9d3905e3664",
+  "packagedFingerprint": "3583b20ff8bd65024d404825f381a7469a63e21cf8b3e5e4645b282515e7c37d",
   "replaces": {
-    "source": "162eb2e9754246ad3c00ec3b8bbbd9ff65ad13e2",
-    "run": 52027769760,
-    "artifact": 17943617016,
-    "packagedFingerprint": "f561e0938f547aa00e6e63dfd2af3cdad6f2a34e4672813fd4358c0a7837a06a",
-    "reason": "Option 2 — remaining Segment 82 structural walls (IPA 982 / core 48ef9e7452ab, Hogwarts Legacy 0100F7E00C70E000, after Batch 1 pin 162eb2e97542): (1) b59d8eb7f: leak-free ProMotion 120 Hz CADisplayLink (CAFrameRateRange 80-120, preferred 120) via MeloNXProMotionProxy in MeloNXMetalSessionViewController.swift to stop 60 Hz VSync snapping (50/17 ms sawtooth judder on 35-41 ms frames); (2) 3c22e1c89: 3-tier Apple Silicon QoS hierarchy in KThread.cs (via tail adapter adapt_cold_bindless_array_and_pool_release.py, preserving HostThreadClass in NanosleepPool.cs): host Render/GPU.MainThread stay p47 (USER_INTERACTIVE, 0), frame-critical guest threads p45 (USER_INTERACTIVE, -2), audio/TaskGraph/PoolThread/AsyncLoading/IO guest workers drop to p37 (USER_INITIATED, 0, E-cores) to stop P-core starvation (8-14% P-cores, 188-456% runnable-wait); (3) 13ec920b2 + 6f9856d8f + d3796ea7e: kMaxFramesInFlight 3u->2u, rbx_metal_buffer_copy_ex sets bit 1 (2u) on CPU std::memmove fast path so MetalPipeline.CopyBuffer skips TrackActiveBuffer/_hasPendingBufferCopy false GPU flags (94 C-ABI signatures unchanged), MetalRenderer.CreateSync exempts !_pipeline.HasPendingComputeWrite from 2 ms inter-pass coalescing, probe assertions updated to (ended & 1u) == 0u, dma-core-contract preparationInputs and 3 preparedMembers synced. Verified in CI: MeloNX Metal RHI checks run 52030995249 (success on 6f9856d8f, 94 C-ABI + macOS GPU probe Phases 0-4 + iOS/sim archives 13 objects + .NET 10) and MeloNX embedded engine run 52032698759 (success on d3796ea7e, ABI + 2/2 simulator guest sessions + 2/2 backing release). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "d3796ea7efd7cd36154b8be3da3e52ece7f58ab9",
+    "run": 52032698759,
+    "artifact": 17945358978,
+    "packagedFingerprint": "ec26e16c64ffc5cc52407e46442ff613646ff2f0e8b27e11a8fd004d161427ef",
+    "reason": "Segment 83 structural fixes (IPA 983 / core d3796ea7efd7, Hogwarts Legacy 0100F7E00C70E000, thermal=0, 0 crash, 0 visual defect): (1) 004d661f2: gate CreateSync occlusion-query bypass on HasAgedUnflushedQueries (>= 8 ms) instead of every uncommitted query, drop mid-pass HasPendingBufferCopy bypass on active TBDR passes, and unify 1 ms throttle on CounterPool.Update() to stop outdoor TBDR pass shattering (16.1 commits/f, 508 barriers/f, CreateSync 515-1077 us/call, NoteGuestFlushWaits 1290-2883.5 ms/5 s in Viaduct Courtyard); (2) b8bae643c: cap first-frame shader holds to the 80 ms budget on depth-only 2D passes (shadows/Z-prepass) and non-square small 2D passes (16:9 post-process/bloom mips) and uncleared non-square color RTs in gameplay, keeping square color RTs, non-2D LUTs/cubemaps, attachmentless passes, and depthless MRTs strictly synchronous (eliminates 1411-2109 ms DrawIndexed freezes); (3) 9a14f475c + 4699be81c: raise cross-thread rbx_metal_sync_wait render-pass grace 1 ms -> 3 ms to avoid splitting active TBDR passes mid-pass, and sync dma-core-contract preparationInputs + 3 preparedMembers. Verified in CI: MeloNX Metal RHI checks run 52041581212 (success on 9a14f475c, 94 C-ABI + macOS GPU probe Phases 0-4 + iOS/sim archives 13 objects + .NET 10) and MeloNX embedded engine run 52043197349 (success on 4699be81c, ABI + 2/2 simulator guest sessions + 2/2 backing release). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
