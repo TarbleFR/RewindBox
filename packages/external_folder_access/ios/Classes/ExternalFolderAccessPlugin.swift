@@ -171,6 +171,8 @@ public class ExternalFolderAccessPlugin: NSObject, FlutterPlugin, UIDocumentPick
             configureAudioSessionForSilentMode(result: result)
         case "openJitRequest":
             openJitRequest(call: call, result: result)
+        case "getAppSigningInfo":
+            getAppSigningInfo(result: result)
         default:
             result(FlutterMethodNotImplemented)
         }

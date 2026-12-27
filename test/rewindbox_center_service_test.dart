@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
+import 'package:external_folder_access/external_folder_access.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:neostation/services/app_signing_info_service.dart';
 import 'package:neostation/services/rewindbox_center_service.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -165,5 +167,91 @@ void main() {
     );
     expect(restored.restoredSaves, 1);
     expect(await readFile(docsDir, 'Libretro/Saves/Beetle PSX HW/Legacy.mcr'), payload);
+  });
+
+  group('AppSigningInfoService', () {
+    final now = DateTime.utc(2026, 12, 27, 12, 0, 0);
+
+    AppSigningInfo infoAt(DateTime expiration, {DateTime? created, String? team}) =>
+        AppSigningInfo.fromMap({
+          'status': 'ok',
+          'effectiveExpirationUtc': expiration.toIso8601String(),
+          'profileExpirationUtc': expiration.toIso8601String(),
+          if (created != null) 'creationUtc': created.toIso8601String(),
+          if (team != null) 'teamName': team,
+        });
+
+    test('healthy when 6 days remain', () {
+      final status = AppSigningInfoService.evaluate(
+        infoAt(
+          now.add(const Duration(days: 6, hours: 2)),
+          created: now.subtract(const Duration(hours: 22)),
+          team: 'Personal Team',
+        ),
+        nowUtc: now,
+      );
+      expect(status.hasExpiration, isTrue);
+      expect(status.urgency, AppSigningUrgency.healthy);
+      expect(status.remainingDays, 6);
+      expect(status.remainingHours, isNull);
+      expect(status.teamName, 'Personal Team');
+    });
+
+    test('warning with 1 day when 36 hours remain', () {
+      final status = AppSigningInfoService.evaluate(
+        infoAt(now.add(const Duration(hours: 36))),
+        nowUtc: now,
+      );
+      expect(status.urgency, AppSigningUrgency.warning);
+      expect(status.remainingDays, 1);
+      expect(status.remainingHours, isNull);
+    });
+
+    test('warning with 14 hours when 14 hours remain', () {
+      final status = AppSigningInfoService.evaluate(
+        infoAt(now.add(const Duration(hours: 14))),
+        nowUtc: now,
+      );
+      expect(status.urgency, AppSigningUrgency.warning);
+      expect(status.remainingDays, isNull);
+      expect(status.remainingHours, 14);
+    });
+
+    test('critical when 6 hours remain', () {
+      final status = AppSigningInfoService.evaluate(
+        infoAt(now.add(const Duration(hours: 6))),
+        nowUtc: now,
+      );
+      expect(status.urgency, AppSigningUrgency.critical);
+      expect(status.remainingDays, isNull);
+      expect(status.remainingHours, 6);
+    });
+
+    test('critical with 0 hours when 25 minutes remain', () {
+      final status = AppSigningInfoService.evaluate(
+        infoAt(now.add(const Duration(minutes: 25))),
+        nowUtc: now,
+      );
+      expect(status.urgency, AppSigningUrgency.critical);
+      expect(status.remainingDays, isNull);
+      expect(status.remainingHours, 0);
+    });
+
+    test('expired when expiration is in the past', () {
+      final status = AppSigningInfoService.evaluate(
+        infoAt(now.subtract(const Duration(minutes: 5))),
+        nowUtc: now,
+      );
+      expect(status.urgency, AppSigningUrgency.expired);
+      expect(status.remainingDays, isNull);
+      expect(status.remainingHours, isNull);
+    });
+
+    test('unavailable when profile is missing', () {
+      final info = AppSigningInfo.fromMap({'status': 'missing'});
+      final status = AppSigningInfoService.evaluate(info, nowUtc: now);
+      expect(status.hasExpiration, isFalse);
+      expect(status.urgency, AppSigningUrgency.unavailable);
+    });
   });
 }

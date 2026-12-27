@@ -30,6 +30,47 @@ class CoordinatedCloudFileInfo {
   );
 }
 
+/// Signing expiration metadata parsed from `embedded.mobileprovision` on iOS.
+class AppSigningInfo {
+  const AppSigningInfo({
+    required this.status,
+    this.effectiveExpirationUtc,
+    this.profileExpirationUtc,
+    this.certificateExpirationUtc,
+    this.creationUtc,
+    this.teamName,
+    this.profileName,
+  });
+
+  final String status;
+  final String? effectiveExpirationUtc;
+  final String? profileExpirationUtc;
+  final String? certificateExpirationUtc;
+  final String? creationUtc;
+  final String? teamName;
+  final String? profileName;
+
+  bool get hasExpiration => status == 'ok' && effectiveExpirationUtc != null;
+
+  factory AppSigningInfo.fromMap(Map<Object?, Object?> map) {
+    String? nonEmpty(Object? value) {
+      if (value is! String) return null;
+      final trimmed = value.trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+
+    return AppSigningInfo(
+      status: nonEmpty(map['status']) ?? 'unavailable',
+      effectiveExpirationUtc: nonEmpty(map['effectiveExpirationUtc']),
+      profileExpirationUtc: nonEmpty(map['profileExpirationUtc']),
+      certificateExpirationUtc: nonEmpty(map['certificateExpirationUtc']),
+      creationUtc: nonEmpty(map['creationUtc']),
+      teamName: nonEmpty(map['teamName']),
+      profileName: nonEmpty(map['profileName']),
+    );
+  }
+}
+
 /// A native failure of the folder picker, or of the access to a folder
 /// picked earlier. A cancelled pick is not a failure: the pick methods
 /// return `null` for it, and only for it.
@@ -80,7 +121,29 @@ class ExternalFolderAccess {
   /// Tests only: stands for `Platform.isIOS`.
   static bool? debugIsIosOverride;
 
+  /// Tests only: replaces the native `getAppSigningInfo` platform call.
+  static Future<AppSigningInfo?> Function()? debugAppSigningInfoOverride;
+
   static bool get _isIos => debugIsIosOverride ?? Platform.isIOS;
+
+  /// Reads the embedded iOS provisioning profile expiration metadata.
+  /// Returns `null` on non-iOS platforms.
+  static Future<AppSigningInfo?> getAppSigningInfo() async {
+    final override = debugAppSigningInfoOverride;
+    if (override != null) return override();
+    if (!_isIos) return null;
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'getAppSigningInfo',
+      );
+      if (raw == null) return const AppSigningInfo(status: 'unavailable');
+      return AppSigningInfo.fromMap(raw);
+    } on PlatformException {
+      return const AppSigningInfo(status: 'unavailable');
+    } on MissingPluginException {
+      return const AppSigningInfo(status: 'unavailable');
+    }
+  }
 
   static final Map<String, ExternalFolderAccessException> _resolveFailures =
       <String, ExternalFolderAccessException>{};

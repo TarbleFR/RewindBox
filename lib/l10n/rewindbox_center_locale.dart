@@ -77,6 +77,17 @@ abstract final class RewindBoxCenterLocale {
   static const errorGoogleClientId = 'errorGoogleClientId';
   static const errorGoogleClientIdInvalid = 'errorGoogleClientIdInvalid';
   static const errorGoogleDrive = 'errorGoogleDrive';
+  static const signingSectionTitle = 'signingSectionTitle';
+  static const signingExpiresInDays = 'signingExpiresInDays';
+  static const signingExpiresInOneDay = 'signingExpiresInOneDay';
+  static const signingExpiresInHours = 'signingExpiresInHours';
+  static const signingExpiresInOneHour = 'signingExpiresInOneHour';
+  static const signingExpiresSoon = 'signingExpiresSoon';
+  static const signingExpired = 'signingExpired';
+  static const signingExpirationDate = 'signingExpirationDate';
+  static const signingSignedOn = 'signingSignedOn';
+  static const signingResignHint = 'signingResignHint';
+  static const signingUnavailable = 'signingUnavailable';
 
   static const Map<String, Map<String, String>> values = {
     'en': {
@@ -170,6 +181,19 @@ abstract final class RewindBoxCenterLocale {
       errorGoogleClientIdInvalid:
           'Enter a valid Google iOS Client ID ending in .apps.googleusercontent.com.',
       errorGoogleDrive: 'Google Drive error: {detail}',
+      signingSectionTitle: 'App signing',
+      signingExpiresInDays: 'Expires in {days} days',
+      signingExpiresInOneDay: 'Expires in 1 day',
+      signingExpiresInHours: 'Expires in {hours} hours',
+      signingExpiresInOneHour: 'Expires in 1 hour',
+      signingExpiresSoon: 'Expires in less than 1 hour',
+      signingExpired: 'Expired',
+      signingExpirationDate: 'Expires on {date}',
+      signingSignedOn: 'Signed on {date}',
+      signingResignHint:
+          'Remember to re-sign RewindBox before it expires (and back up your saves below).',
+      signingUnavailable:
+          'No expiration profile detected (App Store, TestFlight, or permanent install).',
     },
     'fr': {
       toolTitle: 'RewindBox Center',
@@ -262,6 +286,19 @@ abstract final class RewindBoxCenterLocale {
       errorGoogleClientIdInvalid:
           'Saisissez un ID client iOS valide se terminant par .apps.googleusercontent.com.',
       errorGoogleDrive: 'Erreur Google Drive : {detail}',
+      signingSectionTitle: 'Signature de l’application',
+      signingExpiresInDays: 'Expire dans {days} jours',
+      signingExpiresInOneDay: 'Expire dans 1 jour',
+      signingExpiresInHours: 'Expire dans {hours} heures',
+      signingExpiresInOneHour: 'Expire dans 1 heure',
+      signingExpiresSoon: 'Expire dans moins d’une heure',
+      signingExpired: 'Expirée',
+      signingExpirationDate: 'Expire le {date}',
+      signingSignedOn: 'Signée le {date}',
+      signingResignHint:
+          'Pensez à resigner RewindBox avant expiration (et sauvegardez vos données ci-dessous).',
+      signingUnavailable:
+          'Aucune date d’expiration détectée (App Store, TestFlight ou installation permanente).',
     },
     'de': {
       toolTitle: 'RewindBox Center',
@@ -354,6 +391,19 @@ abstract final class RewindBoxCenterLocale {
       errorGoogleClientIdInvalid:
           'Gib eine gültige iOS-Client-ID ein (.apps.googleusercontent.com).',
       errorGoogleDrive: 'Google Drive-Fehler: {detail}',
+      signingSectionTitle: 'App-Signatur',
+      signingExpiresInDays: 'Läuft in {days} Tagen ab',
+      signingExpiresInOneDay: 'Läuft in 1 Tag ab',
+      signingExpiresInHours: 'Läuft in {hours} Stunden ab',
+      signingExpiresInOneHour: 'Läuft in 1 Stunde ab',
+      signingExpiresSoon: 'Läuft in weniger als 1 Stunde ab',
+      signingExpired: 'Abgelaufen',
+      signingExpirationDate: 'Läuft ab am {date}',
+      signingSignedOn: 'Signiert am {date}',
+      signingResignHint:
+          'Denken Sie daran, RewindBox vor Ablauf neu zu signieren (und Ihre Spielstände unten zu sichern).',
+      signingUnavailable:
+          'Kein Ablaufprofil erkannt (App Store, TestFlight oder dauerhafte Installation).',
     },
     'es': {
       toolTitle: 'RewindBox Center',
@@ -446,6 +496,19 @@ abstract final class RewindBoxCenterLocale {
       errorGoogleClientIdInvalid:
           'Introduce un ID de cliente iOS válido terminado en .apps.googleusercontent.com.',
       errorGoogleDrive: 'Error de Google Drive: {detail}',
+      signingSectionTitle: 'Firma de la app',
+      signingExpiresInDays: 'Caduca en {days} días',
+      signingExpiresInOneDay: 'Caduca en 1 día',
+      signingExpiresInHours: 'Caduca en {hours} horas',
+      signingExpiresInOneHour: 'Caduca en 1 hora',
+      signingExpiresSoon: 'Caduca en menos de 1 hora',
+      signingExpired: 'Caducada',
+      signingExpirationDate: 'Caduca el {date}',
+      signingSignedOn: 'Firmada el {date}',
+      signingResignHint:
+          'Recuerda volver a firmar RewindBox antes de que caduque (y respalda tus partidas abajo).',
+      signingUnavailable:
+          'No se detectó perfil de caducidad (App Store, TestFlight o instalación permanente).',
     },
     'it': {
       toolTitle: 'RewindBox Center',
@@ -538,6 +601,19 @@ abstract final class RewindBoxCenterLocale {
       errorGoogleClientIdInvalid:
           'Inserisci un Client ID iOS valido terminante in .apps.googleusercontent.com.',
       errorGoogleDrive: 'Errore Google Drive: {detail}',
+      signingSectionTitle: 'Firma dell’app',
+      signingExpiresInDays: 'Scade tra {days} giorni',
+      signingExpiresInOneDay: 'Scade tra 1 giorno',
+      signingExpiresInHours: 'Scade tra {hours} ore',
+      signingExpiresInOneHour: 'Scade tra 1 ora',
+      signingExpiresSoon: 'Scade tra meno di 1 ora',
+      signingExpired: 'Scaduta',
+      signingExpirationDate: 'Scade il {date}',
+      signingSignedOn: 'Firmata il {date}',
+      signingResignHint:
+          'Ricorda di rifirmare RewindBox prima della scadenza (e di salvare i tuoi dati qui sotto).',
+      signingUnavailable:
+          'Nessun profilo di scadenza rilevato (App Store, TestFlight o installazione permanente).',
     },
     'pt': {
       toolTitle: 'RewindBox Center',
@@ -630,6 +706,19 @@ abstract final class RewindBoxCenterLocale {
       errorGoogleClientIdInvalid:
           'Digite um Client ID iOS válido terminado em .apps.googleusercontent.com.',
       errorGoogleDrive: 'Erro no Google Drive: {detail}',
+      signingSectionTitle: 'Assinatura do app',
+      signingExpiresInDays: 'Expira em {days} dias',
+      signingExpiresInOneDay: 'Expira em 1 dia',
+      signingExpiresInHours: 'Expira em {hours} horas',
+      signingExpiresInOneHour: 'Expira em 1 hora',
+      signingExpiresSoon: 'Expira em menos de 1 hora',
+      signingExpired: 'Expirada',
+      signingExpirationDate: 'Expira em {date}',
+      signingSignedOn: 'Assinado em {date}',
+      signingResignHint:
+          'Lembre-se de reassinar o RewindBox antes de expirar (e faça backup dos seus dados abaixo).',
+      signingUnavailable:
+          'Nenhum perfil de expiração detectado (App Store, TestFlight ou instalação permanente).',
     },
     'ru': {
       toolTitle: 'RewindBox Center',
@@ -722,6 +811,19 @@ abstract final class RewindBoxCenterLocale {
       errorGoogleClientIdInvalid:
           'Введите корректный iOS Client ID, заканчивающийся на .apps.googleusercontent.com.',
       errorGoogleDrive: 'Ошибка Google Drive: {detail}',
+      signingSectionTitle: 'Подпись приложения',
+      signingExpiresInDays: 'Истекает через {days} дн.',
+      signingExpiresInOneDay: 'Истекает через 1 день',
+      signingExpiresInHours: 'Истекает через {hours} ч.',
+      signingExpiresInOneHour: 'Истекает через 1 час',
+      signingExpiresSoon: 'Истекает менее чем через 1 час',
+      signingExpired: 'Истекла',
+      signingExpirationDate: 'Истекает {date}',
+      signingSignedOn: 'Подписано {date}',
+      signingResignHint:
+          'Не забудьте переподписать RewindBox до истечения срока (и сделайте резервную копию ниже).',
+      signingUnavailable:
+          'Профиль со сроком действия не найден (App Store, TestFlight или постоянная установка).',
     },
     'id': {
       toolTitle: 'RewindBox Center',
@@ -814,6 +916,19 @@ abstract final class RewindBoxCenterLocale {
       errorGoogleClientIdInvalid:
           'Masukkan Client ID iOS yang valid berakhiran .apps.googleusercontent.com.',
       errorGoogleDrive: 'Kesalahan Google Drive: {detail}',
+      signingSectionTitle: 'Tanda tangan aplikasi',
+      signingExpiresInDays: 'Kedaluwarsa dalam {days} hari',
+      signingExpiresInOneDay: 'Kedaluwarsa dalam 1 hari',
+      signingExpiresInHours: 'Kedaluwarsa dalam {hours} jam',
+      signingExpiresInOneHour: 'Kedaluwarsa dalam 1 jam',
+      signingExpiresSoon: 'Kedaluwarsa dalam kurang dari 1 jam',
+      signingExpired: 'Kedaluwarsa',
+      signingExpirationDate: 'Kedaluwarsa pada {date}',
+      signingSignedOn: 'Ditandatangani pada {date}',
+      signingResignHint:
+          'Ingat untuk menandatangani ulang RewindBox sebelum kedaluwarsa (dan cadangkan data Anda di bawah).',
+      signingUnavailable:
+          'Profil kedaluwarsa tidak terdeteksi (App Store, TestFlight, atau pemasangan permanen).',
     },
     'ja': {
       toolTitle: 'RewindBox Center',
@@ -906,6 +1021,19 @@ abstract final class RewindBoxCenterLocale {
       errorGoogleClientIdInvalid:
           '.apps.googleusercontent.com で終わる有効な iOS クライアント ID を入力してください。',
       errorGoogleDrive: 'Google Drive エラー：{detail}',
+      signingSectionTitle: 'アプリの署名',
+      signingExpiresInDays: 'あと{days}日で期限切れ',
+      signingExpiresInOneDay: 'あと1日で期限切れ',
+      signingExpiresInHours: 'あと{hours}時間で期限切れ',
+      signingExpiresInOneHour: 'あと1時間で期限切れ',
+      signingExpiresSoon: '1時間以内に期限切れ',
+      signingExpired: '期限切れ',
+      signingExpirationDate: '有効期限：{date}',
+      signingSignedOn: '署名日：{date}',
+      signingResignHint:
+          '期限切れ前に RewindBox を再署名してください（下のボタンでバックアップも推奨）。',
+      signingUnavailable:
+          '有効期限プロファイルが見つかりません（App Store・TestFlight・恒久インストール）。',
     },
     'ko': {
       toolTitle: 'RewindBox Center',
@@ -998,6 +1126,19 @@ abstract final class RewindBoxCenterLocale {
       errorGoogleClientIdInvalid:
           '.apps.googleusercontent.com으로 끝나는 올바른 iOS 클라이언트 ID를 입력하세요.',
       errorGoogleDrive: 'Google Drive 오류: {detail}',
+      signingSectionTitle: '앱 서명',
+      signingExpiresInDays: '{days}일 후 만료',
+      signingExpiresInOneDay: '1일 후 만료',
+      signingExpiresInHours: '{hours}시간 후 만료',
+      signingExpiresInOneHour: '1시간 후 만료',
+      signingExpiresSoon: '1시간 미만 후 만료',
+      signingExpired: '만료됨',
+      signingExpirationDate: '만료일: {date}',
+      signingSignedOn: '서명일: {date}',
+      signingResignHint:
+          '만료 전에 RewindBox를 다시 서명하세요 (아래에서 저장 데이터도 백업하세요).',
+      signingUnavailable:
+          '만료 프로필이 감지되지 않았습니다 (App Store, TestFlight 또는 영구 설치).',
     },
     'zh': {
       toolTitle: 'RewindBox Center',
@@ -1090,6 +1231,19 @@ abstract final class RewindBoxCenterLocale {
       errorGoogleClientIdInvalid:
           '请输入以 .apps.googleusercontent.com 结尾的有效 iOS 客户端 ID。',
       errorGoogleDrive: 'Google 云端硬盘错误：{detail}',
+      signingSectionTitle: '应用签名',
+      signingExpiresInDays: '{days} 天后过期',
+      signingExpiresInOneDay: '1 天后过期',
+      signingExpiresInHours: '{hours} 小时后过期',
+      signingExpiresInOneHour: '1 小时后过期',
+      signingExpiresSoon: '不到 1 小时后过期',
+      signingExpired: '已过期',
+      signingExpirationDate: '过期时间：{date}',
+      signingSignedOn: '签名时间：{date}',
+      signingResignHint:
+          '请在过期前重新签名 RewindBox（并建议在下方备份存档）。',
+      signingUnavailable:
+          '未检测到过期描述文件（App Store、TestFlight 或永久安装）。',
     },
     'zh_Hant': {
       toolTitle: 'RewindBox Center',
@@ -1182,6 +1336,19 @@ abstract final class RewindBoxCenterLocale {
       errorGoogleClientIdInvalid:
           '請輸入以 .apps.googleusercontent.com 結尾的有效 iOS 用戶端 ID。',
       errorGoogleDrive: 'Google 雲端硬碟錯誤：{detail}',
+      signingSectionTitle: '應用程式簽章',
+      signingExpiresInDays: '{days} 天後過期',
+      signingExpiresInOneDay: '1 天後過期',
+      signingExpiresInHours: '{hours} 小時後過期',
+      signingExpiresInOneHour: '1 小時後過期',
+      signingExpiresSoon: '不到 1 小時後過期',
+      signingExpired: '已過期',
+      signingExpirationDate: '過期時間：{date}',
+      signingSignedOn: '簽章時間：{date}',
+      signingResignHint:
+          '請在過期前重新簽章 RewindBox（並建議在下方備份存檔）。',
+      signingUnavailable:
+          '未偵測到過期描述檔（App Store、TestFlight 或永久安裝）。',
     },
   };
 

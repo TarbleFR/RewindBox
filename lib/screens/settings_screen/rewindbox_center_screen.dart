@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../../l10n/rewindbox_center_locale.dart';
+import '../../services/app_signing_info_service.dart';
 import '../../services/rewindbox_center_service.dart';
 import '../../services/rewindbox_google_drive_service.dart';
 import '../../services/storage/storage_import_activity.dart';
@@ -96,6 +97,7 @@ class _CenterFocusBoxState extends State<_CenterFocusBox> {
 class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
     with LibretroPageNavigation<RewindBoxCenterScreen> {
   RewindBoxCenterSettings _settings = const RewindBoxCenterSettings();
+  AppSigningStatus? _signingStatus;
   RewindBoxBackupSummary? _cloudSummary;
   RewindBoxCenterProgress? _progress;
   bool _loaded = false;
@@ -112,6 +114,16 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
     unawaited(_load());
   }
 
+  Future<void> _loadSigningInfo() async {
+    try {
+      final status = await AppSigningInfoService.loadCurrent();
+      if (!mounted) return;
+      setState(() => _signingStatus = status);
+    } catch (_) {
+      // Keep signing card hidden if platform channel is unavailable.
+    }
+  }
+
   Future<void> _load() async {
     final settings = await RewindBoxCenterService.loadSettings();
     if (!mounted) return;
@@ -119,6 +131,7 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
       _settings = settings;
       _loaded = true;
     });
+    unawaited(_loadSigningInfo());
     if (settings.hasLinkedFolder) {
       await _refreshCloudSummary();
     }
@@ -779,7 +792,10 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
                     tooltip: _t(RewindBoxCenterLocale.refresh),
                     onPressed: (_working || _inspecting)
                         ? null
-                        : _refreshCloudSummary,
+                        : () {
+                            unawaited(_loadSigningInfo());
+                            unawaited(_refreshCloudSummary());
+                          },
                     icon: const Icon(Symbols.refresh_rounded),
                   ),
                 ),
@@ -795,6 +811,10 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
                   children: [
                     if (_progress != null) ...[
                       _buildProgressBanner(context, scheme, _progress!),
+                      const SizedBox(height: 16),
+                    ],
+                    if (_signingStatus != null) ...[
+                      _buildSigningCard(context, scheme, _signingStatus!),
                       const SizedBox(height: 16),
                     ],
                     _buildDestinationCard(context, scheme),
@@ -843,6 +863,167 @@ class _RewindBoxCenterScreenState extends State<RewindBoxCenterScreen>
             ],
             const SizedBox(height: 10),
             LinearProgressIndicator(value: progress.fraction),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _signingBadgeLabel(AppSigningStatus status) {
+    switch (status.urgency) {
+      case AppSigningUrgency.expired:
+        return _t(RewindBoxCenterLocale.signingExpired);
+      case AppSigningUrgency.unavailable:
+        return '—';
+      case AppSigningUrgency.healthy:
+      case AppSigningUrgency.warning:
+      case AppSigningUrgency.critical:
+        final days = status.remainingDays;
+        if (days != null) {
+          return days == 1
+              ? _t(RewindBoxCenterLocale.signingExpiresInOneDay)
+              : _tf(RewindBoxCenterLocale.signingExpiresInDays, {'days': days});
+        }
+        final hours = status.remainingHours ?? 0;
+        if (hours <= 0) {
+          return _t(RewindBoxCenterLocale.signingExpiresSoon);
+        }
+        return hours == 1
+            ? _t(RewindBoxCenterLocale.signingExpiresInOneHour)
+            : _tf(RewindBoxCenterLocale.signingExpiresInHours, {'hours': hours});
+    }
+  }
+
+  Widget _buildSigningCard(
+    BuildContext context,
+    ColorScheme scheme,
+    AppSigningStatus status,
+  ) {
+    final Color iconColor;
+    final Color badgeBg;
+    final Color badgeFg;
+    final IconData iconData;
+    switch (status.urgency) {
+      case AppSigningUrgency.expired:
+      case AppSigningUrgency.critical:
+        iconData = Symbols.error_rounded;
+        iconColor = scheme.error;
+        badgeBg = scheme.errorContainer;
+        badgeFg = scheme.onErrorContainer;
+      case AppSigningUrgency.warning:
+        iconData = Symbols.warning_rounded;
+        iconColor = Colors.orange.shade700;
+        badgeBg = Colors.orange.withValues(alpha: 0.18);
+        badgeFg = Colors.orange.shade800;
+      case AppSigningUrgency.healthy:
+        iconData = Symbols.verified_user_rounded;
+        iconColor = scheme.primary;
+        badgeBg = scheme.primaryContainer;
+        badgeFg = scheme.onPrimaryContainer;
+      case AppSigningUrgency.unavailable:
+        iconData = Symbols.verified_user_rounded;
+        iconColor = scheme.onSurfaceVariant;
+        badgeBg = scheme.surfaceContainerHighest;
+        badgeFg = scheme.onSurfaceVariant;
+    }
+
+    final showHint = status.urgency == AppSigningUrgency.warning ||
+        status.urgency == AppSigningUrgency.critical ||
+        status.urgency == AppSigningUrgency.expired;
+
+    final signedParts = <String>[];
+    if (status.creationUtc != null) {
+      signedParts.add(
+        _tf(RewindBoxCenterLocale.signingSignedOn, {
+          'date': _formatUtc(status.creationUtc!.toIso8601String()),
+        }),
+      );
+    }
+    if (status.teamName != null && status.teamName!.isNotEmpty) {
+      signedParts.add(status.teamName!);
+    }
+
+    return Card(
+      key: const ValueKey('rewindbox-center-signing-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(iconData, color: iconColor),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _t(RewindBoxCenterLocale.signingSectionTitle),
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (status.hasExpiration)
+                  Container(
+                    key: const ValueKey('rewindbox-center-signing-badge'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      _signingBadgeLabel(status),
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: badgeFg,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (status.hasExpiration) ...[
+              Text(
+                _tf(RewindBoxCenterLocale.signingExpirationDate, {
+                  'date': _formatUtc(
+                    status.effectiveExpirationUtc!.toIso8601String(),
+                  ),
+                }),
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              if (signedParts.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  signedParts.join(' · '),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ] else ...[
+              Text(
+                _t(RewindBoxCenterLocale.signingUnavailable),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+            if (showHint) ...[
+              const SizedBox(height: 8),
+              Text(
+                _t(RewindBoxCenterLocale.signingResignHint),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: status.urgency == AppSigningUrgency.warning
+                      ? Colors.orange.shade800
+                      : scheme.error,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
           ],
         ),
       ),

@@ -49,7 +49,8 @@ def main():
         "armsx2_texture_locale.dart",
         "game_box_locale.dart",
         "enhancements_locale.dart",
-        "ra_recognition_locale.dart"
+        "ra_recognition_locale.dart",
+        "rewindbox_center_locale.dart"
     ):
         require_locales(L10N / name)
 
