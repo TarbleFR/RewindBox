@@ -842,6 +842,10 @@ struct AsyncDeviceState {
     std::atomic<uint64_t> lastCompileEndNs{0};
     dispatch_semaphore_t inFlightFramesSem = nil;
     std::atomic<bool> destroyed{false};
+    // [temp-probe] GPU exec time from MTL4CommitFeedback (reset on read by telemetry).
+    std::atomic<uint64_t> tpGpuExecUs{0};
+    std::atomic<uint64_t> tpGpuExecMaxUs{0};
+    std::atomic<uint32_t> tpGpuExecCount{0};
 };
 
 struct DeviceContext {
@@ -1064,6 +1068,31 @@ struct DeviceContext {
     std::atomic<uint64_t> m4Barriers{0};
     std::atomic<uint64_t> m4SlotWaits{0};
     std::atomic<uint64_t> m4SlotWaitUs{0};
+    // [temp-probe] Metal 4 CreateSync/Commit/Barrier/Encoder/Copy breakdown (reset on read).
+    std::atomic<uint32_t> tpCsCount{0};
+    std::atomic<uint64_t> tpCsLockUs{0};
+    std::atomic<uint64_t> tpCsEndUs{0};
+    std::atomic<uint64_t> tpCsRsetUs{0};
+    std::atomic<uint64_t> tpCsRetUs{0};
+    std::atomic<uint64_t> tpCsQ4Us{0};
+    std::atomic<uint32_t> tpEncRp{0};
+    std::atomic<uint32_t> tpEncCe{0};
+    std::atomic<uint32_t> tpEncShd{0};
+    std::atomic<uint32_t> tpEncCShd{0};
+    std::atomic<uint32_t> tpEncOvf{0};
+    std::atomic<uint32_t> tpBarPreQ{0};
+    std::atomic<uint32_t> tpBarPreI{0};
+    std::atomic<uint32_t> tpBarBlitWar{0};
+    std::atomic<uint32_t> tpBarBlitQ{0};
+    std::atomic<uint32_t> tpBarBlitI{0};
+    std::atomic<uint32_t> tpBarDispQ{0};
+    std::atomic<uint32_t> tpBarDispI{0};
+    std::atomic<uint32_t> tpBarRenQ{0};
+    std::atomic<uint32_t> tpBarRenV{0};
+    std::atomic<uint32_t> tpBarRenEv{0};
+    std::atomic<uint32_t> tpCopyCount{0};
+    std::atomic<uint64_t> tpCopyBytes{0};
+    std::atomic<uint32_t> tpWfeCount{0};
     uint32_t featureFlags = 0u;
 
     // MetalFX Spatial Scaler & ProMotion presentation state
