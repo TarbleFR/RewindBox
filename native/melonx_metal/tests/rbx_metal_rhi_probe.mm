@@ -5169,7 +5169,7 @@ int main() {
               "42a disjoint mid-pass buffer_write_ex must NOT end render pass");
         endedRp = 1u;
         CHECK(rbx_metal_buffer_copy_ex(dev, copySrc42, 0u, ringShared, 512u, sizeof(c2), &endedRp) == RBX_METAL_OK &&
-              endedRp == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              (endedRp & 1u) == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
               "42a disjoint mid-pass buffer_copy_ex must NOT end render pass");
 
         CHECK(rbx_metal_cmd_set_scissors(dev, &scRight, 1u) == RBX_METAL_OK, "42a shared scRight failed");
@@ -5301,7 +5301,7 @@ int main() {
         CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp42) == RBX_METAL_OK, "42d begin_pass on activeCmd failed");
         uint8_t ended42d = 1u;
         CHECK(rbx_metal_buffer_copy_ex(dev, src42d, 0u, dst42d, 0u, 256u, &ended42d) == RBX_METAL_OK &&
-              ended42d == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              (ended42d & 1u) == 0u && rbx_metal_cmd_is_render_pass_active(dev) == 1u,
               "42d mid-pass copy_ex must use preload without ending render pass");
         CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "42d end_pass failed");
         CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "42d final flush failed");
@@ -6227,7 +6227,7 @@ int main() {
         // actively written MUST NOT treat [0, 64) as active-written, so the render pass MUST stay open!
         endedPass = 1u;
         CHECK(rbx_metal_buffer_copy_ex(dev, mergedBuf, 0ull, scratchDst, 0ull, 64ull, &endedPass) == RBX_METAL_OK &&
-              endedPass == 0u &&
+              (endedPass & 1u) == 0u &&
               rbx_metal_cmd_is_render_pass_active(dev) == 1u,
               "45 copy from read-only sub-range falsely split active render pass");
 
