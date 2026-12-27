@@ -52,7 +52,6 @@ constexpr u32 TEXTURE_SLOT_TEX_CUBE = 3;
 constexpr u32 TEXTURE_SLOT_SHADOW_2D = 4;
 constexpr u32 TEXTURE_SLOT_SHADOW_CUBE = 5;
 constexpr u32 TEXTURE_SLOT_NORMAL = 6;
-constexpr u32 TEXTURE_SLOT_LUT_LF = 8; // RG16Float buffer-backed lighting+fog LUT texture (L1 cache)
 
 // Extended Metal VS uniform block: layout-identical (48 bytes) to patched
 // Pica::Shader::Generator::VSUniformData. Applies custom Z-buffer depth maps in VS

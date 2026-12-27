@@ -1188,44 +1188,11 @@ RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& 
                 instance.RegisterAllocation(tex);
                 const_unshadowed_2d_storage = tex;
             }
-            if (id<MTLBuffer> lf_buf = texture_lf_buffer.Handle()) {
-                const NSUInteger lin_align =
-                    [dev minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatRG16Float];
-                lut_lf_row_bytes = Common::AlignUp<u32>(
-                    256u * sizeof(LutHalf2), static_cast<u32>(std::max<NSUInteger>(lin_align, 16u)));
-                lut_lf_max_rows = std::min<u32>(
-                    static_cast<u32>(LUT_LF_BUFFER_SIZE / lut_lf_row_bytes),
-                    instance.MaxTextureSize());
-                MTLTextureDescriptor* td =
-                    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float
-                                                                       width:256
-                                                                      height:lut_lf_max_rows
-                                                                   mipmapped:NO];
-                td.storageMode = lf_buf.storageMode;
-                td.cpuCacheMode = lf_buf.cpuCacheMode;
-                td.usage = MTLTextureUsageShaderRead;
-                id<MTLTexture> lf_tex =
-                    [lf_buf newTextureWithDescriptor:td offset:0 bytesPerRow:lut_lf_row_bytes];
-                if (lf_tex) {
-                    lf_tex.label = @"AzaharMetal.LutLFTexture";
-                    instance.RegisterAllocation(lf_tex);
-                    lut_lf_texture = lf_tex;
-                } else {
-                    LOG_CRITICAL(Render,
-                                 "Metal: failed creating buffer-backed lut_lf_texture "
-                                 "(row_bytes={}, rows={})",
-                                 lut_lf_row_bytes, lut_lf_max_rows);
-                }
-            }
         }
     }
 }
 
 RasterizerMetal::~RasterizerMetal() {
-    if (lut_lf_texture) {
-        instance.UnregisterAllocation(lut_lf_texture);
-        lut_lf_texture = nil;
-    }
     if (const_unshadowed_2d_storage) {
         instance.UnregisterAllocation(const_unshadowed_2d_storage);
         const_unshadowed_2d_storage = nil;
@@ -1798,59 +1765,50 @@ void RasterizerMetal::SyncAndUploadLUTsLF() {
     constexpr u32 kFogEntries = 128u;
     constexpr u32 kNumLights = Pica::LightingRegs::NumLightingSampler;
     constexpr u32 kLightBytes = kLightEntries * sizeof(LutHalf2);
-    const u32 row_bytes = lut_lf_row_bytes;
-    const u32 total_rows = kNumLights + 1u;
-    const u32 total_bytes = total_rows * row_bytes;
+    constexpr u32 kFogBytes = kFogEntries * sizeof(LutHalf2);
+    constexpr u32 kTotalBytes = kNumLights * kLightBytes + kFogBytes;
 
     if (!cached_luts_lf) {
         cached_luts_lf = std::make_unique<CachedLutsLF>();
         luts_lf_initialized = false;
     }
 
-    auto write_fog_row = [&](u8* row_ptr) {
-        auto* dst = reinterpret_cast<LutHalf2*>(row_ptr);
-        std::memcpy(dst, cached_luts_lf->fog.data(), kFogEntries * sizeof(LutHalf2));
-        const LutHalf2 tail = cached_luts_lf->fog[kFogEntries - 1u];
-        for (u32 i = kFogEntries; i < kLightEntries; ++i) {
-            dst[i] = tail;
-        }
-    };
-
-    // Each LUT occupies one aligned row in buffer-backed RG16Float `lut_lf_texture` (L1 texture
-    // cache). Store absolute row indices in fs_data so incremental updates never invalidate
-    // untouched LUTs; refresh all 25 rows before wrap.
+    // Bind texture_lf_buffer at offset 0 and store absolute half2 indices in fs_data so
+    // incremental updates never invalidate untouched LUTs; refresh all 25 entries before wrap.
+    // Tightly packed buffer reads stay in Apple9's L1 data/constant cache instead of competing
+    // for TMU bandwidth via a linear RG16Float texture view.
     auto upload_full = [&]() {
-        if (row_bytes < kLightBytes) {
-            return;
-        }
-        auto [ptr, offset, _] = texture_lf_buffer.Map(total_bytes, row_bytes);
+        auto [ptr, offset, _] = texture_lf_buffer.Map(kTotalBytes, 16);
         if (!ptr) {
             return;
         }
-        const u32 base_row = static_cast<u32>(offset / row_bytes);
+        auto* dst = reinterpret_cast<LutHalf2*>(ptr);
+        const u32 base_elem = static_cast<u32>(offset / sizeof(LutHalf2));
 
         for (u32 idx = 0; idx < kNumLights; ++idx) {
             const auto& lut = pica.lighting.luts[idx];
             auto& cached = cached_luts_lf->lighting[idx];
-            auto* dst = reinterpret_cast<LutHalf2*>(ptr + idx * row_bytes);
             for (u32 i = 0; i < kLightEntries; ++i) {
                 const LutHalf2 entry{static_cast<__fp16>(lut[i].ToFloat()),
                                      static_cast<__fp16>(lut[i].DiffToFloat())};
                 cached[i] = entry;
-                dst[i] = entry;
+                dst[idx * kLightEntries + i] = entry;
             }
-            fs_data.lighting_lut_offset[idx >> 2][idx & 3] = static_cast<s32>(base_row + idx);
+            fs_data.lighting_lut_offset[idx >> 2][idx & 3] =
+                static_cast<s32>(base_elem + idx * kLightEntries);
         }
 
+        const u32 fog_local = kNumLights * kLightEntries;
         for (u32 i = 0; i < kFogEntries; ++i) {
             const LutHalf2 entry{static_cast<__fp16>(pica.fog.lut[i].ToFloat()),
                                  static_cast<__fp16>(pica.fog.lut[i].DiffToFloat())};
             cached_luts_lf->fog[i] = entry;
+            dst[fog_local + i] = entry;
         }
-        write_fog_row(ptr + kNumLights * row_bytes);
-        fs_data.fog_lut_offset = static_cast<s32>(base_row + kNumLights);
+        fs_data.fog_lut_offset = static_cast<s32>(base_elem + fog_local);
 
-        texture_lf_buffer.Commit(total_bytes);
+        texture_lf_buffer.Commit(kTotalBytes);
+        lut_lf_offset = 0;
         luts_lf_initialized = true;
         pica.lighting.lut_dirty = false;
         pica.fog.lut_dirty = false;
@@ -1902,14 +1860,13 @@ void RasterizerMetal::SyncAndUploadLUTsLF() {
         return;
     }
 
-    const u32 needed_rows = changed_lights + (fog_changed ? 1u : 0u);
-    const u32 needed_bytes = needed_rows * row_bytes;
-    if (texture_lf_buffer.WillWrap(needed_bytes, row_bytes)) {
+    const u32 needed_bytes = changed_lights * kLightBytes + (fog_changed ? kFogBytes : 0u);
+    if (texture_lf_buffer.WillWrap(needed_bytes, 16)) {
         upload_full();
         return;
     }
 
-    auto [ptr, offset, invalidated] = texture_lf_buffer.Map(needed_bytes, row_bytes);
+    auto [ptr, offset, invalidated] = texture_lf_buffer.Map(needed_bytes, 16);
     if (!ptr) {
         luts_lf_initialized = false;
         return;
@@ -1920,25 +1877,28 @@ void RasterizerMetal::SyncAndUploadLUTsLF() {
         return;
     }
 
-    const u32 base_row = static_cast<u32>(offset / row_bytes);
-    u32 cur_row = 0;
+    auto* dst = reinterpret_cast<LutHalf2*>(ptr);
+    const u32 base_elem = static_cast<u32>(offset / sizeof(LutHalf2));
+    u32 cur_elem = 0;
 
     u32 mask = dirty_light_mask;
     while (mask != 0) {
         const u32 idx = static_cast<u32>(__builtin_ctz(mask));
         mask &= (mask - 1u);
-        std::memcpy(ptr + cur_row * row_bytes, cached_luts_lf->lighting[idx].data(), kLightBytes);
-        fs_data.lighting_lut_offset[idx >> 2][idx & 3] = static_cast<s32>(base_row + cur_row);
-        ++cur_row;
+        std::memcpy(dst + cur_elem, cached_luts_lf->lighting[idx].data(), kLightBytes);
+        fs_data.lighting_lut_offset[idx >> 2][idx & 3] =
+            static_cast<s32>(base_elem + cur_elem);
+        cur_elem += kLightEntries;
     }
 
     if (fog_changed) {
-        write_fog_row(ptr + cur_row * row_bytes);
-        fs_data.fog_lut_offset = static_cast<s32>(base_row + cur_row);
-        ++cur_row;
+        std::memcpy(dst + cur_elem, cached_luts_lf->fog.data(), kFogBytes);
+        fs_data.fog_lut_offset = static_cast<s32>(base_elem + cur_elem);
+        cur_elem += kFogEntries;
     }
 
     texture_lf_buffer.Commit(needed_bytes);
+    lut_lf_offset = 0;
     pica.lighting.lut_dirty = false;
     pica.fog.lut_dirty = false;
     fs_data_dirty = true;
@@ -3669,8 +3629,10 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
                 [fs_tbl setAddress:(u_gpu + fs_data_offset) atIndex:BUFFER_SLOT_FS_DATA];
                 bound_fs_data_off = fs_data_offset;
             }
-            if (new_enc && lut_lf_texture) {
-                [fs_tbl setTexture:lut_lf_texture.gpuResourceID atIndex:TEXTURE_SLOT_LUT_LF];
+            if (bound_lut_lf_off != lut_lf_offset && texture_lf_buffer.Handle()) {
+                [fs_tbl setAddress:(texture_lf_buffer.Handle().gpuAddress + lut_lf_offset)
+                           atIndex:BUFFER_SLOT_LUT_LF];
+                bound_lut_lf_off = lut_lf_offset;
             }
             if (bound_lut_rg_off != lut_rg_offset && texture_rg_buffer.Handle()) {
                 [fs_tbl setAddress:(texture_rg_buffer.Handle().gpuAddress + lut_rg_offset)
@@ -3742,8 +3704,11 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
         [enc setFragmentBuffer:ubuf offset:fs_data_offset atIndex:BUFFER_SLOT_FS_DATA];
         bound_fs_data_off = fs_data_offset;
     }
-    if (new_enc && lut_lf_texture) {
-        [enc setFragmentTexture:lut_lf_texture atIndex:TEXTURE_SLOT_LUT_LF];
+    if (bound_lut_lf_off != lut_lf_offset) {
+        [enc setFragmentBuffer:texture_lf_buffer.Handle()
+                        offset:lut_lf_offset
+                       atIndex:BUFFER_SLOT_LUT_LF];
+        bound_lut_lf_off = lut_lf_offset;
     }
     if (bound_lut_rg_off != lut_rg_offset) {
         [enc setFragmentBuffer:texture_rg_buffer.Handle()

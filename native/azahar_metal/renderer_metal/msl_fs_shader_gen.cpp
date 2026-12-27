@@ -312,7 +312,7 @@ public:
             const bool need_lut_lf =
                 emit_lighting || (config.texture.fog_mode == TexturingRegs::FogMode::Fog);
             if (need_lut_lf) {
-                out += ",\n    texture2d<half, access::read> lut_lf [[texture(8)]]";
+                out += ",\n    device const half2* lut_lf [[buffer(3)]]";
             }
             if (emit_proctex) {
                 out += ",\n    device const float2* lut_rg [[buffer(4)]]"
@@ -788,28 +788,25 @@ private:
 
     void DefineLightingHelpers() {
         out += R"(
-static inline half LookupLightingLUT(texture2d<half, access::read> lut_lf,
-                                     constant FSUniformData& fs,
-                                     int lut_index, uint index, half delta) {
-    uint lut_row = uint(fs.lighting_lut_offset[lut_index >> 2][lut_index & 3]);
-    half2 entry = lut_lf.read(uint2(index, lut_row)).xy;
+static inline half LookupLightingLUT(device const half2* lut_lf, constant FSUniformData& fs,
+                                     int lut_index, int index, half delta) {
+    int lut_off = fs.lighting_lut_offset[lut_index >> 2][lut_index & 3];
+    half2 entry = lut_lf[lut_off + index];
     return fma(entry.y, delta, entry.x);
 }
 
-static inline half LookupLightingLUTUnsigned(texture2d<half, access::read> lut_lf,
-                                             constant FSUniformData& fs,
+static inline half LookupLightingLUTUnsigned(device const half2* lut_lf, constant FSUniformData& fs,
                                              int lut_index, half pos) {
     half scaled = saturate(pos) * 256.0h;
     half idx_h = min(floor(scaled), 255.0h);
-    return LookupLightingLUT(lut_lf, fs, lut_index, uint(int(idx_h)), scaled - idx_h);
+    return LookupLightingLUT(lut_lf, fs, lut_index, int(idx_h), scaled - idx_h);
 }
 
-static inline half LookupLightingLUTSigned(texture2d<half, access::read> lut_lf,
-                                           constant FSUniformData& fs,
+static inline half LookupLightingLUTSigned(device const half2* lut_lf, constant FSUniformData& fs,
                                            int lut_index, half pos) {
     half scaled = clamp(pos, -1.0h, 1.0h) * 128.0h;
     half idx_h = clamp(floor(scaled), -128.0h, 127.0h);
-    uint idx = uint(int(idx_h) & 255);
+    int idx = int(idx_h) & 255;
     return LookupLightingLUT(lut_lf, fs, lut_index, idx, scaled - idx_h);
 }
 )";
@@ -2394,7 +2391,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                                        : "    float fog_index = depth * 128.0f;\n";
         out += "    float fog_i = clamp(floor(fog_index), 0.0f, 127.0f);\n"
                "    half fog_f = half(fog_index - fog_i);\n"
-               "    half2 fog_entry = lut_lf.read(uint2(uint(int(fog_i)), uint(fs.fog_lut_offset))).xy;\n"
+               "    half2 fog_entry = lut_lf[int(fog_i) + fs.fog_lut_offset];\n"
                "    half fog_factor = saturate(fma(fog_entry.y, fog_f, fog_entry.x));\n"
                "    combiner_output.rgb = mix(fs.fog_color.xyz, combiner_output.rgb, fog_factor);\n";
     }
