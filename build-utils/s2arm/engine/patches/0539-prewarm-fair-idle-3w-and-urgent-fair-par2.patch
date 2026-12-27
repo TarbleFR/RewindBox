@@ -1,0 +1,291 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 54d7de8f..0031b87e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8560,6 +8560,17 @@ static int rb_menu_shader_drain_pending(void) {
+ // 13.9 ms 30 Hz world map or 3D gameplay) at thermal==2. Opt-out via S2A_RB_BIND_SERIOUS=0
+ // and S2A_RB_SERIOUS_IDLE_WARM=0.
+ static _Atomic int g_rb_bind_serious_option, g_rb_serious_idle_warm_option;
++// RewindBox (patch 0539): accelerate non-3D idle/loading prewarm at Fair (thermal=1) to 3
++// USER_INITIATED workers (S2A_RB_FAIR_IDLE_WARM=0 restores 2 DEFAULT) and allow 2 parallel
++// USER_INITIATED observed shader compiles during Fair zone-entry bursts (S2A_RB_URGENT_FAIR_PAR2=0
++// restores strict serialization). Active 3D at Serious+ (>=2) remains strictly capped/parked.
++static _Atomic int g_rb_fair_idle_warm_option, g_rb_urgent_fair_par2_option;
++static int rb_fair_idle_warm_on(void) {
++    return rb_pacing_setting(&g_rb_fair_idle_warm_option, "S2A_RB_FAIR_IDLE_WARM");
++}
++static int rb_urgent_fair_par2_on(void) {
++    return rb_pacing_setting(&g_rb_urgent_fair_par2_option, "S2A_RB_URGENT_FAIR_PAR2");
++}
+ static int rb_bind_serious_on(void) {
+     return rb_pacing_setting(&g_rb_bind_serious_option, "S2A_RB_BIND_SERIOUS");
+ }
+@@ -8789,7 +8800,14 @@ static int rb_spec_level(void) {
+                  (av == UINT64_MAX || av > (1024ull << 20)) &&
+                  (!rb_warm_pause_3d_on() ||
+                   atomic_load_explicit(&g_cur_frame, memory_order_relaxed) < 30 ||
+-                  (!rb_bulk_busy() && (!rb_gpu_active() || rb_menu_shader_drain_pending())))) startupFloor = RB_FLOOR_HOT_TIER;
++                  (!rb_bulk_busy() && (!rb_gpu_active() || rb_menu_shader_drain_pending())))) {
++            BOOL fairIdle3 = rb_fair_idle_warm_on() &&
++                (!rb_warm_pause_3d_on() ||
++                 atomic_load_explicit(&g_cur_frame, memory_order_relaxed) < 30 ||
++                 (!rb_bulk_busy() && !rb_gpu_active())) &&
++                rb_warm_idle_level() >= 2;
++            startupFloor = fairIdle3 ? RB_FLOOR_FAIR_IDLE_3 : RB_FLOOR_HOT_TIER;
++        }
+         else if (adaptive && th == 2 && why == RB_SPEC_HOT && !low &&
+                  rb_serious_idle_warm_on() &&
+                  (av == UINT64_MAX || av > (1024ull << 20)) &&
+@@ -8799,7 +8817,7 @@ static int rb_spec_level(void) {
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
+         if (strict) {
+             static unsigned lastStartup; // rb_kart_sample_mu
+-            unsigned startup = level == RB_SPEC_RUN ? 4u : startupFloor == RB_FLOOR_HOT_TIER ? 2u : (startupFloor == RB_FLOOR_NOMINAL || startupFloor == RB_FLOOR_SERIOUS_FG || level == RB_SPEC_ONE ? 1u : 0u);
++            unsigned startup = level == RB_SPEC_RUN ? 4u : startupFloor == RB_FLOOR_FAIR_IDLE_3 ? 3u : startupFloor == RB_FLOOR_HOT_TIER ? 2u : (startupFloor == RB_FLOOR_NOMINAL || startupFloor == RB_FLOOR_SERIOUS_FG || level == RB_SPEC_ONE ? 1u : 0u);
+             if (!prev || was != level || startup != lastStartup)
+                 MLOG("[RB-PSO-WORKERS] thermal=%d startup_limit=%u speculative_limit=%u qos=utility",
+                      th, startup, level == RB_SPEC_HOLD ? 0u : level == RB_SPEC_ONE ? 1u : 2u);
+@@ -14518,7 +14536,7 @@ static int rb_msl_bg_limit(void) {
+         (rb_bulk_busy() ||
+          (rb_msl_active_cap_on() && atomic_load_explicit(&g_rb_gpu_active, memory_order_relaxed))))
+         return 1;
+-    return th == 0 ? 3 : 2;
++    return (th == 0 || rb_fair_idle_warm_on()) ? 3 : 2;
+ }
+ static void rb_msl_bg_wake(void) {
+     pthread_mutex_lock(&g_msl_bg_mu);
+@@ -15231,6 +15249,7 @@ static int rb_urgent_hol_bypass_on(void) {
+     }
+     return r;
+ }
++static unsigned rb_obs_pending_now(void);
+ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *src,
+                                               MTLCompileOptions *options, NSError **error,
+                                               int is_submit) {
+@@ -15238,13 +15257,17 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+     int rp = 0;
+     pthread_get_qos_class_np(pthread_self(), &qc, &rp);
+     if (is_submit && qc == QOS_CLASS_USER_INTERACTIVE) return s2a_mtl_source(device, src, options, error);
+-    // RewindBox (patch 0482): reconcile 0431 and 0462 — when already at USER_INITIATED in
+-    // cool pre-3D/idle with no submit wait, run directly so 0431's cap=2 parallel compiles
+-    // work without bouncing through a serial queue; keep 0462's serial rb.urgent.msl during
+-    // active 3D, Fair+ heat, or live first-use waits.
++    // RewindBox (patch 0482 / 0539): reconcile 0431 and 0462 — when already at USER_INITIATED
++    // with no submit wait, run directly in cool pre-3D/idle OR during Fair (thermal=1) idle /
++    // zone-entry observed backlog (>= 4 pending) so the two observed lanes do not serialize
++    // behind rb.urgent.msl; keep strict serialization at Serious+ (>= 2) or live first-use waits.
++    int rb_th = rb_cached_thermal();
++    BOOL rb_par2_nom = (rb_th == 0 && !rb_bulk_busy() && !rb_gpu_active());
++    BOOL rb_par2_fair = (rb_urgent_fair_par2_on() && rb_th <= 1 &&
++                         (!rb_gpu_active() || rb_obs_pending_now() >= 4u));
+     if (!is_submit && qc == QOS_CLASS_USER_INITIATED && rb_urgent_par2_on() &&
+-        rb_cached_thermal() == 0 && !rb_bulk_busy() && !rb_gpu_active() &&
+-        !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed)) {
++        (rb_par2_nom || rb_par2_fair) &&
++        !rb_fu_burst_active()) {
+         return s2a_mtl_source(device, src, options, error);
+     }
+     static dispatch_queue_t submit_q, urgent_q;
+@@ -21156,6 +21179,7 @@ int nvn_be_stopping(void) { return atomic_load(&g_shpre_stopping); }   // Rewind
+ #define RB_OBSERVED_IDLE() do { if (atomic_load(&rb_tier_cold_active) || atomic_load(&g_warm_running)) rb_spec_wake(&g_spec_gate); } while (0)
+ #include "rb_observed_pool.h"
+ static rb_observed_pool g_observed = RB_OBSERVED_POOL_INIT;
++static unsigned rb_obs_pending_now(void) { return rb_observed_pending_count(&g_observed); }
+ int rb_observed_enqueue(dispatch_block_t block) {
+     int single = rb_active3d_serious();
+     if (g_look_try_only) return rb_observed_admit_ex(&g_observed,block,RB_OBSERVED_TRY_LOCK,single);
+@@ -21186,9 +21210,11 @@ static _Atomic int g_rb_obs_msl_active;
+ static int rb_scene_msl_cap(void) {
+     // RewindBox (patch 0462): keep off-submit urgent compiles at 1 during active 3D
+     // gameplay so MTLCompilerService always has headroom for live submit compiles.
+-    if (rb_urgent_par2_on() && rb_cached_thermal() == 0 &&
+-        !rb_bulk_busy() && !rb_gpu_active() &&
+-        !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed)) {
++    int th = rb_cached_thermal();
++    if (rb_urgent_par2_on() && !rb_fu_burst_active() &&
++        (th == 0 ? (!rb_bulk_busy() && !rb_gpu_active())
++                 : (th == 1 && rb_urgent_fair_par2_on() &&
++                    (!rb_gpu_active() || rb_obs_pending_now() >= 4u)))) {
+         return 2;
+     }
+     return 1;
+@@ -22186,7 +22212,7 @@ static int rb_warm_idle_level(void) {
+     if (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) return 0;
+     if (rb_gov_on() && (atomic_load_explicit(&rb_gov_plan, memory_order_relaxed) & 3u) != RB_GOV_NORMAL) return 0;
+     if (!rb_ios_prewarm_headroom_ok() || !rb_metal_working_room() || !rb_lowva_shader_ok(0)) return 0;
+-    return th == 0 ? 2 : 1;
++    return (th == 0 || rb_fair_idle_warm_on()) ? 2 : 1;
+ }
+ static BOOL rb_warm_idle_default_ok(void) {
+     return rb_warm_idle_level() > 0;
+@@ -22274,11 +22300,13 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         // bind-ahead registration count or (w != 0 && g_wu_q.count), and Nominal worker w=2 passes
+         // rb_spec_admit_startup's RB_LEASE_HOT_TIER limit=4 under RB_SPEC_RUN while still yielding
+         // immediately to active observed draws (rb_disk_observed_busy) and exiting on active3d==1.
+-        BOOL fairIdle2w = background && !required && !rb_cold_worker && rb_idle_default_worker == 1 &&
+-            !active3d && rb_cached_thermal() == 1 && w >= 0 && w < 2 && rb_warm_fair_2w_on();
++        BOOL fairIdle = background && !required && !rb_cold_worker &&
++            !active3d && rb_cached_thermal() == 1 &&
++            ((rb_idle_default_worker == 2 && w >= 0 && w < 3 && rb_fair_idle_warm_on()) ||
++             (rb_idle_default_worker == 1 && w >= 0 && w < 2 && rb_warm_fair_2w_on()));
+         BOOL nominalIdle = background && !required && !rb_cold_worker && rb_idle_default_worker >= 2 &&
+             !active3d && rb_cached_thermal() == 0;
+-        BOOL idleFast = fairIdle2w || nominalIdle;
++        BOOL idleFast = fairIdle || nominalIdle;
+         BOOL fairUrgentBusy = background && !required && rb_warm_fair_floor && rb_cached_thermal() >= 1 &&
+             (atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire) || rb_disk_observed_busy() ||
+              atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) > 0);
+@@ -22337,7 +22365,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         }
+         // warm_prepare's foreground workers do not run inside rb_run_tiers.
+         // Its primary worker shares the nominal lease with strict verification.
+-        int startup = (!background || fairIdle2w || seriousIdleSf) ? RB_LEASE_FOREGROUND
++        int startup = (!background || fairIdle || seriousIdleSf) ? RB_LEASE_FOREGROUND
+                     : (rb_startup_worker || rb_warm_fair_floor || nominalIdle) ? RB_LEASE_HOT_TIER
+                     : RB_LEASE_OPTIONAL;
+         if (i < 0 && w >= 0 && !rb_spec_take_for(w, startup, lease)) {
+@@ -29588,7 +29616,7 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+     // (submit + 1 = 2 P-cores, skipped if an observed urgent MSL compile is already active).
+     // Step B (upcoming OP_BIND_PROGRAM scan) remains opt-in OFF behind S2A_RB_COLD_BURST=1.
+     const int scene_cap = rb_scene_msl_cap();
+-    const int urgent_cap = (th == 0 && rb_urgent_par2_on()) ? 2 : 1;
++    const int urgent_cap = (rb_urgent_par2_on() && (th == 0 || (th == 1 && rb_urgent_fair_par2_on()))) ? 2 : 1;
+     const int bg_cap = th <= 1 ? 3 : 1;
+     const int dz = atomic_load(&g_depth_zero);
+     // Step A: overlap at most 1 remaining stage of the current cold program (e.g. FS while VS builds).
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 2145f625..1139e636 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -577,6 +577,8 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_rb_observed_option, 0);
+     atomic_store(&g_rb_bind_serious_option, 0);
+     atomic_store(&g_rb_serious_idle_warm_option, 0);
++    atomic_store(&g_rb_fair_idle_warm_option, 0);
++    atomic_store(&g_rb_urgent_fair_par2_option, 0);
+     atomic_store(&g_rb_lb_exact_opt, 0);
+     atomic_store(&g_rb_30hz_menu_warm_opt, 0);
+     atomic_store(&g_rb_urgent_continue, 0);
+diff --git a/graphics/nvn/gfx/nvn/rb_observed_pool.h b/graphics/nvn/gfx/nvn/rb_observed_pool.h
+index 3f7471f1..b9236665 100644
+--- a/graphics/nvn/gfx/nvn/rb_observed_pool.h
++++ b/graphics/nvn/gfx/nvn/rb_observed_pool.h
+@@ -3,6 +3,7 @@
+ #include <dispatch/dispatch.h>
+ #include <Block.h>
+ #include <pthread.h>
++#include <stdatomic.h>
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -25,13 +26,16 @@ static inline qos_class_t rb_observed_qos(void) {
+ // RewindBox (patch 0483): raise backlog capacity from 32 to 128 while keeping
+ // RB_OBSERVED_LANES = 2 serial compilers, eliminating track/scene-load
+ // RB_FIRST_QUEUE saturation (184 MKW / 39 FE refusals in Seg 55).
+-enum { RB_OBSERVED_LANES = 2, RB_OBSERVED_LIMIT = 128 };
++// RewindBox (patch 0539): raise backlog cap from 128 to 512 (still RB_OBSERVED_LANES = 2)
++// and expose lock-free pending_total for Fair zone-entry burst pacing.
++enum { RB_OBSERVED_LANES = 2, RB_OBSERVED_LIMIT = 512 };
+ typedef struct {
+     pthread_mutex_t mu;
+     pthread_cond_t room;
+     unsigned waiters;
+     dispatch_queue_t queue[RB_OBSERVED_LANES];
+     unsigned outstanding[RB_OBSERVED_LANES], peak, next;
++    _Atomic unsigned pending_total;
+     uint64_t accepted, full;
+     int stopped;
+ } rb_observed_pool;
+@@ -67,6 +71,7 @@ static inline int rb_observed_admit_ex(rb_observed_pool *pool, dispatch_block_t
+         pool->queue[lane]=dispatch_queue_create("s2arm.nvn2.observed",
+             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,qos,0));
+     pool->outstanding[lane]++; pool->accepted++;
++    atomic_fetch_add_explicit(&pool->pending_total, 1u, memory_order_relaxed);
+     if (++outstanding > pool->peak) pool->peak=outstanding;
+     dispatch_block_t rated=dispatch_block_create_with_qos_class(
+         DISPATCH_BLOCK_ENFORCE_QOS_CLASS,qos,0,^{
+@@ -75,6 +80,7 @@ static inline int rb_observed_admit_ex(rb_observed_pool *pool, dispatch_block_t
+             rb_gcd_tag_leave(rb_gtag);
+             pthread_mutex_lock(&pool->mu);
+             pool->outstanding[lane]--;
++            atomic_fetch_sub_explicit(&pool->pending_total, 1u, memory_order_relaxed);
+             if (pool->waiters) pthread_cond_signal(&pool->room);
+ #ifdef RB_OBSERVED_IDLE
+             int idle=!pool->outstanding[0] && !pool->outstanding[1];
+@@ -116,8 +122,12 @@ static inline int rb_observed_drain(rb_observed_pool *pool,dispatch_time_t deadl
+ #endif
+     return completed;
+ }
++static inline unsigned rb_observed_pending_count(const rb_observed_pool *pool) {
++    return atomic_load_explicit(&pool->pending_total, memory_order_relaxed);
++}
+ static inline void rb_observed_begin(rb_observed_pool *pool) {
+     pthread_mutex_lock(&pool->mu);
+     pool->stopped=0; pool->accepted=pool->full=0; pool->peak=0;
++    atomic_store_explicit(&pool->pending_total, 0u, memory_order_relaxed);
+     pthread_mutex_unlock(&pool->mu);
+ }
+diff --git a/graphics/nvn/gfx/nvn/rb_spec_gate.h b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+index 0ab8852a..a96497ae 100644
+--- a/graphics/nvn/gfx/nvn/rb_spec_gate.h
++++ b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+@@ -45,7 +45,7 @@ static inline int rb_spec_thermal_tier(int reason, int thermal, int strict) {
+ // The synchronous foreground preparation (the first submission waits for it)
+ // uses worker 0 under either startup floor. The optional background hot tier
+ // uses it only under the Fair floor, never to grow memory past the Metal room.
+-enum { RB_FLOOR_NONE, RB_FLOOR_HOT_TIER, RB_FLOOR_NOMINAL, RB_FLOOR_SERIOUS_FG };
++enum { RB_FLOOR_NONE, RB_FLOOR_HOT_TIER, RB_FLOOR_NOMINAL, RB_FLOOR_SERIOUS_FG, RB_FLOOR_FAIR_IDLE_3 };
+ enum { RB_LEASE_OPTIONAL, RB_LEASE_HOT_TIER, RB_LEASE_FOREGROUND };
+ static inline int rb_spec_nominal_startup(int thermal, uint64_t available) {
+     return thermal == 0 && available != UINT64_MAX && available > (UINT64_C(3000) << 20);
+@@ -116,12 +116,16 @@ static inline int rb_spec_admit_startup(rb_spec_gate *gate, int worker, int star
+                    (startup == RB_LEASE_HOT_TIER && gate->startup_floor == RB_FLOOR_HOT_TIER);
+     int fg_fair = startup == RB_LEASE_FOREGROUND &&
+                   gate->startup_floor == RB_FLOOR_HOT_TIER && level == RB_SPEC_HOLD;
++    int fg_fair3 = (startup == RB_LEASE_FOREGROUND || startup == RB_LEASE_HOT_TIER) &&
++                   gate->startup_floor == RB_FLOOR_FAIR_IDLE_3 && level == RB_SPEC_HOLD;
+     int fg_serious = startup == RB_LEASE_FOREGROUND &&
+                      gate->startup_floor == RB_FLOOR_SERIOUS_FG && level == RB_SPEC_HOLD;
+     int floor = gate->startup_floor && eligible && worker == 0 && level == RB_SPEC_HOLD;
+     int granted;
+     if (fg_fair) {
+         granted = worker >= 0 && worker < 2 && gate->active < 2;
++    } else if (fg_fair3) {
++        granted = worker >= 0 && worker < 3 && gate->active < 3u;
+     } else if (fg_serious) {
+         granted = worker == 0 && !gate->active;
+     } else {
+@@ -156,7 +160,7 @@ static inline void rb_spec_release(rb_spec_gate *gate, int *lease) {
+     *lease = 0;
+     --gate->active;
+     if (gate->limit && atomic_load(&gate->level) == RB_SPEC_RUN) rb_spec_signal_locked(gate);
+-    else if (gate->startup_floor == RB_FLOOR_HOT_TIER && atomic_load(&gate->level) == RB_SPEC_HOLD) rb_spec_signal_locked(gate);
++    else if ((gate->startup_floor == RB_FLOOR_HOT_TIER || gate->startup_floor == RB_FLOOR_FAIR_IDLE_3) && atomic_load(&gate->level) == RB_SPEC_HOLD) rb_spec_signal_locked(gate);
+     else if (!gate->active && (atomic_load(&gate->level) == RB_SPEC_ONE || gate->startup_floor)) {
+         atomic_fetch_add(&gate->epoch, 1);
+         pthread_cond_signal(&gate->primary);
+diff --git a/graphics/nvn/tests/t_rb_spec_gate.c b/graphics/nvn/tests/t_rb_spec_gate.c
+index c9d40ec8..017a1e44 100644
+--- a/graphics/nvn/tests/t_rb_spec_gate.c
++++ b/graphics/nvn/tests/t_rb_spec_gate.c
+@@ -230,5 +230,20 @@ int main(void) {
+     rb_spec_release(&gate, &sfg);
+     assert(!rb_spec_admit_startup(&gate, 0, RB_LEASE_FOREGROUND));
+     puts("PASS RB_FLOOR_SERIOUS_FG admits strictly worker 0 foreground lease and parks others");
++    // Patch 0539: RB_FLOOR_FAIR_IDLE_3 admits exactly workers 0..2 for FOREGROUND/HOT_TIER
++    // under RB_SPEC_HOLD, rejects worker 3 and OPTIONAL, and revokes once cleared.
++    rb_spec_publish_plan(&gate, RB_SPEC_HOLD, 2, RB_FLOOR_FAIR_IDLE_3);
++    assert(!rb_spec_admit(&gate, 0) && !rb_spec_admit_startup(&gate, 3, RB_LEASE_FOREGROUND) &&
++           !rb_spec_admit_startup(&gate, 3, RB_LEASE_HOT_TIER));
++    int f3a = rb_spec_admit_startup(&gate, 0, RB_LEASE_FOREGROUND);
++    int f3b = rb_spec_admit_startup(&gate, 1, RB_LEASE_HOT_TIER);
++    int f3c = rb_spec_admit_startup(&gate, 2, RB_LEASE_FOREGROUND);
++    assert(f3a && f3b && f3c && !rb_spec_admit_startup(&gate, 0, RB_LEASE_FOREGROUND));
++    rb_spec_publish_plan(&gate, RB_SPEC_HOLD, 2, RB_FLOOR_NONE);
++    rb_spec_release(&gate, &f3a);
++    rb_spec_release(&gate, &f3b);
++    rb_spec_release(&gate, &f3c);
++    assert(!rb_spec_admit_startup(&gate, 0, RB_LEASE_FOREGROUND));
++    puts("PASS RB_FLOOR_FAIR_IDLE_3 admits workers 0..2 and revokes on RB_FLOOR_NONE");
+     puts("PASS paused producers RUN->ONE and HOLD, thermal levels, unknown headroom, draining RUN, shared ONE lease, exclusive queue claims, all waiters released");
+ }
