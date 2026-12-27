@@ -199,8 +199,10 @@ static inline half4 shade_nds3d_opaque_color(Nds3DVOut in,
         const float2 uv = float2(wrap_coord(in.texCoord.x, wrapS),
                                  wrap_coord(in.texCoord.y, wrapT));
         if (u.texSmoothing != 0u) {
-            constexpr sampler sLin(coord::normalized, address::clamp_to_edge, filter::linear);
-            texColor = tex.sample(sLin, uv);
+            constexpr sampler sLinMip(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
+            const float2 ddx = dfdx(in.texCoord) * 0.5f;
+            const float2 ddy = dfdy(in.texCoord) * 0.5f;
+            texColor = tex.sample(sLinMip, uv, gradient2d(ddx, ddy));
         } else {
             constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
             texColor = tex.sample(sNear, uv);
@@ -1869,23 +1871,19 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
             if (suv.x > 0.005f && suv.x < 0.995f && suv.y > 0.005f && suv.y < 0.995f &&
                 refZ > 0.0f && refZ < 0.999f) {
                 constexpr sampler sShadow(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::less);
-                constexpr float2 kQuadTap[4] = {
-                    float2( 0.85f,  0.40f),
-                    float2(-0.40f,  0.85f),
-                    float2(-0.85f, -0.40f),
-                    float2( 0.40f, -0.85f)
-                };
                 const uint qIdx = (uint(in.position.x) & 1u) | ((uint(in.position.y) & 1u) << 1u);
                 const float invSz = enh.params.z;
-                const half v0 = half(sunShadowMap.sample_compare(sShadow, suv + kQuadTap[qIdx] * invSz, refZ));
+                const half v0 = half(sunShadowMap.sample_compare(sShadow, suv, refZ));
                 const half sgMin = simd_min(v0);
                 const half sgMax = simd_max(v0);
                 half pcfVis = v0;
                 if (sgMin < 0.996h && sgMax > 0.004h) {
-                    const half v2 = half(sunShadowMap.sample_compare(sShadow, suv + kQuadTap[(qIdx + 2u) & 3u] * invSz, refZ));
-                    const half v1 = half(sunShadowMap.sample_compare(sShadow, suv + kQuadTap[(qIdx + 1u) & 3u] * (invSz * 1.45f), refZ));
-                    const half v3 = half(sunShadowMap.sample_compare(sShadow, suv + kQuadTap[(qIdx + 3u) & 3u] * (invSz * 1.45f), refZ));
-                    pcfVis = (v0 + v1 + v2 + v3) * 0.25h;
+                    const float2 dTap = ((qIdx & 1u) != 0u)
+                                            ? float2(0.72f, 0.42f)
+                                            : float2(-0.42f, 0.72f);
+                    const half v1 = half(sunShadowMap.sample_compare(sShadow, suv + dTap * invSz, refZ));
+                    const half v2 = half(sunShadowMap.sample_compare(sShadow, suv - dTap * invSz, refZ));
+                    pcfVis = (v0 * 2.0h + v1 + v2) * 0.25h;
                 }
                 const half2 sunNdcAbs = abs(half2(suv) * 2.0h - 1.0h);
                 const half edgeFade = 1.0h - smoothstep(0.84h, 0.995h, max(sunNdcAbs.x, sunNdcAbs.y));

@@ -94,6 +94,7 @@ struct CachedMetalTex {
     uint64_t gpuBytes = 0;
     uint64_t lastUsedFrame = 0;
     bool isOpaque = false;
+    bool mipmapped = false;
 };
 
 struct alignas(16) Nds3DXbrzParams {
@@ -156,11 +157,15 @@ static constexpr uint32_t kSunShadowMapSize = 1536u;
 
 struct PendingTexUpscale {
     id<MTLTexture> dstTex = nil;
+    id<MTLTexture> scratchTex = nil;
     size_t paramsOffset = 0;
     size_t pixelsOffset = 0;
     uint32_t srcW = 0;
     uint32_t srcH = 0;
+    uint32_t dstW = 0;
+    uint32_t dstH = 0;
     uint32_t scale = 2;
+    bool mipmapped = false;
 };
 
 class MetalRender3D;
@@ -698,6 +703,7 @@ public:
 #ifdef REWINDBOX_PERF
         rb_perf.wait3d += rb_perf_now() - w0;
 #endif
+        ReleaseInFlightTexScratch(drawSlot_);
         pendingTexUpscales_.clear();
         texStageOffset_[drawSlot_] = 0;
 
@@ -1420,11 +1426,29 @@ public:
                                 }
                                 [tc setAddress:(stageBase + job.pixelsOffset) atIndex:0];
                                 [tc setAddress:(stageBase + job.paramsOffset) atIndex:1];
-                                [tc setTexture:job.dstTex.gpuResourceID atIndex:0];
+                                [tc setTexture:job.scratchTex.gpuResourceID atIndex:0];
                                 [uenc dispatchThreadgroups:MTLSizeMake((job.srcW + 7u) / 8u, (job.srcH + 7u) / 8u, 1)
                                      threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                             }
-                            [uenc barrierAfterStages:MTLStageDispatch
+                            [uenc barrierAfterEncoderStages:MTLStageDispatch
+                                        beforeEncoderStages:MTLStageBlit
+                                          visibilityOptions:MTL4VisibilityOptionDevice];
+                            for (const PendingTexUpscale& job : pendingTexUpscales_) {
+                                if (!job.scratchTex || !job.dstTex) continue;
+                                [uenc copyFromTexture:job.scratchTex
+                                          sourceSlice:0
+                                          sourceLevel:0
+                                         sourceOrigin:MTLOriginMake(0, 0, 0)
+                                           sourceSize:MTLSizeMake(job.dstW, job.dstH, 1)
+                                            toTexture:job.dstTex
+                                     destinationSlice:0
+                                     destinationLevel:0
+                                    destinationOrigin:MTLOriginMake(0, 0, 0)];
+                                if (job.mipmapped) {
+                                    [uenc generateMipmapsForTexture:job.dstTex];
+                                }
+                            }
+                            [uenc barrierAfterStages:(MTLStageDispatch | MTLStageBlit)
                                    beforeQueueStages:MTLStageFragment
                                    visibilityOptions:MTL4VisibilityOptionDevice];
                             [uenc endEncoding];
@@ -1989,11 +2013,31 @@ public:
                             }
                             [uenc setBuffer:stageBuf offset:job.pixelsOffset atIndex:0];
                             [uenc setBuffer:stageBuf offset:job.paramsOffset atIndex:1];
-                            [uenc setTexture:job.dstTex atIndex:0];
+                            [uenc setTexture:job.scratchTex atIndex:0];
                             [uenc dispatchThreadgroups:MTLSizeMake((job.srcW + 7u) / 8u, (job.srcH + 7u) / 8u, 1)
                                  threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                         }
                         [uenc endEncoding];
+                    }
+                    id<MTLBlitCommandEncoder> benc = [pkt.m3CmdBuf blitCommandEncoder];
+                    if (benc) {
+                        benc.label = @"DesmumeMetal.3D.TexXbrzBlit3";
+                        for (const PendingTexUpscale& job : pendingTexUpscales_) {
+                            if (!job.scratchTex || !job.dstTex) continue;
+                            [benc copyFromTexture:job.scratchTex
+                                      sourceSlice:0
+                                      sourceLevel:0
+                                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                                       sourceSize:MTLSizeMake(job.dstW, job.dstH, 1)
+                                        toTexture:job.dstTex
+                                 destinationSlice:0
+                                 destinationLevel:0
+                                destinationOrigin:MTLOriginMake(0, 0, 0)];
+                            if (job.mipmapped) {
+                                [benc generateMipmapsForTexture:job.dstTex];
+                            }
+                        }
+                        [benc endEncoding];
                     }
                     pendingTexUpscales_.clear();
                 }
@@ -3871,6 +3915,8 @@ private:
         ReleaseSunShadowTargets();
         ReleasePostScratchTex();
         ReleaseMsaaTargets();
+        ReleaseInFlightTexScratch(0);
+        ReleaseInFlightTexScratch(1);
         polyInfoMemoryless_ = false;
         depthMemoryless_ = false;
         hasValidDisp_ = false;
@@ -3998,11 +4044,18 @@ private:
             effScale = 1u;
         }
 
+        const uint32_t dstW = w * effScale;
+        const uint32_t dstH = h * effScale;
+        const bool useGpuXbrz = (effScale > 1u);
+
         const TextureCacheKey key = item->GetCacheKey();
         auto it = texMap_.find(key);
+        const bool cachedWantMip = (it != texMap_.end()) && useGpuXbrz && it->second.isOpaque &&
+                                   (dstW >= 32u) && (dstH >= 32u);
         const bool needReload = (it == texMap_.end()) || item->IsLoadNeeded() ||
                                 it->second.width != w || it->second.height != h ||
-                                it->second.scale != effScale;
+                                it->second.scale != effScale ||
+                                it->second.mipmapped != cachedWantMip;
 
         if (!needReload) {
             it->second.lastUsedFrame = frameCounter_;
@@ -4031,25 +4084,43 @@ private:
 
         size_t stagedParamsOff = 0;
         size_t stagedPixelsOff = 0;
-        if (effScale > 1u &&
+        if (useGpuXbrz &&
             !StageTexUpscalePixels(drawSlot_, unpackScratch_.data(), w, h, singleBitAlpha,
                                    stagedParamsOff, stagedPixelsOff)) {
             effScale = 1u;
         }
 
-        const uint32_t dstW = w * effScale;
-        const uint32_t dstH = h * effScale;
-        const bool useGpuXbrz = (effScale > 1u);
+        const uint32_t finalDstW = w * effScale;
+        const uint32_t finalDstH = h * effScale;
+        const bool finalUseGpuXbrz = (effScale > 1u);
+        const bool wantMip = finalUseGpuXbrz && isOpaque && (finalDstW >= 32u) && (finalDstH >= 32u);
 
         auto makeTex = [&]() -> id<MTLTexture> {
             MTLTextureDescriptor* td =
                 [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                   width:dstW
-                                                                  height:dstH
+                                                                   width:finalDstW
+                                                                  height:finalDstH
+                                                               mipmapped:wantMip];
+            td.storageMode = finalUseGpuXbrz ? MTLStorageModePrivate : MTLStorageModeShared;
+            // Omit MTLTextureUsageShaderWrite on cached GPU textures to unlock Apple Lossless Compression;
+            // mipmapped opaque targets use RenderTarget | ShaderRead for generateMipmapsForTexture:.
+            td.usage = wantMip ? (MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead)
+                               : MTLTextureUsageShaderRead;
+            id<MTLTexture> t = [gRuntime->Device() newTextureWithDescriptor:td];
+            if (t && gRuntime) {
+                gRuntime->TrackResource(t);
+            }
+            return t;
+        };
+
+        auto makeScratchTex = [&]() -> id<MTLTexture> {
+            MTLTextureDescriptor* td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                   width:finalDstW
+                                                                  height:finalDstH
                                                                mipmapped:NO];
-            td.storageMode = useGpuXbrz ? MTLStorageModePrivate : MTLStorageModeShared;
-            td.usage = useGpuXbrz ? (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)
-                                  : MTLTextureUsageShaderRead;
+            td.storageMode = MTLStorageModePrivate;
+            td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
             id<MTLTexture> t = [gRuntime->Device() newTextureWithDescriptor:td];
             if (t && gRuntime) {
                 gRuntime->TrackResource(t);
@@ -4060,7 +4131,8 @@ private:
         id<MTLTexture> mtlTex = nil;
         id<MTLTexture> altTex = nil;
         if (it != texMap_.end() && it->second.texture &&
-            it->second.width == w && it->second.height == h && it->second.scale == effScale) {
+            it->second.width == w && it->second.height == h &&
+            it->second.scale == effScale && it->second.mipmapped == wantMip) {
             const bool prev3DBusy = hasValidDisp_ && slotSeq_[dispSlot_] > 0 &&
                                     gRuntime && !gRuntime->Is3DComplete(slotSeq_[dispSlot_]);
             if (prev3DBusy) {
@@ -4095,14 +4167,24 @@ private:
             return whiteTex_;
         }
 
-        if (useGpuXbrz) {
+        if (finalUseGpuXbrz) {
+            id<MTLTexture> scratchTex = makeScratchTex();
+            if (!scratchTex) {
+                if (outIsOpaque) *outIsOpaque = true;
+                return whiteTex_;
+            }
+            inFlightTexScratch_[drawSlot_ & 1u].push_back(scratchTex);
             PendingTexUpscale job{};
             job.dstTex = mtlTex;
+            job.scratchTex = scratchTex;
             job.paramsOffset = stagedParamsOff;
             job.pixelsOffset = stagedPixelsOff;
             job.srcW = w;
             job.srcH = h;
+            job.dstW = finalDstW;
+            job.dstH = finalDstH;
             job.scale = effScale;
+            job.mipmapped = wantMip;
             pendingTexUpscales_.push_back(job);
         } else {
             [mtlTex replaceRegion:MTLRegionMake2D(0, 0, w, h)
@@ -4111,7 +4193,10 @@ private:
                       bytesPerRow:w * 4u];
         }
 
-        const uint64_t perTexBytes = uint64_t(dstW) * uint64_t(dstH) * 4u;
+        uint64_t perTexBytes = uint64_t(finalDstW) * uint64_t(finalDstH) * 4u;
+        if (wantMip) {
+            perTexBytes += perTexBytes / 3u;
+        }
         const uint64_t totalEntryBytes = perTexBytes * (altTex ? 2u : 1u);
 
         CachedMetalTex entry{};
@@ -4123,6 +4208,7 @@ private:
         entry.gpuBytes = totalEntryBytes;
         entry.lastUsedFrame = frameCounter_;
         entry.isOpaque = isOpaque;
+        entry.mipmapped = wantMip;
         texMap_[key] = entry;
         scaledTexBytes_ += totalEntryBytes;
         if (scaledTexBytes_ > (64u * 1024u * 1024u)) {
@@ -4155,6 +4241,16 @@ private:
         }
     }
 
+    void ReleaseInFlightTexScratch(uint32_t slot) {
+        slot &= 1u;
+        if (gRuntime) {
+            for (id<MTLTexture> t : inFlightTexScratch_[slot]) {
+                if (t) gRuntime->UntrackAndDeferRelease(t);
+            }
+        }
+        inFlightTexScratch_[slot].clear();
+    }
+
     void ReleaseTextureCache() {
         for (auto& kv : texMap_) {
             if (gRuntime) {
@@ -4165,6 +4261,8 @@ private:
         texMap_.clear();
         scaledTexBytes_ = 0;
         pendingTexUpscales_.clear();
+        ReleaseInFlightTexScratch(0);
+        ReleaseInFlightTexScratch(1);
         ReclaimIdleTexStageBuffers();
     }
 
@@ -4302,6 +4400,7 @@ private:
     uint32_t activeTexScale_ = 1;
     uint64_t scaledTexBytes_ = 0;
     std::vector<PendingTexUpscale> pendingTexUpscales_;
+    std::vector<id<MTLTexture>> inFlightTexScratch_[2];
     std::vector<DrawBatch> batches_;
     std::vector<u32> unpackScratch_;
     std::unordered_map<TextureCacheKey, CachedMetalTex> texMap_;
