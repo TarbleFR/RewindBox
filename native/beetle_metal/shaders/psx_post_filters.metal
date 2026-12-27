@@ -1579,7 +1579,20 @@ fragment half4 psx_fi_present_quarter_frag(
     return half4(saturate(rgb), 1.0h);
 }
 
-// Single-pass 1/2 color + 1/4 & 1/16 luminance pyramid using hardware bilinear 2x2 taps
+static inline half4 fi_rgb_to_ycocg(half3 rgb) {
+    half3 c = saturate(rgb);
+    half y  = dot(c, half3(0.299h, 0.587h, 0.114h));
+    half co = 0.5h * (c.r - c.b) + 0.5h;
+    half cg = 0.5h * c.g - 0.25h * (c.r + c.b) + 0.5h;
+    return half4(y, co, cg, 0.0h);
+}
+
+static inline half fi_ycocg_dist(half4 a, half4 b) {
+    half3 d = abs(a.xyz - b.xyz);
+    return d.x + 0.65h * (d.y + d.z);
+}
+
+// Single-pass 1/2 color + 1/4 & 1/16 YCoCg pyramid using hardware bilinear 2x2 taps
 kernel void psx_fi_luma_pyramid_comp(
     texture2d<half, access::sample> src      [[texture(0)]],
     texture2d<half, access::write>  dst4     [[texture(1)]],
@@ -1588,7 +1601,7 @@ kernel void psx_fi_luma_pyramid_comp(
     uint2 gid [[thread_position_in_grid]],
     uint2 tid [[thread_position_in_threadgroup]])
 {
-    threadgroup half sh[16][16];
+    threadgroup half4 sh[16][16];
     constexpr sampler lin(coord::pixel, address::clamp_to_edge, filter::linear);
     uint qw = dst4.get_width();
     uint qh = dst4.get_height();
@@ -1611,30 +1624,29 @@ kernel void psx_fi_luma_pyramid_comp(
         if (hbase.x + 1u < hw && hbase.y + 1u < hh) dst_half.write(half4(s11.rgb, 1.0h), hbase + uint2(1u, 1u));
     }
 
-    half3 sum = s00.rgb + s10.rgb + s01.rgb + s11.rgb;
-    half y = dot(sum, half3(0.07475h, 0.14675h, 0.0285h));
+    half4 ycc = fi_rgb_to_ycocg(0.25h * (s00.rgb + s10.rgb + s01.rgb + s11.rgb));
     if (gid.x < qw && gid.y < qh) {
-        dst4.write(half4(y, 0.0h, 0.0h, 0.0h), gid);
+        dst4.write(ycc, gid);
     }
 
-    sh[tid.y][tid.x] = y;
+    sh[tid.y][tid.x] = ycc;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if ((tid.x & 3u) == 0u && (tid.y & 3u) == 0u) {
         uint2 g16 = gid >> 2u;
         if (g16.x < dst16.get_width() && g16.y < dst16.get_height()) {
-            half4 acc = half4(sh[tid.y][tid.x],     sh[tid.y][tid.x + 1],     sh[tid.y][tid.x + 2],     sh[tid.y][tid.x + 3])
-                      + half4(sh[tid.y + 1][tid.x], sh[tid.y + 1][tid.x + 1], sh[tid.y + 1][tid.x + 2], sh[tid.y + 1][tid.x + 3])
-                      + half4(sh[tid.y + 2][tid.x], sh[tid.y + 2][tid.x + 1], sh[tid.y + 2][tid.x + 2], sh[tid.y + 2][tid.x + 3])
-                      + half4(sh[tid.y + 3][tid.x], sh[tid.y + 3][tid.x + 1], sh[tid.y + 3][tid.x + 2], sh[tid.y + 3][tid.x + 3]);
-            half y16 = (acc.x + acc.y + acc.z + acc.w) * 0.0625h;
-            dst16.write(half4(y16, 0.0h, 0.0h, 0.0h), g16);
+            half4 acc = (sh[tid.y][tid.x]     + sh[tid.y][tid.x + 1]     + sh[tid.y][tid.x + 2]     + sh[tid.y][tid.x + 3])
+                      + (sh[tid.y + 1][tid.x] + sh[tid.y + 1][tid.x + 1] + sh[tid.y + 1][tid.x + 2] + sh[tid.y + 1][tid.x + 3])
+                      + (sh[tid.y + 2][tid.x] + sh[tid.y + 2][tid.x + 1] + sh[tid.y + 2][tid.x + 2] + sh[tid.y + 2][tid.x + 3])
+                      + (sh[tid.y + 3][tid.x] + sh[tid.y + 3][tid.x + 1] + sh[tid.y + 3][tid.x + 2] + sh[tid.y + 3][tid.x + 3]);
+            acc *= 0.0625h;
+            acc.w = 0.0h;
+            dst16.write(acc, g16);
         }
     }
 }
 
-// Coarse 8x8 block matcher at 1/16 res: 2-stage coarse-2px (81 pos, 32-px checkerboard SAD) +
-// exact 3x3 1-px refinement (9 pos, full 64-px SAD) across [-8, +7] (= [-128, +112] full-res px).
-// Cuts SAD ops 5.2x (16,384 -> 3,168/block) while preserving full range & exact 1-px accuracy.
+// Coarse 8x8 YCoCg block matcher at 1/16 res: 2-stage coarse-2px (17x9 = 153 pos, 32-px checkerboard SAD) +
+// exact 3x3 1-px refinement (9 pos, full 64-px SAD) across [-16, +15] x [-8, +7] (= [-256, +240] x [-128, +112] full-res px).
 kernel void psx_fi_block_match_coarse_comp(
     texture2d<half, access::read> cur  [[texture(0)]],
     texture2d<half, access::read> prev [[texture(1)]],
@@ -1650,8 +1662,8 @@ kernel void psx_fi_block_match_coarse_comp(
     (void)t;
     if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
 
-    threadgroup half  blk[64];
-    threadgroup half  win[24 * 24];
+    threadgroup half4 blk[64];
+    threadgroup half4 win[24 * 40];
     threadgroup uint  sg_best[16];
     threadgroup float sg_zsad[16];
     threadgroup uint2 sh_best_xy;
@@ -1663,16 +1675,16 @@ kernel void psx_fi_block_match_coarse_comp(
     float zdiff = 0.0f;
     if (li < 64u) {
         int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
-        half cval = cur.read(uint2(cpos)).r;
+        half4 cval = cur.read(uint2(cpos));
         blk[li] = cval;
-        zdiff = float(abs(cval - prev.read(uint2(cpos)).r));
+        zdiff = float(fi_ycocg_dist(cval, prev.read(uint2(cpos))));
     }
     float z_sg = simd_sum(zdiff);
     if (sl == 0u) sg_zsad[sg] = z_sg;
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // Exact uniform zero-motion early-out: since best >= 0, zsad <= 0.08f mathematically
-    // guarantees zsad <= best * 1.04f + 0.08f (vec == (0,0)), skipping 576 reads & all SAD ops.
+    // guarantees zsad <= best * 1.04f + 0.08f (vec == (0,0)), skipping 960 reads & all SAD ops.
     float zsad = 0.0f;
     for (uint i = 0u; i < sg_count; ++i) {
         zsad += sg_zsad[i];
@@ -1684,35 +1696,39 @@ kernel void psx_fi_block_match_coarse_comp(
         return;
     }
 
-    for (uint k = li; k < 576u; k += 256u) {
-        int wy = int(k / 24u);
-        int wx = int(k - uint(wy) * 24u);
-        int2 qpos = clamp(orig + int2(wx - 8, wy - 8), int2(0), int2(W - 1, H - 1));
-        win[k] = prev.read(uint2(qpos)).r;
+    for (uint k = li; k < 960u; k += 256u) {
+        int wy = int(k / 40u);
+        int wx = int(k - uint(wy) * 40u);
+        int2 qpos = clamp(orig + int2(wx - 16, wy - 8), int2(0), int2(W - 1, H - 1));
+        win[k] = prev.read(uint2(qpos));
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Stage 1: 9x9 grid at 2-px stride ({0,2,4,6,8,10,12,14,15}) using 32-px checkerboard SAD
+    // Stage 1: 17x9 grid at 2-px stride using 32-px checkerboard YCoCg SAD
     uint key1 = 0xFFFFFFFFu;
-    if (li < 81u) {
-        uint gy = li / 9u;
-        uint gx = li - gy * 9u;
-        uint ox = min(gx * 2u, 15u);
+    if (li < 153u) {
+        uint gy = li / 17u;
+        uint gx = li - gy * 17u;
+        uint ox = min(gx * 2u, 31u);
         uint oy = min(gy * 2u, 15u);
         half4 acc = half4(0.0h);
-        int base = int(oy) * 24 + int(ox);
+        int base = int(oy) * 40 + int(ox);
         for (int y = 0; y < 8; y += 2) {
             int bi0 = y * 8;
-            int wi0 = base + y * 24;
-            acc += abs(half4(blk[bi0], blk[bi0 + 2], blk[bi0 + 4], blk[bi0 + 6])
-                     - half4(win[wi0], win[wi0 + 2], win[wi0 + 4], win[wi0 + 6]));
+            int wi0 = base + y * 40;
+            acc += abs(blk[bi0]     - win[wi0])
+                 + abs(blk[bi0 + 2] - win[wi0 + 2])
+                 + abs(blk[bi0 + 4] - win[wi0 + 4])
+                 + abs(blk[bi0 + 6] - win[wi0 + 6]);
             int bi1 = bi0 + 8;
-            int wi1 = wi0 + 24;
-            acc += abs(half4(blk[bi1 + 1], blk[bi1 + 3], blk[bi1 + 5], blk[bi1 + 7])
-                     - half4(win[wi1 + 1], win[wi1 + 3], win[wi1 + 5], win[wi1 + 7]));
+            int wi1 = wi0 + 40;
+            acc += abs(blk[bi1 + 1] - win[wi1 + 1])
+                 + abs(blk[bi1 + 3] - win[wi1 + 3])
+                 + abs(blk[bi1 + 5] - win[wi1 + 5])
+                 + abs(blk[bi1 + 7] - win[wi1 + 7]);
         }
-        float sad1 = float(acc.x + acc.y + acc.z + acc.w);
+        float sad1 = float(acc.x + 0.65h * (acc.y + acc.z));
         key1 = (as_type<uint>(sad1) & ~0x3FFu) | (oy << 5u) | ox;
     }
     key1 = simd_min(key1);
@@ -1725,29 +1741,33 @@ kernel void psx_fi_block_match_coarse_comp(
         for (uint i = 0u; i < sg_count; ++i) {
             best1 = min(best1, sg_best[i]);
         }
-        sh_best_xy = uint2(best1 & 31u, (best1 >> 5u) & 31u);
+        sh_best_xy = uint2(best1 & 31u, (best1 >> 5u) & 15u);
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px SAD
+    // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px YCoCg SAD
     uint key2 = 0xFFFFFFFFu;
     if (li < 9u) {
         int ry = int(li / 3u) - 1;
         int rx = int(li % 3u) - 1;
-        uint cx = uint(clamp(int(sh_best_xy.x) + rx, 0, 15));
+        uint cx = uint(clamp(int(sh_best_xy.x) + rx, 0, 31));
         uint cy = uint(clamp(int(sh_best_xy.y) + ry, 0, 15));
         half4 acc = half4(0.0h);
-        int base = int(cy) * 24 + int(cx);
+        int base = int(cy) * 40 + int(cx);
         for (int y = 0; y < 8; ++y) {
             int bi = y * 8;
-            int wi = base + y * 24;
-            acc += abs(half4(blk[bi], blk[bi + 1], blk[bi + 2], blk[bi + 3])
-                     - half4(win[wi], win[wi + 1], win[wi + 2], win[wi + 3]))
-                 + abs(half4(blk[bi + 4], blk[bi + 5], blk[bi + 6], blk[bi + 7])
-                     - half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
+            int wi = base + y * 40;
+            acc += abs(blk[bi]     - win[wi])
+                 + abs(blk[bi + 1] - win[wi + 1])
+                 + abs(blk[bi + 2] - win[wi + 2])
+                 + abs(blk[bi + 3] - win[wi + 3])
+                 + abs(blk[bi + 4] - win[wi + 4])
+                 + abs(blk[bi + 5] - win[wi + 5])
+                 + abs(blk[bi + 6] - win[wi + 6])
+                 + abs(blk[bi + 7] - win[wi + 7]);
         }
-        float sad2 = float(acc.x + acc.y + acc.z + acc.w);
+        float sad2 = float(acc.x + 0.65h * (acc.y + acc.z));
         key2 = (as_type<uint>(sad2) & ~0x3FFu) | (cy << 5u) | cx;
     }
     key2 = simd_min(key2);
@@ -1758,8 +1778,8 @@ kernel void psx_fi_block_match_coarse_comp(
     if (sg == 0u) {
         uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
         if (sl == 0u) {
-            int dx = int(k2 & 31u) - 8;
-            int dy = int((k2 >> 5u) & 31u) - 8;
+            int dx = int(k2 & 31u) - 16;
+            int dy = int((k2 >> 5u) & 15u) - 8;
             float best = as_type<float>(k2 & ~0x3FFu);
             int2 vec = int2(dx, dy);
             if (zsad <= best * 1.04f + 0.08f) {
@@ -1770,9 +1790,9 @@ kernel void psx_fi_block_match_coarse_comp(
     }
 }
 
-// Fine 8x8 block matcher at 1/4 res: 2-stage coarse-2px (25 pos, 32-px checkerboard SAD) +
-// exact 3x3 1-px refinement (9 pos, full 64-px SAD) across [-4, +3] around coarse prediction.
-// Cuts SAD ops 3.0x (4,096 -> 1,376/block) with exact 64-px scene-cut calibration.
+// Fine 8x8 YCoCg block matcher at 1/4 res: 2-stage coarse-2px (25 pos, 32-px checkerboard SAD) +
+// exact 3x3 1-px refinement (9 pos, full 64-px SAD) across [-4, +3] around coarse prediction +
+// bounded parabolic sub-pixel refinement from the 4 cardinal neighbors.
 kernel void psx_fi_block_match_fine_comp(
     texture2d<half, access::read> cur  [[texture(0)]],
     texture2d<half, access::read> prev [[texture(1)]],
@@ -1790,26 +1810,28 @@ kernel void psx_fi_block_match_fine_comp(
     (void)t;
     if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
 
-    threadgroup half  blk[64];
-    threadgroup half  win[16 * 16];
+    threadgroup half4 blk[64];
+    threadgroup half4 win[16 * 16];
     threadgroup uint  sg_best[4];
     threadgroup float sg_zsad[4];
     threadgroup float sg_cand[4][4];
     threadgroup uint2 sh_best_xy;
+    threadgroup uint  sh_best2_key;
+    threadgroup float sh_card[4];
 
     int W = int(p.cur_size.x);
     int H = int(p.cur_size.y);
     int2 orig = int2(b) * 8;
 
     int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
-    half cval = cur.read(uint2(cpos)).r;
+    half4 cval = cur.read(uint2(cpos));
     blk[li] = cval;
-    float z_sg = simd_sum(float(abs(cval - prev.read(uint2(cpos)).r)));
+    float z_sg = simd_sum(float(fi_ycocg_dist(cval, prev.read(uint2(cpos)))));
     if (sl == 0u) sg_zsad[sg] = z_sg;
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // Exact uniform zero-motion early-out: zsad <= 0.08f guarantees vec == (0,0) and
-    // (best / 64) <= 0.00125f <= 0.16f (never increments cut_blocks), skipping pred[] load,
+    // (best / 64) <= 0.00125f <= 0.22f (never increments cut_blocks), skipping pred[] load,
     // 256 prev.read() calls, and all SAD ops on every static 8x8 block.
     float zsad = 0.0f;
     for (uint i = 0u; i < sg_count; ++i) {
@@ -1859,7 +1881,7 @@ kernel void psx_fi_block_match_fine_comp(
         if (n_cand > 0u) {
             for (uint ci = 0u; ci < n_cand; ++ci) {
                 int2 qpos = clamp(cpos + cands[ci], int2(0), int2(W - 1, H - 1));
-                float d_sg = simd_sum(float(abs(cval - prev.read(uint2(qpos)).r)));
+                float d_sg = simd_sum(float(fi_ycocg_dist(cval, prev.read(uint2(qpos)))));
                 if (sl == 0u) sg_cand[ci][sg] = d_sg;
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1882,12 +1904,12 @@ kernel void psx_fi_block_match_fine_comp(
         int wx = int(k & 15u);
         int wy = int(k >> 4u);
         int2 qpos = clamp(orig + pred_off + int2(wx - 4, wy - 4), int2(0), int2(W - 1, H - 1));
-        win[k] = prev.read(uint2(qpos)).r;
+        win[k] = prev.read(uint2(qpos));
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Stage 1: 5x5 grid at 2-px stride ({0,2,4,6,7}) using 32-px checkerboard SAD (1 SIMD group!)
+    // Stage 1: 5x5 grid at 2-px stride ({0,2,4,6,7}) using 32-px checkerboard YCoCg SAD (1 SIMD group!)
     uint key1 = 0xFFFFFFFFu;
     if (li < 25u) {
         uint gy = li / 5u;
@@ -1899,14 +1921,18 @@ kernel void psx_fi_block_match_fine_comp(
         for (int y = 0; y < 8; y += 2) {
             int bi0 = y * 8;
             int wi0 = base + y * 16;
-            acc += abs(half4(blk[bi0], blk[bi0 + 2], blk[bi0 + 4], blk[bi0 + 6])
-                     - half4(win[wi0], win[wi0 + 2], win[wi0 + 4], win[wi0 + 6]));
+            acc += abs(blk[bi0]     - win[wi0])
+                 + abs(blk[bi0 + 2] - win[wi0 + 2])
+                 + abs(blk[bi0 + 4] - win[wi0 + 4])
+                 + abs(blk[bi0 + 6] - win[wi0 + 6]);
             int bi1 = bi0 + 8;
             int wi1 = wi0 + 16;
-            acc += abs(half4(blk[bi1 + 1], blk[bi1 + 3], blk[bi1 + 5], blk[bi1 + 7])
-                     - half4(win[wi1 + 1], win[wi1 + 3], win[wi1 + 5], win[wi1 + 7]));
+            acc += abs(blk[bi1 + 1] - win[wi1 + 1])
+                 + abs(blk[bi1 + 3] - win[wi1 + 3])
+                 + abs(blk[bi1 + 5] - win[wi1 + 5])
+                 + abs(blk[bi1 + 7] - win[wi1 + 7]);
         }
-        float sad1 = float(acc.x + acc.y + acc.z + acc.w);
+        float sad1 = float(acc.x + 0.65h * (acc.y + acc.z));
         key1 = (as_type<uint>(sad1) & ~0x3FFu) | (oy << 5u) | ox;
     }
     key1 = simd_min(key1);
@@ -1924,7 +1950,7 @@ kernel void psx_fi_block_match_fine_comp(
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px SAD
+    // Stage 2: Exact 3x3 1-px local refinement around Stage-1 winner with full 64-px YCoCg SAD
     uint key2 = 0xFFFFFFFFu;
     if (li < 9u) {
         int ry = int(li / 3u) - 1;
@@ -1936,12 +1962,16 @@ kernel void psx_fi_block_match_fine_comp(
         for (int y = 0; y < 8; ++y) {
             int bi = y * 8;
             int wi = base + y * 16;
-            acc += abs(half4(blk[bi], blk[bi + 1], blk[bi + 2], blk[bi + 3])
-                     - half4(win[wi], win[wi + 1], win[wi + 2], win[wi + 3]))
-                 + abs(half4(blk[bi + 4], blk[bi + 5], blk[bi + 6], blk[bi + 7])
-                     - half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
+            acc += abs(blk[bi]     - win[wi])
+                 + abs(blk[bi + 1] - win[wi + 1])
+                 + abs(blk[bi + 2] - win[wi + 2])
+                 + abs(blk[bi + 3] - win[wi + 3])
+                 + abs(blk[bi + 4] - win[wi + 4])
+                 + abs(blk[bi + 5] - win[wi + 5])
+                 + abs(blk[bi + 6] - win[wi + 6])
+                 + abs(blk[bi + 7] - win[wi + 7]);
         }
-        float sad2 = float(acc.x + acc.y + acc.z + acc.w);
+        float sad2 = float(acc.x + 0.65h * (acc.y + acc.z));
         key2 = (as_type<uint>(sad2) & ~0x3FFu) | (cy << 5u) | cx;
     }
     key2 = simd_min(key2);
@@ -1949,56 +1979,109 @@ kernel void psx_fi_block_match_fine_comp(
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    if (sg == 0u) {
-        uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
-        if (sl == 0u) {
-            int dx = int(k2 & 31u) - 4;
-            int dy = int((k2 >> 5u) & 31u) - 4;
-            float best = as_type<float>(k2 & ~0x3FFu);
-            int2 vec = pred_off + int2(dx, dy);
-            if (zsad <= best * 1.04f + 0.08f) {
-                vec = int2(0);
-                best = zsad;
+    if (li == 0u) {
+        uint best2 = 0xFFFFFFFFu;
+        for (uint i = 0u; i < sg_count; ++i) {
+            best2 = min(best2, sg_best[i]);
+        }
+        sh_best2_key = best2;
+        sh_best_xy = uint2(best2 & 31u, (best2 >> 5u) & 31u);
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Stage 3: Evaluate exact 64-px YCoCg SAD at the 4 cardinal neighbors around the Stage-2 winner
+    // for bounded parabolic sub-pixel refinement (eliminates 4-px full-res integer stepping).
+    if (li < 4u) {
+        const int2 card_off[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+        int nx = int(sh_best_xy.x) + card_off[li].x;
+        int ny = int(sh_best_xy.y) + card_off[li].y;
+        if (nx >= 0 && nx <= 7 && ny >= 0 && ny <= 7) {
+            half4 acc = half4(0.0h);
+            int base = ny * 16 + nx;
+            for (int y = 0; y < 8; ++y) {
+                int bi = y * 8;
+                int wi = base + y * 16;
+                acc += abs(blk[bi]     - win[wi])
+                     + abs(blk[bi + 1] - win[wi + 1])
+                     + abs(blk[bi + 2] - win[wi + 2])
+                     + abs(blk[bi + 3] - win[wi + 3])
+                     + abs(blk[bi + 4] - win[wi + 4])
+                     + abs(blk[bi + 5] - win[wi + 5])
+                     + abs(blk[bi + 6] - win[wi + 6])
+                     + abs(blk[bi + 7] - win[wi + 7]);
             }
-            out_mv[b.y * p.block_grid.x + b.x] = float2(vec);
-            if ((best * (1.0f / 64.0f)) > 0.16f) {
-                atomic_fetch_add_explicit(cut_blocks, 1u, memory_order_relaxed);
+            sh_card[li] = float(acc.x + 0.65h * (acc.y + acc.z));
+        } else {
+            sh_card[li] = -1.0f;
+        }
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (li == 0u) {
+        uint k2 = sh_best2_key;
+        int dx = int(k2 & 31u) - 4;
+        int dy = int((k2 >> 5u) & 31u) - 4;
+        float best = as_type<float>(k2 & ~0x3FFu);
+        float2 vec;
+        if (zsad <= best * 1.04f + 0.08f) {
+            vec = float2(0.0f);
+            best = zsad;
+        } else {
+            float sub_x = 0.0f;
+            float sl_v = sh_card[0];
+            float sr_v = sh_card[1];
+            float denom_x = (sl_v + sr_v) - 2.0f * best;
+            if (sl_v >= 0.0f && sr_v >= 0.0f && sl_v >= best && sr_v >= best &&
+                denom_x > max(0.05f, 0.02f * best)) {
+                sub_x = clamp(0.5f * (sl_v - sr_v) / denom_x, -0.5f, 0.5f);
             }
+            float sub_y = 0.0f;
+            float su_v = sh_card[2];
+            float sd_v = sh_card[3];
+            float denom_y = (su_v + sd_v) - 2.0f * best;
+            if (su_v >= 0.0f && sd_v >= 0.0f && su_v >= best && sd_v >= best &&
+                denom_y > max(0.05f, 0.02f * best)) {
+                sub_y = clamp(0.5f * (su_v - sd_v) / denom_y, -0.5f, 0.5f);
+            }
+            vec = float2(pred_off + int2(dx, dy)) + float2(sub_x, sub_y);
+        }
+        out_mv[b.y * p.block_grid.x + b.x] = vec;
+        if ((best * (1.0f / 64.0f)) > 0.22f) {
+            atomic_fetch_add_explicit(cut_blocks, 1u, memory_order_relaxed);
         }
     }
 }
 
 static inline float fi_corner_photo_err(
-    texture2d<half, access::read> prev_l4,
-    int2 gid,
-    int2 maxP,
-    half c0,
-    half cx,
-    half cy,
+    texture2d<half, access::sample> prev_l4,
+    float2 gid_c,
+    half4 c0,
+    half4 cx,
+    half4 cy,
     float2 v)
 {
-    int2 off = int2(round(v));
-    int2 p0 = clamp(gid + off, int2(0), maxP);
-    int2 px = clamp(gid + int2(1, 0) + off, int2(0), maxP);
-    int2 py = clamp(gid + int2(0, 1) + off, int2(0), maxP);
-    half e = abs(c0 - prev_l4.read(uint2(p0)).r)
-           + 0.5h * abs(cx - prev_l4.read(uint2(px)).r)
-           + 0.5h * abs(cy - prev_l4.read(uint2(py)).r);
+    constexpr sampler lin_px(coord::pixel, address::clamp_to_edge, filter::linear);
+    float2 p0 = gid_c + v;
+    half e = fi_ycocg_dist(c0, prev_l4.sample(lin_px, p0))
+           + 0.5h * fi_ycocg_dist(cx, prev_l4.sample(lin_px, p0 + float2(1.0f, 0.0f)))
+           + 0.5h * fi_ycocg_dist(cy, prev_l4.sample(lin_px, p0 + float2(0.0f, 1.0f)));
     return float(e);
 }
 
 // Spatial 3x3 Vector Median Filter (VMF) + coherent-neighbor anti-tramage smoothing +
-// photometric edge-stopping bilateral upsampling into 1/4-res RG16Float motionTexture.
+// sub-pixel YCoCg photometric edge-stopping bilateral upsampling into 1/4-res RG16Float motionTexture.
 // Also encodes exact (0.0h, 0.0h) ONLY on true-static 3x3 patches (enabling 1-tap quarterPso
 // fast-path) while writing (0.001h, 0.0h) on changed zero-MV pixels (fades / disocclusions).
 kernel void psx_fi_upsample_mv_comp(
-    device const float2* fine_mv           [[buffer(0)]],
-    device const uint*   cut_blocks        [[buffer(1)]],
-    device uint*         scene_cut         [[buffer(2)]],
-    constant uint4&      dims              [[buffer(3)]],
-    texture2d<half, access::write> mv_tex  [[texture(0)]],
-    texture2d<half, access::read>  cur_l4  [[texture(1)]],
-    texture2d<half, access::read>  prev_l4 [[texture(2)]],
+    device const float2* fine_mv            [[buffer(0)]],
+    device const uint*   cut_blocks         [[buffer(1)]],
+    device uint*         scene_cut          [[buffer(2)]],
+    constant uint4&      dims               [[buffer(3)]],
+    texture2d<half, access::write>  mv_tex  [[texture(0)]],
+    texture2d<half, access::read>   cur_l4  [[texture(1)]],
+    texture2d<half, access::sample> prev_l4 [[texture(2)]],
     uint2 gid [[thread_position_in_grid]],
     uint2 tid [[thread_position_in_threadgroup]],
     uint2 tg  [[threadgroup_position_in_grid]],
@@ -2012,14 +2095,14 @@ kernel void psx_fi_upsample_mv_comp(
 
     threadgroup float2 raw_mv[6][6];
     threadgroup float2 filt_mv[4][4];
-    threadgroup half   tg_cur[18][18];
+    threadgroup half4  tg_cur[18][18];
     threadgroup half   tg_diff[18][18];
 
     int2 maxB = int2(max(int(bx), 1) - 1, max(int(by), 1) - 1);
     int2 maxP = int2(max(int(mw), 1) - 1, max(int(mh), 1) - 1);
     int2 baseB = int2(tg) * 2;
 
-    // Stage 1: Cooperatively load 6x6 raw fine-block MVs and 18x18 1/4-res luma/diff halo
+    // Stage 1: Cooperatively load 6x6 raw fine-block MVs and 18x18 1/4-res YCoCg/diff halo
     // (all 256 threads participate before any gid bounds return to keep barriers uniform).
     if (li < 36u) {
         uint ry = li / 6u;
@@ -2032,10 +2115,10 @@ kernel void psx_fi_upsample_mv_comp(
         uint dy = k / 18u;
         uint dx = k - dy * 18u;
         int2 pp = clamp(baseP + int2(int(dx), int(dy)), int2(0), maxP);
-        half cv = cur_l4.read(uint2(pp)).r;
-        half pv = prev_l4.read(uint2(pp)).r;
+        half4 cv = cur_l4.read(uint2(pp));
+        half4 pv = prev_l4.read(uint2(pp));
         tg_cur[dy][dx] = cv;
-        tg_diff[dy][dx] = abs(cv - pv);
+        tg_diff[dy][dx] = fi_ycocg_dist(cv, pv);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -2113,19 +2196,21 @@ kernel void psx_fi_upsample_mv_comp(
 
     if (gid.x >= mw || gid.y >= mh) return;
 
-    // Stage 3: 3x3 temporal diff & spatial contrast check (eliminates zero-MV punch-through
+    // Stage 3: 3x3 temporal YCoCg diff & spatial contrast check (eliminates zero-MV punch-through
     // holes inside uniform moving body parts while locking textured static HUD/text to (0,0)).
-    half d_max3x3 = 0.0h;
-    half c_min = 1.0h;
-    half c_max = 0.0h;
+    half  d_max3x3 = 0.0h;
+    half3 c_min = half3(1.0h);
+    half3 c_max = half3(0.0h);
     for (uint oy = 0u; oy < 3u; ++oy) {
         for (uint ox = 0u; ox < 3u; ++ox) {
             d_max3x3 = max(d_max3x3, tg_diff[tid.y + oy][tid.x + ox]);
-            half cv = tg_cur[tid.y + oy][tid.x + ox];
+            half3 cv = tg_cur[tid.y + oy][tid.x + ox].xyz;
             c_min = min(c_min, cv);
             c_max = max(c_max, cv);
         }
     }
+    half3 c_span = c_max - c_min;
+    half spatial_contrast = max(c_span.x, 0.65h * (c_span.y + c_span.z));
 
     float2 fpos = (float2(gid) + 0.5f) * 0.125f - 0.5f;
     int2 p0 = clamp(int2(floor(fpos)), int2(0), maxB);
@@ -2141,7 +2226,7 @@ kernel void psx_fi_upsample_mv_comp(
 
     bool all_zero = (abs(v00.x) + abs(v00.y) + abs(v10.x) + abs(v10.y)
                    + abs(v01.x) + abs(v01.y) + abs(v11.x) + abs(v11.y)) == 0.0f;
-    if (d_max3x3 < 0.008h && (all_zero || (c_max - c_min) > 0.035h)) {
+    if (d_max3x3 < 0.010h && (all_zero || spatial_contrast > 0.035h)) {
         mv_tex.write(half4(0.0h), gid);
         return;
     }
@@ -2153,38 +2238,38 @@ kernel void psx_fi_upsample_mv_comp(
     if (spread <= 1.25f) {
         mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
     } else {
-        // Photometric edge-stopping bilateral upsample on object silhouettes: snaps limbs/crates
+        // Sub-pixel YCoCg edge-stopping bilateral upsample on object silhouettes: snaps limbs/crates
         // cleanly to the matching corner MV instead of smearing half-speed vectors across edges.
-        half c0 = tg_cur[tid.y + 1u][tid.x + 1u];
-        half cx = tg_cur[tid.y + 1u][tid.x + 2u];
-        half cy = tg_cur[tid.y + 2u][tid.x + 1u];
-        int2 ig = int2(gid);
-        float e00 = fi_corner_photo_err(prev_l4, ig, maxP, c0, cx, cy, v00);
+        half4 c0 = tg_cur[tid.y + 1u][tid.x + 1u];
+        half4 cx = tg_cur[tid.y + 1u][tid.x + 2u];
+        half4 cy = tg_cur[tid.y + 2u][tid.x + 1u];
+        float2 gid_c = float2(gid) + 0.5f;
+        float e00 = fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, v00);
         float e10 = (v10.x == v00.x && v10.y == v00.y)
                         ? e00
-                        : fi_corner_photo_err(prev_l4, ig, maxP, c0, cx, cy, v10);
+                        : fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, v10);
         float e01 = (v01.x == v00.x && v01.y == v00.y)
                         ? e00
                         : ((v01.x == v10.x && v01.y == v10.y)
                                ? e10
-                               : fi_corner_photo_err(prev_l4, ig, maxP, c0, cx, cy, v01));
+                               : fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, v01));
         float e11 = (v11.x == v00.x && v11.y == v00.y)
                         ? e00
                         : ((v11.x == v10.x && v11.y == v10.y)
                                ? e10
                                : ((v11.x == v01.x && v11.y == v01.y)
                                       ? e01
-                                      : fi_corner_photo_err(prev_l4, ig, maxP, c0, cx, cy, v11)));
+                                      : fi_corner_photo_err(prev_l4, gid_c, c0, cx, cy, v11)));
 
         float s00 = max((1.0f - frac.x) * (1.0f - frac.y), 0.02f);
         float s10 = max(frac.x * (1.0f - frac.y), 0.02f);
         float s01 = max((1.0f - frac.x) * frac.y, 0.02f);
         float s11 = max(frac.x * frac.y, 0.02f);
 
-        float w00 = s00 / (e00 * e00 + 0.0004f);
-        float w10 = s10 / (e10 * e10 + 0.0004f);
-        float w01 = s01 / (e01 * e01 + 0.0004f);
-        float w11 = s11 / (e11 * e11 + 0.0004f);
+        float w00 = s00 / (e00 * e00 + 0.0006f);
+        float w10 = s10 / (e10 * e10 + 0.0006f);
+        float w01 = s01 / (e01 * e01 + 0.0006f);
+        float w11 = s11 / (e11 * e11 + 0.0006f);
         mv = (w00 * v00 + w10 * v10 + w01 * v01 + w11 * v11) / (w00 + w10 + w01 + w11);
     }
 

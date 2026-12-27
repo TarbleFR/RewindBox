@@ -1192,8 +1192,8 @@ bool MetalPresenter::EnsureFrameInterpolator(uint32_t w, uint32_t h, MTLPixelFor
         if (!fiHalfColor_[i]) allocOk = false;
     }
     for (int i = 0; i < 2; ++i) {
-        fiLuma4_[i]  = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatR8Unorm, lumaUsage);
-        fiLuma16_[i] = CreateTargetTex(rt_, device_, l16W, l16H, MTLPixelFormatR8Unorm, lumaUsage);
+        fiLuma4_[i]  = CreateTargetTex(rt_, device_, mvW, mvH, MTLPixelFormatRGBA8Unorm, lumaUsage);
+        fiLuma16_[i] = CreateTargetTex(rt_, device_, l16W, l16H, MTLPixelFormatRGBA8Unorm, lumaUsage);
         if (!fiLuma4_[i] || !fiLuma16_[i]) allocOk = false;
     }
     for (uint32_t i = 0; i < kFiSnapCount; ++i) {
