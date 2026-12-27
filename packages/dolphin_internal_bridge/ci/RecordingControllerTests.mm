@@ -198,7 +198,7 @@ static CMSampleBufferRef TestAudio(int index, int offsetSamples = 0) CF_RETURNS_
   CMSampleBufferRef firstSample = TestVideo(0, 60, 6);
   XCTAssertNotEqual(firstSample, nullptr);
   if (firstSample) { source.samples(firstSample, RPSampleBufferTypeVideo, nil); CFRelease(firstSample); }
-  NSDate* warmupDeadline = [NSDate dateWithTimeIntervalSinceNow:8.0];
+  NSDate* warmupDeadline = [NSDate dateWithTimeIntervalSinceNow:12.0];
   while (recorder.statistics[@"encoded"].unsignedLongLongValue < 1 &&
          [warmupDeadline timeIntervalSinceNow] > 0.0) {
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];

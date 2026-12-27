@@ -49,6 +49,12 @@ static CMTime RBRecHostTime(void) {
     return CMClockGetTime(CMClockGetHostTimeClock());
 }
 
+static void RBRecDispatchStop(dispatch_queue_t queue, dispatch_block_t block) {
+    dispatch_block_t boosted = dispatch_block_create_with_qos_class(
+        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_USER_INITIATED, 0, block);
+    dispatch_async(queue, boosted);
+}
+
 static int64_t RBRecTimeNs(CMTime t) {
     if (!CMTIME_IS_NUMERIC(t)) return -1;
     return CMTimeConvertScale(t, (int32_t)kRBRecNanoseconds,
@@ -222,9 +228,10 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
     self = [super init];
     if (!self) return nil;
     _source = source;
-    // Run exclusively on E-cores so video recording never steals P-cores from CIR+/no-JIT emulation.
+    // Stay below QOS_CLASS_USER_INTERACTIVE emulation threads (P-cores) while avoiding
+    // Darwin's QOS_CLASS_UTILITY deferral on backgrounding or thermal pressure.
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
-        DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        DISPATCH_QUEUE_SERIAL, QOS_CLASS_DEFAULT, 0);
     _queue = dispatch_queue_create("com.rewindbox.video.recording", attr);
     _stopCompletions = [NSMutableArray array];
     _lastURLsByEngine = [NSMutableDictionary dictionary];
@@ -478,7 +485,7 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
     if (self.state == RBVideoRecordingStateIdle) return;
     if (error && !_lastError) _lastError = error;
     if (error) {
-        dispatch_async(_queue, ^{
+        RBRecDispatchStop(_queue, ^{
             if (!self->_terminalError) self->_terminalError = error;
         });
     }
@@ -498,7 +505,7 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
                           if (task != UIBackgroundTaskInvalid) {
                               [UIApplication.sharedApplication endBackgroundTask:task];
                           }
-                          dispatch_async(s->_queue, ^{
+                          RBRecDispatchStop(s->_queue, ^{
                               if (generation != atomic_load(&s->_generation) || s->_finishDelivered) return;
                               s->_terminalError = s->_terminalError ?:
                                   RBRecError(18, @"iOS ended recording finalization time.");
@@ -512,7 +519,7 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
     }
 
     CMTime stopHost = RBRecHostTime();
-    dispatch_async(_queue, ^{
+    RBRecDispatchStop(_queue, ^{
         self->_stopHost = stopHost;
     });
 
@@ -544,7 +551,7 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
     void (^completed)(NSError *) = ^(NSError *error) {
         typeof(self) s = weakSelf;
         if (!s) return;
-        dispatch_async(s->_queue, ^{
+        RBRecDispatchStop(s->_queue, ^{
             if (generation != atomic_load(&s->_generation) || s->_finalizing) return;
             if (error && !s->_terminalError) s->_terminalError = error;
             s->_sourceStopped = YES;
@@ -1082,7 +1089,7 @@ static NSInteger RBRecBitrateForSize(size_t w, size_t h) {
     [_writer finishWritingWithCompletionHandler:^{
         typeof(self) s = weakSelf;
         if (!s) return;
-        dispatch_async(s->_queue, ^{
+        RBRecDispatchStop(s->_queue, ^{
             if (generation != atomic_load(&s->_generation) || s->_finishDelivered) return;
             BOOL ok = (s->_writer.status == AVAssetWriterStatusCompleted);
             if (!ok && !s->_terminalError) s->_terminalError = s->_writer.error;

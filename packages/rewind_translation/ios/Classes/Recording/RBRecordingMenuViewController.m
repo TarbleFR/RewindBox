@@ -32,7 +32,7 @@ static NSDictionary<NSString *, NSString *> *RBRecStrings(NSString * _Nullable l
                 @"failed": @"Recording failed. Stop any other screen capture and check free storage.",
                 @"active": @"● REC",
                 @"fps": @"60 fps",
-                @"help": @"Hardware zero-copy H.264 up to 60 fps on E-cores. Native internal resolution is kept (no downgrade). HUD shows live FPS & no-JIT mode. Files → RewindBox → Recordings → %@.",
+                @"help": @"Hardware zero-copy H.264 up to 60 fps. Native internal resolution is kept (no downgrade). HUD shows live FPS & no-JIT mode. Files → RewindBox → Recordings → %@.",
                 @"close": @"Resume",
             },
             @"fr": @{
@@ -45,7 +45,7 @@ static NSDictionary<NSString *, NSString *> *RBRecStrings(NSString * _Nullable l
                 @"failed": @"Impossible d’enregistrer. Arrêtez toute autre capture et vérifiez l’espace libre.",
                 @"active": @"● REC",
                 @"fps": @"60 i/s",
-                @"help": @"Encodage matériel zéro-copie H.264 jusqu’à 60 i/s sur les E-cores. La résolution interne native est conservée (aucune baisse). Le HUD affiche les FPS et le mode sans JIT. Fichiers → RewindBox → Recordings → %@.",
+                @"help": @"Encodage matériel zéro-copie H.264 jusqu’à 60 i/s. La résolution interne native est conservée (aucune baisse). Le HUD affiche les FPS et le mode sans JIT. Fichiers → RewindBox → Recordings → %@.",
                 @"close": @"Reprendre",
             },
             @"de": @{
@@ -58,7 +58,7 @@ static NSDictionary<NSString *, NSString *> *RBRecStrings(NSString * _Nullable l
                 @"failed": @"Aufnahme fehlgeschlagen. Beende andere Bildschirmaufnahmen und prüfe den Speicher.",
                 @"active": @"● REC",
                 @"fps": @"60 fps",
-                @"help": @"Hardware-Zero-Copy-H.264 bis 60 fps auf E-Cores. Die native interne Auflösung bleibt erhalten. Das HUD zeigt FPS und den Modus ohne JIT. Dateien → RewindBox → Recordings → %@.",
+                @"help": @"Hardware-Zero-Copy-H.264 bis 60 fps. Die native interne Auflösung bleibt erhalten. Das HUD zeigt FPS und den Modus ohne JIT. Dateien → RewindBox → Recordings → %@.",
                 @"close": @"Fortsetzen",
             },
             @"es": @{
@@ -71,7 +71,7 @@ static NSDictionary<NSString *, NSString *> *RBRecStrings(NSString * _Nullable l
                 @"failed": @"No se pudo grabar. Detén otras capturas y comprueba el espacio libre.",
                 @"active": @"● REC",
                 @"fps": @"60 fps",
-                @"help": @"H.264 por hardware sin copia hasta 60 fps en E-cores. Se mantiene la resolución interna nativa. El HUD muestra FPS y modo sin JIT. Archivos → RewindBox → Recordings → %@.",
+                @"help": @"H.264 por hardware sin copia hasta 60 fps. Se mantiene la resolución interna nativa. El HUD muestra FPS y modo sin JIT. Archivos → RewindBox → Recordings → %@.",
                 @"close": @"Reanudar",
             },
             @"it": @{
@@ -84,7 +84,7 @@ static NSDictionary<NSString *, NSString *> *RBRecStrings(NSString * _Nullable l
                 @"failed": @"Registrazione non riuscita. Interrompi altre catture e controlla lo spazio libero.",
                 @"active": @"● REC",
                 @"fps": @"60 fps",
-                @"help": @"H.264 hardware zero-copy fino a 60 fps su E-core. Risoluzione interna nativa mantenuta. L’HUD mostra FPS e modalità senza JIT. File → RewindBox → Recordings → %@.",
+                @"help": @"H.264 hardware zero-copy fino a 60 fps. Risoluzione interna nativa mantenuta. L’HUD mostra FPS e modalità senza JIT. File → RewindBox → Recordings → %@.",
                 @"close": @"Riprendi",
             },
             @"pt": @{
@@ -97,7 +97,7 @@ static NSDictionary<NSString *, NSString *> *RBRecStrings(NSString * _Nullable l
                 @"failed": @"Falha ao gravar. Pare outras capturas e verifique o espaço livre.",
                 @"active": @"● REC",
                 @"fps": @"60 fps",
-                @"help": @"H.264 por hardware sem cópia até 60 fps em E-cores. Resolução interna nativa mantida. O HUD mostra FPS e modo sem JIT. Ficheiros → RewindBox → Recordings → %@.",
+                @"help": @"H.264 por hardware sem cópia até 60 fps. Resolução interna nativa mantida. O HUD mostra FPS e modo sem JIT. Ficheiros → RewindBox → Recordings → %@.",
                 @"close": @"Retomar",
             },
             @"ru": @{
@@ -110,7 +110,7 @@ static NSDictionary<NSString *, NSString *> *RBRecStrings(NSString * _Nullable l
                 @"failed": @"Ошибка записи. Остановите другие записи экрана и проверьте свободное место.",
                 @"active": @"● REC",
                 @"fps": @"60 кадр/с",
-                @"help": @"Аппаратный H.264 zero-copy до 60 кадр/с на E-ядрах. Внутреннее разрешение не снижается. HUD показывает FPS и режим без JIT. Файлы → RewindBox → Recordings → %@.",
+                @"help": @"Аппаратный H.264 zero-copy до 60 кадр/с. Внутреннее разрешение не снижается. HUD показывает FPS и режим без JIT. Файлы → RewindBox → Recordings → %@.",
                 @"close": @"Продолжить",
             },
             @"id": @{
@@ -123,7 +123,7 @@ static NSDictionary<NSString *, NSString *> *RBRecStrings(NSString * _Nullable l
                 @"failed": @"Gagal merekam. Hentikan tangkapan layar lain dan periksa ruang kosong.",
                 @"active": @"● REC",
                 @"fps": @"60 fps",
-                @"help": @"H.264 perangkat keras zero-copy hingga 60 fps di E-core. Resolusi internal asli tetap terjaga. HUD menampilkan FPS & mode tanpa JIT. Files → RewindBox → Recordings → %@.",
+                @"help": @"H.264 perangkat keras zero-copy hingga 60 fps. Resolusi internal asli tetap terjaga. HUD menampilkan FPS & mode tanpa JIT. Files → RewindBox → Recordings → %@.",
                 @"close": @"Lanjutkan",
             },
             @"ja": @{
@@ -136,7 +136,7 @@ static NSDictionary<NSString *, NSString *> *RBRecStrings(NSString * _Nullable l
                 @"failed": @"録画に失敗しました。他の画面収録を停止し、空き容量を確認してください。",
                 @"active": @"● REC",
                 @"fps": @"60 fps",
-                @"help": @"Eコア上で最大60 fpsのハードウェアH.264ゼロコピー録画。内部解像度は維持されます。HUDにFPSとJITなしモードを表示します。ファイル → RewindBox → Recordings → %@。",
+                @"help": @"最大60 fpsのハードウェアH.264ゼロコピー録画。内部解像度は維持されます。HUDにFPSとJITなしモードを表示します。ファイル → RewindBox → Recordings → %@。",
                 @"close": @"再開",
             },
             @"ko": @{
@@ -149,7 +149,7 @@ static NSDictionary<NSString *, NSString *> *RBRecStrings(NSString * _Nullable l
                 @"failed": @"녹화에 실패했습니다. 다른 화면 녹화를 중지하고 저장 공간을 확인하세요.",
                 @"active": @"● REC",
                 @"fps": @"60 fps",
-                @"help": @"E코어에서 최대 60 fps 하드웨어 H.264 제로카피 녹화. 기본 내부 해상도를 유지합니다. HUD에 FPS 및 JIT 없음 모드가 표시됩니다. 파일 → RewindBox → Recordings → %@.",
+                @"help": @"최대 60 fps 하드웨어 H.264 제로카피 녹화. 기본 내부 해상도를 유지합니다. HUD에 FPS 및 JIT 없음 모드가 표시됩니다. 파일 → RewindBox → Recordings → %@.",
                 @"close": @"계속",
             },
             @"zh": @{
@@ -162,7 +162,7 @@ static NSDictionary<NSString *, NSString *> *RBRecStrings(NSString * _Nullable l
                 @"failed": @"录制失败。请停止其他录屏并检查可用空间。",
                 @"active": @"● REC",
                 @"fps": @"60 fps",
-                @"help": @"在能效核上以硬件零拷贝 H.264 最高 60 fps 录制，保留原生内部分辨率。HUD 显示帧率与无 JIT 模式。文件 → RewindBox → Recordings → %@。",
+                @"help": @"硬件零拷贝 H.264 最高 60 fps 录制，保留原生内部分辨率。HUD 显示帧率与无 JIT 模式。文件 → RewindBox → Recordings → %@。",
                 @"close": @"继续",
             },
             @"zh_Hant": @{
@@ -175,7 +175,7 @@ static NSDictionary<NSString *, NSString *> *RBRecStrings(NSString * _Nullable l
                 @"failed": @"錄製失敗。請停止其他錄影並檢查可用空間。",
                 @"active": @"● REC",
                 @"fps": @"60 fps",
-                @"help": @"在節能核心上以硬體零拷貝 H.264 最高 60 fps 錄製，保留原生內部分辨率。HUD 顯示幀率與無 JIT 模式。檔案 → RewindBox → Recordings → %@。",
+                @"help": @"硬體零拷貝 H.264 最高 60 fps 錄製，保留原生內部分辨率。HUD 顯示幀率與無 JIT 模式。檔案 → RewindBox → Recordings → %@。",
                 @"close": @"繼續",
             },
         };

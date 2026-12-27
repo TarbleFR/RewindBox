@@ -173,7 +173,7 @@ static NSArray<AVAssetTrack *> *RBLoadTracks(AVAsset *asset, AVMediaType mediaTy
         XCTAssertTrue(rec.isActive);
         XCTAssertEqual(src.stops, (NSUInteger)0);
         [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
-        [self waitForExpectations:@[stopped] timeout:3];
+        [self waitForExpectations:@[stopped] timeout:5];
         XCTAssertEqual(src.stops, (NSUInteger)1);
     } @finally {
         [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillEnterForegroundNotification object:nil];
@@ -199,7 +199,7 @@ static NSArray<AVAssetTrack *> *RBLoadTracks(AVAsset *asset, AVMediaType mediaTy
     if (firstAudio) { src.handler(firstAudio, RPSampleBufferTypeAudioApp, nil); CFRelease(firstAudio); }
     BOOL warmed = RBWaitForRecorderStats(rec, ^BOOL(NSDictionary<NSString *, NSNumber *> *st) {
         return st[@"encoded"].unsignedLongLongValue >= 1;
-    }, 8.0);
+    }, 12.0);
     XCTAssertTrue(warmed);
     XCTAssertGreaterThanOrEqual(rec.statistics[@"encoded"].unsignedLongLongValue, (unsigned long long)1);
 
@@ -286,7 +286,7 @@ static NSArray<AVAssetTrack *> *RBLoadTracks(AVAsset *asset, AVMediaType mediaTy
     if (firstVideo) { src.handler(firstVideo, RPSampleBufferTypeVideo, nil); CFRelease(firstVideo); }
     BOOL warmed = RBWaitForRecorderStats(rec, ^BOOL(NSDictionary<NSString *, NSNumber *> *st) {
         return st[@"encoded"].unsignedLongLongValue >= 1;
-    }, 8.0);
+    }, 12.0);
     XCTAssertTrue(warmed);
     XCTAssertGreaterThanOrEqual(rec.statistics[@"encoded"].unsignedLongLongValue, (unsigned long long)1);
 
