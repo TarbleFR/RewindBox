@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "dbe12b7df0cc39331d50ed4223262016335a0df2",
-  "run": 52133792759,
-  "job": 161206563963,
+  "source": "7b97ffbe660acd2994d2678782d646133f23faa0",
+  "run": 52139980559,
+  "job": 161226413988,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17986552860,
-  "name": "MeloNX-engine-dbe12b7df0cc39331d50ed4223262016335a0df2",
-  "bytes": 105650625,
-  "sha256": "daa2ef65205228cf31221745c6eed2f40a9abbffa1a42d56624410e1cea146ec",
-  "expiresAt": "2027-03-27T15:57:12Z",
+  "artifact": 17988637501,
+  "name": "MeloNX-engine-7b97ffbe660acd2994d2678782d646133f23faa0",
+  "bytes": 105758832,
+  "sha256": "abe066ffbc85d34638688521cb48092330b5fea2a114ed8be08bc001b5b193e0",
+  "expiresAt": "2027-03-27T16:46:52Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "a06744a9d04f8e765f07c0e4237fe60c91474ef5493f4f0d61d8c6f557d73170",
-      "bytes": 43040760
+      "sha256": "8f3c0574cde8c09944aefd58a913ba51a62f785601fd7bfd5fb79e740f2dceff",
+      "bytes": 43123112
     },
     "iossimulator-arm64": {
-      "sha256": "d914caa2c5ccec20e5423b91deb1ceec8c14bea61c44c206c9a288ce9e17046a",
-      "bytes": 43293000
+      "sha256": "18af1a775c8b48f99ca75bc44a1b1fc7a05d66d1d3ebf88d8a8c33e33ce5015f",
+      "bytes": 43392488
     }
   },
   "identities": {
-    "ios-arm64": "cc68617f02fe94191124658596eee826efb586de637f5cc62171346c86ce5a14",
-    "iossimulator-arm64": "398a0567104b7c7761c00a7b78e732f5224db121393f08bd7e46c3ec486f0241"
+    "ios-arm64": "834fcbbdc54dd7fe563cd42509340d9cfb3a5cba64d135260c2859c608fb2013",
+    "iossimulator-arm64": "63504b1a4f9a9de77df49c1b597b5a56fae4c76b05d3f98bbda201b292556ed7"
   },
-  "contractSha256": "9d06b88fd3da8ba711e701cbf9bd17de9419b294caa5598da2b117346fb2a5c8",
-  "resultSha256": "4e7f1c266bc23167b79bd59615302c252b198ea6838ece3b8f40e6731a264ce7",
-  "packagedFingerprint": "f0ef09d78b4b90ed635bed50d3b859de6ea77b514d3d781284fbc4a3d7a83d41",
+  "contractSha256": "85b806d3956927d33bf09b3c99f87aeb7a6e6cfa46dc2f25484124c26ad55a17",
+  "resultSha256": "7e0c5aea84528648eb2bfa8103d573b4289f2a192e8433ef7e211da8f1882f29",
+  "packagedFingerprint": "37618a21341ace756d092779d5190c8bb01c1e03ca41d5860d41644204a4b1ec",
   "replaces": {
-    "source": "0ccbdfcb96c8668eb400bbef50bb80c35919c689",
-    "run": 52106837955,
-    "artifact": 17976260528,
-    "packagedFingerprint": "7ddda1d20f2b0922824e0040acc66b7c2625b104f9efd7d4645b6a901b033593",
-    "reason": "Segment 84 (IPA 985 / core 0ccbdfcb96c8, SSBU 01006A800016E000, pid 2204, th=0 nominal, P-core med 1.90-2.09 GHz dropping to P-share 0% / E-core 1.1-1.5 GHz late combat, 0 crash, 0 visual defect on 3 MP4 clips, confirmed 5c53616aa gen0=16 MiB win with 0 GC pauses > 30 ms / 0 fullBlocking GC): (0) 97c94c27c clean revert of [temp-probe]; (1) 6c14a344e Metal 4 archive fast-lookup guard & threshold fix + AOT queue cap 2048->24576; (2) 8dd2355f0 real bounded gameplay compile waits (10 ms budget) + async whole-cleared dynamic square/MRT passes; (3) 5800efe5b eliminate inPassShadow mid-pass render-pass shattering (rp=60.8-65.0/f, shd=30.2-35.9/f, GPU=8.24->11.39-14.96 ms/f) via exact draw-time VB ranges, activeCmdRanges 256->512, <=64 KiB coalescing & coherent partial read materialization; (4) dbe12b7df preparedMembers contract sync. Verified CI runs 52132184451 (RHI checks) and 52133792759 (embedded engine). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "dbe12b7df0cc39331d50ed4223262016335a0df2",
+    "run": 52133792759,
+    "artifact": 17986552860,
+    "packagedFingerprint": "f0ef09d78b4b90ed635bed50d3b859de6ea77b514d3d781284fbc4a3d7a83d41",
+    "reason": "Fast Native AOT Shader engine + remaining non-RAM walls from Segment 84 (IPA 985 / 0ccbdfcb96c8, SSBU 01006A800016E000, pid 2204, th=0 nominal, compatible Hogwarts Legacy 0100F7E00C70E000): (1) a11147667 Fast Native AOT Stage Cache (zero-copy key, RAM sidx metadata, persistent stages_v1.bin + stages_v1.idx without F_NOCACHE, single-flight dedup, smart compiledShaderCache trim 512/384/160); (2) 07942a06e Observed-PSO Manifest (observed_pso_v1.manifest), unified sharedM4CaptureSlot sharding, canonicalized archive keys with legacy fallback, compute cache/single-flight/CanBindWhileIncomplete parity, urgent compute queue QoS, parallel VS+FS, checkpoint unlocked down to avail>=10%; (3) c6b08fba4 true writable-storage tracking (msl_secondary_slot) + 1ms compute-write CreateSync pacing to cut NoteGuestFlushWaits, KThread non-frame SSBU/Horizon QoS + SchedulerWaitEvent re-eval (SHA 4ecac5a2c789...), ColorFormats fixed-buffer helpers (SetColorFormat/GetColorFormat), EnablePointSize manifest skip & mtlDev probe alignment; (4) 7b97ffbe6 direct-ring inPassShadows extended to Metal 4 compute encoder to cut Blit->Dispatch cI barriers + dma-core-contract.json sync. Verified CI runs 52139980586 (RHI checks) and 52139980559 (embedded engine, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone. Note: cross-engine entitlement com.apple.developer.sustained-execution=True (configure_rpcs3_ios_v2.py:53) flagged for user A/B decision, left untouched."
   }
 }
