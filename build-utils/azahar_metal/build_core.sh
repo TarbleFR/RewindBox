@@ -40,7 +40,7 @@ xcrun -sdk iphoneos metallib "$AIR_OUT" -o "$METALLIB_OUT"
 ls -lh "$METALLIB_OUT"
 
 # 3. Configure CMake + Ninja for iPhoneOS arm64 with deterministic path remapping (no runner paths in Mach-O)
-COMMON_FLAGS="-O3 -flto=thin -DNDEBUG -fvisibility=hidden -ffile-prefix-map=$ROOT=. -ffile-prefix-map=$BUILD_ROOT=. -fdebug-prefix-map=$ROOT=. -fdebug-prefix-map=$BUILD_ROOT=."
+COMMON_FLAGS="-O3 -flto=thin -mtune=apple-a17 -DNDEBUG -fvisibility=hidden -ffile-prefix-map=$ROOT=. -ffile-prefix-map=$BUILD_ROOT=. -fdebug-prefix-map=$ROOT=. -fdebug-prefix-map=$BUILD_ROOT=."
 CCACHE_ARGS=()
 if [ "${AZAHAR_METAL_CCACHE:-0}" = "1" ] && command -v ccache >/dev/null 2>&1; then
     CCACHE_ARGS=(
