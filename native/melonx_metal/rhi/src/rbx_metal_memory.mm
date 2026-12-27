@@ -2095,6 +2095,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             return RBX_METAL_ERR_INVALID_ARG;
         }
         bool hadRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
+        bool hadComputeEnc = rbx_metal::HasActiveComputeEncLocked(ctx);
         rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second);
         const bool dstMayAliasTex = rbx_metal::DoesRangeOverlapTextureAliasLocked(it->second, offset, size);
         bool conflictsActiveCmd = rbx_metal::DoesBufferRangeConflictActiveCmdLocked(ctx, it->second, offset, size);
@@ -2118,10 +2119,28 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
         }
         bool dstNoQueueHazard = !conflictsActiveCmd && gpuIdleForBuf && !hasShadowOverlap;
         bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
+        bool canComputeShadow = ctx->useMetal4Commands &&
+                                hadComputeEnc &&
+                                !rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
+                                !ctx->inPassComputeHasUntrackedBinds &&
+                                !dstMayAliasTex &&
+                                it->second.nonAliasSourceBufTexHandles.empty() &&
+                                !rbx_metal::IsBufferActiveComputeWriteLocked(ctx, buffer) &&
+                                size <= rbx_metal::kInPassShadowMaxWriteBytes &&
+                                ctx->inPassShadowTotalBytes + size <= rbx_metal::kInPassShadowMaxTotalBytes &&
+                                !backgrounded;
+        // Fast path: in-pass shadow renaming for active Metal 4 compute encoder directly out of
+        // uploadRingActive (zero Blit->Dispatch barrier and zero @autoreleasepool).
+        if (canComputeShadow &&
+            ctx->uploadRingActive &&
+            TryRecordInPassShadowLocked(ctx, buffer, it->second, offset, src, size, /*fastRingOnly=*/true)) {
+            return RBX_METAL_OK;
+        }
         // Fast path: when Metal 4 computeEnc4 is already open and the upload fits in uploadRingActive,
         // copy and record without entering an @autoreleasepool (zero Obj-C objects created).
-        if (ctx->useMetal4Commands &&
-            rbx_metal::HasActiveComputeEncLocked(ctx) &&
+        if (!canComputeShadow &&
+            ctx->useMetal4Commands &&
+            hadComputeEnc &&
             !rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
             size <= rbx_metal::kUploadRingMaxSuballocBytes &&
             ctx->uploadRingActive) {
@@ -2130,6 +2149,13 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             uint64_t alignedOff = (ctx->uploadRingOffset + 15ull) & ~15ull;
             if (alignedOff + size <= ctx->uploadRingActiveLen) {
                 if (rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &staging, &stagingOff) && staging) {
+                    if (!it->second.inPassShadows.empty()) {
+                        rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, buffer);
+                        it = ctx->buffers.find(buffer);
+                        if (it == ctx->buffers.end()) {
+                            return RBX_METAL_ERR_INVALID_ARG;
+                        }
+                    }
                     uint8_t *dstBase = ctx->uploadRingActivePtr
                         ? ctx->uploadRingActivePtr
                         : static_cast<uint8_t *>([staging contents]);
@@ -2244,12 +2270,19 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 }
             }
 
-            // In-pass shadow renaming: keep the TBDR render pass open when a read-only range
-            // active in this command buffer is overwritten mid-pass. Subsequent draws resolve
+            // In-pass shadow renaming: keep the TBDR render pass or Metal 4 compute encoder open
+            // when a read-only range is overwritten mid-pass. Subsequent draws/dispatches resolve
             // the shadow slice transparently; EndActiveEncodersLocked replays final slices once.
-            if (canShadow &&
+            if ((canShadow || canComputeShadow) &&
                 TryRecordInPassShadowLocked(ctx, buffer, it->second, offset, src, size, /*fastRingOnly=*/false)) {
                 return RBX_METAL_OK;
+            }
+            if (hadComputeEnc && !it->second.inPassShadows.empty()) {
+                rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, buffer);
+                it = ctx->buffers.find(buffer);
+                if (it == ctx->buffers.end()) {
+                    return RBX_METAL_ERR_INVALID_ARG;
+                }
             }
 
             // Deferred ordered upload via persistent write-combined ring or fallback staging buffer
@@ -2694,6 +2727,17 @@ rbx_metal_status_t rbx_metal_buffer_fill(
         if (it == ctx->buffers.end() || offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
             return RBX_METAL_ERR_INVALID_ARG;
         }
+        if (!it->second.inPassShadows.empty()) {
+            if (rbx_metal::HasActiveComputeEncLocked(ctx)) {
+                rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, buffer);
+            } else {
+                rbx_metal::EndActiveEncodersLocked(ctx);
+            }
+            it = ctx->buffers.find(buffer);
+            if (it == ctx->buffers.end() || offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
+        }
         uint8_t byteVal = static_cast<uint8_t>(value & 0xFFu);
         bool allSameByte = ((value >> 8) & 0xFFu) == byteVal &&
                            ((value >> 16) & 0xFFu) == byteVal &&
@@ -2817,6 +2861,22 @@ rbx_metal_status_t rbx_metal_buffer_convert_indices(
         dit = ctx->buffers.find(dst);
         if (sit == ctx->buffers.end() || dit == ctx->buffers.end()) {
             return RBX_METAL_ERR_INVALID_ARG;
+        }
+        if (!sit->second.inPassShadows.empty() || !dit->second.inPassShadows.empty()) {
+            if (rbx_metal::HasActiveComputeEncLocked(ctx)) {
+                rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, src);
+                if (dst != src) {
+                    rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, dst);
+                }
+            } else {
+                rbx_metal::EndActiveEncodersLocked(ctx);
+            }
+            sit = ctx->buffers.find(src);
+            dit = ctx->buffers.find(dst);
+            if (sit == ctx->buffers.end() || dit == ctx->buffers.end() ||
+                !sit->second.buffer || !dit->second.buffer) {
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
         }
         if (dispatchCount == 0ull) {
             return RBX_METAL_OK;
@@ -5267,6 +5327,19 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
         if (sit == ctx->textures.end() || dit == ctx->buffers.end() ||
             !sit->second.texture || !dit->second.buffer) {
             return RBX_METAL_ERR_INVALID_ARG;
+        }
+        if (!dit->second.inPassShadows.empty()) {
+            if (rbx_metal::HasActiveComputeEncLocked(ctx)) {
+                rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, dst);
+            } else {
+                rbx_metal::EndActiveEncodersLocked(ctx);
+            }
+            sit = ctx->textures.find(src);
+            dit = ctx->buffers.find(dst);
+            if (sit == ctx->textures.end() || dit == ctx->buffers.end() ||
+                !sit->second.texture || !dit->second.buffer) {
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
         }
         id<MTLTexture> sTex = sit->second.texture;
         MTLTextureType sType = [sTex textureType];

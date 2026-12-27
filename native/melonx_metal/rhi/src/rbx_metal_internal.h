@@ -431,6 +431,7 @@ struct InPassBoundStageBufEntry {
     uint64_t span = 0ull;
     uint32_t byteOffset = 0u;
     uint8_t isWritable = 0u;
+    uint8_t boundShadow = 0u;
 };
 
 struct InPassBoundStageSetRecord {
@@ -1232,10 +1233,13 @@ struct DeviceContext {
     uint64_t inPassShadowTotalBytes = 0ull;
     uint64_t inPassShadowGen = 0ull;
     uint64_t inPassSyncedShadowGen = 0ull;
+    uint64_t inPassSyncedComputeShadowGen = 0ull;
     bool inPassShadowFlushing = false;
     bool inPassHasUntrackedStageBinds = false;
+    bool inPassComputeHasUntrackedBinds = false;
     InPassBoundVbRecord inPassBoundVbs[31]{};
     InPassBoundStageSetRecord inPassBoundSets[2][2]{}; // [0=VS, 1=FS][0=UBO set, 1=SSBO set]
+    InPassBoundStageSetRecord inPassBoundComputeSets[2]{}; // [0=UBO set, 1=SSBO set]
     ActiveStageArgs activeStageArgs[3];
     std::chrono::steady_clock::time_point renderPassStartedAt{};
     std::atomic<uint32_t> stageTextureMismatchWarnCount{0};
@@ -1725,6 +1729,14 @@ inline bool IsBufferActiveRenderWriteLocked(const DeviceContext *ctx, uint64_t h
     return false;
 }
 
+inline bool IsBufferActiveComputeWriteLocked(const DeviceContext *ctx, uint64_t handle) {
+    if (!ctx || handle == 0ull) return false;
+    for (uint64_t h : ctx->activeComputeWriteBuffers) {
+        if (h == handle) return true;
+    }
+    return false;
+}
+
 inline bool DoesBufferRangeHaveActiveWriteLocked(
     const DeviceContext *ctx,
     const BufferRecord &rec,
@@ -2102,6 +2114,8 @@ rbx_metal_status_t EncodeTextureReadback2DUnlocked(
     uint64_t stagingOffset = 0ull);
 
 void ClearInPassShadowsWithoutReplayLocked(DeviceContext *ctx);
+void FlushInPassShadowsForBufferIntoActiveComputeLocked(DeviceContext *ctx, uint64_t bufHandle);
+void FlushAllInPassShadowsIntoActiveComputeLocked(DeviceContext *ctx);
 void EndActiveEncodersLocked(
     DeviceContext *ctx,
     bool replayInPassShadows = true,
