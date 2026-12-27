@@ -9073,7 +9073,7 @@ struct CachedInterpreter::FastFpHandlers
     }
   }
 
-  [[gnu::cold, gnu::noinline]] static void RunPairOpCold(PowerPC::PowerPCState& ppc_state,
+  [[gnu::noinline]] static void RunPairOpCold(PowerPC::PowerPCState& ppc_state,
                                             UGeckoInstruction inst,
                                             const void* const* ci_pages,
                                             const u32* ci_dbat)
@@ -9160,7 +9160,7 @@ struct CachedInterpreter::FastFpHandlers
     Interpreter::GetInterpreterOp(inst)(*s_interpreter, inst);
   }
 
-  [[gnu::cold, gnu::noinline]] static s32 PairColdBoth(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+  [[gnu::noinline]] static s32 PairColdBoth(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     RunPairOpCold(ppc_state, ops.inst0, ci_pages, ci_dbat);
@@ -9168,7 +9168,7 @@ struct CachedInterpreter::FastFpHandlers
     CI_CHAIN_EXIT(payload, sizeof(PairInstOperands));
   }
 
-  [[gnu::cold, gnu::noinline]] static s32 PairColdSecond(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+  [[gnu::noinline]] static s32 PairColdSecond(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     RunPairOpCold(ppc_state, ops.inst1, ci_pages, ci_dbat);
