@@ -1,0 +1,170 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 98f3514f..6724c805 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -19836,6 +19836,43 @@ static int ppq_waiting(int i) { return i >= 0 && g_pp[i].used && !g_pp[i].done &
+ // Leave the descriptor in its slot until the selected worker actually starts.
+ // A required draw can therefore supersede a queued same-key observed task.
+ // The monotonically increasing ticket also protects slot reuse after a take.
++// RewindBox (patch 0545): route fast (~1 ms) archived PSO loads onto a dedicated serial
++// USER_INITIATED lane so they never wait behind 50-300 ms MSL source compiles in g_observed.
++// Seg 83 (Fire Emblem, IPA 985): 1024/1024 PSOs hit archive (0 compiled) yet 35,681 draws
++// skipped waiting for archived PSOs while g_observed drained 34-101 pending shader compiles.
++// Opt-out via S2A_RB_ARCHIVE_PSO_LANE=0.
++static _Atomic int g_rb_arch_pso_lane_opt;
++static _Atomic unsigned g_rb_arch_pso_pending;
++static int rb_archive_pso_lane_on(void) {
++    return nvn_rb_thermal_scope() && rb_pacing_setting(&g_rb_arch_pso_lane_opt, "S2A_RB_ARCHIVE_PSO_LANE");
++}
++static int rb_archive_pso_enqueue(dispatch_block_t build) {
++    static dispatch_queue_t q;
++    static dispatch_once_t once;
++    if (atomic_load_explicit(&g_rb_arch_pso_pending, memory_order_relaxed) >= 128u) return 0;
++    dispatch_once(&once, ^{
++        q = dispatch_queue_create("s2arm.nvn2.archive-pso",
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
++    });
++    if (!q) return 0;
++    atomic_fetch_add_explicit(&g_rb_arch_pso_pending, 1u, memory_order_relaxed);
++    dispatch_block_t work = dispatch_block_create_with_qos_class(
++        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_USER_INITIATED, 0, ^{
++            int rb_gtag = rb_gcd_tag_enter("arch.pso");
++            @autoreleasepool { build(); }
++            rb_gcd_tag_leave(rb_gtag);
++            atomic_fetch_sub_explicit(&g_rb_arch_pso_pending, 1u, memory_order_relaxed);
++        });
++    if (!work) {
++        atomic_fetch_sub_explicit(&g_rb_arch_pso_pending, 1u, memory_order_relaxed);
++        return 0;
++    }
++    dispatch_async(q, work);
++#if !__has_feature(objc_arc)
++    Block_release(work);
++#endif
++    return 1;
++}
+ static int ppq_schedule_locked(int at, BOOL demand) {
+     static dispatch_queue_t liveQueue; // protected by g_pp_mu
+     if (nvn_be_stopping()) return 0;
+@@ -19861,7 +19898,10 @@ static int ppq_schedule_locked(int at, BOOL demand) {
+         if (!liveQueue) liveQueue=dispatch_queue_create("s2arm.nvn2.required-pso",
+             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0));
+         dispatch_async(liveQueue,build);
+-    } else if (!rb_observed_enqueue(build)) return 0;
++    } else if (!(rb_archive_pso_lane_on() && !g_ppq[at].typed_fs && g_ppq[at].pkey &&
++                 rb_par_key_cached(g_ppq[at].pkey) && rb_archive_pso_enqueue(build))) {
++        if (!rb_observed_enqueue(build)) return 0;
++    }
+     g_ppq[at].seq=ticket; g_ppq[at].run=1; g_ppq[at].live=demand; g_ppq_now++;
+     return 1;
+ }
+@@ -20371,10 +20411,30 @@ static int rb_first_window_gap(void) {
+ // if the material pair was quiet for > S2A_RB_FIRST_WINDOW_GAP (default 60 frames; 0 disables) so
+ // a VS/FS compiled during load does not expire a later PSO/camera-entry stage (Seg 69: 123/133
+ // refusals were blocked_frame_limit causing 1.47 s shared_wait / 1.14 s msl_blocked).
+-static int rb_first_allow_ex(rb_material_pair pair, int record, int in_flight) {
++// RewindBox (patch 0545): bound first-use skips on depth-EQUAL over-prepass draws
++// (S2A_RB_FIRST_EQ_CAP, default 12 frames; 0 restores full flight cap) so missing walls
++// and scenery cannot stay pitch-black for up to 296 frames (Seg 83 Video #1 00:41-00:43).
++static _Atomic int g_rb_first_eq_cap_opt = -1;
++static unsigned rb_first_eq_cap(void) {
++    int v = atomic_load_explicit(&g_rb_first_eq_cap_opt, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_FIRST_EQ_CAP");
++        v = (e && *e) ? atoi(e) : 12;
++        if (v < 0) v = 0;
++        if (v > 300) v = 300;
++        atomic_store_explicit(&g_rb_first_eq_cap_opt, v, memory_order_relaxed);
++    }
++    return (unsigned)v;
++}
++static unsigned rb_first_cur_eq_cap(void) {
++    return (R.has_rt && R.rt.depth && S.ds.dt && !S.ds.dw && S.ds.df == NVN_DEPTH_FUNC_EQUAL)
++        ? rb_first_eq_cap() : 0u;
++}
++static int rb_first_allow_capped(rb_material_pair pair, int record, int in_flight, unsigned cap_override) {
+     uint64_t frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+     uintptr_t v=(uintptr_t)nvn_hm_get(&g_rb_first_windows,&pair);
+     unsigned limit = rb_first_recovery() ? ((in_flight && rb_first_flight_window_on()) ? (unsigned)rb_first_flight_cap() : 4u) : 2u;
++    if (cap_override > 0u && cap_override < limit) limit = cap_override;
+     if (v) {
+         uint64_t first = 0, last = 0;
+         unsigned resets = 0;
+@@ -20384,7 +20444,7 @@ static int rb_first_allow_ex(rb_material_pair pair, int record, int in_flight) {
+             return 1;
+         }
+         int gap = rb_first_window_gap();
+-        if (packed && rb_first_recovery() && in_flight && rb_first_flight_window_on() &&
++        if (!cap_override && packed && rb_first_recovery() && in_flight && rb_first_flight_window_on() &&
+             gap > 0 && frame > last && (frame - last) > (uint64_t)gap && resets < RB_FIRST_MAX_RESETS) {
+             if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)rb_first_pack(frame, frame, resets + 1u));
+             return 1;
+@@ -20398,6 +20458,9 @@ static int rb_first_allow_ex(rb_material_pair pair, int record, int in_flight) {
+     if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)rb_first_pack(frame, frame, 0u));
+     return 1;
+ }
++static int rb_first_allow_ex(rb_material_pair pair, int record, int in_flight) {
++    return rb_first_allow_capped(pair, record, in_flight, 0u);
++}
+ static rb_material_pair rb_material(NvShader *vs,NvShader *fs) {
+     return (rb_material_pair){fsig_parse_key(vs),fsig_parse_key(fs)};
+ }
+@@ -20726,7 +20789,8 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+             // RewindBox (patch 0521): keep the 90-frame flight window across the
+             // library -> PSO / vpad handoff before kicking the next async stage.
+             const int allow_flight=in_flight || (can_kick && rb_first_handoff_flight_on());
+-            if (rb_first_allow_ex(rb_material(vs,fs),0,allow_flight)) {
++            const unsigned eq_cap=rb_first_cur_eq_cap();
++            if (rb_first_allow_capped(rb_material(vs,fs),0,allow_flight,eq_cap)) {
+                 int pending=0;
+                 if (pad && !vp_fn(vs,pad)) {
+                     if (vp_request(pr->gp,vs,pad,1) && !vp_fn(vs,pad)) pending=1;
+@@ -20736,7 +20800,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+                     if (state==1) pending=2;
+                     else if (!state) rb_first_reject(RB_FIRST_QUEUE);
+                 }
+-                if (pending && rb_first_allow_ex(rb_material(vs,fs),1,1)) {
++                if (pending && rb_first_allow_capped(rb_material(vs,fs),1,1,eq_cap)) {
+                     if (pending==1) atomic_fetch_add_explicit(&g_rb_first_shlib_skips,1,memory_order_relaxed);
+                     else atomic_fetch_add_explicit(&g_rb_first_pso_skips,1,memory_order_relaxed);
+                     rb_async_note(RB_ASYNC_SKIP); g_first_skipped=1;
+@@ -34802,7 +34866,8 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+     // RewindBox (patch 0521): keep the 90-frame flight window before deferred enqueue
+     // and after enqueue succeeds, unless a missing stage already failed to build.
+     const int handoff_flight = in_flight || (!any_failed && rb_first_handoff_flight_on());
+-    if (!rb_first_allow_ex(pair,0,handoff_flight)) return 0;
++    const unsigned eq_cap = rb_first_cur_eq_cap();
++    if (!rb_first_allow_capped(pair,0,handoff_flight,eq_cap)) return 0;
+     // RewindBox (patch 0441): check draw eligibility before enqueuing onto g_observed.
+     // Enqueuing stage 0 (VS) for a non-skippable draw races with the submit thread
+     // compiling VS synchronously 2 us later (causing submit_shared_wait_ms behind an
+@@ -34832,7 +34897,7 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+             if (missing[st] && !building[st] && !queued[st] && !enqueue(names[st],st,dz)) accepted=0;
+     }
+     if (!accepted) return rb_first_reject(RB_FIRST_QUEUE);
+-    if (!rb_first_allow_ex(pair,1,in_flight || rb_first_handoff_flight_on())) return 0;
++    if (!rb_first_allow_capped(pair,1,in_flight || rb_first_handoff_flight_on(),eq_cap)) return 0;
+     atomic_fetch_add_explicit(&g_rb_first_shlib_skips,1,memory_order_relaxed);
+     first_skip_note();
+     return 1;
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 23fe5b4d..8da351ee 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -1338,6 +1338,16 @@ static void par_flush_bg(void) {
+     MLOG("pipeline archive: %llu pipelines the prewarm compiled written so far in %.1f s beside it, %lu still to write (Metal build folders removed so far %llu)",
+          (unsigned long long)(atomic_load(&g_par_written) - n0), (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e9, left, (unsigned long long)atomic_load(&g_par_ga_removed));
+ }
++// RewindBox (patch 0545): O(1) membership check across active and legacy binary archives
++// so fast (~1 ms) archived PSO loads bypass slow MSL source compiles on g_observed.
++static BOOL rb_par_key_cached(NSString *key) {
++    if (!key.length || !atomic_load_explicit(&g_par_initialized, memory_order_acquire)) return NO;
++    pthread_mutex_lock(&g_par_mu);
++    BOOL has = [g_par_have containsObject:key] || [g_par_bhave containsObject:key] ||
++               (g_par_legacy_have && [g_par_legacy_have containsObject:key]);
++    pthread_mutex_unlock(&g_par_mu);
++    return has;
++}
+ static _Atomic uint64_t g_par_dedup, g_par_dedup_ns;   // 等了别人在编的同一条：次数、总等待
+ static void par_count(int hit) {
+     uint64_t h = hit ? atomic_fetch_add(&g_par_hits, 1) + 1 : atomic_load(&g_par_hits), m = hit ? atomic_load(&g_par_misses) : atomic_fetch_add(&g_par_misses, 1) + 1;
