@@ -76,6 +76,10 @@ int32_t rbx_metal_format_memory_summary(
     uint32_t m4Fb = 0u;
     uint64_t m4Commits = 0ull;
     uint64_t m4Barriers = 0ull;
+    uint64_t m4BarCompQ = 0ull;
+    uint64_t m4BarCompIntra = 0ull;
+    uint64_t m4BarRenQ = 0ull;
+    uint64_t m4BarRenV = 0ull;
     uint64_t m4SlotWaits = 0ull;
     uint64_t m4SlotWaitUs = 0ull;
     uint32_t archShards = 0u;
@@ -104,6 +108,10 @@ int32_t rbx_metal_format_memory_summary(
         m4Fb = ctx->m4FellBackToMetal3 ? 1u : 0u;
         m4Commits = ctx->m4Commits.load(std::memory_order_relaxed);
         m4Barriers = ctx->m4Barriers.load(std::memory_order_relaxed);
+        m4BarCompQ = ctx->m4BarCompQ.load(std::memory_order_relaxed);
+        m4BarCompIntra = ctx->m4BarCompIntra.load(std::memory_order_relaxed);
+        m4BarRenQ = ctx->m4BarRenQ.load(std::memory_order_relaxed);
+        m4BarRenV = ctx->m4BarRenV.load(std::memory_order_relaxed);
         m4SlotWaits = ctx->m4SlotWaits.load(std::memory_order_relaxed);
         m4SlotWaitUs = ctx->m4SlotWaitUs.load(std::memory_order_relaxed);
         archShards = ctx->archiveShardsLoaded;
@@ -137,7 +145,7 @@ int32_t rbx_metal_format_memory_summary(
         "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
         "shaders=%u pso=%u (shared=%u archiveHit=%u archiveMiss=%u); draws=%u dropDraw=%u compute=%u present=%u; "
         "trims=%u (%.1f MiB); metal4=%u/%u m4=%llu/%llu m4Fb=%u m4PFb=%u m4SlotW=%llu/%.1f mfx=%u/%u hz=%u; "
-        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u",
+        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u mb=%llu/%llu/%llu/%llu",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
         s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
@@ -160,7 +168,11 @@ int32_t rbx_metal_format_memory_summary(
         static_cast<double>(m4SlotWaitUs) / 1000.0,
         mfx, mfxLive, hz,
         tboFbCount, toMiB(tboFbBytes), defRet, defRes, rsetCnt,
-        archShards, archKeys, rArchHit, rArchMiss, cArchHit, cArchMiss, stgHit, stgMiss);
+        archShards, archKeys, rArchHit, rArchMiss, cArchHit, cArchMiss, stgHit, stgMiss,
+        static_cast<unsigned long long>(m4BarCompQ),
+        static_cast<unsigned long long>(m4BarCompIntra),
+        static_cast<unsigned long long>(m4BarRenQ),
+        static_cast<unsigned long long>(m4BarRenV));
 
     if (written < 0) return -1;
     if (output && capacity > 0) {
