@@ -1227,7 +1227,7 @@ struct Metal4ContextState
     int ts_tok = -1;
     double gpu_us = -1.0;
   };
-  static constexpr size_t kMaxRaceTraceEntries = 480u;
+  static constexpr size_t kMaxRaceTraceEntries = 160u;
 
   std::atomic<int> race_trace_state{0};  // 0=idle, 1=recording, 2=done, 3=awaiting_ts_resolve
   u32 race_trace_consec = 0;
@@ -1682,22 +1682,12 @@ void EmitRaceTraceAndClear(Metal4ContextState& ctx)
   const u64 ht_fail = ctx.stats_half_tex_fail.load(std::memory_order_relaxed);
   std::string payload;
   payload.reserve(entries.size() * 144u + 160u);
-  char hdr[320];
+  char hdr[192];
   const int hn = std::snprintf(
-      hdr, sizeof(hdr),
-      "META frame=%llu sum_ms=%.2f halfTex[ok=%llu warn=%llu fail=%llu] "
-      "efbComp[c=%d opt=%d u=%llu sm=%llu; d=%d opt=%d u=%llu sm=%llu]\n",
+      hdr, sizeof(hdr), "META frame=%llu sum_ms=%.2f halfTex[ok=%llu warn=%llu fail=%llu]\n",
       static_cast<unsigned long long>(frame_id), sum_us / 1000.0,
       static_cast<unsigned long long>(ht_ok), static_cast<unsigned long long>(ht_warn),
-      static_cast<unsigned long long>(ht_fail),
-      ctx.efb_tex_comp[0].load(std::memory_order_relaxed),
-      ctx.efb_tex_opt[0].load(std::memory_order_relaxed),
-      static_cast<unsigned long long>(ctx.efb_tex_usage[0].load(std::memory_order_relaxed)),
-      static_cast<unsigned long long>(ctx.efb_tex_storage[0].load(std::memory_order_relaxed)),
-      ctx.efb_tex_comp[1].load(std::memory_order_relaxed),
-      ctx.efb_tex_opt[1].load(std::memory_order_relaxed),
-      static_cast<unsigned long long>(ctx.efb_tex_usage[1].load(std::memory_order_relaxed)),
-      static_cast<unsigned long long>(ctx.efb_tex_storage[1].load(std::memory_order_relaxed)));
+      static_cast<unsigned long long>(ht_fail));
   if (hn > 0)
     payload.append(hdr, static_cast<size_t>(std::min<int>(hn, static_cast<int>(sizeof(hdr) - 1))));
   char ms_buf[32];
