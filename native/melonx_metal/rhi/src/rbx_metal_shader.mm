@@ -3300,6 +3300,10 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         rec.setDirectArgWriteOk[s] = entry.setDirectArgWriteOk[s];
                     }
                     rec.readsTextures = rbx_metal::ComputeShaderReadsTextures(rec);
+                    for (uint32_t s = 0u; s < 4u; ++s) {
+                        rec.setArgDescs[s].clear();
+                        rec.setArgDescs[s].shrink_to_fit();
+                    }
                     rec.spirvHashHi = cacheHash;
                     rec.spirvHashLo = cacheHashLo;
                     rec.spirvSize = desc->spirv_byte_length;
@@ -3414,6 +3418,10 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                             rec.setDirectArgWriteOk[s] = entry.setDirectArgWriteOk[s];
                         }
                         rec.readsTextures = rbx_metal::ComputeShaderReadsTextures(rec);
+                        for (uint32_t s = 0u; s < 4u; ++s) {
+                            rec.setArgDescs[s].clear();
+                            rec.setArgDescs[s].shrink_to_fit();
+                        }
                         rec.spirvHashHi = cacheHash;
                         rec.spirvHashLo = cacheHashLo;
                         rec.spirvSize = desc->spirv_byte_length;
@@ -4323,6 +4331,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 directArgWriteOk);
         }
 
+        rbx_metal::CompiledShaderCacheEntry evictedCacheEntry;
         std::lock_guard<std::mutex> lock(ctx->mutex);
         if (!ctx->device || (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire))) {
             return RBX_METAL_ERR_NO_DEVICE;
@@ -4402,6 +4411,10 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             rec.setDirectArgWriteOk[s] = directArgWriteOk[s];
         }
         rec.readsTextures = rbx_metal::ComputeShaderReadsTextures(rec);
+        for (uint32_t s = 0u; s < 4u; ++s) {
+            rec.setArgDescs[s].clear();
+            rec.setArgDescs[s].shrink_to_fit();
+        }
         rec.spirvHashHi = cacheHash;
         rec.spirvHashLo = cacheHashLo;
         rec.spirvSize = desc->spirv_byte_length;
@@ -4428,6 +4441,8 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             if (lruIdx != SIZE_MAX) {
                 auto evIt = ctx->compiledShaderCache.find(lruKey);
                 if (evIt != ctx->compiledShaderCache.end() && lruIdx < evIt->second.size()) {
+                    // Move evicted Obj-C driver objects out of ctx->mutex before releasing.
+                    evictedCacheEntry = std::move(evIt->second[lruIdx]);
                     evIt->second.erase(evIt->second.begin() + static_cast<ptrdiff_t>(lruIdx));
                     if (evIt->second.empty()) {
                         ctx->compiledShaderCache.erase(evIt);

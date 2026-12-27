@@ -208,19 +208,19 @@ public:
     }
 };
 
-inline constexpr uint64_t kSmallSharedBufferMaxBytes    = 512ull * 1024ull;
-inline constexpr uint64_t kSmallSharedBufferHeapBytes   = 4ull * 1024ull * 1024ull;
-inline constexpr uint64_t kSmallPrivateTextureMaxBytes  = 512ull * 1024ull;
-inline constexpr uint64_t kSmallPrivateTextureHeapBytes = 4ull * 1024ull * 1024ull;
+inline constexpr uint64_t kSmallSharedBufferMaxBytes    = 256ull * 1024ull;
+inline constexpr uint64_t kSmallSharedBufferHeapBytes   = 1ull * 1024ull * 1024ull;
+inline constexpr uint64_t kSmallPrivateTextureMaxBytes  = 256ull * 1024ull;
+inline constexpr uint64_t kSmallPrivateTextureHeapBytes = 1ull * 1024ull * 1024ull;
 inline constexpr uint64_t kAstcPrivateTextureMaxBytes   = 512ull * 1024ull;
-inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 4ull * 1024ull * 1024ull;
+inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 2ull * 1024ull * 1024ull;
 inline constexpr size_t   kRecentResidencyPromoteThreshold = 512u;
 inline constexpr uint32_t kMaxOcclusionQuerySlots       = 16384u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
-inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
-inline constexpr uint64_t kUploadRingChunkBytes         = 4ull * 1024ull * 1024ull;
-inline constexpr uint64_t kUploadRingMaxSuballocBytes   = 4ull * 1024ull * 1024ull;
-inline constexpr uint64_t kPrivateScratchRingChunkBytes = 4ull * 1024ull * 1024ull;
+inline constexpr uint64_t kArgRingChunkBytes            = 2ull * 1024ull * 1024ull;
+inline constexpr uint64_t kUploadRingChunkBytes         = 2ull * 1024ull * 1024ull;
+inline constexpr uint64_t kUploadRingMaxSuballocBytes   = 2ull * 1024ull * 1024ull;
+inline constexpr uint64_t kPrivateScratchRingChunkBytes = 2ull * 1024ull * 1024ull;
 inline constexpr uint64_t kMaxReadbackStagingBytes      = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kInPassShadowMaxWriteBytes    = 256ull * 1024ull;
 inline constexpr uint64_t kInPassShadowMaxTotalBytes    = 2ull * 1024ull * 1024ull;
@@ -229,9 +229,9 @@ inline constexpr uint32_t kMaxFramesInFlight            = 2u;
 #if TARGET_OS_OSX
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
 #else
-inline constexpr size_t   kMaxCompiledShaderCache       = 512u;
+inline constexpr size_t   kMaxCompiledShaderCache       = 64u;
 #endif
-inline constexpr size_t   kMaxArgRingPoolChunks            = 4u;
+inline constexpr size_t   kMaxArgRingPoolChunks            = 2u;
 inline constexpr size_t   kMaxUploadRingPoolChunks         = 2u;
 inline constexpr size_t   kMaxPrivateScratchRingPoolChunks = 2u;
 inline constexpr size_t   kMaxTboFallbackPoolBuffers       = 32u;
@@ -374,6 +374,7 @@ struct HeapBucketEntry {
     uint64_t lastUsedCmdSeq = 0;
     uint64_t lastUsedM4Tick = 0;
     HeapClass heapClass = HeapClass::SmallSharedBuffer;
+    bool isVolatile = false;
 };
 
 struct BufferActiveRange {

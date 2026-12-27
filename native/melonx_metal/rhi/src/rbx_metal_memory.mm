@@ -860,19 +860,28 @@ id<MTLHeap> EnsureHeapLocked(
 
     // Best-fit over active (non-empty) heaps first so partially filled heaps pack tightly and
     // draining heaps reach activeAllocations == 0 and get reclaimed instead of being re-seeded.
-    for (auto &[id, entry] : ctx->heaps) {
+    for (auto hit = ctx->heaps.begin(); hit != ctx->heaps.end();) {
+        auto &id = hit->first;
+        auto &entry = hit->second;
         if (entry.heapClass != heapClass || !entry.heap || entry.sizeBytes < requiredBytes) {
+            ++hit;
             continue;
         }
         if (entry.activeAllocations == 0u) {
+            if (entry.isVolatile) {
+                ++hit;
+                continue;
+            }
             if (!emptyFallbackHeap) {
                 emptyFallbackId = id;
                 emptyFallbackHeap = entry.heap;
             }
+            ++hit;
             continue;
         }
         uint64_t usedSize = static_cast<uint64_t>([entry.heap usedSize]);
         if (usedSize + requiredBytes > entry.sizeBytes) {
+            ++hit;
             continue;
         }
         uint64_t maxAvail = static_cast<uint64_t>([entry.heap maxAvailableSizeWithAlignment:align]);
@@ -884,6 +893,7 @@ id<MTLHeap> EnsureHeapLocked(
                 break;
             }
         }
+        ++hit;
     }
     if (bestHeap) {
         *outHeapId = bestId;
@@ -895,6 +905,25 @@ id<MTLHeap> EnsureHeapLocked(
             *outHeapId = emptyFallbackId;
             return emptyFallbackHeap;
         }
+    }
+    for (auto hit = ctx->heaps.begin(); hit != ctx->heaps.end();) {
+        auto &entry = hit->second;
+        if (entry.heapClass == heapClass && entry.activeAllocations == 0u && entry.isVolatile && entry.heap &&
+            entry.sizeBytes >= requiredBytes) {
+            if ([entry.heap setPurgeableState:MTLPurgeableStateNonVolatile] != MTLPurgeableStateEmpty) {
+                entry.isVolatile = false;
+                uint64_t maxAvail = static_cast<uint64_t>([entry.heap maxAvailableSizeWithAlignment:align]);
+                if (maxAvail >= requiredBytes) {
+                    *outHeapId = hit->first;
+                    return entry.heap;
+                }
+            } else {
+                rbx_metal::RemoveResidencyResourceImmediateLocked(ctx, entry.heap, entry.sizeBytes);
+                hit = ctx->heaps.erase(hit);
+                continue;
+            }
+        }
+        ++hit;
     }
 
     MTLHeapDescriptor *hdesc = [[MTLHeapDescriptor alloc] init];
@@ -930,13 +959,30 @@ void ReclaimExcessEmptyHeapsLocked(rbx_metal::DeviceContext *ctx, rbx_metal::Hea
             emptyCount++;
         }
     }
-    if (emptyCount <= 1u) return;
+    if (emptyCount <= 1u) {
+        if (emptyCount == 1u) {
+            for (auto &kv : ctx->heaps) {
+                if (kv.second.heapClass == heapClass && kv.second.activeAllocations == 0u &&
+                    kv.second.heap && !kv.second.isVolatile &&
+                    kv.second.lastUsedCmdSeq <= completedSeq &&
+                    (m4Idle || kv.second.lastUsedM4Tick <= doneM4)) {
+                    [kv.second.heap setPurgeableState:MTLPurgeableStateVolatile];
+                    kv.second.isVolatile = true;
+                }
+            }
+        }
+        return;
+    }
     for (auto hit = ctx->heaps.begin(); hit != ctx->heaps.end() && emptyCount > 1u;) {
         if (hit->second.heapClass == heapClass && hit->second.activeAllocations == 0u) {
             if (hit->second.heap) {
+                bool heapInFlight = (hit->second.lastUsedCmdSeq > completedSeq) ||
+                    (!m4Idle && hit->second.lastUsedM4Tick > doneM4);
+                if (!heapInFlight) {
+                    [hit->second.heap setPurgeableState:MTLPurgeableStateEmpty];
+                }
                 rbx_metal::UntrackResidencyResourceLocked(ctx, hit->second.heap, hit->second.sizeBytes);
-                if (hit->second.lastUsedCmdSeq > completedSeq ||
-                    (!m4Idle && hit->second.lastUsedM4Tick > doneM4)) {
+                if (heapInFlight) {
                     rbx_metal::DeferObjectRetirementLocked(ctx, hit->second.heap);
                 }
             }
@@ -1847,6 +1893,11 @@ void rbx_metal_buffer_destroy(rbx_metal_device_t device, rbx_metal_buffer_t buff
             if (inUse) {
                 rbx_metal::UntrackResidencyResourceLocked(ctx, rec.buffer, rec.sizeBytes);
             } else {
+                if (rec.storage != RBX_METAL_STORAGE_UNIFIED_NOCOPY &&
+                    rec.buffer.heap == nil &&
+                    rec.buffer.storageMode != MTLStorageModeMemoryless) {
+                    [rec.buffer setPurgeableState:MTLPurgeableStateEmpty];
+                }
                 rbx_metal::RemoveResidencyResourceImmediateLocked(ctx, rec.buffer, rec.sizeBytes);
             }
         }
@@ -3989,6 +4040,13 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
             if (inUse) {
                 rbx_metal::UntrackResidencyResourceLocked(ctx, resRoot, rec.estimatedBytes);
             } else {
+                if (rec.effectiveStorage != RBX_METAL_STORAGE_UNIFIED_NOCOPY &&
+                    resRoot && [resRoot conformsToProtocol:@protocol(MTLResource)]) {
+                    id<MTLResource> r = (id<MTLResource>)resRoot;
+                    if (r.heap == nil && r.storageMode != MTLStorageModeMemoryless) {
+                        [r setPurgeableState:MTLPurgeableStateEmpty];
+                    }
+                }
                 rbx_metal::RemoveResidencyResourceImmediateLocked(ctx, resRoot, rec.estimatedBytes);
             }
         }
@@ -3998,6 +4056,11 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
             }
             if (rec.sampledTexture && rec.sampledTexture != rec.texture) {
                 rbx_metal::DeferObjectRetirementLocked(ctx, rec.sampledTexture);
+            }
+            if (rec.storageWriteTexture &&
+                rec.storageWriteTexture != rec.texture &&
+                rec.storageWriteTexture != rec.sampledTexture) {
+                rbx_metal::DeferObjectRetirementLocked(ctx, rec.storageWriteTexture);
             }
             for (uint32_t rv = 0u; rv < 10u; ++rv) {
                 if (rec.retypedViews[rv]) {
@@ -5633,29 +5696,71 @@ rbx_metal_status_t rbx_metal_memory_trim(
             bool critical = device_available_percent >= 0 && device_available_percent <= 10;
             bool constrained = device_available_percent >= 0 && device_available_percent <= 15;
             bool moderate = device_available_percent >= 0 && device_available_percent <= 20;
-            uint32_t keepEmptyPerClass = (hardPressure || critical) ? 0u : (constrained ? 1u : 2u);
+            uint64_t devCurBytes = ctx->device
+                ? static_cast<uint64_t>([ctx->device currentAllocatedSize])
+                : 0ull;
+            uint32_t keepEmptyPerClass = (hardPressure || critical || constrained || devCurBytes >= (900ull * 1024ull * 1024ull))
+                ? 0u
+                : 1u;
             uint32_t emptyKept[3] = {0, 0, 0};
 
             for (auto it = ctx->heaps.begin(); it != ctx->heaps.end();) {
                 if (it->second.activeAllocations == 0) {
                     uint8_t cls = static_cast<uint8_t>(it->second.heapClass);
                     if (cls < 3 && emptyKept[cls] < keepEmptyPerClass) {
+                        if (it->second.heap && !it->second.isVolatile &&
+                            it->second.lastUsedCmdSeq <= completedSeq &&
+                            (m4Idle || it->second.lastUsedM4Tick <= doneM4)) {
+                            [it->second.heap setPurgeableState:MTLPurgeableStateVolatile];
+                            it->second.isVolatile = true;
+                        }
                         emptyKept[cls]++;
                         ++it;
                         continue;
                     }
                     reclaimed += it->second.sizeBytes;
                     if (it->second.heap) {
+                        bool heapInFlight = (it->second.lastUsedCmdSeq > completedSeq) ||
+                            (!m4Idle && it->second.lastUsedM4Tick > doneM4);
+                        if (!heapInFlight) {
+                            [it->second.heap setPurgeableState:MTLPurgeableStateEmpty];
+                        }
                         evictedObjs.push_back(it->second.heap);
                         rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.heap, it->second.sizeBytes);
-                        if (it->second.lastUsedCmdSeq > completedSeq ||
-                            (!m4Idle && it->second.lastUsedM4Tick > doneM4)) {
+                        if (heapInFlight) {
                             rbx_metal::DeferObjectRetirementLocked(ctx, it->second.heap);
                         }
                     }
                     it = ctx->heaps.erase(it);
                 } else {
                     ++it;
+                }
+            }
+            if (hardPressure || critical || constrained || devCurBytes >= (900ull * 1024ull * 1024ull)) {
+                for (auto &[raId, raRec] : ctx->resourceArrays) {
+                    (void)raId;
+                    if (raRec.combinedStridedBuffers.empty()) continue;
+                    for (auto &sb : raRec.combinedStridedBuffers) {
+                        if (!sb.buffer) continue;
+                        uint64_t sLen = static_cast<uint64_t>([sb.buffer length]);
+                        if (sb.heapId != 0) {
+                            auto hit = ctx->heaps.find(sb.heapId);
+                            if (hit != ctx->heaps.end() && hit->second.activeAllocations > 0) {
+                                hit->second.activeAllocations--;
+                                uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1ull;
+                                hit->second.lastUsedCmdSeq = std::max(hit->second.lastUsedCmdSeq, nextSeq);
+                                if (ctx->useMetal4Commands) {
+                                    hit->second.lastUsedM4Tick = std::max(hit->second.lastUsedM4Tick, rbx_metal::NextRetireM4TickLocked(ctx));
+                                }
+                            }
+                        } else {
+                            rbx_metal::UntrackResidencyResourceLocked(ctx, sb.buffer, sLen);
+                        }
+                        rbx_metal::DeferObjectRetirementLocked(ctx, sb.buffer);
+                        evictedObjs.push_back(sb.buffer);
+                        reclaimed += sLen;
+                    }
+                    raRec.combinedStridedBuffers.clear();
                 }
             }
             // Non-destructive LRU pruning across all pressure tiers: only wipe to 0 on an actual
@@ -5668,16 +5773,13 @@ rbx_metal_status_t rbx_metal_memory_trim(
                 for (const auto &kv : ctx->compiledShaderCache) {
                     totalCached += kv.second.size();
                 }
-                uint64_t devCurBytes = ctx->device
-                    ? static_cast<uint64_t>([ctx->device currentAllocatedSize])
-                    : 0ull;
                 const size_t keepShaderEntries = memWarn
                     ? 0u
-                    : ((hardPressure || devCurBytes >= (1200ull * 1024ull * 1024ull))
-                        ? 32u
-                        : ((critical || devCurBytes >= (1024ull * 1024ull * 1024ull))
-                            ? 64u
-                            : ((devCurBytes < (900ull * 1024ull * 1024ull)) ? 384u : 160u)));
+                    : ((hardPressure || devCurBytes >= (1050ull * 1024ull * 1024ull))
+                        ? 16u
+                        : ((critical || devCurBytes >= (900ull * 1024ull * 1024ull))
+                            ? 32u
+                            : 64u));
                 if (totalCached > keepShaderEntries) {
                     std::vector<uint64_t> ticks;
                     ticks.reserve(totalCached);

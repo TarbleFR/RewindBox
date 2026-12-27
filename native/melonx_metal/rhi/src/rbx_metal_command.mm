@@ -251,7 +251,10 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
             ctx->deferredResidencyRemovals.pop_front();
         }
 
-        constexpr uint64_t kRemovalCommitBytesThreshold = 8ull * 1024ull * 1024ull;
+        uint64_t devCurBytes = ctx->device ? static_cast<uint64_t>([ctx->device currentAllocatedSize]) : 0ull;
+        uint64_t removalBytesThreshold = (devCurBytes >= (900ull * 1024ull * 1024ull))
+            ? (2ull * 1024ull * 1024ull)
+            : (8ull * 1024ull * 1024ull);
         constexpr uint32_t kRemovalCommitCountThreshold = 128u;
         constexpr uint32_t kRemovalCommitCadence = 120u;
 
@@ -259,7 +262,7 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
         bool needCommit =
             (forceCommit && hasPendingChanges) ||
             ctx->residencyHasAdditions ||
-            ctx->residencyPendingRemovedBytes >= kRemovalCommitBytesThreshold ||
+            ctx->residencyPendingRemovedBytes >= removalBytesThreshold ||
             ctx->residencyPendingRemovedCount >= kRemovalCommitCountThreshold ||
             (ctx->residencyPendingRemovedCount > 0u && ctx->residencyCommitsSinceRemoval >= kRemovalCommitCadence);
 
@@ -428,7 +431,18 @@ static void CloseM4ComputeEncoderLocked(DeviceContext *ctx) API_AVAILABLE(ios(26
     if (ctx->m4ComputeEncHadBlit) {
         ctx->m4ActiveDirtyStages |= kM4StageBlit;
         ctx->m4QueueDirtyStagesForVertex |= kM4StageBlit;
-        ctx->m4DirtyBufferWriteStagesForVertex |= kM4StageBlit;
+        bool blitWroteNonTexture = ctx->m4ComputeBlitOverflow || ctx->m4ComputeBlitWrittenRanges.empty();
+        if (!blitWroteNonTexture) {
+            for (const auto &r : ctx->m4ComputeBlitWrittenRanges) {
+                if (!r.isTexture) {
+                    blitWroteNonTexture = true;
+                    break;
+                }
+            }
+        }
+        if (blitWroteNonTexture) {
+            ctx->m4DirtyBufferWriteStagesForVertex |= kM4StageBlit;
+        }
     }
     if (ctx->m4ComputeEncHadDispatch) {
         ctx->m4ActiveDirtyStages |= kM4StageDispatch;
@@ -725,6 +739,8 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
         if (!b) continue;
         uint64_t len = static_cast<uint64_t>([b length]);
         if (!forceAll && len <= kArgRingChunkBytes && ctx->argRingFree.size() < kMaxArgRingPoolChunks) {
+            [b setPurgeableState:MTLPurgeableStateVolatile];
+            ctx->argRingFreeVolatile = true;
             ctx->argRingFree.push_back(b);
         } else {
             if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
@@ -751,6 +767,8 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
         if (!b) continue;
         uint64_t len = static_cast<uint64_t>([b length]);
         if (!forceAll && len <= kUploadRingChunkBytes && ctx->uploadRingFree.size() < kMaxUploadRingPoolChunks) {
+            [b setPurgeableState:MTLPurgeableStateVolatile];
+            ctx->uploadRingFreeVolatile = true;
             ctx->uploadRingFree.push_back(b);
         } else {
             if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
@@ -778,6 +796,8 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
         uint64_t len = static_cast<uint64_t>([b length]);
         if (!forceAll && len <= kPrivateScratchRingChunkBytes &&
             ctx->privateScratchRingFree.size() < kMaxPrivateScratchRingPoolChunks) {
+            [b setPurgeableState:MTLPurgeableStateVolatile];
+            ctx->privateScratchRingFreeVolatile = true;
             ctx->privateScratchRingFree.push_back(b);
         } else {
             if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
@@ -954,10 +974,8 @@ void ReleaseRingPoolsLocked(
         ctx->argRingFree.pop_back();
         if (b) {
             uint64_t len = static_cast<uint64_t>([b length]);
-            if (includeActive && b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
+            if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
                 [b setPurgeableState:MTLPurgeableStateEmpty];
-            } else if (ctx->argRingFreeVolatile) {
-                [b setPurgeableState:MTLPurgeableStateNonVolatile];
             }
             UntrackResidencyResourceLocked(ctx, b, len);
             reclaimed += len;
@@ -968,10 +986,8 @@ void ReleaseRingPoolsLocked(
         ctx->uploadRingFree.pop_back();
         if (b) {
             uint64_t len = static_cast<uint64_t>([b length]);
-            if (includeActive && b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
+            if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
                 [b setPurgeableState:MTLPurgeableStateEmpty];
-            } else if (ctx->uploadRingFreeVolatile) {
-                [b setPurgeableState:MTLPurgeableStateNonVolatile];
             }
             UntrackResidencyResourceLocked(ctx, b, len);
             reclaimed += len;
@@ -982,10 +998,8 @@ void ReleaseRingPoolsLocked(
         ctx->privateScratchRingFree.pop_back();
         if (b) {
             uint64_t len = static_cast<uint64_t>([b length]);
-            if (includeActive && b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
+            if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
                 [b setPurgeableState:MTLPurgeableStateEmpty];
-            } else if (ctx->privateScratchRingFreeVolatile) {
-                [b setPurgeableState:MTLPurgeableStateNonVolatile];
             }
             UntrackResidencyResourceLocked(ctx, b, len);
             reclaimed += len;

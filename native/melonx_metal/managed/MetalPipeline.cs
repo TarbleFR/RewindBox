@@ -4376,6 +4376,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             _scratchRawBytes = new byte[minBytes];
         }
+        else if (_scratchRawBytes.Length > 65536 && minBytes <= 16384)
+        {
+            // Release oversized LOH scratch buffer once a smaller draw arrives.
+            _scratchRawBytes = new byte[minBytes];
+        }
         return _scratchRawBytes;
     }
 
@@ -4385,12 +4390,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             _scratchSrcIdx = new uint[minCount];
         }
+        else if (_scratchSrcIdx.Length > 16384 && minCount <= 4096)
+        {
+            _scratchSrcIdx = new uint[minCount];
+        }
         return _scratchSrcIdx;
     }
 
     private uint[] EnsureScratchExp(int minCount)
     {
         if (_scratchExpIdx == null || _scratchExpIdx.Length < minCount)
+        {
+            _scratchExpIdx = new uint[minCount];
+        }
+        else if (_scratchExpIdx.Length > 16384 && minCount <= 4096)
         {
             _scratchExpIdx = new uint[minCount];
         }

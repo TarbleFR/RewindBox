@@ -714,8 +714,8 @@ internal sealed class MetalRenderer : IRenderer
                 deviceBytes = memStats.DeviceCurrentAllocatedBytes;
                 Volatile.Write(ref _lastDeviceAllocatedBytes, (long)deviceBytes);
             }
-            const ulong SoftVramBytes = 1050UL * 1024UL * 1024UL;
-            const ulong HardVramBytes = 1200UL * 1024UL * 1024UL;
+            const ulong SoftVramBytes = 850UL * 1024UL * 1024UL;
+            const ulong HardVramBytes = 1050UL * 1024UL * 1024UL;
             bool vramHigh = deviceBytes >= SoftVramBytes;
             bool vramHard = deviceBytes >= HardVramBytes;
 
@@ -799,7 +799,7 @@ internal sealed class MetalRenderer : IRenderer
                 }
             }
 
-            const ulong ShaderEvictDistressVramBytes = 1450UL * 1024UL * 1024UL;
+            const ulong ShaderEvictDistressVramBytes = 1000UL * 1024UL * 1024UL;
             bool evictDistress = deviceBytes >= ShaderEvictDistressVramBytes || (availPct >= 0 && availPct <= 6);
             bool evictTrigger = _programs.Count > 512 && evictDistress;
             long evictIntervalTicks = freq * 30L;
@@ -850,6 +850,16 @@ internal sealed class MetalRenderer : IRenderer
         _shaderCache.Checkpoint();
         int availPct = HostMemoryBudget.DeviceAvailablePercent;
         _allocator.TrimIfConstrained(availPct >= 0 ? availPct : 25);
+        try
+        {
+            // One-shot LOH compaction safely during pause (never during active gameplay).
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        }
+        catch
+        {
+        }
     }
 
     public bool CancelCompilesAtGuestStop(out int cancelledShaders, out int cancelledPipelines)
