@@ -277,7 +277,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 // depth read; keep streak & full-clear ownership intact so full_clear_dontcare
                 // can promote (once active, stencil stays on-chip and upgrades do not occur).
             } else if (eff_overrides.depth_overwrite_only) {
-                pass_owns_full_clear = true;
                 if (depth_surf->last_depth_pass_discarded) {
                     clear_after_discard = true;
                 }
@@ -314,9 +313,8 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                         !has_stencil_att || !stencil_plan.virtual_plane || stencil_plan.store;
                 }
             }
-            const bool depth_cleared_on_load = started_with_full_clear || clear_after_discard;
             full_clear_dontcare =
-                depth_cleared_on_load && !depth_surf->is_memoryless &&
+                started_with_full_clear && !depth_surf->is_memoryless &&
                 depth_surf->runtime.IsMemorylessDepthEnabled() &&
                 depth_surf->res_scale > 1u && depth_surf->current == Type::Scaled &&
                 depth_surf->levels == 1u &&
@@ -512,8 +510,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                         // on-chip tile clear (zero DRAM read!) and only store if writes occur.
                         desc.stencilAttachment.loadAction = MTLLoadActionClear;
                         desc.stencilAttachment.clearStencil = stencil_plan.value;
-                    } else if (is_memoryless || eff_overrides.discard_stencil_load ||
-                               clear_after_discard) {
+                    } else if (is_memoryless || eff_overrides.discard_stencil_load) {
                         desc.stencilAttachment.loadAction = MTLLoadActionClear;
                         desc.stencilAttachment.clearStencil = 0;
                     } else {
