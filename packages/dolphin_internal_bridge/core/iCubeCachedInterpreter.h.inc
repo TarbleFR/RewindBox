@@ -304,6 +304,7 @@ private:
   struct InterpretOperands;
   struct CompactInstOperands;
   struct PairInstOperands;
+  struct QuadInstOperands;
   struct StackFrameOpOperands;
   struct QuadMemOperands;
   struct QuadAddImmOperands;
@@ -614,6 +615,8 @@ private:
   struct FastFpHandlers;
   [[gnu::cold]] static std::vector<AnyCallback> GetFastFpPairCallbacks();
   [[gnu::cold]] static s32 FastFpPairDisasm(std::ostream& stream, const void* payload);
+  [[gnu::cold]] static std::vector<AnyCallback> GetFastFpChainCallbacks();
+  [[gnu::cold]] static s32 FastFpChainDisasm(std::ostream& stream, const void* payload);
   [[gnu::cold]] static s32 MicroOpRecord(std::ostream& stream, const void* payload);
   // Every micro-op handler (both chain variants), for the disassembler's callback lookup.
   [[gnu::cold]] static std::span<const AnyCallback> GetMicroOpCallbacks();
@@ -864,6 +867,15 @@ struct CachedInterpreter::PairInstOperands
   UGeckoInstruction inst0;
   UGeckoInstruction inst1;
 };
+
+// RewindBox CIR+: 16-byte payload (24-byte record = 6 B/inst for 4 ops, 8 B/inst for 3 ops)
+// for straight-line scalar FP & NEON PS chains (slot 3 unused for 3-op chains).
+struct CachedInterpreter::QuadInstOperands
+{
+  UGeckoInstruction inst[4];
+};
+static_assert(sizeof(CachedInterpreter::QuadInstOperands) == 16 &&
+              sizeof(CachedInterpreter::QuadInstOperands) % alignof(void*) == 0);
 
 // RewindBox CIR+: 8-byte payload (16-byte record total = 5.3 B/inst) for fused 3-op PPC
 // stack-frame prologue (stwu rA,d0(rA); mflr rT; stw rT,d1(rA)) and epilogue

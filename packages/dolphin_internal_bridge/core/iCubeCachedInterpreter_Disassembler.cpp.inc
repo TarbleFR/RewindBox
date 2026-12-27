@@ -301,6 +301,8 @@ CachedInterpreter::BuildDisasmLookupTable()
       add(direct, static_cast<ErasedDisassemble>(CachedInterpreter::InterpretDirectDisasm));
     for (const AnyCallback pair : GetFastFpPairCallbacks())
       add(pair, static_cast<ErasedDisassemble>(CachedInterpreter::FastFpPairDisasm));
+    for (const AnyCallback chain : GetFastFpChainCallbacks())
+      add(chain, static_cast<ErasedDisassemble>(CachedInterpreter::FastFpChainDisasm));
       const auto end = std::ranges::sort(sorted_lookup, {}, &LookupKV::first);
       ASSERT_MSG(DYNA_REC, std::ranges::adjacent_find(sorted_lookup, {}, &LookupKV::first) == end,
                  "Sorted lookup should not contain duplicate keys.");

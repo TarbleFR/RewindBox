@@ -8963,6 +8963,140 @@ struct CachedInterpreter::FastFpHandlers
 #undef CIR_FP_PAIR_REG
   }
 
+  // RewindBox CIR+: 3-op and 4-op straight-line scalar FP & NEON PS super-records (16 B payload,
+  // 0 internal BR x16). Single exiled ChainColdImpl handles any mid-chain fallback without replaying
+  // completed instructions.
+  [[gnu::cold, gnu::noinline]] static s32 ChainColdImpl(PowerPC::PowerPCState& ppc_state,
+                                                        const void* payload,
+                                                        const void* const* ci_pages,
+                                                        const u32* ci_dbat, u32 start, u32 count)
+  {
+    const auto& ops = *static_cast<const QuadInstOperands*>(payload);
+    for (u32 k = start; k < count; ++k)
+      RunPairOpCold(ppc_state, ops.inst[k], ci_pages, ci_dbat);
+    CI_CHAIN_EXIT(payload, sizeof(QuadInstOperands));
+  }
+
+  template <u32 Start, u32 Count>
+  [[gnu::cold, gnu::noinline]] static s32 ChainCold(PowerPC::PowerPCState& ppc_state,
+                                                    const void* payload,
+                                                    const void* const* ci_pages,
+                                                    const u32* ci_dbat)
+  {
+    CI_MUSTTAIL return ChainColdImpl(ppc_state, payload, ci_pages, ci_dbat, Start, Count);
+  }
+
+  template <PairOp A, PairOp B, PairOp C>
+  static s32 RunTriple(PowerPC::PowerPCState& ppc_state, const void* payload,
+                       const void* const* ci_pages, const u32* ci_dbat)
+  {
+    static_assert(sizeof(QuadInstOperands) == 16 &&
+                  sizeof(QuadInstOperands) % alignof(AnyCallback) == 0);
+    if constexpr (PairOpNeedsRNE(A) || PairOpNeedsRNE(B) || PairOpNeedsRNE(C))
+    {
+      if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
+        CI_MUSTTAIL return ChainCold<0, 3>(ppc_state, payload, ci_pages, ci_dbat);
+    }
+    const auto& ops = *static_cast<const QuadInstOperands*>(payload);
+    if (!ExecPairOp<A>(ppc_state, ops.inst[0], ci_pages)) [[unlikely]]
+      CI_MUSTTAIL return ChainCold<0, 3>(ppc_state, payload, ci_pages, ci_dbat);
+    if (!ExecPairOp<B>(ppc_state, ops.inst[1], ci_pages)) [[unlikely]]
+      CI_MUSTTAIL return ChainCold<1, 3>(ppc_state, payload, ci_pages, ci_dbat);
+    if (!ExecPairOp<C>(ppc_state, ops.inst[2], ci_pages)) [[unlikely]]
+      CI_MUSTTAIL return ChainCold<2, 3>(ppc_state, payload, ci_pages, ci_dbat);
+    CI_CHAIN_EXIT(payload, sizeof(QuadInstOperands));
+  }
+
+  template <PairOp A, PairOp B, PairOp C, PairOp D>
+  static s32 RunQuad(PowerPC::PowerPCState& ppc_state, const void* payload,
+                     const void* const* ci_pages, const u32* ci_dbat)
+  {
+    static_assert(sizeof(QuadInstOperands) == 16 &&
+                  sizeof(QuadInstOperands) % alignof(AnyCallback) == 0);
+    if constexpr (PairOpNeedsRNE(A) || PairOpNeedsRNE(B) || PairOpNeedsRNE(C) || PairOpNeedsRNE(D))
+    {
+      if (ppc_state.fpscr.RN != Common::FPU::ROUND_NEAR) [[unlikely]]
+        CI_MUSTTAIL return ChainCold<0, 4>(ppc_state, payload, ci_pages, ci_dbat);
+    }
+    const auto& ops = *static_cast<const QuadInstOperands*>(payload);
+    if (!ExecPairOp<A>(ppc_state, ops.inst[0], ci_pages)) [[unlikely]]
+      CI_MUSTTAIL return ChainCold<0, 4>(ppc_state, payload, ci_pages, ci_dbat);
+    if (!ExecPairOp<B>(ppc_state, ops.inst[1], ci_pages)) [[unlikely]]
+      CI_MUSTTAIL return ChainCold<1, 4>(ppc_state, payload, ci_pages, ci_dbat);
+    if (!ExecPairOp<C>(ppc_state, ops.inst[2], ci_pages)) [[unlikely]]
+      CI_MUSTTAIL return ChainCold<2, 4>(ppc_state, payload, ci_pages, ci_dbat);
+    if (!ExecPairOp<D>(ppc_state, ops.inst[3], ci_pages)) [[unlikely]]
+      CI_MUSTTAIL return ChainCold<3, 4>(ppc_state, payload, ci_pages, ci_dbat);
+    CI_CHAIN_EXIT(payload, sizeof(QuadInstOperands));
+  }
+
+#define CIR_FASTFP_SCALAR_QUADS(X)                                                                 \
+  X(LFS, LFS, FMULS, FMADDS)        X(LFS, FMULS, LFS, FMADDS)                                     \
+  X(LFS, FMADDS, LFS, FMADDS)       X(LFS, LFS, FMADDS, FMADDS)                                    \
+  X(FMULS, FMADDS, FMADDS, STFS)    X(FMADDS, FMADDS, FMADDS, STFS)                                \
+  X(LFS, FMULS, FMADDS, STFS)       X(LFS, LFS, FADDS, STFS)                                       \
+  X(LFS, LFS, FSUBS, STFS)          X(LFS, LFS, FMULS, STFS)
+
+#define CIR_FASTFP_SCALAR_TRIPLES(X)                                                               \
+  X(LFS, FMULS, FMADDS)             X(LFS, FMADDS, FMADDS)                                         \
+  X(FMULS, FMADDS, FMADDS)          X(LFS, FMULS, STFS)                                            \
+  X(LFS, FADDS, STFS)               X(LFS, FSUBS, STFS)                                            \
+  X(LFS, FMADDS, STFS)              X(FMULS, FMADDS, STFS)
+
+#define CIR_FASTFP_NEON_QUADS(X)                                                                   \
+  X(PSQL, PS_MULS0, PSQL, PS_MADDS1) X(PSQL, PS_MADDS0, PSQL, PS_MADDS1)                           \
+  X(PSQL, PS_MUL, PSQL, PS_MADD)
+
+#define CIR_FASTFP_NEON_TRIPLES(X)                                                                 \
+  X(PS_MULS0, PS_MADDS1, PS_MADDS0) X(PSQL, PS_MADD, PS_MADD)                                      \
+  X(PS_MADD, PS_MADD, PSQST)
+
+  [[gnu::cold]] static AnyCallback PickQuad(PairOp a, PairOp b, PairOp c, PairOp d)
+  {
+#define CIR_FP_QUAD_PICK(A, B, C, D)                                                               \
+  if (a == PairOp::A && b == PairOp::B && c == PairOp::C && d == PairOp::D)                        \
+    return AnyCallback{RunQuad<PairOp::A, PairOp::B, PairOp::C, PairOp::D>};
+    CIR_FASTFP_SCALAR_QUADS(CIR_FP_QUAD_PICK)
+#if defined(_M_ARM_64) || defined(__aarch64__)
+    CIR_FASTFP_NEON_QUADS(CIR_FP_QUAD_PICK)
+#endif
+#undef CIR_FP_QUAD_PICK
+    return nullptr;
+  }
+
+  [[gnu::cold]] static AnyCallback PickTriple(PairOp a, PairOp b, PairOp c)
+  {
+#define CIR_FP_TRIPLE_PICK(A, B, C)                                                                \
+  if (a == PairOp::A && b == PairOp::B && c == PairOp::C)                                          \
+    return AnyCallback{RunTriple<PairOp::A, PairOp::B, PairOp::C>};
+    CIR_FASTFP_SCALAR_TRIPLES(CIR_FP_TRIPLE_PICK)
+#if defined(_M_ARM_64) || defined(__aarch64__)
+    CIR_FASTFP_NEON_TRIPLES(CIR_FP_TRIPLE_PICK)
+#endif
+#undef CIR_FP_TRIPLE_PICK
+    return nullptr;
+  }
+
+  [[gnu::cold]] static void AppendChainDisasmCallbacks(std::vector<AnyCallback>& out)
+  {
+#define CIR_FP_QUAD_REG(A, B, C, D)                                                                \
+  out.push_back(AnyCallback{RunQuad<PairOp::A, PairOp::B, PairOp::C, PairOp::D>});
+#define CIR_FP_TRIPLE_REG(A, B, C)                                                                 \
+  out.push_back(AnyCallback{RunTriple<PairOp::A, PairOp::B, PairOp::C>});
+    CIR_FASTFP_SCALAR_QUADS(CIR_FP_QUAD_REG)
+    CIR_FASTFP_SCALAR_TRIPLES(CIR_FP_TRIPLE_REG)
+#if defined(_M_ARM_64) || defined(__aarch64__)
+    CIR_FASTFP_NEON_QUADS(CIR_FP_QUAD_REG)
+    CIR_FASTFP_NEON_TRIPLES(CIR_FP_TRIPLE_REG)
+#endif
+#undef CIR_FP_QUAD_REG
+#undef CIR_FP_TRIPLE_REG
+  }
+
+#undef CIR_FASTFP_SCALAR_QUADS
+#undef CIR_FASTFP_SCALAR_TRIPLES
+#undef CIR_FASTFP_NEON_QUADS
+#undef CIR_FASTFP_NEON_TRIPLES
 #undef CIR_FASTFP_SCALAR_PAIRS
 #undef CIR_FASTFP_NEON_PAIRS
 };
@@ -8979,6 +9113,21 @@ struct CachedInterpreter::FastFpHandlers
   const auto& ops = *static_cast<const PairInstOperands*>(payload);
   fmt::println(stream, "FastFpPair(inst0={:#010x}, inst1={:#010x})", ops.inst0.hex, ops.inst1.hex);
   return sizeof(AnyCallback) + sizeof(PairInstOperands);
+}
+
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetFastFpChainCallbacks()
+{
+  std::vector<AnyCallback> callbacks;
+  FastFpHandlers::AppendChainDisasmCallbacks(callbacks);
+  return callbacks;
+}
+
+[[gnu::cold]] s32 CachedInterpreter::FastFpChainDisasm(std::ostream& stream, const void* payload)
+{
+  const auto& ops = *static_cast<const QuadInstOperands*>(payload);
+  fmt::println(stream, "FastFpChain({:#010x}, {:#010x}, {:#010x}, {:#010x})", ops.inst[0].hex,
+               ops.inst[1].hex, ops.inst[2].hex, ops.inst[3].hex);
+  return sizeof(AnyCallback) + sizeof(QuadInstOperands);
 }
 
 [[gnu::cold]] CachedInterpreter::AnyCallback
@@ -10453,6 +10602,78 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 mark_single_range(i, i + n - 1);
                 i += n - 1;
                 continue;
+              }
+            }
+          }
+
+          // RewindBox CIR+: 3-op and 4-op straight-line scalar FP & NEON PS super-records (placed
+          // after FusedGpCopy/FctiwzStfdLwz/QuadMem and before 2-op FastFpPair).
+          if (load_store_fast && s_micro_pairs && s_dead_fprf_elim && !IsDebuggingEnabled() &&
+              !s_cir_profile && !s_microop_fusion_validate && !s_specialized_ops_validate &&
+              !s_dead_flag_elim_validate && !s_dead_fprf_elim_validate && !jo.memcheck &&
+              (i + 2) < code_block.m_num_instructions)
+          {
+            const auto p0 = FastFpHandlers::ClassifyPairOp(op, s_ps_neon_direct);
+            if (p0 != FastFpHandlers::PairOp::NONE)
+            {
+              const PPCAnalyst::CodeOp& op1 = m_code_buffer[i + 1];
+              const PPCAnalyst::CodeOp& op2 = m_code_buffer[i + 2];
+              if (!ShouldHandleFPExceptionForInstruction(&op1) &&
+                  !ShouldHandleFPExceptionForInstruction(&op2))
+              {
+                const auto p1 = FastFpHandlers::ClassifyPairOp(op1, s_ps_neon_direct);
+                const auto p2 = (p1 != FastFpHandlers::PairOp::NONE) ?
+                                    FastFpHandlers::ClassifyPairOp(op2, s_ps_neon_direct) :
+                                    FastFpHandlers::PairOp::NONE;
+                AnyCallback chain_cb = nullptr;
+                u32 chain_len = 0;
+                if (p2 != FastFpHandlers::PairOp::NONE && (i + 3) < code_block.m_num_instructions)
+                {
+                  const PPCAnalyst::CodeOp& op3 = m_code_buffer[i + 3];
+                  if (!ShouldHandleFPExceptionForInstruction(&op3))
+                  {
+                    const auto p3 = FastFpHandlers::ClassifyPairOp(op3, s_ps_neon_direct);
+                    if (p3 != FastFpHandlers::PairOp::NONE)
+                    {
+                      chain_cb = FastFpHandlers::PickQuad(p0, p1, p2, p3);
+                      if (chain_cb != nullptr)
+                        chain_len = 4;
+                    }
+                  }
+                }
+                if (chain_cb == nullptr && p2 != FastFpHandlers::PairOp::NONE)
+                {
+                  chain_cb = FastFpHandlers::PickTriple(p0, p1, p2);
+                  if (chain_cb != nullptr)
+                    chain_len = 3;
+                }
+                if (chain_cb != nullptr)
+                {
+                  QuadInstOperands qops{};
+                  for (u32 k = 0; k < chain_len; ++k)
+                  {
+                    const PPCAnalyst::CodeOp& ck = m_code_buffer[i + k];
+                    UGeckoInstruction inst_k = ck.inst;
+                    if (s_dead_flag_elim && DeadFlagElimApplies(ck))
+                      inst_k.Rc = 0;
+                    qops.inst[k] = inst_k;
+                    if (k != 0)
+                    {
+                      js.downcountAmount += ck.opinfo->num_cycles;
+                      if (ck.opinfo->flags & FL_LOADSTORE)
+                        ++js.numLoadStoreInst;
+                      if (ck.opinfo->flags & FL_USE_FPU)
+                        ++js.numFloatingPointInst;
+                    }
+                  }
+                  prev_micro_record = nullptr;
+                  last_micro_record = nullptr;
+                  last_epilogue_record = nullptr;
+                  WriteChainable(chain_cb, &qops, sizeof(qops));
+                  mark_single_range(i, i + chain_len - 1);
+                  i += chain_len - 1;
+                  continue;
+                }
               }
             }
           }
