@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52097700142,
-  "job": 161091115608,
+  "run": 52132286547,
+  "job": 161201735964,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17971970844,
-  "name": "AzaharMetalCore-0705665ce5c529bfcc8ced725fd682dcdc0f13d9",
-  "bytes": 8213014,
-  "sha256": "581e9e53accd2c930edf2b5151f45e0c26b3d3ed334a698340b4cf88f2fe1a74",
-  "expiresAt": "2027-01-10T10:55:58Z",
+  "artifact": 17984039873,
+  "name": "AzaharMetalCore-f5e36e1e7b0e7da638609c9fb533c88216c89ae4",
+  "bytes": 8215025,
+  "sha256": "c196653e3f5ca55f9eaad3abcca6982c79610b774ab42a33705a9a95017549bc",
+  "expiresAt": "2027-01-10T15:48:20Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "f1ebd65440dffb2a28f5ba1cd9325b53f93f14f222322024dc83afdc30e75478",
-      "bytes": 31828048
+      "sha256": "7829df5578cee63b79799d67203ebb9c6fc27a6786b0b79c131878d372e0633d",
+      "bytes": 31828512
     }
   },
   "metallib": {
     "sha256": "3634144e82597d712352d153d93ed0202c9c60dbe3e86fc00e3ed362cb399735",
     "bytes": 145318
   },
-  "packagedFingerprint": "668a3f39b81b7ce5a964a39a1ad7acb416f30f709adac2131f2311fbfeeadea2",
+  "packagedFingerprint": "e33538f817cd9ee5c4817711badffd21a583b185a9ac788fb7255809528d92f5",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52042984898,
-    "artifact": 17949905001,
-    "packagedFingerprint": "ee8b28cf34c29b39258f5778500b9e1b5d6f7447b00b7aa2e76479addfa21420",
-    "reason": "rc85: revert 69c3bc5a8 dynamic lighting branch guard (msl4_v8), 16 MiB vertex stream ring, uniform VS PrimaryColor.a resolution"
+    "run": 52097700142,
+    "artifact": 17971970844,
+    "packagedFingerprint": "668a3f39b81b7ce5a964a39a1ad7acb416f30f709adac2131f2311fbfeeadea2",
+    "reason": "rc86: outer-pad dirty extent tracking + dead depth store discard on overwrite-only passes, multi-step uniform VS ResolvePrimaryColorAlpha, compile-time zero-specular FS lighting specialization"
   }
 }
