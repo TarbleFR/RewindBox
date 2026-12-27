@@ -202,14 +202,20 @@ CachedInterpreter::BuildDisasmLookupTable()
         add(pick(true), static_cast<ErasedDisassemble>(CachedInterpreter::LoadStoreFastChecked));
       }
     }
+    for (const AnyCallback gp_ls : GetLoadStoreFastGpCallbacks())
+      add(gp_ls, static_cast<ErasedDisassemble>(CachedInterpreter::LoadStoreFast));
     for (const AnyCallback handler : GetMicroOpCallbacks())
       add(handler, static_cast<ErasedDisassemble>(MicroOpRecord));
+    for (const AnyCallback gp_mop : GetMicroOpGpCallbacks())
+      add(gp_mop, static_cast<ErasedDisassemble>(MicroOpRecord));
     for (const AnyCallback pair : GetMicroOpPairCallbacks())
       add(pair, static_cast<ErasedDisassemble>(MicroOpPairRecord));
     for (const AnyCallback frame_op : GetStackFrameOpCallbacks())
       add(frame_op, static_cast<ErasedDisassemble>(StackFrameOpDisasm));
     for (const AnyCallback quad_mem : GetQuadMemCallbacks())
       add(quad_mem, static_cast<ErasedDisassemble>(QuadMemDisasm));
+    for (const AnyCallback quad_gp : GetQuadMemGpCallbacks())
+      add(quad_gp, static_cast<ErasedDisassemble>(QuadMemDisasm));
     add(AnyCallback{QuadAddImm}, static_cast<ErasedDisassemble>(QuadAddImmDisasm));
     add(AnyCallback{FctiwzStfdLwz}, static_cast<ErasedDisassemble>(FctiwzStfdLwzDisasm));
     for (int form = 0; form < 3 * 2 * 2 * 4; ++form)

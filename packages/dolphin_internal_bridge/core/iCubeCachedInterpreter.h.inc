@@ -449,6 +449,15 @@ private:
   static s32 ChainToNonChainEntry(PowerPC::PowerPCState& ppc_state, const void* target_entry, const void* const* ci_pages, const u32* ci_dbat);
   template <CIMemKind kind, bool indexed, bool update, bool checked>
   [[gnu::always_inline]] static inline s32 LoadStoreFastBody(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  // RewindBox CIR+: shared cold gather-pipe burst flush tail-call helper (2 instantiations).
+  template <std::size_t PayloadBytes>
+  static s32 GPFlushNext(PowerPC::PowerPCState& ppc_state, const void* payload,
+                         const void* const* ci_pages, const u32* ci_dbat);
+  // RewindBox CIR+: self-specialized leaf gather-pipe fast paths for STFS/STFD/PSQST.
+  template <CIMemKind kind>
+  static s32 LoadStoreFastGp(PowerPC::PowerPCState& ppc_state, const void* payload,
+                             const void* const* ci_pages, const u32* ci_dbat);
+  [[gnu::cold]] static std::vector<AnyCallback> GetLoadStoreFastGpCallbacks();
   template <CIMemKind kind, bool indexed, bool update>
   static s32 LoadStoreFast(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   template <CIMemKind kind, bool indexed, bool update>
@@ -617,6 +626,7 @@ private:
   [[gnu::cold]] static s32 MicroOpRecord(std::ostream& stream, const void* payload);
   // Every micro-op handler (both chain variants), for the disassembler's callback lookup.
   [[gnu::cold]] static std::span<const AnyCallback> GetMicroOpCallbacks();
+  [[gnu::cold]] static std::vector<AnyCallback> GetMicroOpGpCallbacks();
   // Every fused-pair handler, likewise.
   [[gnu::cold]] static std::vector<AnyCallback> GetMicroOpPairCallbacks();
   [[gnu::cold]] static s32 MicroOpPairRecord(std::ostream& stream, const void* payload);
@@ -634,8 +644,12 @@ private:
   static s32 QuadMemCold(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   template <int kind>
   static s32 QuadMem(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
+  template <int kind>
+  static s32 QuadMemGp(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static AnyCallback GetQuadMemCallback(int kind);
+  [[gnu::cold]] static AnyCallback GetQuadMemGpCallback(int kind);
   [[gnu::cold]] static std::vector<AnyCallback> GetQuadMemCallbacks();
+  [[gnu::cold]] static std::vector<AnyCallback> GetQuadMemGpCallbacks();
   [[gnu::cold]] static s32 QuadMemDisasm(std::ostream& stream, const void* payload);
   static s32 QuadAddImm(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat);
   [[gnu::cold]] static s32 QuadAddImmDisasm(std::ostream& stream, const void* payload);

@@ -3743,21 +3743,21 @@ inline bool CI_TryGatherPipeStore(PowerPC::PowerPCState& ppc_state, const u32* c
     {
       return false;
     }
-    // FastWriteN + FastCheckGatherPipe rather than WriteN: same append, same burst threshold, minus
-    // WriteN's CompileExceptionCheck(FIFOWrite) probe, which only feeds a JIT-only recompile hint the
-    // CachedInterpreter never reads (see the note in CI_SlowMem).
+    // Inlined gather-pipe append (zero cross-TU FastWriteN calls); flush only on 32-byte burst.
+    int stored;
     if constexpr (kind == CIMemKind::STW)
-      s_gpfifo->FastWrite32(ppc_state.gpr[inst.RS]);
+      stored = CI_GatherPipeFastStore<u32>(ppc_state, ci_dbat, ea, ppc_state.gpr[inst.RS]);
     else if constexpr (kind == CIMemKind::STH)
-      s_gpfifo->FastWrite16(static_cast<u16>(ppc_state.gpr[inst.RS]));
+      stored = CI_GatherPipeFastStore<u16>(ppc_state, ci_dbat, ea, static_cast<u16>(ppc_state.gpr[inst.RS]));
     else if constexpr (kind == CIMemKind::STB)
-      s_gpfifo->FastWrite8(static_cast<u8>(ppc_state.gpr[inst.RS]));
+      stored = CI_GatherPipeFastStore<u8>(ppc_state, ci_dbat, ea, static_cast<u8>(ppc_state.gpr[inst.RS]));
     else if constexpr (kind == CIMemKind::STFS)
-      s_gpfifo->FastWrite32(ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64()));
+      stored = CI_GatherPipeFastStore<u32>(ppc_state, ci_dbat, ea, ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64()));
     else
-      s_gpfifo->FastWrite64(ppc_state.ps[inst.FS].PS0AsU64());
-    s_gpfifo->FastCheckGatherPipe();
-    return true;
+      stored = CI_GatherPipeFastStore<u64>(ppc_state, ci_dbat, ea, ppc_state.ps[inst.FS].PS0AsU64());
+    if (stored == 2) [[unlikely]]
+      s_gpfifo->FastCheckGatherPipe();
+    return stored != 0;
   }
   else
   {
@@ -4084,7 +4084,20 @@ inline s32 CachedInterpreter::LoadStoreFastColdBody(PowerPC::PowerPCState& ppc_s
     const u32 ea = ppc_state.gpr[inst.RA] +
                    (indexed ? ppc_state.gpr[inst.RB] : static_cast<u32>(s32{inst.SIMM_16}));
     if (!update && CI_TryGatherPipeStore<kind>(ppc_state, ci_dbat, inst, ea))
+    {
+      if constexpr (!checked && (kind == CIMemKind::STFS || kind == CIMemKind::STFD))
+      {
+        if (!indexed)
+        {
+          auto* const cb_slot =
+              const_cast<AnyCallback*>(reinterpret_cast<const AnyCallback*>(payload) - 1);
+          const AnyCallback orig_cb{LoadStoreFast<kind, false, false>};
+          if (*cb_slot == orig_cb)
+            *cb_slot = AnyCallback{LoadStoreFastGp<kind>};
+        }
+      }
       CI_CHAIN_EXIT(payload, sizeof(Record));
+    }
   }
   else if constexpr (kind == CIMemKind::PSQST)
   {
@@ -4096,7 +4109,20 @@ inline s32 CachedInterpreter::LoadStoreFastColdBody(PowerPC::PowerPCState& ppc_s
     const u32 ea = ppc_state.gpr[inst.RA] +
                    (indexed ? ppc_state.gpr[inst.RB] : static_cast<u32>(s32{inst.SIMM_12}));
     if (!update && CI_TryGatherPipePsqStore(ppc_state, ci_dbat, inst, indexed, ea))
+    {
+      if constexpr (!checked)
+      {
+        if (!indexed)
+        {
+          auto* const cb_slot =
+              const_cast<AnyCallback*>(reinterpret_cast<const AnyCallback*>(payload) - 1);
+          const AnyCallback orig_cb{LoadStoreFast<CIMemKind::PSQST, false, false>};
+          if (*cb_slot == orig_cb)
+            *cb_slot = AnyCallback{LoadStoreFastGp<CIMemKind::PSQST>};
+        }
+      }
       CI_CHAIN_EXIT(payload, sizeof(Record));
+    }
   }
   // Exact generic interpreter semantics for DSI/alignment/MMIO/non-fast-path cases.
   if constexpr (checked)
@@ -4422,6 +4448,67 @@ inline s32 CachedInterpreter::LoadStoreFastBody(PowerPC::PowerPCState& ppc_state
   if constexpr (update)
     ppc_state.gpr[inst.RA] = ea;
   CI_CHAIN_EXIT(payload, sizeof(Record));
+}
+
+template <std::size_t PayloadBytes>
+[[gnu::noinline]] s32 CachedInterpreter::GPFlushNext(PowerPC::PowerPCState& ppc_state,
+                                                     const void* payload,
+                                                     const void* const* ci_pages,
+                                                     const u32* ci_dbat)
+{
+  s_gpfifo->FastCheckGatherPipe();
+  CI_CHAIN_EXIT(payload, PayloadBytes);
+}
+
+template <CIMemKind kind>
+s32 CachedInterpreter::LoadStoreFastGp(PowerPC::PowerPCState& ppc_state, const void* payload,
+                                       const void* const* ci_pages, const u32* ci_dbat)
+{
+  const UGeckoInstruction inst = static_cast<const CompactInstOperands*>(payload)->inst;
+  if constexpr (kind == CIMemKind::STFS || kind == CIMemKind::STFD)
+  {
+    const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+    const int stored =
+        (kind == CIMemKind::STFS) ?
+            CI_GatherPipeFastStore<u32>(ppc_state, ci_dbat, ea,
+                                        ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64())) :
+            CI_GatherPipeFastStore<u64>(ppc_state, ci_dbat, ea, ppc_state.ps[inst.FS].PS0AsU64());
+    if (stored == 1) [[likely]]
+      CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
+    if (stored == 2) [[unlikely]]
+      CI_MUSTTAIL return GPFlushNext<sizeof(CompactInstOperands)>(ppc_state, payload, ci_pages,
+                                                                  ci_dbat);
+    CI_MUSTTAIL return LoadStoreFast<kind, false, false>(ppc_state, payload, ci_pages, ci_dbat);
+  }
+  else
+  {
+    const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_12});
+    const bool single = inst.W != 0;
+    const u32 size = single ? sizeof(u32) : 2 * sizeof(u32);
+    const UGQR gqr(ppc_state.spr[SPR_GQR0 + inst.I]);
+    if (HID2(ppc_state).LSQE != 0 && !ppc_state.msr.LE && (ea & 3u) == 0 &&
+        (ea & 0xFFFu) + size <= 0x1000u && gqr.st_type == QUANTIZE_FLOAT &&
+        CI_IsGatherPipeWrite(ci_dbat, ea)) [[likely]]
+    {
+      const auto& fs = ppc_state.ps[inst.RS];
+      if (CI_GatherPipeAppendPsqFloat(ppc_state, fs.PS0AsU64(), fs.PS1AsU64(), single)) [[unlikely]]
+        CI_MUSTTAIL return GPFlushNext<sizeof(CompactInstOperands)>(ppc_state, payload, ci_pages,
+                                                                    ci_dbat);
+      CI_CHAIN_EXIT(payload, sizeof(CompactInstOperands));
+    }
+    CI_MUSTTAIL return LoadStoreFast<CIMemKind::PSQST, false, false>(ppc_state, payload, ci_pages,
+                                                                     ci_dbat);
+  }
+}
+
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback>
+CachedInterpreter::GetLoadStoreFastGpCallbacks()
+{
+  return {
+      AnyCallback{LoadStoreFastGp<CIMemKind::STFS>},
+      AnyCallback{LoadStoreFastGp<CIMemKind::STFD>},
+      AnyCallback{LoadStoreFastGp<CIMemKind::PSQST>},
+  };
 }
 
 template <CIMemKind kind, bool indexed, bool update>
@@ -5628,7 +5715,7 @@ inline bool CI_MicroMemAccess(PowerPC::PowerPCState& ppc_state, const MicroOpPay
 // right here with the inlined fast write; everything else runs the generic interpreter handler, which
 // is always correct. Out of line on purpose: this is where the calls live.
 template <CIMemKind kind, bool indexed, bool update>
-[[gnu::noinline]] void CI_SlowMem(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m,
+[[gnu::noinline]] bool CI_SlowMem(PowerPC::PowerPCState& ppc_state, const MicroOpPayload& m,
                                   const void* const* ci_pages, const u32* ci_dbat)
 {
   const u32 ea = CI_MicroMemEA<indexed>(ppc_state, m);
@@ -5653,7 +5740,7 @@ template <CIMemKind kind, bool indexed, bool update>
     if (stored == 2)
       s_gpfifo->FastCheckGatherPipe();
     if (stored != 0)
-      return;
+      return true;
   }
   // RewindBox CIR+: handle unaligned intra-page RAM accesses on the cold path (0 hot-path tax).
   if constexpr (kind == CIMemKind::LWZ || kind == CIMemKind::LHZ || kind == CIMemKind::LHA ||
@@ -5680,7 +5767,7 @@ template <CIMemKind kind, bool indexed, bool update>
           CI_WriteHost<u16>(host, Common::swap16(static_cast<u16>(ppc_state.gpr[m.rd])));
         if constexpr (update)
           ppc_state.gpr[m.ra] = ea;
-        return;
+        return false;
       }
     }
   }
@@ -5716,6 +5803,7 @@ template <CIMemKind kind, bool indexed, bool update>
   else
     Interpreter::GetInterpreterOp(inst)(*s_interpreter, inst);
 #undef CI_SLOW_DISPATCH
+  return false;
 }
 
 }  // namespace
@@ -6552,12 +6640,73 @@ struct CachedInterpreter::MicroOpHandlers
   // Null when (a, b) is not a fused pair.
   static AnyCallback GetPair(MicroOpCode a, MicroOpCode b);
 
+  // RewindBox CIR+: self-specialized leaf gather-pipe store handlers (zero cross-TU calls).
+  static s32 MEM_STW_GP(PowerPC::PowerPCState& ppc_state, const void* payload,
+                        const void* const* ci_pages, const u32* ci_dbat)
+  {
+    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
+    const u32 ea = CI_MicroMemEA<false>(ppc_state, m);
+    const int stored = CI_GatherPipeFastStore<u32>(ppc_state, ci_dbat, ea, ppc_state.gpr[m.rd]);
+    if (stored == 1) [[likely]]
+      CI_MICRO_NEXT();
+    if (stored == 2) [[unlikely]]
+      CI_MUSTTAIL return GPFlushNext<sizeof(MicroOpPayload)>(ppc_state, payload, ci_pages, ci_dbat);
+    CI_MUSTTAIL return MEM_STW(ppc_state, payload, ci_pages, ci_dbat);
+  }
+  static s32 MEM_STH_GP(PowerPC::PowerPCState& ppc_state, const void* payload,
+                        const void* const* ci_pages, const u32* ci_dbat)
+  {
+    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
+    const u32 ea = CI_MicroMemEA<false>(ppc_state, m);
+    const int stored =
+        CI_GatherPipeFastStore<u16>(ppc_state, ci_dbat, ea, static_cast<u16>(ppc_state.gpr[m.rd]));
+    if (stored == 1) [[likely]]
+      CI_MICRO_NEXT();
+    if (stored == 2) [[unlikely]]
+      CI_MUSTTAIL return GPFlushNext<sizeof(MicroOpPayload)>(ppc_state, payload, ci_pages, ci_dbat);
+    CI_MUSTTAIL return MEM_STH(ppc_state, payload, ci_pages, ci_dbat);
+  }
+  static s32 MEM_STB_GP(PowerPC::PowerPCState& ppc_state, const void* payload,
+                        const void* const* ci_pages, const u32* ci_dbat)
+  {
+    const MicroOpPayload& m = *static_cast<const MicroOpPayload*>(payload);
+    const u32 ea = CI_MicroMemEA<false>(ppc_state, m);
+    const int stored =
+        CI_GatherPipeFastStore<u8>(ppc_state, ci_dbat, ea, static_cast<u8>(ppc_state.gpr[m.rd]));
+    if (stored == 1) [[likely]]
+      CI_MICRO_NEXT();
+    if (stored == 2) [[unlikely]]
+      CI_MUSTTAIL return GPFlushNext<sizeof(MicroOpPayload)>(ppc_state, payload, ci_pages, ci_dbat);
+    CI_MUSTTAIL return MEM_STB(ppc_state, payload, ci_pages, ci_dbat);
+  }
+
   // The memory micro-op cannot take the direct path: CI_SlowMem, then carry on. Same signature, so
   // both hops are tail calls and the hot handlers never make a call.
   template <CIMemKind kind, bool indexed, bool update>
   [[gnu::noinline]] static s32 MemSlow(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
-    CI_SlowMem<kind, indexed, update>(ppc_state, *static_cast<const MicroOpPayload*>(payload), ci_pages, ci_dbat);
+    const bool hit_gp = CI_SlowMem<kind, indexed, update>(
+        ppc_state, *static_cast<const MicroOpPayload*>(payload), ci_pages, ci_dbat);
+    if constexpr (!indexed && !update &&
+                  (kind == CIMemKind::STW || kind == CIMemKind::STH || kind == CIMemKind::STB))
+    {
+      if (hit_gp)
+      {
+        auto* const cb_slot =
+            const_cast<AnyCallback*>(reinterpret_cast<const AnyCallback*>(payload) - 1);
+        constexpr AnyCallback orig_cb =
+            (kind == CIMemKind::STW) ? AnyCallback{MEM_STW} :
+            (kind == CIMemKind::STH) ? AnyCallback{MEM_STH} :
+                                       AnyCallback{MEM_STB};
+        constexpr AnyCallback gp_cb =
+            (kind == CIMemKind::STW) ? AnyCallback{MEM_STW_GP} :
+            (kind == CIMemKind::STH) ? AnyCallback{MEM_STH_GP} :
+                                       AnyCallback{MEM_STB_GP};
+        if (*cb_slot == orig_cb)
+          *cb_slot = gp_cb;
+      }
+    }
+    (void)hit_gp;
     CI_MICRO_NEXT();
   }
 };
@@ -6790,6 +6939,15 @@ const CachedInterpreter::AnyCallback
 std::span<const CachedInterpreter::AnyCallback> CachedInterpreter::GetMicroOpCallbacks()
 {
   return {MicroOpHandlers::table, static_cast<size_t>(MicroOpCode::COUNT)};
+}
+
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetMicroOpGpCallbacks()
+{
+  return {
+      AnyCallback{MicroOpHandlers::MEM_STW_GP},
+      AnyCallback{MicroOpHandlers::MEM_STH_GP},
+      AnyCallback{MicroOpHandlers::MEM_STB_GP},
+  };
 }
 
 // RewindBox CIR+: fused 3-op PowerPC function prologue & epilogue (4 leaf handlers, ~400 B .text).
@@ -7285,6 +7443,69 @@ s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* pay
   CI_CHAIN_EXIT(payload, sizeof(QuadMemOperands));
 }
 
+// RewindBox CIR+: hot same-address gather-pipe burst (1=STW, 3=STFS, 5=STFD, 7=PSQST).
+// Checks BAT gather-pipe mapping once, writes all 3-4 items inline into gather_pipe_ptr (<=32 B),
+// and performs a single burst check at the end.
+template <int kind>
+s32 CachedInterpreter::QuadMemGp(PowerPC::PowerPCState& ppc_state, const void* payload,
+                                 const void* const* ci_pages, const u32* ci_dbat)
+{
+  static_assert(sizeof(QuadMemOperands) == 16);
+  const auto& ops = *static_cast<const QuadMemOperands*>(payload);
+  constexpr u32 gp_size = (kind == 5 || kind == 7) ? 8u : 4u;
+  const u32 ea0 = ppc_state.gpr[ops.ra] + static_cast<u32>(s32{ops.off[0]});
+  bool ok = !ppc_state.msr.LE && (ea0 & 3u) == 0 && (ea0 & 0xFFFu) + gp_size <= 0x1000u &&
+            CI_IsGatherPipeWrite(ci_dbat, ea0);
+  if constexpr (kind == 7)
+  {
+    const UGQR gqr(ppc_state.spr[SPR_GQR0 + (ops.psq_wi_packed & 7u)]);
+    ok = ok && HID2(ppc_state).LSQE != 0 && gqr.st_type == QUANTIZE_FLOAT;
+  }
+  if (!ok) [[unlikely]]
+    CI_MUSTTAIL return QuadMem<kind>(ppc_state, payload, ci_pages, ci_dbat);
+  u8* gp = ppc_state.gather_pipe_ptr;
+  for (u32 k = 0; k < ops.count; ++k)
+  {
+    if constexpr (kind == 1)
+    {
+      const u32 v = Common::swap32(ppc_state.gpr[ops.regs[k]]);
+      std::memcpy(gp, &v, sizeof(v));
+      gp += sizeof(v);
+    }
+    else if constexpr (kind == 3)
+    {
+      const u32 v = Common::swap32(ConvertToSingle(ppc_state.ps[ops.regs[k]].PS0AsU64()));
+      std::memcpy(gp, &v, sizeof(v));
+      gp += sizeof(v);
+    }
+    else if constexpr (kind == 5)
+    {
+      const u64 v = Common::swap64(ppc_state.ps[ops.regs[k]].PS0AsU64());
+      std::memcpy(gp, &v, sizeof(v));
+      gp += sizeof(v);
+    }
+    else if constexpr (kind == 7)
+    {
+      const bool single = ((ops.psq_wi_packed >> (k * 4 + 3)) & 1u) != 0;
+      const auto& fs = ppc_state.ps[ops.regs[k]];
+      const u32 v0 = Common::swap32(ConvertToSingleFTZ(fs.PS0AsU64()));
+      std::memcpy(gp, &v0, sizeof(v0));
+      gp += sizeof(v0);
+      if (!single)
+      {
+        const u32 v1 = Common::swap32(ConvertToSingleFTZ(fs.PS1AsU64()));
+        std::memcpy(gp, &v1, sizeof(v1));
+        gp += sizeof(v1);
+      }
+    }
+  }
+  ppc_state.gather_pipe_ptr = gp;
+  if (static_cast<std::size_t>(gp - ppc_state.gather_pipe_base_ptr) >= GPFifo::GATHER_PIPE_SIZE)
+      [[unlikely]]
+    CI_MUSTTAIL return GPFlushNext<sizeof(QuadMemOperands)>(ppc_state, payload, ci_pages, ci_dbat);
+  CI_CHAIN_EXIT(payload, sizeof(QuadMemOperands));
+}
+
 [[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetQuadMemCallback(int kind)
 {
   switch (kind)
@@ -7301,12 +7522,34 @@ s32 CachedInterpreter::QuadMem(PowerPC::PowerPCState& ppc_state, const void* pay
   }
 }
 
+[[gnu::cold]] CachedInterpreter::AnyCallback CachedInterpreter::GetQuadMemGpCallback(int kind)
+{
+  switch (kind)
+  {
+  case 1: return AnyCallback{QuadMemGp<1>};
+  case 3: return AnyCallback{QuadMemGp<3>};
+  case 5: return AnyCallback{QuadMemGp<5>};
+  case 7: return AnyCallback{QuadMemGp<7>};
+  default: return GetQuadMemCallback(kind);
+  }
+}
+
 [[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetQuadMemCallbacks()
 {
   std::vector<AnyCallback> out;
   for (int k = 0; k < 8; ++k)
     out.push_back(GetQuadMemCallback(k));
   return out;
+}
+
+[[gnu::cold]] std::vector<CachedInterpreter::AnyCallback> CachedInterpreter::GetQuadMemGpCallbacks()
+{
+  return {
+      AnyCallback{QuadMemGp<1>},
+      AnyCallback{QuadMemGp<3>},
+      AnyCallback{QuadMemGp<5>},
+      AnyCallback{QuadMemGp<7>},
+  };
 }
 
 [[gnu::cold]] s32 CachedInterpreter::QuadMemDisasm(std::ostream& stream, const void* payload)
@@ -8733,23 +8976,62 @@ struct CachedInterpreter::FastFpHandlers
     }
   }
 
-  [[gnu::cold, gnu::noinline]] static void RunPairOpCold(PowerPC::PowerPCState& ppc_state,
-                                                         UGeckoInstruction inst,
-                                                         const void* const* ci_pages,
-                                                         const u32* ci_dbat)
+  [[gnu::noinline]] static void RunPairOpCold(PowerPC::PowerPCState& ppc_state,
+                                            UGeckoInstruction inst,
+                                            const void* const* ci_pages,
+                                            const u32* ci_dbat)
   {
     const u32 opcd = inst.OPCD;
-    if (opcd == 52)  // stfs (non-update, rA != 0 guaranteed by emitter)
+    if (opcd == 48)  // lfs (unaligned intra-page RAM fast path)
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && !ppc_state.msr.LE && offset <= PowerPC::BAT_PAGE_SIZE - sizeof(u32))
+      {
+        ppc_state.ps[inst.FD].Fill(CI_LoadLfsFastBits(page + offset));
+        return;
+      }
+    }
+    else if (opcd == 50)  // lfd (unaligned intra-page RAM fast path)
+    {
+      const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && !ppc_state.msr.LE && offset <= PowerPC::BAT_PAGE_SIZE - sizeof(u64))
+      {
+        ppc_state.ps[inst.FD].SetPS0(Common::swap64(CI_ReadHost<u64>(page + offset)));
+        return;
+      }
+    }
+    else if (opcd == 52)  // stfs (non-update, rA != 0 guaranteed by emitter)
     {
       const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
       if (CI_TryGatherPipeStore<CIMemKind::STFS>(ppc_state, ci_dbat, inst, ea))
         return;
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && !ppc_state.msr.LE && offset <= PowerPC::BAT_PAGE_SIZE - sizeof(u32) &&
+          !CI_IsWriteInhibitedPage(ci_dbat, ea))
+      {
+        CI_WriteHost<u32>(page + offset,
+                          Common::swap32(ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64())));
+        return;
+      }
     }
     else if (opcd == 54)  // stfd
     {
       const u32 ea = ppc_state.gpr[inst.RA] + static_cast<u32>(s32{inst.SIMM_16});
       if (CI_TryGatherPipeStore<CIMemKind::STFD>(ppc_state, ci_dbat, inst, ea))
         return;
+      u8* const page = CI_PagePtr(ci_pages, ea);
+      const u32 offset = ea & CI_PAGE_OFFSET_MASK;
+      if (page != nullptr && !ppc_state.msr.LE && offset <= PowerPC::BAT_PAGE_SIZE - sizeof(u64) &&
+          !CI_IsWriteInhibitedPage(ci_dbat, ea))
+      {
+        CI_WriteHost<u64>(page + offset, Common::swap64(ppc_state.ps[inst.FS].PS0AsU64()));
+        return;
+      }
     }
     else if (opcd == 56)  // psq_l (D-form, rA != 0 guaranteed by emitter)
     {
@@ -8781,7 +9063,7 @@ struct CachedInterpreter::FastFpHandlers
     Interpreter::GetInterpreterOp(inst)(*s_interpreter, inst);
   }
 
-  [[gnu::cold, gnu::noinline]] static s32 PairColdBoth(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+  [[gnu::noinline]] static s32 PairColdBoth(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     RunPairOpCold(ppc_state, ops.inst0, ci_pages, ci_dbat);
@@ -8789,7 +9071,7 @@ struct CachedInterpreter::FastFpHandlers
     CI_CHAIN_EXIT(payload, sizeof(PairInstOperands));
   }
 
-  [[gnu::cold, gnu::noinline]] static s32 PairColdSecond(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
+  [[gnu::noinline]] static s32 PairColdSecond(PowerPC::PowerPCState& ppc_state, const void* payload, const void* const* ci_pages, const u32* ci_dbat)
   {
     const auto& ops = *static_cast<const PairInstOperands*>(payload);
     RunPairOpCold(ppc_state, ops.inst1, ci_pages, ci_dbat);
@@ -10273,7 +10555,13 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                 prev_micro_record = nullptr;
                 last_micro_record = nullptr;
                 last_epilogue_record = nullptr;
-                WriteChainable(GetQuadMemCallback(qkind), &qops, sizeof(qops));
+                const bool same_off = (qops.off[1] == qops.off[0]) &&
+                                      (qops.off[2] == qops.off[0]) &&
+                                      (n < 4 || qops.off[3] == qops.off[0]);
+                const bool use_gp =
+                    same_off && (qkind == 3 || qkind == 5 || qkind == 7);
+                WriteChainable(use_gp ? GetQuadMemGpCallback(qkind) : GetQuadMemCallback(qkind),
+                               &qops, sizeof(qops));
                 i += n - 1;
                 continue;
               }
@@ -10611,7 +10899,12 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                       last_micro_record = nullptr;
                       last_epilogue_record = nullptr;
                       const int qkind = is_load ? 0 : 1;
-                      WriteChainable(GetQuadMemCallback(qkind), &qops, sizeof(qops));
+                      const bool same_off = (qops.off[1] == qops.off[0]) &&
+                                            (qops.off[2] == qops.off[0]) &&
+                                            (n < 4 || qops.off[3] == qops.off[0]);
+                      const AnyCallback qcb = (!is_load && same_off) ? GetQuadMemGpCallback(1) :
+                                                                       GetQuadMemCallback(qkind);
+                      WriteChainable(qcb, &qops, sizeof(qops));
                       k += n - 1;
                       continue;
                     }
