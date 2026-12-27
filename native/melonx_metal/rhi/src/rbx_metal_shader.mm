@@ -853,6 +853,27 @@ std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> GetOrCreateWorkerCompilerSl
     return nullptr;
 }
 
+std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot> GetOrCreateSharedCaptureSlot(
+    rbx_metal::DeviceContext *ctx,
+    id<MTLDevice> mtlDev) {
+    if (!ctx || !mtlDev || !ctx->hasMetal4Compiler) {
+        return nullptr;
+    }
+    if (@available(iOS 26.0, macOS 26.0, *)) {
+        std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
+        if (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire)) {
+            return nullptr;
+        }
+        if (!ctx->sharedM4CaptureSlot) {
+            auto slot = std::make_shared<rbx_metal::Metal4WorkerCompilerSlot>();
+            slot->deviceInstanceId = ctx->deviceInstanceId;
+            ctx->sharedM4CaptureSlot = std::move(slot);
+        }
+        return ctx->sharedM4CaptureSlot;
+    }
+    return nullptr;
+}
+
 id EnsureWorkerCaptureCompilerLocked(
     rbx_metal::Metal4WorkerCompilerSlot *slot,
     id<MTLDevice> mtlDev) {
@@ -1158,6 +1179,123 @@ MTLPrimitiveTopologyClass ToMetalTopologyClass(uint32_t cls) {
         default:
             return MTLPrimitiveTopologyClassTriangle;
     }
+}
+
+rbx_metal_render_pipeline_desc_t CanonicalizeRenderPipelineDesc(
+    const rbx_metal_render_pipeline_desc_t &in,
+    id<MTLDevice> mtlDev,
+    bool fsHasDualSource) {
+    rbx_metal_render_pipeline_desc_t out = in;
+    const uint32_t colorCount = std::min(out.color_count, 8u);
+    const uint32_t attribCount = std::min(out.attrib_count, 32u);
+    const uint32_t vbCount = std::min(out.vb_layout_count, 32u);
+    out.color_count = colorCount;
+    out.attrib_count = attribCount;
+    out.vb_layout_count = vbCount;
+
+    uint32_t sampleCount = std::max(1u, out.sample_count);
+#if !TARGET_OS_OSX
+    if (sampleCount > 1u) {
+        for (uint32_t i = 0u; i < colorCount; ++i) {
+            if (out.color_formats[i] != RBX_METAL_FMT_INVALID &&
+                rbx_metal::Is32BitPerChannelFormat(out.color_formats[i])) {
+                sampleCount = 1u;
+                break;
+            }
+        }
+    }
+#endif
+    if (mtlDev && sampleCount > 1u && ![mtlDev supportsTextureSampleCount:sampleCount]) {
+        if (sampleCount > 4u && [mtlDev supportsTextureSampleCount:4u]) sampleCount = 4u;
+        else if (sampleCount > 2u && [mtlDev supportsTextureSampleCount:2u]) sampleCount = 2u;
+        else sampleCount = 1u;
+    }
+    out.sample_count = sampleCount;
+
+    uint32_t activeColors = 0u;
+    for (uint32_t i = 0u; i < colorCount; ++i) {
+        uint32_t rawCf = out.color_formats[i];
+        if (rawCf == RBX_METAL_FMT_INVALID ||
+            rbx_metal::IsCompressedPixelFormat(rawCf) ||
+            rbx_metal::IsDepthOrStencilPixelFormat(rawCf) ||
+            rbx_metal::ToMetalPixelFormat(rawCf) == MTLPixelFormatInvalid) {
+            out.color_formats[i] = RBX_METAL_FMT_INVALID;
+            continue;
+        }
+        activeColors++;
+    }
+    for (uint32_t i = colorCount; i < 8u; ++i) {
+        out.color_formats[i] = RBX_METAL_FMT_INVALID;
+        out.blends[i] = rbx_metal_blend_attachment_t{};
+    }
+
+    const bool allowDualSrc = (out.rasterization_enabled != 0u) && fsHasDualSource && activeColors <= 1u;
+    auto sanitizeFactor = [allowDualSrc](uint8_t f) -> uint8_t {
+        if (!allowDualSrc) {
+            if (f == 15u) return 2u;
+            if (f == 16u) return 3u;
+            if (f == 17u) return 4u;
+            if (f == 18u) return 5u;
+        }
+        return f;
+    };
+
+    for (uint32_t i = 0u; i < colorCount; ++i) {
+        uint32_t rawCf = out.color_formats[i];
+        auto &b = out.blends[i];
+        if (rawCf == RBX_METAL_FMT_INVALID) {
+            b = rbx_metal_blend_attachment_t{};
+            continue;
+        }
+        bool allowBlend = !rbx_metal::IsIntegerPixelFormat(rawCf) &&
+                          rawCf != RBX_METAL_FMT_RGB9E5_FLOAT;
+#if !TARGET_OS_OSX
+        if (rawCf == RBX_METAL_FMT_R32_FLOAT ||
+            rawCf == RBX_METAL_FMT_RG32_FLOAT ||
+            rawCf == RBX_METAL_FMT_RGBA32_FLOAT) {
+            allowBlend = false;
+        }
+#endif
+        if (b.enable && allowBlend) {
+            uint8_t sr = sanitizeFactor(b.src_rgb);
+            uint8_t dr = sanitizeFactor(b.dst_rgb);
+            uint8_t sa = sanitizeFactor(b.src_alpha);
+            uint8_t da = sanitizeFactor(b.dst_alpha);
+            // Collapse mathematical no-op blend: Add(One, Zero) on both RGB and alpha.
+            if (b.rgb_op == 0u && b.alpha_op == 0u &&
+                sr == 1u && dr == 0u && sa == 1u && da == 0u) {
+                b.enable = 0u;
+                b.rgb_op = 0u;
+                b.alpha_op = 0u;
+                b.src_rgb = 0u;
+                b.dst_rgb = 0u;
+                b.src_alpha = 0u;
+                b.dst_alpha = 0u;
+            } else {
+                b.enable = 1u;
+                b.src_rgb = sr;
+                b.dst_rgb = dr;
+                b.src_alpha = sa;
+                b.dst_alpha = da;
+            }
+        } else {
+            b.enable = 0u;
+            b.rgb_op = 0u;
+            b.alpha_op = 0u;
+            b.src_rgb = 0u;
+            b.dst_rgb = 0u;
+            b.src_alpha = 0u;
+            b.dst_alpha = 0u;
+        }
+    }
+
+    for (uint32_t i = attribCount; i < 32u; ++i) {
+        out.attribs[i] = rbx_metal_vertex_attrib_t{};
+    }
+    for (uint32_t i = vbCount; i < 32u; ++i) {
+        out.vb_layouts[i] = rbx_metal_vertex_buffer_layout_t{};
+    }
+    return out;
 }
 
 uint64_t ComputeRenderPsoHash(
@@ -2442,7 +2580,12 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                 std::vector<std::shared_ptr<rbx_metal::Metal4WorkerCompilerSlot>> slots;
                 {
                     std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
-                    slots = ctx->m4WorkerCompilers;
+                    if (ctx->sharedM4CaptureSlot) {
+                        slots.push_back(ctx->sharedM4CaptureSlot);
+                    }
+                    for (auto &ws : ctx->m4WorkerCompilers) {
+                        if (ws) slots.push_back(ws);
+                    }
                 }
 
                 // Detach dirty serializers under a brief (<0.5 ms) per-slot lock and reset each slot so
@@ -2914,14 +3057,24 @@ rbx_metal_status_t rbx_metal_archive_probe_render(
         fsStubPtr = &fsStub;
     }
 
-    const uint64_t m4Key = ComputeMetal4RenderArchiveKey(*pso_desc, vsStub, fsStubPtr);
-    if (m4Key != 0ull) {
+    const uint64_t m4LegacyKey = ComputeMetal4RenderArchiveKey(*pso_desc, vsStub, fsStubPtr);
+    rbx_metal_render_pipeline_desc_t canonProbeDesc = CanonicalizeRenderPipelineDesc(*pso_desc, nil, /*fsHasDualSource=*/true);
+    const uint64_t m4CanonKey = ComputeMetal4RenderArchiveKey(canonProbeDesc, vsStub, fsStubPtr);
+    if (m4CanonKey != 0ull || m4LegacyKey != 0ull) {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         auto ait = ctx->archives.find(archive);
-        if (ait != ctx->archives.end() &&
-            !ait->second.readArchives4.empty() &&
-            ait->second.archivedPsoShards.count(m4Key) != 0u) {
-            *out_in_archive = 1u;
+        if (ait != ctx->archives.end() && !ait->second.readArchives4.empty()) {
+            if (m4CanonKey != 0ull && ait->second.archivedPsoShards.count(m4CanonKey) != 0u) {
+                *out_in_archive = 1u;
+            } else if (m4LegacyKey != 0ull && m4LegacyKey != m4CanonKey) {
+                auto lit = ait->second.archivedPsoShards.find(m4LegacyKey);
+                if (lit != ait->second.archivedPsoShards.end()) {
+                    *out_in_archive = 1u;
+                    if (m4CanonKey != 0ull && ait->second.archivedPsoShards.size() < kMaxMetal4ArchiveKeys) {
+                        ait->second.archivedPsoShards[m4CanonKey] = lit->second;
+                    }
+                }
+            }
         }
     }
     return RBX_METAL_OK;
@@ -4292,6 +4445,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
     bool fsHasDualSource = false;
     bool skipRedundantArchiveProbe = false;
     uint64_t psoHash = 0;
+    rbx_metal_render_pipeline_desc_t canonDesc = *desc;
 
     {
         std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -4326,9 +4480,13 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             }
         }
         useM4Pipelines = ctx->useMetal4Commands && ctx->hasMetal4Compiler;
+        mtlDev = ctx->device;
+        canonDesc = CanonicalizeRenderPipelineDesc(*desc, mtlDev, fsHasDualSource);
 #if RBX_HAS_METAL4_SDK
+        uint64_t m4LegacyKey = 0ull;
         if (useM4Pipelines) {
-            m4ArchiveKey = ComputeMetal4RenderArchiveKey(*desc, vit->second, fsRec);
+            m4ArchiveKey = ComputeMetal4RenderArchiveKey(canonDesc, vit->second, fsRec);
+            m4LegacyKey = ComputeMetal4RenderArchiveKey(*desc, vit->second, fsRec);
         }
 #endif
         if (desc->binary_archive != 0) {
@@ -4339,8 +4497,19 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
 #if RBX_HAS_METAL4_SDK
                 archive4KeysExhaustive = (!ait->second.archivedPsoShards.empty() &&
                                           ait->second.archivedPsoShards.size() < kMaxMetal4ArchiveKeys);
-                if (useM4Pipelines && m4ArchiveKey != 0ull && !ait->second.readArchives4.empty()) {
-                    auto kit = ait->second.archivedPsoShards.find(m4ArchiveKey);
+                if (useM4Pipelines && (m4ArchiveKey != 0ull || m4LegacyKey != 0ull) && !ait->second.readArchives4.empty()) {
+                    auto kit = (m4ArchiveKey != 0ull)
+                        ? ait->second.archivedPsoShards.find(m4ArchiveKey)
+                        : ait->second.archivedPsoShards.end();
+                    if (kit == ait->second.archivedPsoShards.end() &&
+                        m4LegacyKey != 0ull && m4LegacyKey != m4ArchiveKey) {
+                        kit = ait->second.archivedPsoShards.find(m4LegacyKey);
+                        if (kit != ait->second.archivedPsoShards.end() &&
+                            m4ArchiveKey != 0ull &&
+                            ait->second.archivedPsoShards.size() < kMaxMetal4ArchiveKeys) {
+                            ait->second.archivedPsoShards[m4ArchiveKey] = kit->second;
+                        }
+                    }
                     if (kit != ait->second.archivedPsoShards.end()) {
                         const uint32_t hintShard = kit->second;
                         if (hintShard != kMetal4UnknownShardId) {
@@ -4376,8 +4545,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 archiveWriteQueue = ait->second.writeQueue;
             }
         }
-        mtlDev = ctx->device;
-        psoHash = ComputeRenderPsoHash(*desc, vit->second, fsRec);
+        psoHash = ComputeRenderPsoHash(canonDesc, vit->second, fsRec);
         auto sit = ctx->sharedRenderPsos.find(psoHash);
         if (sit != ctx->sharedRenderPsos.end() && sit->second.pso) {
             sit->second.refCount++;
@@ -4406,6 +4574,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
     }
 
     if (!mtlDev || !vsFn) return RBX_METAL_ERR_INVALID_ARG;
+    desc = &canonDesc;
 
     if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
         return RBX_METAL_ERR_CANCELLED;
@@ -4949,32 +5118,60 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                                 evictStaleArchiveKey4();
                             }
                         } else {
-                            // Cold PSO (or pre-keys legacy shard): compile on capturing compiler WITH lookupArchives
-                            // so cached shader stages/legacy shards are reused and new binaries are harvested once.
+                            // Cold PSO: capture into the SINGLE shared Metal 4 serializer so checkpoints emit
+                            // 1 consolidated shard instead of 4-6 micro-shards. If busy (concurrent worker or
+                            // checkpoint detach), compile immediately on this worker's twin libCompiler with zero stall.
                             ActiveCompileGuard compileGuard(ctx->asyncState);
-                            std::lock_guard<std::mutex> capLk(slot->captureMutex);
-                            id<MTL4Compiler> capComp4 = (id<MTL4Compiler>)EnsureWorkerCaptureCompilerLocked(slot.get(), mtlDev);
-                            if (capComp4) {
-                                err = nil;
-                                auto t0 = std::chrono::steady_clock::now();
-                                @try {
-                                    pso = [capComp4 newRenderPipelineStateWithDescriptor:rp4
-                                                                     compilerTaskOptions:topts4
-                                                                                   error:&err];
-                                } @catch (NSException *ex) {
-                                    m4CompileEx = ex.reason ?: ex.name;
-                                    pso = nil;
+                            auto capSlot = GetOrCreateSharedCaptureSlot(ctx, mtlDev);
+                            std::unique_lock<std::mutex> capLk;
+                            bool capturedOnShared = false;
+                            if (capSlot) {
+                                capLk = std::unique_lock<std::mutex>(capSlot->captureMutex, std::try_to_lock);
+                                if (capLk.owns_lock()) {
+                                    id<MTL4Compiler> capComp4 = (id<MTL4Compiler>)EnsureWorkerCaptureCompilerLocked(capSlot.get(), mtlDev);
+                                    if (capComp4) {
+                                        capturedOnShared = true;
+                                        err = nil;
+                                        auto t0 = std::chrono::steady_clock::now();
+                                        @try {
+                                            pso = [capComp4 newRenderPipelineStateWithDescriptor:rp4
+                                                                             compilerTaskOptions:topts4
+                                                                                           error:&err];
+                                        } @catch (NSException *ex) {
+                                            m4CompileEx = ex.reason ?: ex.name;
+                                            pso = nil;
+                                        }
+                                        compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                            std::chrono::steady_clock::now() - t0).count();
+                                        if (pso && desc->binary_archive != 0 && capSlot->serializer) {
+                                            capSlot->harvestedCount.fetch_add(1u, std::memory_order_relaxed);
+                                            if (m4ArchiveKey != 0ull) {
+                                                capSlot->capturedPsoHashes.push_back(m4ArchiveKey);
+                                            }
+                                            if (archivedCount) {
+                                                archivedCount->fetch_add(1u, std::memory_order_relaxed);
+                                            }
+                                        }
+                                    }
+                                    capLk.unlock();
                                 }
-                                compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                                    std::chrono::steady_clock::now() - t0).count();
-                                if (pso && desc->binary_archive != 0 && slot->serializer) {
-                                    slot->harvestedCount.fetch_add(1u, std::memory_order_relaxed);
-                                    if (m4ArchiveKey != 0ull) {
-                                        slot->capturedPsoHashes.push_back(m4ArchiveKey);
+                            }
+                            if (!capturedOnShared) {
+                                std::lock_guard<std::mutex> libLk(slot->libMutex);
+                                id<MTL4Compiler> twinComp4 = (id<MTL4Compiler>)slot->libCompiler;
+                                if (twinComp4) {
+                                    err = nil;
+                                    auto t0 = std::chrono::steady_clock::now();
+                                    @try {
+                                        pso = [twinComp4 newRenderPipelineStateWithDescriptor:rp4
+                                                                          compilerTaskOptions:topts4
+                                                                                        error:&err];
+                                    } @catch (NSException *ex) {
+                                        m4CompileEx = ex.reason ?: ex.name;
+                                        pso = nil;
                                     }
-                                    if (archivedCount) {
-                                        archivedCount->fetch_add(1u, std::memory_order_relaxed);
-                                    }
+                                    compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now() - t0).count();
                                 }
                             }
                             if (pso) {
@@ -5245,12 +5442,103 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
         return RBX_METAL_ERR_CANCELLED;
     }
 
-    @autoreleasepool {
-        uint64_t tgTotal = static_cast<uint64_t>(std::max(1u, tgX)) *
+    uint64_t tgTotalInit = static_cast<uint64_t>(std::max(1u, tgX)) *
                            static_cast<uint64_t>(std::max(1u, tgY)) *
                            static_cast<uint64_t>(std::max(1u, tgZ));
-        NSUInteger maxDevThreads = std::max<NSUInteger>(1u, [mtlDev maxThreadsPerThreadgroup].width);
-        NSUInteger maxTgThreads = std::min<NSUInteger>(static_cast<NSUInteger>(tgTotal), maxDevThreads);
+    NSUInteger maxDevThreadsInit = std::max<NSUInteger>(1u, [mtlDev maxThreadsPerThreadgroup].width);
+    NSUInteger maxTgThreadsInit = std::min<NSUInteger>(static_cast<NSUInteger>(tgTotalInit), maxDevThreadsInit);
+    uint64_t computePsoHash = 0ull;
+#if RBX_HAS_METAL4_SDK
+    {
+        rbx_metal::ShaderRecord keyStub;
+        keyStub.mslHash = csMslHash;
+        keyStub.entryName = csEntryName;
+        keyStub.preciseMath = csPreciseMath;
+        computePsoHash = ComputeMetal4ComputeArchiveKey(keyStub, static_cast<uint64_t>(maxTgThreadsInit));
+    }
+#else
+    computePsoHash = HashBytesFnv1a(&csMslHash, sizeof(csMslHash), 0x434F4D504D334B31ull);
+    computePsoHash = HashBytesFnv1a(csEntryName.data(), csEntryName.size(), computePsoHash);
+    computePsoHash = HashBytesFnv1a(&csPreciseMath, sizeof(csPreciseMath), computePsoHash);
+    uint64_t tgKeyVal = static_cast<uint64_t>(maxTgThreadsInit);
+    computePsoHash = HashBytesFnv1a(&tgKeyVal, sizeof(tgKeyVal), computePsoHash);
+#endif
+    {
+        std::lock_guard<std::mutex> lock(ctx->mutex);
+        auto csit = ctx->sharedComputePsos.find(computePsoHash);
+        if (csit != ctx->sharedComputePsos.end() && csit->second.pso) {
+            csit->second.refCount++;
+            rbx_metal::PipelineRecord rec;
+            rec.computePso = csit->second.pso;
+            rec.psoKeyHash = computePsoHash;
+            rec.tgSizeX = tgX;
+            rec.tgSizeY = tgY;
+            rec.tgSizeZ = tgZ;
+            rec.isCompute = 1;
+            rec.sharedKey = 1;
+            rec.requiredComputeBufMask = csit->second.requiredComputeBufMask;
+            uint64_t handle = ctx->pipelines.insert(std::move(rec));
+            ctx->pipelinesShared.fetch_add(1u, std::memory_order_relaxed);
+            *out_pipeline = handle;
+            return RBX_METAL_OK;
+        }
+    }
+
+    InFlightPsoGuard compFlightGuard;
+    const uint64_t compFlightKey = computePsoHash ^ 0x434F4D50ull;
+    while (true) {
+        std::shared_ptr<rbx_metal::InFlightCompileWait> waitTarget;
+        {
+            std::lock_guard<std::mutex> flk(ctx->inFlightPsoMutex);
+            auto fit = ctx->inFlightPsos.find(compFlightKey);
+            if (fit != ctx->inFlightPsos.end()) {
+                waitTarget = fit->second;
+            } else {
+                auto mine = std::make_shared<rbx_metal::InFlightCompileWait>();
+                ctx->inFlightPsos.emplace(compFlightKey, mine);
+                compFlightGuard.ctx = ctx;
+                compFlightGuard.key = compFlightKey;
+                compFlightGuard.waiter = std::move(mine);
+                compFlightGuard.active = true;
+                break;
+            }
+        }
+        {
+            std::unique_lock<std::mutex> wl(waitTarget->m);
+            while (!waitTarget->done) {
+                waitTarget->cv.wait_for(wl, std::chrono::milliseconds(20));
+                if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
+                    return RBX_METAL_ERR_CANCELLED;
+                }
+                if (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire)) {
+                    return RBX_METAL_ERR_NO_DEVICE;
+                }
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            auto csit = ctx->sharedComputePsos.find(computePsoHash);
+            if (csit != ctx->sharedComputePsos.end() && csit->second.pso) {
+                csit->second.refCount++;
+                rbx_metal::PipelineRecord rec;
+                rec.computePso = csit->second.pso;
+                rec.psoKeyHash = computePsoHash;
+                rec.tgSizeX = tgX;
+                rec.tgSizeY = tgY;
+                rec.tgSizeZ = tgZ;
+                rec.isCompute = 1;
+                rec.sharedKey = 1;
+                rec.requiredComputeBufMask = csit->second.requiredComputeBufMask;
+                uint64_t handle = ctx->pipelines.insert(std::move(rec));
+                ctx->pipelinesShared.fetch_add(1u, std::memory_order_relaxed);
+                *out_pipeline = handle;
+                return RBX_METAL_OK;
+            }
+        }
+    }
+
+    @autoreleasepool {
+        NSUInteger maxTgThreads = maxTgThreadsInit;
 
         NSError *err = nil;
         id<MTLComputePipelineState> pso = nil;
@@ -5374,29 +5662,56 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
                         }
                     } else {
                         ActiveCompileGuard compileGuard(ctx->asyncState);
-                        std::lock_guard<std::mutex> capLk(slot->captureMutex);
-                        id<MTL4Compiler> capComp4 = (id<MTL4Compiler>)EnsureWorkerCaptureCompilerLocked(slot.get(), mtlDev);
-                        if (capComp4) {
-                            err = nil;
-                            auto t0 = std::chrono::steady_clock::now();
-                            @try {
-                                pso = [capComp4 newComputePipelineStateWithDescriptor:cp4
-                                                                  compilerTaskOptions:topts4
-                                                                                error:&err];
-                            } @catch (NSException *ex) {
-                                m4CompileEx = ex.reason ?: ex.name;
-                                pso = nil;
+                        auto capSlot = GetOrCreateSharedCaptureSlot(ctx, mtlDev);
+                        std::unique_lock<std::mutex> capLk;
+                        bool capturedOnShared = false;
+                        if (capSlot) {
+                            capLk = std::unique_lock<std::mutex>(capSlot->captureMutex, std::try_to_lock);
+                            if (capLk.owns_lock()) {
+                                id<MTL4Compiler> capComp4 = (id<MTL4Compiler>)EnsureWorkerCaptureCompilerLocked(capSlot.get(), mtlDev);
+                                if (capComp4) {
+                                    capturedOnShared = true;
+                                    err = nil;
+                                    auto t0 = std::chrono::steady_clock::now();
+                                    @try {
+                                        pso = [capComp4 newComputePipelineStateWithDescriptor:cp4
+                                                                          compilerTaskOptions:topts4
+                                                                                        error:&err];
+                                    } @catch (NSException *ex) {
+                                        m4CompileEx = ex.reason ?: ex.name;
+                                        pso = nil;
+                                    }
+                                    compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now() - t0).count();
+                                    if (pso && archive_handle != 0 && capSlot->serializer) {
+                                        capSlot->harvestedCount.fetch_add(1u, std::memory_order_relaxed);
+                                        if (m4ComputeKey != 0ull) {
+                                            capSlot->capturedPsoHashes.push_back(m4ComputeKey);
+                                        }
+                                        if (archivedCount) {
+                                            archivedCount->fetch_add(1u, std::memory_order_relaxed);
+                                        }
+                                    }
+                                }
+                                capLk.unlock();
                             }
-                            compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                                std::chrono::steady_clock::now() - t0).count();
-                            if (pso && archive_handle != 0 && slot->serializer) {
-                                slot->harvestedCount.fetch_add(1u, std::memory_order_relaxed);
-                                if (m4ComputeKey != 0ull) {
-                                    slot->capturedPsoHashes.push_back(m4ComputeKey);
+                        }
+                        if (!capturedOnShared) {
+                            std::lock_guard<std::mutex> libLk(slot->libMutex);
+                            id<MTL4Compiler> twinComp4 = (id<MTL4Compiler>)slot->libCompiler;
+                            if (twinComp4) {
+                                err = nil;
+                                auto t0 = std::chrono::steady_clock::now();
+                                @try {
+                                    pso = [twinComp4 newComputePipelineStateWithDescriptor:cp4
+                                                                      compilerTaskOptions:topts4
+                                                                                    error:&err];
+                                } @catch (NSException *ex) {
+                                    m4CompileEx = ex.reason ?: ex.name;
+                                    pso = nil;
                                 }
-                                if (archivedCount) {
-                                    archivedCount->fetch_add(1u, std::memory_order_relaxed);
-                                }
+                                compileElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now() - t0).count();
                             }
                         }
                         if (pso) {
@@ -5534,14 +5849,23 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
         if (!ctx->device || (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire))) {
             return RBX_METAL_ERR_NO_DEVICE;
         }
+        auto &sharedComp = ctx->sharedComputePsos[computePsoHash];
+        if (!sharedComp.pso) {
+            sharedComp.pso = pso;
+            sharedComp.requiredComputeBufMask = reqCompMask;
+        } else {
+            pso = sharedComp.pso;
+        }
+        sharedComp.refCount++;
         rbx_metal::PipelineRecord rec;
         rec.computePso = pso;
+        rec.psoKeyHash = computePsoHash;
         rec.tgSizeX = tgX;
         rec.tgSizeY = tgY;
         rec.tgSizeZ = tgZ;
         rec.isCompute = 1;
-        rec.sharedKey = 0;
-        rec.requiredComputeBufMask = reqCompMask;
+        rec.sharedKey = 1;
+        rec.requiredComputeBufMask = sharedComp.requiredComputeBufMask;
         uint64_t handle = ctx->pipelines.insert(std::move(rec));
         ctx->pipelinesCompiled.fetch_add(1u, std::memory_order_relaxed);
         *out_pipeline = handle;
@@ -5564,12 +5888,23 @@ void rbx_metal_pipeline_destroy(rbx_metal_device_t device, rbx_metal_pipeline_t 
             rbx_metal::DeferObjectRetirementLocked(ctx, it->second.computePso);
         }
         if (it->second.sharedKey && it->second.psoKeyHash != 0) {
-            auto sit = ctx->sharedRenderPsos.find(it->second.psoKeyHash);
-            if (sit != ctx->sharedRenderPsos.end()) {
-                if (sit->second.refCount > 1) {
-                    sit->second.refCount--;
-                } else {
-                    ctx->sharedRenderPsos.erase(sit);
+            if (it->second.isCompute) {
+                auto csit = ctx->sharedComputePsos.find(it->second.psoKeyHash);
+                if (csit != ctx->sharedComputePsos.end()) {
+                    if (csit->second.refCount > 1) {
+                        csit->second.refCount--;
+                    } else {
+                        ctx->sharedComputePsos.erase(csit);
+                    }
+                }
+            } else {
+                auto sit = ctx->sharedRenderPsos.find(it->second.psoKeyHash);
+                if (sit != ctx->sharedRenderPsos.end()) {
+                    if (sit->second.refCount > 1) {
+                        sit->second.refCount--;
+                    } else {
+                        ctx->sharedRenderPsos.erase(sit);
+                    }
                 }
             }
         }

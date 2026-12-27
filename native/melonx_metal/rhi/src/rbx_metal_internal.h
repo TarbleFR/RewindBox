@@ -677,6 +677,12 @@ struct SharedPsoEntry {
     RenderPipelineVbLayoutInfo vbLayouts[31]{};
 };
 
+struct SharedComputePsoEntry {
+    id<MTLComputePipelineState> pso = nil;
+    uint32_t requiredComputeBufMask = 0u;
+    uint32_t refCount = 0u;
+};
+
 struct PipelineRecord {
     id<MTLRenderPipelineState> renderPso = nil;
     id<MTLComputePipelineState> computePso = nil;
@@ -969,6 +975,7 @@ struct DeviceContext {
     bool hasMetal4Compiler = false;
     id metalFxCompiler4 = nil;        // lazy id<MTL4Compiler> dedicated to MetalFX Spatial Scaler only
     std::mutex m4CompilerRegistryMutex;
+    std::shared_ptr<Metal4WorkerCompilerSlot> sharedM4CaptureSlot;
     std::vector<std::shared_ptr<Metal4WorkerCompilerSlot>> m4WorkerCompilers;
     id queue4 = nil;                  // id<MTL4CommandQueue>
     id timelineEvent4 = nil;          // id<MTLSharedEvent>
@@ -1091,6 +1098,7 @@ struct DeviceContext {
     SlotMap<ArchiveRecord> archives;
     SlotMap<PipelineRecord> pipelines;
     std::unordered_map<uint64_t, SharedPsoEntry> sharedRenderPsos;
+    std::unordered_map<uint64_t, SharedComputePsoEntry> sharedComputePsos;
     SlotMap<ResourceArrayRecord> resourceArrays;
     SlotMap<QueryRecord> queries;
     uint32_t pendingEndedQueries = 0u;

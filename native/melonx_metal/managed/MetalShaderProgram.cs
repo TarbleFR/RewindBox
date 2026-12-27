@@ -118,9 +118,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     }
 
     private readonly ConcurrentQueue<Action> _urgentDemandQueue = new();
+    private readonly ConcurrentQueue<Action> _urgentComputeQueue = new();
     private readonly ConcurrentQueue<Action> _normalDemandQueue = new();
     private readonly SemaphoreSlim _demandSignal = new(0);
     private readonly BlockingCollection<Action> _backgroundQueue = new();
+    private readonly ConcurrentQueue<Func<bool>> _aotManifestQueue = new();
     private readonly ConcurrentQueue<Func<bool>> _aotQueue = new();
     private readonly ConcurrentQueue<Func<bool>> _aotStageQueue = new();
     private readonly SemaphoreSlim _aotSignal = new(0);
@@ -143,6 +145,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     }
 
     public bool HasSyncCompile => Volatile.Read(ref _activeSyncCompiles) > 0;
+    public int ActiveDemandWork => Volatile.Read(ref _activeDemandWork);
 
     private bool HasHighPriorityCompile =>
         Volatile.Read(ref _activeSyncCompiles) > 0 || Volatile.Read(ref _activeDemandWork) > 0;
@@ -206,7 +209,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         }
     }
 
-    public void Enqueue(Action work, bool demand, bool urgent = false)
+    public void Enqueue(Action work, bool demand, bool urgent = false, bool isUrgentCompute = false)
     {
         if (_disposed || work == null) return;
         try
@@ -214,7 +217,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             if (demand)
             {
                 Interlocked.Increment(ref _activeDemandWork);
-                if (urgent)
+                if (isUrgentCompute)
+                {
+                    _urgentComputeQueue.Enqueue(work);
+                }
+                else if (urgent)
                 {
                     _urgentDemandQueue.Enqueue(work);
                 }
@@ -245,9 +252,17 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 _demandSignal.Wait(_shutdownCts.Token);
                 if (_disposed || _shutdownCts.IsCancellationRequested) break;
                 Action work = null;
-                if (urgentStreak >= 3 && _normalDemandQueue.TryDequeue(out work))
+                bool isUrgentCompute = false;
+                bool isNormal = false;
+                if (_urgentComputeQueue.TryDequeue(out work))
+                {
+                    isUrgentCompute = true;
+                    urgentStreak++;
+                }
+                else if (urgentStreak >= 3 && _normalDemandQueue.TryDequeue(out work))
                 {
                     urgentStreak = 0;
+                    isNormal = true;
                 }
                 else if (_urgentDemandQueue.TryDequeue(out work))
                 {
@@ -256,9 +271,21 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 else if (_normalDemandQueue.TryDequeue(out work))
                 {
                     urgentStreak = 0;
+                    isNormal = true;
                 }
                 if (work != null)
                 {
+                    if (isNormal && HasSyncCompile)
+                    {
+                        // Do not saturate MTLCompilerService XPC behind non-urgent graphics compiles
+                        // while RenderThread is synchronously waiting on a shader/PSO compile.
+                        if (_shutdownCts.Token.WaitHandle.WaitOne(15)) break;
+                    }
+                    if (isUrgentCompute)
+                    {
+                        // Avoid p47 -> p37 XPC priority inversion when RenderThread blocks on compute.
+                        TrySetDarwinThreadQos(0x21); // QOS_CLASS_USER_INTERACTIVE
+                    }
                     try
                     {
                         work();
@@ -269,6 +296,10 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     }
                     finally
                     {
+                        if (isUrgentCompute)
+                        {
+                            TrySetDarwinThreadQos(QosClassUserInitiated);
+                        }
                         Volatile.Write(ref _lastForegroundCompileTicks, Stopwatch.GetTimestamp());
                         Interlocked.Decrement(ref _activeDemandWork);
                     }
@@ -331,6 +362,19 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         return avail >= minAvail;
     }
 
+    public void EnqueueAotManifest(Func<bool> work)
+    {
+        if (_disposed || work == null || _aotManifestQueue.Count >= 8192) return;
+        try
+        {
+            _aotManifestQueue.Enqueue(work);
+            _aotSignal.Release();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
     public void EnqueueAot(Func<bool> work)
     {
         if (_disposed || work == null || _aotQueue.Count >= 24576) return;
@@ -371,6 +415,10 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     public int DrainPendingAotWork()
     {
         int drained = 0;
+        while (_aotManifestQueue.TryDequeue(out _))
+        {
+            drained++;
+        }
         while (_aotQueue.TryDequeue(out _))
         {
             drained++;
@@ -384,7 +432,8 @@ internal sealed partial class MetalCompileScheduler : IDisposable
 
     private void RunAotLane(int workerIndex)
     {
-        TrySetDarwinThreadQos(QosClassUtility);
+        bool boostedPreGameplay = _isGameplayActive?.Invoke() != true;
+        TrySetDarwinThreadQos(boostedPreGameplay ? QosClassUserInitiated : QosClassUtility);
         try
         {
             int consecutiveSkips = 0;
@@ -392,6 +441,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             while (!_disposed && !_shutdownCts.IsCancellationRequested)
             {
                 bool gameplayAtEntry = _isGameplayActive?.Invoke() == true;
+                if (gameplayAtEntry && boostedPreGameplay)
+                {
+                    boostedPreGameplay = false;
+                    TrySetDarwinThreadQos(QosClassUtility);
+                }
                 if (workerIndex > 0)
                 {
                     if (gameplayAtEntry || !IsAotAllowedByMemory(isStageOnly: false, secondaryWorker: true))
@@ -400,7 +454,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         continue;
                     }
                 }
-                if (gameplayAtEntry && _aotQueue.IsEmpty)
+                if (gameplayAtEntry && _aotManifestQueue.IsEmpty && _aotQueue.IsEmpty)
                 {
                     // Avoid spinning on semaphore tokens belonging to paused stage-only work.
                     if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
@@ -411,7 +465,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
 
                 bool isStageOnly = false;
                 Func<bool> work = null;
-                if (!_aotQueue.TryDequeue(out work))
+                if (!_aotManifestQueue.TryDequeue(out work) && !_aotQueue.TryDequeue(out work))
                 {
                     if (_isGameplayActive?.Invoke() != true && _aotStageQueue.TryDequeue(out work))
                     {
@@ -546,8 +600,10 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         _disposed = true;
         _shutdownCts.Cancel();
         _backgroundQueue.CompleteAdding();
+        while (_urgentComputeQueue.TryDequeue(out _)) { }
         while (_urgentDemandQueue.TryDequeue(out _)) { }
         while (_normalDemandQueue.TryDequeue(out _)) { }
+        while (_aotManifestQueue.TryDequeue(out _)) { }
         while (_aotQueue.TryDequeue(out _)) { }
         while (_aotStageQueue.TryDequeue(out _)) { }
         while (_backgroundQueue.TryTake(out _)) { }
@@ -1209,6 +1265,386 @@ internal sealed class MetalShaderCache : IDisposable
 {
     private static readonly byte[] MainEntryUtf8 = "main\0"u8.ToArray();
 
+    internal readonly record struct ProgramStagePairKey(
+        ulong VsHi,
+        ulong VsLo,
+        int VsLen,
+        ulong FsHi,
+        ulong FsLo,
+        int FsLen);
+
+    internal sealed class ObservedPsoEntry
+    {
+        public uint FirstSeenOrder;
+        public byte FlipVertY;
+        public byte EnablePointSize;
+        public uint SampleCount;
+        public uint ColorCount;
+        public uint DepthFormat;
+        public uint StencilFormat;
+        public uint TopologyClass;
+        public byte AlphaToCoverage;
+        public byte AlphaToOne;
+        public byte RasterizationEnabled;
+        public uint[] ColorFormats = Array.Empty<uint>();
+        public RbxMetalBlendAttachment[] Blends = Array.Empty<RbxMetalBlendAttachment>();
+        public RbxMetalVertexAttrib[] Attribs = Array.Empty<RbxMetalVertexAttrib>();
+        public RbxMetalVertexBufferLayout[] VbLayouts = Array.Empty<RbxMetalVertexBufferLayout>();
+        public ulong DedupHash;
+
+        public RbxMetalRenderPipelineDesc ToDesc(ulong archiveHandle)
+        {
+            var desc = new RbxMetalRenderPipelineDesc
+            {
+                BinaryArchive = archiveHandle,
+                DepthFormat = DepthFormat,
+                StencilFormat = StencilFormat,
+                SampleCount = SampleCount,
+                ColorCount = ColorCount,
+                TopologyClass = TopologyClass,
+                AttribCount = (uint)Attribs.Length,
+                VbLayoutCount = (uint)VbLayouts.Length,
+                AlphaToCoverage = AlphaToCoverage,
+                AlphaToOne = AlphaToOne,
+                RasterizationEnabled = RasterizationEnabled,
+                ArchiveOnlyFastLookup = 1,
+            };
+            for (int i = 0; i < Math.Min(8, ColorFormats.Length); i++)
+            {
+                desc.ColorFormats[i] = ColorFormats[i];
+            }
+            for (int i = 0; i < Math.Min(8, Blends.Length); i++)
+            {
+                RbxMetalDescHelpers.SetBlend(ref desc, i, in Blends[i]);
+            }
+            for (int i = 0; i < Math.Min(32, Attribs.Length); i++)
+            {
+                RbxMetalDescHelpers.SetAttrib(ref desc, i, in Attribs[i]);
+            }
+            for (int i = 0; i < Math.Min(32, VbLayouts.Length); i++)
+            {
+                RbxMetalDescHelpers.SetVbLayout(ref desc, i, in VbLayouts[i]);
+            }
+            return desc;
+        }
+    }
+
+    private const ulong ObservedManifestMagic = 0x4F50534F4D313031UL; // "OPSOM101"
+    private const uint ObservedManifestVersion = 1u;
+    private const int MaxObservedManifestPsos = 4096;
+    private const int MaxManifestPsosPerProgram = 8;
+
+    private readonly object _manifestLock = new();
+    private readonly Dictionary<ProgramStagePairKey, List<ObservedPsoEntry>> _observedManifest = new();
+    private string _manifestPath;
+    private int _observedTotalCount;
+    private uint _observedNextOrder = 1u;
+    private bool _manifestDirty;
+
+    private static ulong ComputeObservedDescHash(in RbxMetalRenderPipelineDesc desc, bool flipVertY, bool enablePointSize)
+    {
+        ulong h = 14695981039346656037ul;
+        h = (h ^ (flipVertY ? 1ul : 0ul)) * 1099511628211ul;
+        h = (h ^ (enablePointSize ? 1ul : 0ul)) * 1099511628211ul;
+        h = (h ^ desc.SampleCount) * 1099511628211ul;
+        h = (h ^ desc.ColorCount) * 1099511628211ul;
+        h = (h ^ desc.TopologyClass) * 1099511628211ul;
+        h = (h ^ desc.AlphaToCoverage) * 1099511628211ul;
+        h = (h ^ desc.AlphaToOne) * 1099511628211ul;
+        h = (h ^ desc.RasterizationEnabled) * 1099511628211ul;
+        int cc = (int)Math.Min(desc.ColorCount, 8u);
+        for (int i = 0; i < cc; i++)
+        {
+            h = (h ^ desc.ColorFormats[i]) * 1099511628211ul;
+            var b = RbxMetalDescHelpers.GetBlend(in desc, i);
+            ulong bp = b.Enable | ((ulong)b.WriteMask << 8) | ((ulong)b.RgbOp << 16) | ((ulong)b.AlphaOp << 24)
+                     | ((ulong)b.SrcRgb << 32) | ((ulong)b.DstRgb << 40) | ((ulong)b.SrcAlpha << 48) | ((ulong)b.DstAlpha << 56);
+            h = (h ^ bp) * 1099511628211ul;
+        }
+        int ac = (int)Math.Min(desc.AttribCount, 32u);
+        for (int i = 0; i < ac; i++)
+        {
+            var a = RbxMetalDescHelpers.GetAttrib(in desc, i);
+            ulong ap = a.Location | ((ulong)a.BufferSlot << 8) | ((ulong)a.Offset << 16) | ((ulong)a.VertexFormat << 40);
+            h = (h ^ ap) * 1099511628211ul;
+        }
+        int vc = (int)Math.Min(desc.VbLayoutCount, 32u);
+        for (int i = 0; i < vc; i++)
+        {
+            var v = RbxMetalDescHelpers.GetVbLayout(in desc, i);
+            ulong vp = v.Slot | ((ulong)v.Stride << 8) | ((ulong)v.StepFunction << 40) | ((ulong)v.StepRate << 48);
+            h = (h ^ vp) * 1099511628211ul;
+        }
+        return h;
+    }
+
+    private void LoadObservedManifest(string path)
+    {
+        lock (_manifestLock)
+        {
+            _manifestPath = path;
+            _observedManifest.Clear();
+            _observedTotalCount = 0;
+            _observedNextOrder = 1u;
+            _manifestDirty = false;
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var br = new BinaryReader(fs);
+                if (fs.Length < 20) return;
+                ulong magic = br.ReadUInt64();
+                uint ver = br.ReadUInt32();
+                uint entryCount = br.ReadUInt32();
+                uint nextOrder = br.ReadUInt32();
+                if (magic != ObservedManifestMagic || ver != ObservedManifestVersion || entryCount > MaxObservedManifestPsos)
+                {
+                    return;
+                }
+                for (uint i = 0; i < entryCount; i++)
+                {
+                    var key = new ProgramStagePairKey(
+                        br.ReadUInt64(), br.ReadUInt64(), br.ReadInt32(),
+                        br.ReadUInt64(), br.ReadUInt64(), br.ReadInt32());
+                    var e = new ObservedPsoEntry
+                    {
+                        FirstSeenOrder = br.ReadUInt32(),
+                        FlipVertY = br.ReadByte(),
+                        EnablePointSize = br.ReadByte(),
+                        AlphaToCoverage = br.ReadByte(),
+                        AlphaToOne = br.ReadByte(),
+                        RasterizationEnabled = br.ReadByte(),
+                        SampleCount = br.ReadUInt32(),
+                        ColorCount = br.ReadUInt32(),
+                        DepthFormat = br.ReadUInt32(),
+                        StencilFormat = br.ReadUInt32(),
+                        TopologyClass = br.ReadUInt32(),
+                        DedupHash = br.ReadUInt64(),
+                    };
+                    byte ac = br.ReadByte();
+                    byte vc = br.ReadByte();
+                    int cc = (int)Math.Min(e.ColorCount, 8u);
+                    if (ac > 32 || vc > 32) return;
+                    e.ColorFormats = cc > 0 ? new uint[cc] : Array.Empty<uint>();
+                    e.Blends = cc > 0 ? new RbxMetalBlendAttachment[cc] : Array.Empty<RbxMetalBlendAttachment>();
+                    for (int c = 0; c < cc; c++)
+                    {
+                        e.ColorFormats[c] = br.ReadUInt32();
+                        e.Blends[c] = new RbxMetalBlendAttachment
+                        {
+                            Enable = br.ReadByte(),
+                            WriteMask = br.ReadByte(),
+                            RgbOp = br.ReadByte(),
+                            AlphaOp = br.ReadByte(),
+                            SrcRgb = br.ReadByte(),
+                            DstRgb = br.ReadByte(),
+                            SrcAlpha = br.ReadByte(),
+                            DstAlpha = br.ReadByte(),
+                        };
+                    }
+                    e.Attribs = ac > 0 ? new RbxMetalVertexAttrib[ac] : Array.Empty<RbxMetalVertexAttrib>();
+                    for (int a = 0; a < ac; a++)
+                    {
+                        e.Attribs[a] = new RbxMetalVertexAttrib
+                        {
+                            Location = br.ReadUInt32(),
+                            BufferSlot = br.ReadUInt32(),
+                            Offset = br.ReadUInt32(),
+                            VertexFormat = br.ReadUInt32(),
+                        };
+                    }
+                    e.VbLayouts = vc > 0 ? new RbxMetalVertexBufferLayout[vc] : Array.Empty<RbxMetalVertexBufferLayout>();
+                    for (int v = 0; v < vc; v++)
+                    {
+                        e.VbLayouts[v] = new RbxMetalVertexBufferLayout
+                        {
+                            Slot = br.ReadUInt32(),
+                            Stride = br.ReadUInt32(),
+                            StepFunction = br.ReadUInt32(),
+                            StepRate = br.ReadUInt32(),
+                        };
+                    }
+                    if (!_observedManifest.TryGetValue(key, out var list))
+                    {
+                        list = new List<ObservedPsoEntry>(2);
+                        _observedManifest[key] = list;
+                    }
+                    if (list.Count < MaxManifestPsosPerProgram)
+                    {
+                        list.Add(e);
+                        _observedTotalCount++;
+                    }
+                }
+                _observedNextOrder = Math.Max(1u, nextOrder);
+            }
+            catch
+            {
+                _observedManifest.Clear();
+                _observedTotalCount = 0;
+                _observedNextOrder = 1u;
+            }
+        }
+    }
+
+    private void SaveObservedManifest()
+    {
+        string path;
+        byte[] bytes;
+        lock (_manifestLock)
+        {
+            if (!_manifestDirty || string.IsNullOrWhiteSpace(_manifestPath) || _observedTotalCount == 0)
+            {
+                return;
+            }
+            path = _manifestPath;
+            using var ms = new MemoryStream(Math.Min(1024 * 1024, 64 + _observedTotalCount * 160));
+            using var bw = new BinaryWriter(ms);
+            bw.Write(ObservedManifestMagic);
+            bw.Write(ObservedManifestVersion);
+            bw.Write((uint)_observedTotalCount);
+            bw.Write(_observedNextOrder);
+            foreach (var kv in _observedManifest)
+            {
+                var k = kv.Key;
+                foreach (var e in kv.Value)
+                {
+                    bw.Write(k.VsHi); bw.Write(k.VsLo); bw.Write(k.VsLen);
+                    bw.Write(k.FsHi); bw.Write(k.FsLo); bw.Write(k.FsLen);
+                    bw.Write(e.FirstSeenOrder);
+                    bw.Write(e.FlipVertY);
+                    bw.Write(e.EnablePointSize);
+                    bw.Write(e.AlphaToCoverage);
+                    bw.Write(e.AlphaToOne);
+                    bw.Write(e.RasterizationEnabled);
+                    bw.Write(e.SampleCount);
+                    bw.Write(e.ColorCount);
+                    bw.Write(e.DepthFormat);
+                    bw.Write(e.StencilFormat);
+                    bw.Write(e.TopologyClass);
+                    bw.Write(e.DedupHash);
+                    bw.Write((byte)Math.Min(32, e.Attribs.Length));
+                    bw.Write((byte)Math.Min(32, e.VbLayouts.Length));
+                    int cc = (int)Math.Min(e.ColorCount, 8u);
+                    for (int c = 0; c < cc; c++)
+                    {
+                        bw.Write(c < e.ColorFormats.Length ? e.ColorFormats[c] : 0u);
+                        var b = c < e.Blends.Length ? e.Blends[c] : default;
+                        bw.Write(b.Enable); bw.Write(b.WriteMask); bw.Write(b.RgbOp); bw.Write(b.AlphaOp);
+                        bw.Write(b.SrcRgb); bw.Write(b.DstRgb); bw.Write(b.SrcAlpha); bw.Write(b.DstAlpha);
+                    }
+                    for (int a = 0; a < Math.Min(32, e.Attribs.Length); a++)
+                    {
+                        var va = e.Attribs[a];
+                        bw.Write(va.Location); bw.Write(va.BufferSlot); bw.Write(va.Offset); bw.Write(va.VertexFormat);
+                    }
+                    for (int v = 0; v < Math.Min(32, e.VbLayouts.Length); v++)
+                    {
+                        var vl = e.VbLayouts[v];
+                        bw.Write(vl.Slot); bw.Write(vl.Stride); bw.Write(vl.StepFunction); bw.Write(vl.StepRate);
+                    }
+                }
+            }
+            bw.Flush();
+            bytes = ms.ToArray();
+            _manifestDirty = false;
+        }
+        try
+        {
+            string tmp = path + ".tmp";
+            File.WriteAllBytes(tmp, bytes);
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            lock (_manifestLock) { _manifestDirty = true; }
+        }
+    }
+
+    internal void RecordObservedGraphicsPso(
+        in ProgramStagePairKey progKey,
+        in RbxMetalRenderPipelineDesc desc,
+        bool flipVertY,
+        bool enablePointSize)
+    {
+        if (_disposed || progKey.VsLen <= 0) return;
+        ulong dedup = ComputeObservedDescHash(in desc, flipVertY, enablePointSize);
+        lock (_manifestLock)
+        {
+            if (_observedTotalCount >= MaxObservedManifestPsos) return;
+            if (_observedManifest.TryGetValue(progKey, out var list))
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (list[i].DedupHash == dedup) return;
+                }
+                if (list.Count >= MaxManifestPsosPerProgram) return;
+            }
+            else
+            {
+                list = new List<ObservedPsoEntry>(2);
+                _observedManifest[progKey] = list;
+            }
+            int cc = (int)Math.Min(desc.ColorCount, 8u);
+            int ac = (int)Math.Min(desc.AttribCount, 32u);
+            int vc = (int)Math.Min(desc.VbLayoutCount, 32u);
+            var entry = new ObservedPsoEntry
+            {
+                FirstSeenOrder = _observedNextOrder++,
+                FlipVertY = flipVertY ? (byte)1 : (byte)0,
+                EnablePointSize = enablePointSize ? (byte)1 : (byte)0,
+                SampleCount = desc.SampleCount,
+                ColorCount = (uint)cc,
+                DepthFormat = desc.DepthFormat,
+                StencilFormat = desc.StencilFormat,
+                TopologyClass = desc.TopologyClass,
+                AlphaToCoverage = desc.AlphaToCoverage,
+                AlphaToOne = desc.AlphaToOne,
+                RasterizationEnabled = desc.RasterizationEnabled,
+                ColorFormats = cc > 0 ? new uint[cc] : Array.Empty<uint>(),
+                Blends = cc > 0 ? new RbxMetalBlendAttachment[cc] : Array.Empty<RbxMetalBlendAttachment>(),
+                Attribs = ac > 0 ? new RbxMetalVertexAttrib[ac] : Array.Empty<RbxMetalVertexAttrib>(),
+                VbLayouts = vc > 0 ? new RbxMetalVertexBufferLayout[vc] : Array.Empty<RbxMetalVertexBufferLayout>(),
+                DedupHash = dedup,
+            };
+            for (int c = 0; c < cc; c++)
+            {
+                entry.ColorFormats[c] = desc.ColorFormats[c];
+                entry.Blends[c] = RbxMetalDescHelpers.GetBlend(in desc, c);
+            }
+            for (int a = 0; a < ac; a++)
+            {
+                entry.Attribs[a] = RbxMetalDescHelpers.GetAttrib(in desc, a);
+            }
+            for (int v = 0; v < vc; v++)
+            {
+                entry.VbLayouts[v] = RbxMetalDescHelpers.GetVbLayout(in desc, v);
+            }
+            list.Add(entry);
+            _observedTotalCount++;
+            _manifestDirty = true;
+        }
+    }
+
+    internal bool TryGetObservedPsos(in ProgramStagePairKey progKey, out ObservedPsoEntry[] entries, out uint minFirstSeenOrder)
+    {
+        entries = null;
+        minFirstSeenOrder = uint.MaxValue;
+        if (progKey.VsLen <= 0) return false;
+        lock (_manifestLock)
+        {
+            if (!_observedManifest.TryGetValue(progKey, out var list) || list.Count == 0)
+            {
+                return false;
+            }
+            entries = list.ToArray();
+            for (int i = 0; i < entries.Length; i++)
+            {
+                if (entries[i].FirstSeenOrder < minFirstSeenOrder) minFirstSeenOrder = entries[i].FirstSeenOrder;
+            }
+            return true;
+        }
+    }
+
     private readonly ulong _device;
     private string _archivePath;
     private readonly object _sync = new();
@@ -1298,6 +1734,7 @@ internal sealed class MetalShaderCache : IDisposable
                     string cacheDir = Path.Combine(baseDir, safeScope, "cache", "metal");
                     Directory.CreateDirectory(cacheDir);
                     _stagePool.InitializeDiskBacking(cacheDir);
+                    LoadObservedManifest(Path.Combine(cacheDir, "observed_pso_v1.manifest"));
                     TryDeleteLegacyArchive(Path.Combine(cacheDir, "archive_v2.mtlarchive"));
                     TryDeleteLegacyArchive(Path.Combine(cacheDir, "archive_v3.mtlarchive"));
                     _archivePath = Path.Combine(cacheDir, "archive_v4.mtlarchive");
@@ -1417,10 +1854,12 @@ internal sealed class MetalShaderCache : IDisposable
             if (pending == 0 && pendingStages == 0)
             {
                 _stagePool.SaveDiskIndex();
+                SaveObservedManifest();
                 return;
             }
 
             _stagePool.SaveDiskIndex();
+            SaveObservedManifest();
             byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
             int status;
             fixed (byte* p = utf8Path)
@@ -1469,6 +1908,7 @@ internal sealed class MetalShaderCache : IDisposable
                 }
             }
             _disposed = true;
+            SaveObservedManifest();
             _stagePool.Dispose();
             ulong handle = Interlocked.Exchange(ref _archiveHandle, 0);
             if (handle != 0)
@@ -1512,6 +1952,8 @@ internal sealed class MetalProgram : IProgram
     private bool _vertexStageOwnedSeparately;
     private byte[] _vertexSpirvFallback;
     private bool _vertexDeclaresPointSize;
+    private MetalShaderCache.ProgramStagePairKey _stagePairKey;
+    private bool _hasStagePairKey;
     private readonly ShaderInfo _info;
     private readonly Action _onDisposed;
     private readonly Func<bool> _isGameplayActive;
@@ -1571,9 +2013,10 @@ internal sealed class MetalProgram : IProgram
     private static int _silentStageFailWarnCount;
     private static int _silentPsoFailWarnCount;
 
-    public bool CanBindWhileIncomplete => !_isCompute;
+    public bool CanBindWhileIncomplete => true;
     public bool IsCompute => _isCompute;
     public bool IsAsyncCompileEnabled => _info.EnableAsyncCompile && _info.AllowAsyncCompileSkip;
+    internal bool IsDeferredCache => _isDeferredCache;
     public bool IsNativeReady => Volatile.Read(ref _nativeReady) != 0 && Volatile.Read(ref _disposed) == 0;
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
@@ -1730,11 +2173,20 @@ internal sealed class MetalProgram : IProgram
                 _status = ProgramLinkStatus.Success;
                 if (_isCompute && Interlocked.CompareExchange(ref _deferredQueued, 1, 0) == 0)
                 {
-                    _scheduler.Enqueue(RunDeferredClaimedCompile, demand: false);
+                    // Hydrate cached compute shaders on DemandCompile (USER_INITIATED) instead of sleeping on
+                    // Utility Background lane so SSBU's 28 compute programs are ready before gameplay starts.
+                    _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: false);
                 }
                 else if (!_isCompute && _shaderCache.NativeHandle != 0)
                 {
-                    _scheduler.EnqueueAot(RunAotArchivePreload);
+                    if (_hasStagePairKey && _shaderCache.TryGetObservedPsos(_stagePairKey, out _, out _))
+                    {
+                        _scheduler.EnqueueAotManifest(RunAotArchivePreload);
+                    }
+                    else
+                    {
+                        _scheduler.EnqueueAot(RunAotArchivePreload);
+                    }
                 }
             }
             else
@@ -1750,19 +2202,45 @@ internal sealed class MetalProgram : IProgram
             return;
         }
 
+        if (!_isCompute)
+        {
+            ulong vsHi = 0ul, vsLo = 0ul, fsHi = 0ul, fsLo = 0ul;
+            int vsLen = 0, fsLen = 0;
+            for (int i = 0; i < _sources.Length; i++)
+            {
+                var src = _sources[i];
+                if (src.Language != TargetLanguage.Spirv || !MetalDeferredStagePool.HasValidSpirvHeader(src.BinaryCode)) continue;
+                if (src.Stage == ShaderStage.Vertex)
+                {
+                    MetalDeferredStagePool.ComputeStageHash(src.BinaryCode, out vsHi, out vsLo);
+                    vsLen = src.BinaryCode.Length;
+                }
+                else if (src.Stage == ShaderStage.Fragment)
+                {
+                    MetalDeferredStagePool.ComputeStageHash(src.BinaryCode, out fsHi, out fsLo);
+                    fsLen = src.BinaryCode.Length;
+                }
+            }
+            if (vsLen > 0)
+            {
+                _stagePairKey = new MetalShaderCache.ProgramStagePairKey(vsHi, vsLo, vsLen, fsHi, fsLo, fsLen);
+                _hasStagePairKey = true;
+            }
+        }
+
         if (!info.EnableAsyncCompile)
         {
             // Detach play-time synchronous shaders (compute and asyncShaders=False titles such as SSBU)
             // onto the high-priority DemandCompile pool so CreateProgram bursts compile in parallel
             // across workers instead of serializing on RenderThread. IsAsyncCompileEnabled stays false
             // (zero draws skipped) and CheckProgramLink(true)/EnsureNativeReady(true) waits cleanly.
-            _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: true);
+            _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: true, isUrgentCompute: _isCompute);
         }
         else
         {
             // Live non-cached async shaders belong to the active scene: route them to the
             // UserInitiated DemandCompile pool instead of the single Utility Background lane.
-            _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: _isCompute);
+            _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: _isCompute, isUrgentCompute: _isCompute);
         }
     }
 
@@ -1810,6 +2288,23 @@ internal sealed class MetalProgram : IProgram
         }
 
         _deferredStages = list.ToArray();
+        if (!_isCompute)
+        {
+            MetalDeferredStagePool.StageBlobKey vsKey = default;
+            MetalDeferredStagePool.StageBlobKey fsKey = default;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Stage == ShaderStage.Vertex) vsKey = list[i].Key;
+                else if (list[i].Stage == ShaderStage.Fragment) fsKey = list[i].Key;
+            }
+            if (vsKey.RawLength > 0)
+            {
+                _stagePairKey = new MetalShaderCache.ProgramStagePairKey(
+                    vsKey.HashHi, vsKey.HashLo, vsKey.RawLength,
+                    fsKey.HashHi, fsKey.HashLo, fsKey.RawLength);
+                _hasStagePairKey = true;
+            }
+        }
         return true;
     }
 
@@ -1890,6 +2385,70 @@ internal sealed class MetalProgram : IProgram
                 Reserved0 = 0,
             };
             return MetalRhiNative.StageCacheProbe(_device, ref fsDesc, out _) == (int)RbxMetalStatus.Ok;
+        }
+    }
+
+    private unsafe bool TryProbeArchivedRenderDesc(
+        ReadOnlySpan<byte> vsSpirv,
+        ReadOnlySpan<byte> fsSpirv,
+        bool hasFs,
+        ref RbxMetalRenderPipelineDesc psoDesc,
+        bool flipVertY,
+        bool enablePointSize)
+    {
+        fixed (byte* vsPtr = vsSpirv)
+        fixed (byte* entryPtr = MainEntryUtf8)
+        {
+            var vsDesc = new RbxMetalShaderCompileDesc
+            {
+                SpirvBytes = (nint)vsPtr,
+                EntryPoint = (nint)entryPtr,
+                SpecConstIds = nint.Zero,
+                SpecConstValues = nint.Zero,
+                SpirvByteLength = (uint)vsSpirv.Length,
+                Stage = (uint)RbxMetalShaderStage.Vertex,
+                SpecConstCount = 0,
+                PreciseMath = _preciseMath ? (byte)1 : (byte)0,
+                FlipVertY = flipVertY ? (byte)1 : (byte)0,
+                AllowDiscreteSets0To3 = 0,
+                Reserved0 = enablePointSize ? MetalRhiNative.ShaderFlagEnablePointSize : (byte)0,
+            };
+            if (hasFs)
+            {
+                fixed (byte* fsPtr = fsSpirv)
+                {
+                    var fsDesc = new RbxMetalShaderCompileDesc
+                    {
+                        SpirvBytes = (nint)fsPtr,
+                        EntryPoint = (nint)entryPtr,
+                        SpecConstIds = nint.Zero,
+                        SpecConstValues = nint.Zero,
+                        SpirvByteLength = (uint)fsSpirv.Length,
+                        Stage = (uint)RbxMetalShaderStage.Fragment,
+                        SpecConstCount = 0,
+                        PreciseMath = _preciseMath ? (byte)1 : (byte)0,
+                        FlipVertY = 0,
+                        AllowDiscreteSets0To3 = 0,
+                        Reserved0 = 0,
+                    };
+                    return MetalRhiNative.ArchiveProbeRender(
+                               _device,
+                               _shaderCache.NativeHandle,
+                               ref vsDesc,
+                               &fsDesc,
+                               ref psoDesc,
+                               out byte inArchive) == (int)RbxMetalStatus.Ok &&
+                           inArchive != 0;
+                }
+            }
+            return MetalRhiNative.ArchiveProbeRender(
+                       _device,
+                       _shaderCache.NativeHandle,
+                       ref vsDesc,
+                       null,
+                       ref psoDesc,
+                       out byte inArchiveNoFs) == (int)RbxMetalStatus.Ok &&
+                   inArchiveNoFs != 0;
         }
     }
 
@@ -2032,7 +2591,29 @@ internal sealed class MetalProgram : IProgram
             bool archiveMatched = false;
             bool matchedFlipVertY = hasVsTrue;
             ProgramPipelineState st = default;
-            if (_info.State.HasValue && !_shaderCache.IsAotRetainedFull)
+            List<MetalShaderCache.ObservedPsoEntry> matchedManifestEntries = null;
+            if (_hasStagePairKey && !_shaderCache.IsAotRetainedFull &&
+                _shaderCache.TryGetObservedPsos(_stagePairKey, out var manifestEntries, out _))
+            {
+                for (int mi = 0; mi < manifestEntries.Length; mi++)
+                {
+                    var me = manifestEntries[mi];
+                    bool mFlip = me.FlipVertY != 0;
+                    if (!TryProbeVertexStageCached(vsSpan, flipVertY: mFlip, out uint mFirstVb)) continue;
+                    RbxMetalRenderPipelineDesc mDesc = me.ToDesc(_shaderCache.NativeHandle);
+                    if (TryProbeArchivedRenderDesc(vsSpan, fsSpan, fsRef.HasValue, ref mDesc, mFlip, me.EnablePointSize != 0))
+                    {
+                        matchedManifestEntries ??= new List<MetalShaderCache.ObservedPsoEntry>(manifestEntries.Length);
+                        matchedManifestEntries.Add(me);
+                    }
+                }
+                if (matchedManifestEntries != null && matchedManifestEntries.Count > 0)
+                {
+                    matchedFlipVertY = matchedManifestEntries[0].FlipVertY != 0;
+                    archiveMatched = true;
+                }
+            }
+            if (!archiveMatched && _info.State.HasValue && !_shaderCache.IsAotRetainedFull)
             {
                 st = _info.State.Value;
                 if (hasVsTrue && TryProbeArchivedRenderStage(vsSpan, fsSpan, fsRef.HasValue, in st, flipVertY: true, firstVbTrue))
@@ -2138,11 +2719,26 @@ internal sealed class MetalProgram : IProgram
                     return true;
                 }
 
-                RbxMetalRenderPipelineDesc desc = BuildPipelineDescFromProgramState(in st, firstVb);
-                desc.VertexShader = vsHandle;
-                desc.FragmentShader = fsHandle;
-                desc.BinaryArchive = _shaderCache.NativeHandle;
-                desc.ArchiveOnlyFastLookup = 1;
+                RbxMetalRenderPipelineDesc desc;
+                GraphicsPipelineKey key;
+                if (matchedManifestEntries != null && matchedManifestEntries.Count > 0)
+                {
+                    var me0 = matchedManifestEntries[0];
+                    desc = me0.ToDesc(_shaderCache.NativeHandle);
+                    desc.VertexShader = vsHandle;
+                    desc.FragmentShader = fsHandle;
+                    desc.ArchiveOnlyFastLookup = 1;
+                    key = BuildKeyFromDescAndClass(in desc, (RbxMetalTopologyClass)me0.TopologyClass, flipVertY: matchedFlipVertY);
+                }
+                else
+                {
+                    desc = BuildPipelineDescFromProgramState(in st, firstVb);
+                    desc.VertexShader = vsHandle;
+                    desc.FragmentShader = fsHandle;
+                    desc.BinaryArchive = _shaderCache.NativeHandle;
+                    desc.ArchiveOnlyFastLookup = 1;
+                    key = BuildKeyFromDesc(in desc, st.Topology, flipVertY: matchedFlipVertY);
+                }
 
                 if (MetalRhiNative.RenderPipelineCreate(_device, ref desc, out pso, null, 0) == (int)RbxMetalStatus.Ok && pso != 0)
                 {
@@ -2181,7 +2777,6 @@ internal sealed class MetalProgram : IProgram
                                 _fragmentTboSetsMask = fsTboSetsMask;
                                 _fragmentSetOffsets = fsSetOffsets;
                                 _needsFragmentBufferSizes = fsNeedsSizes;
-                                var key = BuildKeyFromDesc(in desc, st.Topology, flipVertY: matchedFlipVertY);
                                 _graphicsPipelines[key] = pso;
                                 _failedGraphicsPipelines.Clear();
                                 _archiveMissedPipelines.Clear();
@@ -2189,6 +2784,30 @@ internal sealed class MetalProgram : IProgram
                                 Volatile.Write(ref _nativeReady, 1);
                                 SignalWaiters();
                                 retained = true;
+                            }
+                        }
+                        if (retained && matchedManifestEntries != null && matchedManifestEntries.Count > 1)
+                        {
+                            // Hydrate remaining observed PSOs sharing the exact same (FlipVertY, EnablePointSize) variant.
+                            for (int mi = 1; mi < matchedManifestEntries.Count; mi++)
+                            {
+                                var me = matchedManifestEntries[mi];
+                                if ((me.FlipVertY != 0) != matchedFlipVertY || me.EnablePointSize != 0) continue;
+                                if (Volatile.Read(ref _disposed) != 0) break;
+                                RbxMetalRenderPipelineDesc extraDesc = me.ToDesc(_shaderCache.NativeHandle);
+                                extraDesc.VertexShader = vsHandle;
+                                extraDesc.FragmentShader = fsHandle;
+                                extraDesc.ArchiveOnlyFastLookup = 1;
+                                GraphicsPipelineKey extraKey = BuildKeyFromDescAndClass(in extraDesc, (RbxMetalTopologyClass)me.TopologyClass, flipVertY: matchedFlipVertY);
+                                if (!_graphicsPipelines.ContainsKey(extraKey) &&
+                                    MetalRhiNative.RenderPipelineCreate(_device, ref extraDesc, out ulong extraPso, null, 0) == (int)RbxMetalStatus.Ok &&
+                                    extraPso != 0)
+                                {
+                                    if (!_graphicsPipelines.TryAdd(extraKey, extraPso))
+                                    {
+                                        MetalRhiNative.PipelineDestroy(_device, extraPso);
+                                    }
+                                }
                             }
                         }
                         if (!retained)
@@ -2570,7 +3189,7 @@ internal sealed class MetalProgram : IProgram
                 Interlocked.CompareExchange(ref _demandEscalated, 1, 0) == 0)
             {
                 Volatile.Write(ref _deferredQueued, 1);
-                _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: _isCompute);
+                _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: _isCompute, isUrgentCompute: _isCompute);
             }
             return false;
         }
@@ -3052,6 +3671,14 @@ internal sealed class MetalProgram : IProgram
                         if (st == (int)RbxMetalStatus.Ok && pso != 0)
                         {
                             _graphicsPipelines[key] = pso;
+                            if (_hasStagePairKey && _shaderCache != null)
+                            {
+                                _shaderCache.RecordObservedGraphicsPso(
+                                    _stagePairKey,
+                                    in desc,
+                                    key.FlipVertY != 0,
+                                    key.TopologyClass == RbxMetalTopologyClass.Point && _vertexDeclaresPointSize);
+                            }
                             _shaderCache?.NoteNewPipelineCompiled();
                             SignalWaiters();
                             return pso;
@@ -3135,6 +3762,14 @@ internal sealed class MetalProgram : IProgram
                     {
                         if (_graphicsPipelines.TryAdd(key, fastPso))
                         {
+                            if (_hasStagePairKey)
+                            {
+                                _shaderCache.RecordObservedGraphicsPso(
+                                    _stagePairKey,
+                                    in desc,
+                                    key.FlipVertY != 0,
+                                    key.TopologyClass == RbxMetalTopologyClass.Point && _vertexDeclaresPointSize);
+                            }
                             return fastPso;
                         }
                         MetalRhiNative.PipelineDestroy(_device, fastPso);
@@ -3297,7 +3932,7 @@ internal sealed class MetalProgram : IProgram
                 bool allOk = stages != null && stages.Length > 0;
                 DeferredStageRef? fastVs = null;
                 DeferredStageRef? fastFs = null;
-                bool allowParallelStages = !fromWorker || _scheduler.HasSyncCompile || !IsAsyncCompileEnabled;
+                bool allowParallelStages = !fromWorker || _scheduler.HasSyncCompile || !IsAsyncCompileEnabled || _scheduler.ActiveDemandWork <= 2;
                 if (allOk && allowParallelStages && !_isCompute && stages.Length == 2)
                 {
                     for (int i = 0; i < stages.Length; i++)
@@ -3592,7 +4227,7 @@ internal sealed class MetalProgram : IProgram
                 byte[] vertexSpirv = null;
                 byte[] parallelVsSpirv = null;
                 byte[] parallelFsSpirv = null;
-                bool allowParallelStages = !fromWorker || _scheduler.HasSyncCompile || !IsAsyncCompileEnabled;
+                bool allowParallelStages = !fromWorker || _scheduler.HasSyncCompile || !IsAsyncCompileEnabled || _scheduler.ActiveDemandWork <= 2;
                 if (allOk && allowParallelStages && !_isCompute)
                 {
                     bool validForParallel = true;
@@ -4171,6 +4806,9 @@ internal sealed class MetalProgram : IProgram
     }
 
     internal static unsafe GraphicsPipelineKey BuildKeyFromDesc(in RbxMetalRenderPipelineDesc desc, PrimitiveTopology topology, bool flipVertY = true)
+        => BuildKeyFromDescAndClass(in desc, ToTopologyClass(topology), flipVertY);
+
+    internal static unsafe GraphicsPipelineKey BuildKeyFromDescAndClass(in RbxMetalRenderPipelineDesc desc, RbxMetalTopologyClass topologyClass, bool flipVertY = true)
     {
         ulong fmtHash = 14695981039346656037ul;
         ulong blendHash = 14695981039346656037ul;
@@ -4207,7 +4845,7 @@ internal sealed class MetalProgram : IProgram
             fmtHash,
             blendHash,
             vtxHash,
-            ToTopologyClass(topology),
+            topologyClass,
             desc.AlphaToCoverage,
             desc.AlphaToOne,
             desc.RasterizationEnabled,

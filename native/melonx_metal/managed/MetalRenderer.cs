@@ -766,7 +766,7 @@ internal sealed class MetalRenderer : IRenderer
             // compilation. Keep gameplay checkpoints coarse so we don't spawn dozens of tiny .sN shards
             // every 20 s (pause and Dispose still flush immediately). Keep Metal 3 strictly pause/dispose-only.
             if (_caps.SupportsMetal4Queue && _caps.SupportsMetal4Compiler &&
-                (!HasEnteredGameplay || availPct < 0 || availPct >= 20))
+                (!HasEnteredGameplay || availPct < 0 || availPct >= 10))
             {
                 int dirtyPsos = _shaderCache.DirtyCompiles;
                 int dirtyStages = _shaderCache.DirtyStages;

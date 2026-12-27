@@ -5049,10 +5049,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             _program.HintPreferredFlipVertY(!_viewportFlippedY);
             _program.MarkUsed(_renderer.CurrentFrame);
-            // For synchronous-compile titles (asyncShaders=False), Draw/DrawIndexed follows
-            // immediately and blocks; let RenderThread claim and compile VS+FS in parallel
-            // instead of racing with a background worker enqueue.
-            if (_program.IsAsyncCompileEnabled)
+            // Promote deferred-cache shaders immediately on SetProgram (warm_bump) so
+            // compilation overlaps with CPU state setup before DrawIndexed / DispatchCompute.
+            if (_program.IsAsyncCompileEnabled || (_program.IsDeferredCache && !_program.IsNativeReady))
             {
                 _program.EnsureNativeReady(blocking: false);
             }

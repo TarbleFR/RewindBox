@@ -2795,6 +2795,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->resourceArrays.clear();
         ctx->pipelines.clear();
         ctx->sharedRenderPsos.clear();
+        ctx->sharedComputePsos.clear();
         ctx->shaders.clear();
         ctx->liveShaderIndex.clear();
         ctx->compiledShaderCache.clear();
@@ -2852,6 +2853,9 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         {
             std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
             m4SlotsToRelease.swap(ctx->m4WorkerCompilers);
+            if (ctx->sharedM4CaptureSlot) {
+                m4SlotsToRelease.push_back(std::move(ctx->sharedM4CaptureSlot));
+            }
         }
 
         if (@available(iOS 18.0, macOS 15.0, *)) {
