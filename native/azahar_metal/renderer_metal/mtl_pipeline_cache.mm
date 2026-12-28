@@ -606,7 +606,8 @@ PipelineCache::~PipelineCache() {
     ClearMemoryCaches();
     @autoreleasepool {
         std::scoped_lock c4_lk{compile4_mutex, sync_compile4_mutex, archive_lookup4_mutex,
-                               compile_lib4_mutexes[0], compile_lib4_mutexes[1]};
+                               compile_lib4_mutexes[0], compile_lib4_mutexes[1],
+                               compile_lib4_mutexes[2]};
         std::unique_lock clk{serializer4_mutex};
         std::unique_lock lk{archive_mutex};
         read_archives4.clear();
@@ -698,7 +699,8 @@ void PipelineCache::OpenBinaryArchive() {
     archive_worker.WaitForRequests();
     stop_prewarm.store(false, std::memory_order_release);
     std::scoped_lock c4_lk{compile4_mutex, sync_compile4_mutex, archive_lookup4_mutex,
-                           compile_lib4_mutexes[0], compile_lib4_mutexes[1]};
+                           compile_lib4_mutexes[0], compile_lib4_mutexes[1],
+                           compile_lib4_mutexes[2]};
     std::unique_lock clk{serializer4_mutex};
     std::unique_lock lk{archive_mutex};
     @autoreleasepool {
