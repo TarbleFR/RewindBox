@@ -1,0 +1,117 @@
+RewindBox (patch 0558): NativeAOT trim, ARMv8.3-A dsx/nxgal, and NVN data-kernel -O3
+
+- services/aot/S2A.Aot.csproj: add sha1 to ios-arm64 IlcInstructionSet and disable unused
+  diagnostic/debugger runtime hooks (EventSourceSupport, DebuggerSupport,
+  HttpActivityPropagationSupport, MetadataUpdaterSupport, BinaryFormatter).
+- graphics/dsx/Makefile: compile iOS libdsx.a with -march=armv8.3-a and SPIRV-Cross -O3
+  (tracked in IOS_ARCH_STAMP; host DSX_CFLAGS / xc_key untouched).
+- graphics/metal/Makefile: compile iOS libnxgal.a with -march=armv8.3-a (tracked in
+  IOS_ARCH_STAMP; host OBJCFLAGS / xc_key untouched).
+- graphics/nvn/Makefile: promote nvn2.c, nvn_dirty.c, nvn_tex.c, nvn_deswizzle.c to
+  -O3 -fno-math-errno on iOS while keeping nvn_mtl.m/hle_nvn.c/nvn_refl.m/nvn_first_use.c
+  at -O2 to protect L1I cache (tracked in HOTSTAMP).
+
+diff --git a/services/aot/S2A.Aot.csproj b/services/aot/S2A.Aot.csproj
+index fca7097c6..38c84f602 100644
+--- a/services/aot/S2A.Aot.csproj
++++ b/services/aot/S2A.Aot.csproj
+@@ -15,7 +15,13 @@
+     <OptimizationPreference>Speed</OptimizationPreference>
+     <UseSizeOptimizedLinq>false</UseSizeOptimizedLinq>
+     <!-- RewindBox (patch 0553): target iOS 18+ Apple Silicon baseline (A12+ ARMv8.3-A: LSE atomics, RCPC, CRC, RDMA, AES/SHA2) -->
+-    <IlcInstructionSet Condition="'$(RuntimeIdentifier)' == 'ios-arm64'">base,neon,aes,crc,lse,rcpc,rdma,sha2</IlcInstructionSet>
++    <IlcInstructionSet Condition="'$(RuntimeIdentifier)' == 'ios-arm64'">base,neon,aes,crc,lse,rcpc,rdma,sha1,sha2</IlcInstructionSet>
++    <!-- RewindBox (patch 0558): trim unused diagnostic/debugger runtime hooks in ios-arm64 Release -->
++    <EventSourceSupport Condition="'$(RuntimeIdentifier)' == 'ios-arm64'">false</EventSourceSupport>
++    <DebuggerSupport Condition="'$(RuntimeIdentifier)' == 'ios-arm64'">false</DebuggerSupport>
++    <HttpActivityPropagationSupport Condition="'$(RuntimeIdentifier)' == 'ios-arm64'">false</HttpActivityPropagationSupport>
++    <MetadataUpdaterSupport Condition="'$(RuntimeIdentifier)' == 'ios-arm64'">false</MetadataUpdaterSupport>
++    <EnableUnsafeBinaryFormatterSerialization Condition="'$(RuntimeIdentifier)' == 'ios-arm64'">false</EnableUnsafeBinaryFormatterSerialization>
+     <NativeLib>Static</NativeLib>
+     <!-- iOS 的 NativeAOT 运行时只以运行时包形式提供（旧库出包线 nxaot.sh 同此） -->
+     <PublishAotUsingRuntimePack Condition="'$(RuntimeIdentifier)' == 'ios-arm64'">true</PublishAotUsingRuntimePack>
+diff --git a/graphics/dsx/Makefile b/graphics/dsx/Makefile
+index 64cc50f8b..712cd84ec 100644
+--- a/graphics/dsx/Makefile
++++ b/graphics/dsx/Makefile
+@@ -22,6 +22,11 @@ XC_APP_REAL := $(if $(XC_APP),$(shell cd $(XC_APP) 2>/dev/null && pwd -P))
+ MACSYS := $(if $(MAC_SDK),-isysroot $(MAC_SDK) -ffile-prefix-map=$(MAC_SDK)=MacOSX.sdk) $(if $(XC_APP),-ffile-prefix-map=$(XC_APP)=Xcode.app) $(if $(XC_APP_REAL),-ffile-prefix-map=$(XC_APP_REAL)=Xcode.app)
+ IOS_SDK := $(shell DEVELOPER_DIR=$(DEVELOPER_DIR) xcrun --sdk iphoneos --show-sdk-path 2>/dev/null)
+ IOS_FLAGS := -arch arm64 -isysroot $(IOS_SDK) -mios-version-min=$(IPHONEOS_DEPLOYMENT_TARGET)
++# RewindBox (patch 0558): ARMv8.3-A + -O3 SPIRV-Cross for iOS on-device shader translation (host xc_key untouched)
++S2A_RB_IOS_ARM_ARCH ?= -march=armv8.3-a
++S2A_RB_IOS_SPVC_OPT ?= -O3
++IOS_ARCH_STAMP := $(OUT)/.ios_arch
++$(shell mkdir -p $(OUT); [ "$$(cat $(IOS_ARCH_STAMP) 2>/dev/null)" = '$(S2A_RB_IOS_ARM_ARCH) $(S2A_RB_IOS_SPVC_OPT)' ] || printf '%s' '$(S2A_RB_IOS_ARM_ARCH) $(S2A_RB_IOS_SPVC_OPT)' > $(IOS_ARCH_STAMP))
+ SPVC_DIR := $(ROOT)/graphics/third_party/spirv_cross
+ SPVC_SRC := $(addprefix $(SPVC_DIR)/,spirv_cfg.cpp spirv_cross.cpp spirv_cross_c.cpp spirv_cross_parsed_ir.cpp spirv_glsl.cpp spirv_msl.cpp spirv_parser.cpp)
+ SPVC_DEF := -DSPIRV_CROSS_C_API_MSL=1 -DSPIRV_CROSS_C_API_GLSL=1
+@@ -50,11 +55,11 @@ $(OUT)/mac/libdsx.a: $(addprefix $(SRCDIR)/,$(SRCS)) $(HDRS) $(SPVC_LIB) Makefil
+ # dylib = mac 静态库整份链入（与静态链进宿主 / iOS App 的是同一批目标文件）
+ $(OUT)/libdsx.dylib: $(OUT)/mac/libdsx.a
+ 	clang $(MACSYS) -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET) -dynamiclib -install_name @rpath/libdsx.dylib -o $@ -Wl,-force_load,$< -lc++
+-$(OUT)/ios/libdsx.a: $(addprefix $(SRCDIR)/,$(SRCS)) $(HDRS) $(SPVC_SRC) Makefile
++$(OUT)/ios/libdsx.a: $(addprefix $(SRCDIR)/,$(SRCS)) $(HDRS) $(SPVC_SRC) Makefile $(IOS_ARCH_STAMP)
+ 	@mkdir -p $(dir $@)
+ 	d=$$(mktemp -d $@.o.XXXXXX) && trap 'rm -rf "$$d" "$@.$$$$"' EXIT \
+-	  && (cd "$$d" && for f in $(SPVC_SRC); do clang++ $(PFX) -std=c++17 -O2 -fvisibility=hidden $(IOS_FLAGS) $(SPVC_DEF) -c $$f || exit 1; done \
+-	      && for f in $(addprefix $(SRCDIR)/,$(SRCS)); do clang $(PFX) $(DSX_CFLAGS) -fvisibility=hidden $(IOS_FLAGS) -I$(SPVC_DIR) -c $$f || exit 1; done) \
++	  && (cd "$$d" && for f in $(SPVC_SRC); do clang++ $(PFX) -std=c++17 $(S2A_RB_IOS_SPVC_OPT) $(S2A_RB_IOS_ARM_ARCH) -fvisibility=hidden $(IOS_FLAGS) $(SPVC_DEF) -c $$f || exit 1; done \
++	      && for f in $(addprefix $(SRCDIR)/,$(SRCS)); do clang $(PFX) $(DSX_CFLAGS) $(S2A_RB_IOS_ARM_ARCH) -fvisibility=hidden $(IOS_FLAGS) -I$(SPVC_DIR) -c $$f || exit 1; done) \
+ 	  && ar rcs $@.$$$$ "$$d"/*.o && { $(LIBCHK); } && mv -f $@.$$$$ $@
+ # Linux 出包机（#783，取代原 graphics/metal 的 linux/libnxgal.so 三段小库）：与 Mac 同一源码集合 + SPIRV-Cross；用宿主 CC / CXX
+ $(OUT)/linux/libdsx.so: $(addprefix $(SRCDIR)/,$(SRCS)) $(HDRS) $(SPVC_SRC) Makefile
+diff --git a/graphics/metal/Makefile b/graphics/metal/Makefile
+index 703e41670..33e12518d 100644
+--- a/graphics/metal/Makefile
++++ b/graphics/metal/Makefile
+@@ -76,6 +76,10 @@ FORCE:
+ # iOS 版：全部 gal_*.m 编成静态库（出包线链进 NativeAOT 主程序；iOS 首遇现编要的 SPIRV-Cross 与翻译段在 build/dsx/ios/libdsx.a，链接方另链）
+ IOS_SDK := $(shell DEVELOPER_DIR=$(DEVELOPER_DIR) xcrun --sdk iphoneos --show-sdk-path 2>/dev/null)
+ IOS_FLAGS := -arch arm64 -isysroot $(IOS_SDK) -mios-version-min=$(IPHONEOS_DEPLOYMENT_TARGET)
++# RewindBox (patch 0558): ARMv8.3-A codegen for iOS libnxgal.a (host OBJCFLAGS / xc_key untouched)
++S2A_RB_IOS_ARM_ARCH ?= -march=armv8.3-a
++IOS_ARCH_STAMP := $(OUT)/.ios_arch
++$(shell mkdir -p $(OUT); [ "$$(cat $(IOS_ARCH_STAMP) 2>/dev/null)" = '$(S2A_RB_IOS_ARM_ARCH)' ] || printf '%s' '$(S2A_RB_IOS_ARM_ARCH)' > $(IOS_ARCH_STAMP))
+ ios: $(OUT)/ios/libnxgal.a $(OUT)/ios/gal_helpers/.stamp
+ # iOS 版离线辅助库（10-23）：源码与平台无关（Mac 版 gal_xc 导出，源码哈希两边相同），用 iOS SDK 编；pack/ipa.sh 签名前拷进 App 的 gal_helpers/
+ $(OUT)/ios/gal_helpers/.stamp: $(OUT)/gal_xc
+@@ -83,10 +87,10 @@ $(OUT)/ios/gal_helpers/.stamp: $(OUT)/gal_xc
+ 	for f in $(OUT)/ios/gal_helpers/src/*.metal; do xcrun -sdk iphoneos metal -std=metal4.0 -mios-version-min=$(IPHONEOS_DEPLOYMENT_TARGET) -o $(OUT)/ios/gal_helpers/$$(basename $$f .metal).metallib $$f || exit 1; done
+ 	mkdir -p $(OUT)/ios/gal_helpers/m3 && for f in $(OUT)/ios/gal_helpers/src/*.metal; do xcrun -sdk iphoneos metal -std=metal3.2 -mios-version-min=18.0 -o $(OUT)/ios/gal_helpers/m3/$$(basename $$f .metal).metallib $$f || exit 1; done
+ 	touch $@
+-$(OUT)/ios/libnxgal.a: $(SRCS) $(HDRS) $(GENH)
++$(OUT)/ios/libnxgal.a: $(SRCS) $(HDRS) $(GENH) Makefile $(IOS_ARCH_STAMP)
+ 	@mkdir -p $(OUT)/ios
+ 	d=$$(mktemp -d $@.o.XXXXXX) && trap 'rm -rf "$$d" "$@.$$$$"' EXIT \
+-	  && (cd "$$d" && for f in $(addprefix $(ROOT)/graphics/metal/,$(SRCS)); do clang $(PFX) -O2 -fobjc-arc -fvisibility=hidden $(IOS_FLAGS) -I$(SPVC_DIR) -I$(OUT)/gen -Wno-unguarded-availability-new -c $$f || exit 1; done) \
++	  && (cd "$$d" && for f in $(addprefix $(ROOT)/graphics/metal/,$(SRCS)); do clang $(PFX) -O2 $(S2A_RB_IOS_ARM_ARCH) -fobjc-arc -fvisibility=hidden $(IOS_FLAGS) -I$(SPVC_DIR) -I$(OUT)/gen -Wno-unguarded-availability-new -c $$f || exit 1; done) \
+ 	  && libtool -static -o $@.$$$$ "$$d"/*.o && { $(LIBCHK); } && mv -f $@.$$$$ $@
+ 
+ # Mac 宿主静态库（S2A_CS=1 make host 链进 build/s2arm-host，graphics/build.mk 用）：全部 gal_*.m 目标文件（libdsx 由 graphics/build.mk 另链）
+diff --git a/graphics/nvn/Makefile b/graphics/nvn/Makefile
+index 3fdb017b0..638b70c6e 100644
+--- a/graphics/nvn/Makefile
++++ b/graphics/nvn/Makefile
+@@ -35,10 +35,11 @@ S2A_RB_NVN_HOT_OPT ?= -O2
+ # RewindBox (patch 0553): enable ARMv8.3-A (LSE atomics, RCPC, CRC) for iOS 18+ Apple Silicon (A12..A19)
+ # and include NVN2 decoder / reflection / first-use files in the -O2 hot set.
+ S2A_RB_IOS_ARM_ARCH ?= -march=armv8.3-a
++S2A_RB_NVN_VEC_OPT ?= -O3 -fno-math-errno
+ #   The value goes into a stamp (same rule as SRCSTAMP: rewritten only when it changes) that the iOS library depends on: changing it rebuilds the library
+ #   instead of keeping the objects of the other level in a tree that is built incrementally
+ HOTSTAMP := $(OUT)/.ios_hot_opt
+-$(shell mkdir -p $(OUT); [ "$$(cat $(HOTSTAMP) 2>/dev/null)" = '$(S2A_RB_NVN_HOT_OPT) $(S2A_RB_IOS_ARM_ARCH)' ] || printf '%s' '$(S2A_RB_NVN_HOT_OPT) $(S2A_RB_IOS_ARM_ARCH)' > $(HOTSTAMP))
++$(shell mkdir -p $(OUT); [ "$$(cat $(HOTSTAMP) 2>/dev/null)" = '$(S2A_RB_NVN_HOT_OPT) $(S2A_RB_IOS_ARM_ARCH) $(S2A_RB_NVN_VEC_OPT)' ] || printf '%s' '$(S2A_RB_NVN_HOT_OPT) $(S2A_RB_IOS_ARM_ARCH) $(S2A_RB_NVN_VEC_OPT)' > $(HOTSTAMP))
+ 
+ # S2Arm tessellation: 嵌入 CHWTessellator（tools/embed_msl.py 把源文件转成 C 字符串常量）
+ $(OUT)/gen/gal_tess_msl.h: $(ROOT)/graphics/metal/gal_tess_d3d.h $(ROOT)/graphics/metal/tools/embed_msl.py
+@@ -78,7 +79,7 @@ $(OUT)/mac/libnvn.a: $(SRCS) $(HDRS) Makefile $(SRCSTAMP)
+ $(OUT)/ios/libnvn.a: $(SRCS) $(HDRS) Makefile $(SRCSTAMP) $(HOTSTAMP)
+ 	@mkdir -p $(OUT)/ios
+ 	d=$$(mktemp -d $@.o.XXXXXX) && trap 'rm -rf "$$d" "$@.$$$$"' EXIT \
+-	  && (cd "$$d" && for f in $(addprefix $(ROOT)/graphics/nvn/,$(SRCS)); do opt=-Os; case "$$f" in */gfx/nvn/nvn_mtl.m|*/gfx/nvn/hle_nvn.c|*/gfx/nvn/nvn2.c|*/gfx/nvn/nvn_dirty.c|*/gfx/nvn/nvn_tex.c|*/gfx/tex/nvn_deswizzle.c|*/gfx/nvn/nvn_refl.m|*/gfx/nvn/nvn_first_use.c) opt='$(S2A_RB_NVN_HOT_OPT)';; esac; clang $(PFX) -std=gnu11 $$opt $(S2A_RB_IOS_ARM_ARCH) -g -fobjc-arc $(IOS_FLAGS) $(WARN) $(INC) -c $$f -o $$(echo $$f | sed 's|.*/gfx/nvn/||; s|/|_|g').o || exit 1; done) \
++	  && (cd "$$d" && for f in $(addprefix $(ROOT)/graphics/nvn/,$(SRCS)); do opt=-Os; case "$$f" in */gfx/nvn/nvn_mtl.m|*/gfx/nvn/hle_nvn.c|*/gfx/nvn/nvn_refl.m|*/gfx/nvn/nvn_first_use.c) opt='$(S2A_RB_NVN_HOT_OPT)';; */gfx/nvn/nvn2.c|*/gfx/nvn/nvn_dirty.c|*/gfx/nvn/nvn_tex.c|*/gfx/tex/nvn_deswizzle.c) opt='$(S2A_RB_NVN_VEC_OPT)';; esac; clang $(PFX) -std=gnu11 $$opt $(S2A_RB_IOS_ARM_ARCH) -g -fobjc-arc $(IOS_FLAGS) $(WARN) $(INC) -c $$f -o $$(echo $$f | sed 's|.*/gfx/nvn/||; s|/|_|g').o || exit 1; done) \
+ 	  && ar rcs $@.$$$$ "$$d"/*.o && { $(LIBCHK); } && mv -f $@.$$$$ $@
+ 
+ # GL 层运行时兜底的 GLSL 翻译（gfx/gl/gl_xlate.c，含改写层 gl_glsl_es.c）+ glslang 静态库 → libglx.a：只链进宿主与 iOS App（graphics/build.mk）。
