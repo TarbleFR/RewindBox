@@ -3890,6 +3890,33 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             fs_data_dirty = true;
         }
     }
+    // Metal hardware strictly clips rasterized fragments to MTLViewport. Intersect `scissor`
+    // with the active viewport so draws targeting e.g. 2400x4000 inside a 2560x5120 PoT target
+    // do not poison has_upper_pad_write / outer_pad_clear_valid or disable 2400x4000 TBDR trim.
+    if (!shadow_rendering) {
+        const auto vp_clip = fb_helper.Viewport();
+        const s64 vp_x0 = vp_clip.x;
+        const s64 vp_y0 = vp_clip.y;
+        const s64 vp_x1 = vp_x0 + vp_clip.width;
+        const s64 vp_y1 = vp_y0 + vp_clip.height;
+        const s64 vp_min_x = std::min(vp_x0, vp_x1);
+        const s64 vp_max_x = std::max(vp_x0, vp_x1);
+        const s64 vp_min_y = std::min(vp_y0, vp_y1);
+        const s64 vp_max_y = std::max(vp_y0, vp_y1);
+        if (vp_max_x > vp_min_x && vp_max_y > vp_min_y) {
+            const auto clamp_vp = [](s64 value, u32 low, u32 high) -> u32 {
+                return static_cast<u32>(std::clamp<s64>(value, low, high));
+            };
+            scissor.left = clamp_vp(vp_min_x, scissor.left, scissor.right);
+            scissor.right = clamp_vp(vp_max_x, scissor.left, scissor.right);
+            scissor.bottom = clamp_vp(vp_min_y, scissor.bottom, scissor.top);
+            scissor.top = clamp_vp(vp_max_y, scissor.bottom, scissor.top);
+            if (scissor.GetArea() == 0) {
+                vertex_batch.clear();
+                return true;
+            }
+        }
+    }
 
     pipeline_info.state.attachments.color = framebuffer->Format(SurfaceType::Color);
     pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);
