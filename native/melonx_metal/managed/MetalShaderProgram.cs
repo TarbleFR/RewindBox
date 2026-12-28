@@ -500,8 +500,9 @@ internal sealed partial class MetalCompileScheduler : IDisposable
 
     private void RunAotLane(int workerIndex)
     {
-        bool boostedPreGameplay = _isGameplayActive?.Invoke() != true;
-        TrySetDarwinThreadQos(boostedPreGameplay ? QosClassUserInitiated : QosClassUtility);
+        // Always run speculative AOT preload at UTILITY QoS so boot/title transitions never
+        // starve <MainThread> or RenderThread (Seg 91 freeze #2: 1,218.6 ms CPU on AotPreload.0).
+        TrySetDarwinThreadQos(QosClassUtility);
         try
         {
             int consecutiveSkips = 0;
@@ -509,11 +510,6 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             while (!_disposed && !_shutdownCts.IsCancellationRequested)
             {
                 bool gameplayAtEntry = _isGameplayActive?.Invoke() == true;
-                if (gameplayAtEntry && boostedPreGameplay)
-                {
-                    boostedPreGameplay = false;
-                    TrySetDarwinThreadQos(QosClassUtility);
-                }
                 if (workerIndex > 0)
                 {
                     if (gameplayAtEntry || !IsAotAllowedByMemory(isStageOnly: false, secondaryWorker: true))
@@ -586,7 +582,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     bool gameplay = _isGameplayActive?.Invoke() == true;
                     if (!gameplay)
                     {
-                        if ((++consecutiveHits & 3) == 0)
+                        if ((++consecutiveHits & 1) == 0)
                         {
                             if (_shutdownCts.Token.WaitHandle.WaitOne(1)) return;
                         }
@@ -601,18 +597,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         if (_shutdownCts.Token.WaitHandle.WaitOne(paceMs)) return;
                     }
                 }
-                else if ((++consecutiveSkips & 127) == 0)
+                else if ((++consecutiveSkips & 31) == 0)
                 {
-                    // Zero-XPC misses scan thousands of unarchived programs in milliseconds;
-                    // yield periodically without sleeping 20 ms per miss.
-                    if (_isGameplayActive?.Invoke() == true)
-                    {
-                        if (_shutdownCts.Token.WaitHandle.WaitOne(1)) return;
-                    }
-                    else
-                    {
-                        Thread.Yield();
-                    }
+                    // Zero-XPC misses scan thousands of unarchived programs; yield briefly
+                    // every 32 misses so boot/loading screens never stall on CPU or page faults.
+                    if (_shutdownCts.Token.WaitHandle.WaitOne(1)) return;
                 }
             }
         }
