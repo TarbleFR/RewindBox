@@ -843,45 +843,54 @@ static inline half3 nds2d_hd2d_enhance(texture2d<half, access::sample> tex,
     const half cMin = min(baseRgb.r, min(baseRgb.g, baseRgb.b));
     const half chromaC = cMax - cMin;
     const half3 avg = (n + s + w + e) * 0.25h;
-    const half nbChroma = max(avg.r, max(avg.g, avg.b)) - min(avg.r, min(avg.g, avg.b));
+    const half cN = max(n.r, max(n.g, n.b)) - min(n.r, min(n.g, n.b));
+    const half cS = max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b));
+    const half cW = max(w.r, max(w.g, w.b)) - min(w.r, min(w.g, w.b));
+    const half cE = max(e.r, max(e.g, e.b)) - min(e.r, min(e.g, e.b));
+    const half nbChroma = max(max(cN, cS), max(cW, cE));
     const half localChroma = max(chromaC, nbChroma);
 
     // Protect high-contrast monochrome text/borders from halos while keeping colorful sprites & portraits crisp.
-    const half monoTextMask = smoothstep(0.46h, 0.68h, lRange) * (1.0h - smoothstep(0.07h, 0.20h, localChroma));
+    const half pureMonoCenter = (1.0h - smoothstep(0.04h, 0.14h, chromaC)) *
+                                (smoothstep(0.88h, 0.96h, lC) + (1.0h - smoothstep(0.04h, 0.12h, lC)));
+    const half monoTextMask = smoothstep(0.46h, 0.68h, lRange) *
+                              max(1.0h - smoothstep(0.07h, 0.20h, localChroma), pureMonoCenter * 0.78h);
     const half artGate = activeGate * (1.0h - monoTextMask);
     const half spriteGate = activeGate * smoothstep(0.035h, 0.12h, localChroma);
 
     // 1. Adaptive zero-ringing local sharpness (enhanced CAS)
     const half3 mn = min(baseRgb, min(min(n, s), min(w, e)));
     const half3 mx = max(baseRgb, max(max(n, s), max(w, e)));
-    const half oversh = 0.030h * artGate * strength;
-    half3 rgb = clamp(baseRgb + (baseRgb - avg) * (0.68h * artGate * strength),
+    const half oversh = 0.036h * artGate * strength;
+    half3 rgb = clamp(baseRgb + (baseRgb - avg) * (0.84h * artGate * strength),
                       max(mn - oversh, half3(0.0h)),
                       min(mx + oversh, half3(1.0h)));
 
-    // 2. Directional HD-2D top-left key micro-relief (matches 3D sun angle for visual cohesion)
-    const half grad = clamp((lC - lN) * 0.52h + (lC - lW) * 0.44h +
-                            (lC - lS) * 0.16h + (lC - lE) * 0.14h,
-                            -0.35h, 0.35h);
-    const half reliefW = artGate * strength;
+    // 2. Directional HD-2D top-left key micro-relief + micro-rim (matches 3D sun angle for visual cohesion)
+    const half grad = clamp((lC - lN) * 0.54h + (lC - lW) * 0.46h +
+                            (lC - lS) * 0.18h + (lC - lE) * 0.16h,
+                            -0.38h, 0.38h);
+    const half reliefW = artGate * mix(0.65h, 1.0h, spriteGate) * strength;
     if (grad > 0.0h) {
-        rgb = rgb + half3(1.04h, 1.01h, 0.94h) * (grad * 0.14h * reliefW);
+        rgb = rgb + half3(1.06h, 1.02h, 0.93h) * (grad * 0.22h * reliefW);
     } else {
-        rgb = rgb + half3(0.86h, 0.90h, 1.04h) * (grad * 0.13h * reliefW);
+        rgb = rgb + half3(0.84h, 0.89h, 1.06h) * (grad * 0.21h * reliefW);
     }
+    const half rimEdge = clamp((max(lC - lN, 0.0h) + max(lC - lW, 0.0h)) * 0.5h, 0.0h, 0.25h);
+    rgb = rgb + half3(1.04h, 1.02h, 0.96h) * (rimEdge * 0.18h * spriteGate * (1.0h - monoTextMask) * strength);
 
     // 3. Crisp anime ink-line / sprite-contour reinforcement
     const half avgL = (lN + lS + lW + lE) * 0.25h;
-    const half inkDip = smoothstep(0.055h, 0.20h, avgL - lC) * (1.0h - smoothstep(0.18h, 0.42h, lC));
-    rgb = mix(rgb, rgb * 0.80h, inkDip * spriteGate * 0.72h * strength);
+    const half inkDip = smoothstep(0.050h, 0.18h, avgL - lC) * (1.0h - smoothstep(0.18h, 0.44h, lC));
+    rgb = mix(rgb, rgb * 0.72h, inkDip * spriteGate * 0.85h * strength);
 
-    // 4. Midtone micro-contrast & gentle vibrancy integration
+    // 4. Midtone micro-contrast & controlled vibrancy integration (protects neon-saturated minimap grass)
     rgb = clamp(rgb, half3(0.0h), half3(1.0h));
     const half lNew = dot(rgb, lumaW);
     const half midWeight = 1.0h - abs(lNew * 2.0h - 1.0h);
-    rgb = rgb + (rgb - half3(0.48h)) * (0.11h * spriteGate * midWeight * strength);
-    const half satGate = spriteGate * (1.0h - smoothstep(0.46h, 0.76h, chromaC));
-    rgb = mix(half3(dot(rgb, lumaW)), rgb, 1.0h + 0.10h * satGate * strength);
+    rgb = rgb + (rgb - half3(0.48h)) * (0.16h * spriteGate * midWeight * strength);
+    const half satGate = spriteGate * (1.0h - smoothstep(0.42h, 0.68h, chromaC));
+    rgb = mix(half3(dot(rgb, lumaW)), rgb, 1.0h + 0.14h * satGate * strength);
     return clamp(rgb, half3(0.0h), half3(1.0h));
 }
 
@@ -898,7 +907,7 @@ fragment half4 nds_present_vector2d_fast_fragment(
         if (softPixels) {
             const int2 sz = max(int2(u.srcTexSize + 0.5f), int2(1));
             const int2 ip = clamp(int2(floor(in.uv * float2(sz))), int2(0), sz - int2(1));
-            rgb = nds2d_hd2d_enhance(tex, ip, sz, rgb, 0.85h);
+            rgb = nds2d_hd2d_enhance(tex, ip, sz, rgb, 0.95h);
         }
         return half4(rgb, 1.0h);
     }
@@ -1639,7 +1648,7 @@ fragment half4 nds_present_vector2d_plan_fragment(
     half3 rgb = sample_2d_xbrz_from_plan(
         tex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, softPixels).rgba.rgb;
     if (softPixels) {
-        const half hdStrength = ((plan & 0x0Fu) <= 1u) ? 1.0h : 0.68h;
+        const half hdStrength = ((plan & 0x0Fu) <= 1u) ? 1.0h : 0.86h;
         rgb = nds2d_hd2d_enhance(tex, ip, int2(256, 192), rgb, hdStrength);
     }
     return half4(rgb, 1.0h);
@@ -1711,7 +1720,7 @@ fragment half4 nds_present_direct3d_base_vec2d_plan_fragment(
         half3 underRgb = sample_2d_xbrz_from_plan(
             underTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb;
         if (u.postFilter >= 6u && !blendUnder) {
-            const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.72h : 0.48h;
+            const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.72h : 0.56h;
             underRgb = nds2d_hd2d_enhance(underTex, ip, int2(256, 192), underRgb, bgStrength);
         }
         if (blendUnder) {
@@ -2019,7 +2028,7 @@ fragment half4 nds_present_direct3d_base_vec2d_plan_enh_fragment(
         half3 underRgb = sample_2d_xbrz_from_plan(
             underTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb;
         if (u.postFilter >= 6u && !blendUnder) {
-            const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.72h : 0.48h;
+            const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.72h : 0.56h;
             underRgb = nds2d_hd2d_enhance(underTex, ip, int2(256, 192), underRgb, bgStrength);
         }
         if (blendUnder) {
