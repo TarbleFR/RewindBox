@@ -593,8 +593,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('if (half_lib)', patch_src)
         self.assertNotIn('if (half_lib && !half_err)', patch_src)
         self.assertIn('Metal4RecordHalfTexShaderCompile', modern)
-        self.assertIn('-m4shv5', patch_src)
-        self.assertIn('Metal-BinArchive-v5-', modern)
+        self.assertIn('-m4shv6', patch_src)
+        self.assertIn('Metal-BinArchive-v6-', modern)
         # Segment 57 Metal 4 early discard return + uniform subgroupAll alpha-test early-out contract
         # (restored after Seg 68 vs Seg 69 clock-normalized A/B proved +1.39..1.87 ms regression)
         self.assertIn('def patch_metal_early_discard_shaders(root: Path) -> None:', patch_src)

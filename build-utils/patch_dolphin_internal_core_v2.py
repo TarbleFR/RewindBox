@@ -15939,9 +15939,9 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '                  std::min(Common::GetScmRevGitStr().size(), sizeof(ver)));',
         '      // Bump shader disk cache epoch so existing iOS caches regenerate with Metal 16-bit TEV,\n'
         '      // early discard return / subgroupAll early-out, and native texture2d_array<half> MSL.\n'
-        '      const std::string ver_str = Common::GetScmRevGitStr().substr(0, 32) + "-m4shv5";\n'
+        '      const std::string ver_str = Common::GetScmRevGitStr().substr(0, 32) + "-m4shv6";\n'
         '      std::memcpy(ver, ver_str.c_str(), std::min(ver_str.size(), sizeof(ver)));',
-        'bump LinearDiskCache shader cache header epoch (-m4shv5) without altering ScmRevStr',
+        'bump LinearDiskCache shader cache header epoch (-m4shv6) without altering ScmRevStr',
     )
     patch(
         psgen_h,

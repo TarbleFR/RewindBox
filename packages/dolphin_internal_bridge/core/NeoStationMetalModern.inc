@@ -3939,7 +3939,10 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
       const std::string legacy_v4 = dir + "Metal-BinArchive-v4-" + suffix;
       if (File::Exists(legacy_v4))
         File::Delete(legacy_v4);
-      const std::string path = dir + "Metal-BinArchive-v5-" + suffix;
+      const std::string legacy_v5 = dir + "Metal-BinArchive-v5-" + suffix;
+      if (File::Exists(legacy_v5))
+        File::Delete(legacy_v5);
+      const std::string path = dir + "Metal-BinArchive-v6-" + suffix;
 
       NSString* ns_path = [NSString stringWithUTF8String:path.c_str()];
       NSURL* url = ns_path ? [NSURL fileURLWithPath:ns_path] : nil;
