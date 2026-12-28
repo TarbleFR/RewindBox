@@ -12,35 +12,35 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "e3d21fa5605199d686aee94a1be8bcf72b56f7b638692ee7381097e78b782901",
+  "payloadFingerprint": "3ed59f5bbcf9c9f3012c83d8b8a8fcf512e71f762926590e40fe5f41db624809",
   "origin": {
-    "run": 52344586418,
+    "run": 52367339648,
     "attempt": 1,
-    "artifact": 18071163437,
-    "name": "DolphinCore-AchievementTranslation-57fef5042aff2a1eeaa555fc35d97093fcbcc407",
-    "bytes": 10375073,
-    "sha256": "b0043631fc73fa038222f474cf3f9fe18fef0d5010936161c90b73db2aebdfbe",
-    "expiresAt": "2027-01-11T17:25:08Z",
+    "artifact": 18081870233,
+    "name": "DolphinCore-AchievementTranslation-db379e75ce679dcfa003fb0db3a6ac66eb892e40",
+    "bytes": 10379840,
+    "sha256": "4b41a03610f6cc012d8e9a41ace0944ac6a24dce5121c28b8a4b10eadfa0c047",
+    "expiresAt": "2027-01-11T19:27:25Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 161896295535,
+    "job": 161974311237,
     "jobName": "Build Dolphin Core arm64",
-    "source": "57fef5042aff2a1eeaa555fc35d97093fcbcc407",
-    "tree": "f346d45fb7ef0765a360d153a077341882f14076"
+    "source": "db379e75ce679dcfa003fb0db3a6ac66eb892e40",
+    "tree": "fee0a76cc1615caa90ac47da4ebe9fe58e6166e7"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17829216,
-    "sha256": "a04adaa72db135d1a254de0f933061778bea857be3563eec91005824e1915deb",
+    "bytes": 17830232,
+    "sha256": "bcb972998d9c740c8a88c3a8bf377484ef635a751db9f6a9565010fd30641672",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ]
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "5b0931a9cdf546d08b8a46cee86be93188f38d0a0936635c44ff6315b53cca9d",
+    "build-utils/patch_dolphin_internal_core_v2.py": "8cdd5d51bdf29e5f6196a237a0a1121f45fb3b568aa664287235067108367eeb",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "5ac165e4bd027155b708bfba3a715f06be7fdd59570c6fa805d873a700b9a730",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "b902afd9192c6bb2c00412b7d2b9f90456928d7db2ca89e1bacf26334be88e1f",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "3612046a618f84ae0d79e6e5f0373829e5e321ba8d8928df9902198fbab50545",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "17e4f2d7cfc14c02b855739f6686a55d7bb7ff7fdb78a2c030e9734e1a298b4b",
     "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "d20b1f552d36db92869226df7a3a8e9e5733fe21316b5a2fc578467f71af135d",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
@@ -56,10 +56,10 @@
     "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "ecd1f7da9edb9d88398321f9566728527d5d6be4ae9e1636bf62353e969ce765"
   },
   "replaces": {
-    "source": "be41fabfe3e3a4d0efddd8a5726e594671c9c578",
-    "run": 52192590832,
-    "artifact": 18008084753,
-    "payloadFingerprint": "f7c5c5b6e516e1d1a6609ef3e298dad9730e348ca4b7f10c332785f6b9632d67"
+    "source": "57fef5042aff2a1eeaa555fc35d97093fcbcc407",
+    "run": 52344586418,
+    "artifact": 18071163437,
+    "payloadFingerprint": "e3d21fa5605199d686aee94a1be8bcf72b56f7b638692ee7381097e78b782901"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 (run 52344586418, source 57fef5042aff2a1eeaa555fc35d97093fcbcc407): stacks 3 isolated commits on top of Seg 82-validated be41fabfe (IPA 990: ALL ACTIVE 50.56->55.16 FPS +4.60, RACE_A 44.36->59.86 FPS +15.50, RACE_B 50.58->55.09 FPS +4.51, m4Gpu 17.99->16.91 ms, gW 16.88->15.44 ms, gpuPresentMs>0.5 95/120->0/121, DS tot/opaq 156/139->18/1, 0 freeze/glitch): (1) f29c38fc6 elide redundant mid-pass DeviceVis barriers (m_m4_pass_synced_dev_fs), dedup RT->RT exec barriers (fs_rt_exec_synced), fix TraceHalf16() to detect texture2d_array<half; (2) 4b125df78 bit-exact FP16 RGBA6ToRGB8 reinterpret (0/256 verified; RGB8ToRGBA6 k/63 kept FP32) + ml/sm on 1-frame BL/FB trace; (3) 57fef5042 extend ExecuteFpBurst (1 BR x16 site, +404 B) with 9 missing scalar FP/double ops (fnmadds/fnmsubs/fadd/fsub/fmul/fmadd/fmsub/fnmadd/fnmsub). Binary 17829216 B (17.00 MiB), 782 exports (62 neostation_dolphin_*, 0 Wiimmfi), 7/7 weak MTL4*/MTLResidencySetDescriptor, MetalFX weak, Touchscreen.ini x2, 0 CachedInterpreter warnings, 0 new Metal warnings (16 pre-existing), 0 Seg75/CIRProfiler sort symbols, hot Cluster 0 = 158.39 KiB (+0.39 KiB, 33.61 KiB L1I headroom; ExecuteFpBurst=1464 B). NOT YET MEASURED on physical iPhone."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 (run 52367339648, source db379e75ce679dcfa003fb0db3a6ac66eb892e40): stacks 4 isolated commits on top of 57fef5042 (Seg 84 / IPA 991: ALL ACTIVE 52.73 FPS, RACE_B 52.66 FPS, m4G 17.22 ms, sum 13.66 ms -0.17, gap 2.99 ms -0.47, dev/f 12.9 -0.31, bar/f 18.2 -0.31, 0 crash/freeze/glitch; PASS 083 17 quads bl=6109/5909 ml=9016..9106 + PASS 018 6.94 ms State B + PASS 61 0.61 ms + BL i=1,2 20 KB): (1) ef44db540 bit-exact 16-bit TEV algebraic specialization (tevLerp16A0/B0/ScaleA0/ScaleB0, c=0/1/half, a=b, a=b=0, d=0, reg_c_byte/reg_a_byte mask & clamp elision, 0/256^3 mismatches); (2) 02b0f4e0e hoist inv_size = 1.0f / float2(I_TEXDIMS[texmap].xy * 128) in 16-bit sampleTexture; (3) 60cd945f8 bump Metal-BinArchive-v6 (delete legacy_v5) and LinearDiskCache -m4shv6; (4) db379e75c satisfy fmt consteval in WriteStage clamp emission. Binary 17830232 B (17.00 MiB), 782 exports (62 neostation_dolphin_*, 0 Wiimmfi), 7/7 weak MTL4*/MTLResidencySetDescriptor, MetalFX weak, Touchscreen.ini x2, 0 CachedInterpreter warnings, 1 benign unused WriteTevRegular16 warning (dead-stripped), 0 Seg75/CIRProfiler sort symbols, hot Cluster 0 = 158.39 KiB (33.61 KiB L1I headroom; ExecuteFpBurst=1464 B), 17/17 sourceInputs verified. NOT YET MEASURED on physical iPhone."
 }
