@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "545dfe8c688e08c140c0d109e95f2721359a1e90",
-  "run": 52180683581,
-  "job": 161357145052,
+  "source": "ef89da2249b273c735a30704f96f31a76c465cf5",
+  "run": 52189789975,
+  "job": 161386545425,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18005221263,
-  "name": "MeloNX-engine-545dfe8c688e08c140c0d109e95f2721359a1e90",
-  "bytes": 105805554,
-  "sha256": "fb935f5b8e1491458441f9daafd78046edfdb6df72253ab11539ad91c2f0acc9",
-  "expiresAt": "2027-03-27T22:23:26Z",
+  "artifact": 18007953947,
+  "name": "MeloNX-engine-ef89da2249b273c735a30704f96f31a76c465cf5",
+  "bytes": 105807332,
+  "sha256": "513c9fbf0db027b6f6e6c292bdb1f157567eb8f8325aafb48aed8dd66539c1e6",
+  "expiresAt": "2027-03-27T23:42:44Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "07364173cce8ebdec32d49face253cde7a1f1420ab731eab53ba9a3aaa2d542f",
+      "sha256": "1d09392201395bfc8628310720e50bce58c87143cb7be2b18a0daf13d6e90ff9",
       "bytes": 43188912
     },
     "iossimulator-arm64": {
-      "sha256": "a0bb260adf347fc5293e0246eb8f93bfeaba3d8b79073f1324e9090f5765813e",
+      "sha256": "79b459dc999e4088e653da4830d62f8591f1b106ca13aa88c7630d7f6d3a77e3",
       "bytes": 43425720
     }
   },
   "identities": {
-    "ios-arm64": "3edbf675706586b163466c08d0609ac8dfdcb9d880acfab20bc71708e0beb296",
-    "iossimulator-arm64": "8cb14035e5c15d80973c2d20481bf7059a34db1066b9b7d2b56b4a1a5b7f735e"
+    "ios-arm64": "cd251335a700f99c729177bf53894613a264cbc764cfec52b281ac1225e89585",
+    "iossimulator-arm64": "299ce925d3fae5c9058beb2389bf4e1a33f7578dc46c486188dfadef47db5642"
   },
-  "contractSha256": "d71c8abb6bc1cb2396884aa838d8d7f40ba042eba9ee2501b3a593294549ab46",
-  "resultSha256": "9e1d6ae3362be6769d00be0b9ccd527e52ca30a7a0bd643b0d90e94c860f64c5",
-  "packagedFingerprint": "6567c97ea0545620f5ca2aac16d96ce0931fa9ee0711ff08ee9305b76082186a",
+  "contractSha256": "62ec19454e669f44d82e5b57edb764880ae313774a066b37057706c04dc11d85",
+  "resultSha256": "f2fab338fac43ae91c50d1e51e99f05cd2ec4648a019fbe0bcabb043fa080fb6",
+  "packagedFingerprint": "b41324f6c47c13bd0d2dc79e1cc76dded905460d87ff43cdfe8e42343711e90e",
   "replaces": {
-    "source": "3c9463d066624e84051216108f18b9f1f9f35a85",
-    "run": 52175670374,
-    "artifact": 18002128109,
-    "packagedFingerprint": "a823a7638c3be91d958c3edcc635916969debba87d2bb95b9bab71ce30c22274",
-    "reason": "Multi-pillar MeloNX Metal 4 overhaul (stability/UAF/coherence + multi-game graphics accuracy + AOT/SSD shader acceleration + RAM/thermal reduction): 0b26ef863 fixes D24S8/D32S8 copy UAF, csArgTable4 clobber, shadow/barrier races, ring retirement, Metal4WaitIdleUnlocked timeout safety, background ReleaseRingPoolsLocked guard, memoryWarning trim dedup, RunAotArchivePreload extraPsos lock scope, and CAMetalLayer.framebufferOnly main-thread mutation; 365dab6e0 enables MTLMathModeSafe globally, fixes sparse MRT ClearDepthStencilRect, MetalFX outputTextureUsage, sRGB subview storageWriteTexture, MRT 1-7 blend constant, and dual-source archive fallback probe; c0e7e5b56 fixes observed_pso_v1.manifest blend/depth-stencil key mismatch, removes F_NOCACHE on hot shader caches, enables NSDataReadingMappedIfSafe on .sidx/.keys, expands dual sharedM4CaptureSlots[2], bumps kMetal4MaxSlotCount 48->64, orders AOT queue by FirstSeenOrder with VS probe dedup, and unlocks Metal 4 gameplay checkpoints at avail>=7% or >=768 MiB; 18c5a6adc switches SPIR-V stage ingestion to zero-copy BinarySegment spans, upgrades SSD spill to compressed 1 GiB stages_v2.bin/.idx with zero-LOH index/manifest I/O, makes 4 MetalProgram PSO ConcurrentDictionaries lazy, drops heaps to 1-2 MiB volatile and rings to 2 MiB volatile with MTLPurgeableStateEmpty on destroy/trim, caps kMaxCompiledShaderCache=64 on iOS with off-lock ObjC eviction, trims combinedStridedBuffers and StorageCacheCapacity=16, lowers Soft/Hard/Distress VRAM thresholds (850/1050/1000 MiB), adds pause-only LOH compaction, and applies 6 hostile-audit fixes (ring volatility cleanup, owned storageWriteTexture deferred retirement, combinedStridedBuffers heap seq/tick tracking, volatile heap size/remove guards, evictedCacheEntry outside mutex, setArgDescs clear on cache hits); 545dfe8c6 syncs dma-core-contract.json. Verified CI runs 52180683450 (RHI checks) and 52180683581 (embedded engine, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone. Note: com.apple.developer.sustained-execution=True in build-utils/configure_rpcs3_ios_v2.py:53 remains untouched (non-MeloNX file)."
+    "source": "545dfe8c688e08c140c0d109e95f2721359a1e90",
+    "run": 52180683581,
+    "artifact": 18005221263,
+    "packagedFingerprint": "6567c97ea0545620f5ca2aac16d96ce0931fa9ee0711ff08ee9305b76082186a",
+    "reason": "Segment 88 (IPA 988 / 545dfe8c6, Hogwarts Legacy 0100F7E00C70E000, th=1 fair P-core 1.27 GHz) audit fixes + temporary barrier attribution probe: f71fd949c fixes the c0e7e5b56 regression where ApplyRenderPipelineLocked rejected depth/stencil-agnostic Metal 4 render PSOs with RBX_METAL_ERR_PIPELINE (-9), dropping 19,033 draws (skip[6]=19,033, including +2,196 during the 00:32:16-00:32:26 white menu screen); adds depthStencilAgnostic to SharedPsoEntry/PipelineRecord and guards sharedRenderPsos hits/inserts so Metal 3 fallbacks still validate depth/stencil. 4f523b89d lowers the quiet gameplay archive checkpoint gate in MetalRenderer.cs from dirtyPsos>=160 || (dirtyStages>=256 && dirtyPsos>=48) to dirtyPsos>=48 || dirtyStages>=128 (syncs dma-core-contract.json) so new intro-cave PSOs/stages (129 PSOs / 156 stages in Seg 88) persist on disk. ef89da224 adds [temp-probe] mb=compQ/compI/renQ/renV counters to MetalMemSummary (17/17 m4Barriers sites tagged, zero overhead) to attribute the 429-476 barriers/frame on the next iPhone capture before removing the probe. Verified CI runs 52189789995 (RHI checks, 6m05s) and 52189789975 (embedded engine, 16m16s, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone. Note: com.apple.developer.sustained-execution=True in build-utils/configure_rpcs3_ios_v2.py:53 remains untouched (non-MeloNX file)."
   }
 }
