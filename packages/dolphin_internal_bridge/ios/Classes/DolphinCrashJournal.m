@@ -146,16 +146,23 @@ static void put_frames(int first, uintptr_t frame) {
     for (int i = 0; i < count; i++) put_frame(first + i, g_frames[i]);
 }
 
-static void chain_previous_signal(int signal_number, siginfo_t *info, void *context) {
+static void chain_previous_signal(int signal_number, siginfo_t *info, void *context, int fatal_active) {
     if (signal_number > 0 && signal_number < NSIG) {
         struct sigaction prev = g_previous[signal_number];
-        sigaction(signal_number, &prev, NULL);
-        if ((prev.sa_flags & SA_SIGINFO) != 0) {
+        const int is_siginfo = (prev.sa_flags & SA_SIGINFO) != 0;
+        const int has_custom = is_siginfo ? (prev.sa_sigaction != NULL)
+                                          : (prev.sa_handler != SIG_DFL && prev.sa_handler != SIG_IGN && prev.sa_handler != NULL);
+        // Preserve Dolphin's handler when forwarding an inactive signal to another engine's custom handler
+        // (e.g. recoverable signals in MeloNX/NativeAOT). Always restore on active crashes or default actions.
+        if (fatal_active != 0 || !has_custom) {
+            sigaction(signal_number, &prev, NULL);
+        }
+        if (is_siginfo) {
             if (prev.sa_sigaction != NULL) {
                 prev.sa_sigaction(signal_number, info, context);
                 return;
             }
-        } else if (prev.sa_handler != SIG_DFL && prev.sa_handler != SIG_IGN && prev.sa_handler != NULL) {
+        } else if (has_custom) {
             prev.sa_handler(signal_number);
             return;
         }
@@ -167,7 +174,9 @@ static void chain_previous_signal(int signal_number, siginfo_t *info, void *cont
 }
 
 static void on_fatal_signal(int signal_number, siginfo_t *info, void *context) {
+    int fatal_active = 0;
     if (g_fd >= 0 && atomic_load(&g_sessionActive) != 0 && atomic_exchange(&g_inHandler, 1) == 0) {
+        fatal_active = 1;
         put_header("fatal signal");
         put(" signal ");
         put_decimal(signal_number);
@@ -207,7 +216,7 @@ static void on_fatal_signal(int signal_number, siginfo_t *info, void *context) {
 #endif
         put("[Dolphin:crash] end\n");
     }
-    chain_previous_signal(signal_number, info, context);
+    chain_previous_signal(signal_number, info, context, fatal_active);
 }
 
 static void on_exit_call(void) {
