@@ -1533,20 +1533,20 @@ kernel void nds3d_shadow_map(
         }
 
         // Dual-ring 4-direction Multi-Scale MXAO Contact AO (8 L2 depth taps at quarter-res).
-        float mxaoBase = 0.32f;
-        float mxaoMinVis = 0.68f;
+        float mxaoBase = 0.26f;
+        float mxaoMinVis = 0.74f;
         if (themeId == 1u) {
             mxaoBase = 0.22f;
             mxaoMinVis = 0.78f;
         } else if (themeId == 2u) {
-            mxaoBase = 0.36f;
-            mxaoMinVis = 0.64f;
+            mxaoBase = 0.34f;
+            mxaoMinVis = 0.66f;
         } else if (themeId == 4u) {
-            mxaoBase = 0.46f;
-            mxaoMinVis = 0.54f;
+            mxaoBase = 0.34f;
+            mxaoMinVis = 0.66f;
         }
-        const float tightMul = ((themeId == 1u) ? 5.2f : ((themeId == 4u) ? 5.8f : ((shMode >= 2u) ? 5.5f : 4.5f))) * distScale;
-        const float wideMul  = ((themeId == 1u) ? 13.5f : ((themeId == 4u) ? 16.0f : ((shMode >= 2u) ? 15.5f : 12.5f))) * distScale;
+        const float tightMul = ((themeId == 1u) ? 5.2f : ((themeId == 4u) ? 5.6f : ((shMode >= 2u) ? 5.5f : 4.5f))) * distScale;
+        const float wideMul  = ((themeId == 1u) ? 13.5f : ((themeId == 4u) ? 12.0f : ((themeId == 2u) ? 12.5f : ((shMode >= 2u) ? 12.0f : 11.5f)))) * distScale;
         const float ndBias   = (themeId == 1u) ? 0.11f : ((themeId == 4u) ? 0.10f : 0.12f);
         const float rTightWorld = dsPxWorld * tightMul;
         const float rWideWorld  = dsPxWorld * wideMul;
@@ -1586,7 +1586,7 @@ kernel void nds3d_shadow_map(
                 }
             }
         }
-        const float mxao = saturate((tightOcc * 0.60f + wideOcc * 0.40f) * (1.0f / 2.133f)) *
+        const float mxao = saturate((tightOcc * 0.72f + wideOcc * 0.28f) * (1.0f / 2.133f)) *
                            (mxaoBase * shModeMul);
         const float minVis = min(mxaoMinVis + minVisBoost, 0.92f);
         const float vis = max(1.0f - mxao * nearFade, minVis);

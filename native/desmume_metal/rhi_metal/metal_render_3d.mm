@@ -83,6 +83,8 @@ struct DrawBatch {
     bool noDiscard = false;
     bool isShadowCaster = false;
     bool isTranslucentCaster = false;
+    bool blobShadowCandidate = false;
+    bool suppressBlobShadow = false;
 };
 
 struct CachedMetalTex {
@@ -91,11 +93,13 @@ struct CachedMetalTex {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t scale = 1;
-    uint32_t filterMode = 1;
+    uint32_t filterMode = 2;
     uint64_t gpuBytes = 0;
     uint64_t lastUsedFrame = 0;
     bool isOpaque = false;
     bool mipmapped = false;
+    bool isDarkShadowBlob = false;
+    bool isAchromaticSoftMask = false;
 };
 
 struct alignas(16) Nds3DXbrzParams {
@@ -969,6 +973,8 @@ public:
         batches_.clear();
         hasSunShadowThisFrame_ = false;
         hasEnhVertsThisFrame_ = false;
+        hasShadowVolumeThisFrame_ = false;
+        allShadowVolumesDarkAchromatic_ = true;
         billboardSpans_.clear();
         if (!_clippedPolyList || _clippedPolyCount == 0 || !gRuntime || !gRuntime->Device()) {
             return RENDER3DERROR_NOERR;
@@ -1028,8 +1034,13 @@ public:
         uint32_t lastTexPal = UINT32_MAX;
         id<MTLTexture> lastTex = nil;
         bool lastTexOpaque = false;
+        bool lastTexDarkBlob = false;
+        bool lastTexSoftMask = false;
         float lastInvW = 1.0f;
         float lastInvH = 1.0f;
+        const bool canSuppressBlobs =
+            wantEnhLighting && activeSunShadows_ &&
+            (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u);
 
         for (size_t i = 0; i < _clippedPolyCount; ++i) {
             const CPoly& cpoly = _clippedPolyList[i];
@@ -1061,6 +1072,8 @@ public:
 
             id<MTLTexture> tex = whiteTex_;
             bool texIsOpaque = true;
+            bool texIsDarkShadowBlob = false;
+            bool texIsAchromaticSoftMask = false;
             float invW = 1.0f;
             float invH = 1.0f;
             if (polyEnableTex) {
@@ -1069,10 +1082,12 @@ public:
                 if (lastTex && tp == lastTexParam && pal == lastTexPal) {
                     tex = lastTex;
                     texIsOpaque = lastTexOpaque;
+                    texIsDarkShadowBlob = lastTexDarkBlob;
+                    texIsAchromaticSoftMask = lastTexSoftMask;
                     invW = lastInvW;
                     invH = lastInvH;
                 } else {
-                    tex = ResolveMetalTexture(poly, &texIsOpaque);
+                    tex = ResolveMetalTexture(poly, &texIsOpaque, &texIsDarkShadowBlob, &texIsAchromaticSoftMask);
                     const uint32_t tw = 8u << poly.texParam.SizeShiftS;
                     const uint32_t th = 8u << poly.texParam.SizeShiftT;
                     invW = 1.0f / float(std::max(1u, tw));
@@ -1081,6 +1096,8 @@ public:
                     lastTexPal = pal;
                     lastTex = tex;
                     lastTexOpaque = texIsOpaque;
+                    lastTexDarkBlob = texIsDarkShadowBlob;
+                    lastTexSoftMask = texIsAchromaticSoftMask;
                     lastInvW = invW;
                     lastInvH = invH;
                 }
@@ -1118,6 +1135,31 @@ public:
             const bool depthWrite = !isTranslucent || (poly.attribute.TranslucentDepthWrite_Enable != 0);
             const bool depthEqual = (poly.attribute.DepthEqualTest_Enable != 0);
             const bool blend = isTranslucent && alphaBlendGlobal;
+            uint32_t polyMaxC = 0u;
+            uint32_t polyMinC = 255u;
+            if (canSuppressBlobs && (isShadow || (isScene3D && isTranslucent && !depthWrite && blend))) {
+                for (int k = 0; k < vCount; ++k) {
+                    const uint32_t r8 = uint32_t(std::clamp(cpoly.clipVerts[k].fcolor[0] * k63To255 + 0.5f, 0.0f, 255.0f));
+                    const uint32_t g8 = uint32_t(std::clamp(cpoly.clipVerts[k].fcolor[1] * k63To255 + 0.5f, 0.0f, 255.0f));
+                    const uint32_t b8 = uint32_t(std::clamp(cpoly.clipVerts[k].fcolor[2] * k63To255 + 0.5f, 0.0f, 255.0f));
+                    polyMaxC = std::max(polyMaxC, std::max(r8, std::max(g8, b8)));
+                    polyMinC = std::min(polyMinC, std::min(r8, std::min(g8, b8)));
+                }
+            }
+            const uint32_t polyChroma = (polyMaxC >= polyMinC) ? (polyMaxC - polyMinC) : 0u;
+            if (canSuppressBlobs && isShadow && polyID != 0u) {
+                hasShadowVolumeThisFrame_ = true;
+                if (!blend || polyMaxC > 96u || polyChroma > 32u) {
+                    allShadowVolumesDarkAchromatic_ = false;
+                }
+            }
+            const bool blobShadowCandidate =
+                canSuppressBlobs && isScene3D && isTranslucent && !depthWrite && blend &&
+                (poly.attribute.Mode <= 1u) && (vCount <= 8) &&
+                (polyEnableTex
+                     ? ((texIsDarkShadowBlob && polyChroma <= 36u) ||
+                        (texIsAchromaticSoftMask && polyMaxC <= 72u && polyChroma <= 24u))
+                     : (polyMaxC <= 72u && polyChroma <= 24u && poly.attribute.Alpha < 31u));
             // Solid opaque polygon guaranteed to have outCol.a == 1.0 everywhere: safe to use
             // the discard-free Z-buffer shader so Apple Silicon TBDR enables hardware HSR/Early-Z.
             const bool noDiscard = !isShadow && !isTranslucent && !blend &&
@@ -1163,8 +1205,9 @@ public:
             const uint32_t addedVerts = uint32_t(vtxWrite) - firstVtx;
             if (addedVerts == 0) continue;
 
-            // Merge consecutive batches with identical pipeline/stencil/texture/viewport state
-            if (!batches_.empty()) {
+            // Merge consecutive batches with identical pipeline/stencil/texture/viewport state.
+            // Keep blobShadowCandidate polygons unmerged so each disc's spatial extent is verified individually.
+            if (!batches_.empty() && !blobShadowCandidate && !batches_.back().blobShadowCandidate) {
                 DrawBatch& prev = batches_.back();
                 if (prev.texture == tex &&
                     prev.viewportVal == poly.viewport &&
@@ -1200,6 +1243,8 @@ public:
             b.noDiscard = noDiscard;
             b.isShadowCaster = isShadowCaster;
             b.isTranslucentCaster = isTranslucentCaster;
+            b.blobShadowCandidate = blobShadowCandidate;
+            b.suppressBlobShadow = false;
             batches_.push_back(b);
 
             if (wantEnhLighting && activeBillboardModels_ && isScene3D && polyEnableTex &&
@@ -1858,7 +1903,14 @@ public:
                                 }
                             };
 
+                            const bool suppressNativeShadowVolumes =
+                                useEnhLighting && runSunShadowPass &&
+                                (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u) &&
+                                hasShadowVolumeThisFrame_ && allShadowVolumesDarkAchromatic_;
+
                             auto emitBatch = [&](const DrawBatch& b) {
+                                if (b.suppressBlobShadow) return;
+                                if (b.isShadow && suppressNativeShadowVolumes) return;
                                 if (b.viewportVal != lastVp) {
                                     [enc setViewport:makeViewport(b.viewportVal)];
                                     lastVp = b.viewportVal;
@@ -2471,7 +2523,14 @@ public:
                             }
                         };
 
+                        const bool suppressNativeShadowVolumes =
+                            useEnhLighting && runSunShadowPass &&
+                            (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u) &&
+                            hasShadowVolumeThisFrame_ && allShadowVolumesDarkAchromatic_;
+
                         auto emitBatch = [&](const DrawBatch& b) {
+                            if (b.suppressBlobShadow) return;
+                            if (b.isShadow && suppressNativeShadowVolumes) return;
                             if (b.viewportVal != lastVp) {
                                 [enc setViewport:makeViewport(b.viewportVal)];
                                 lastVp = b.viewportVal;
@@ -4009,6 +4068,7 @@ private:
 
         // Pass 2b: Promote upright A3I5/A5I3 translucent casters using normals accumulated in Pass 2
         for (const TransBatchNormalAcc& tb : transBatchNormalScratch_) {
+            if (batches_[tb.batchIdx].blobShadowCandidate) continue;
             const float bLen = std::sqrt(tb.nx * tb.nx + tb.ny * tb.ny + tb.nz * tb.nz);
             if (bLen > 1e-9f) {
                 const float upDot = std::fabs((tb.nx * W_up[0] + tb.ny * W_up[1] + tb.nz * W_up[2]) / bLen);
@@ -4300,6 +4360,50 @@ private:
                 m[4]  = R[1] * invHalf;  m[5]  = U[1] * invHalf;  m[6]  = F[1] * invSpanZ; m[7]  = 0.0f;
                 m[8]  = R[2] * invHalf;  m[9]  = U[2] * invHalf;  m[10] = F[2] * invSpanZ; m[11] = 0.0f;
                 m[12] = -cx * invHalf;   m[13] = -cy * invHalf;   m[14] = -minZ * invSpanZ; m[15] = 1.0f;
+            }
+        }
+
+        if (hasSunShadowThisFrame_ &&
+            (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u)) {
+            const float maxBlobDiag = sceneSpan * 0.16f;
+            for (DrawBatch& b : batches_) {
+                if (!b.blobShadowCandidate || b.vertexCount < 3u) continue;
+                float bnx = 0.0f, bny = 0.0f, bnz = 0.0f;
+                float minEx = 1e30f, maxEx = -1e30f;
+                float minEy = 1e30f, maxEy = -1e30f;
+                float minEz = 1e30f, maxEz = -1e30f;
+                const uint32_t end = b.firstVertex + b.vertexCount;
+                for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                    float ev[3];
+                    toEye(clipPos[vi], ev);
+                    minEx = std::min(minEx, ev[0]); maxEx = std::max(maxEx, ev[0]);
+                    minEy = std::min(minEy, ev[1]); maxEy = std::max(maxEy, ev[1]);
+                    minEz = std::min(minEz, ev[2]); maxEz = std::max(maxEz, ev[2]);
+                }
+                for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
+                    float e0[3], e1[3], e2[3];
+                    toEye(clipPos[vi], e0);
+                    toEye(clipPos[vi + 1u], e1);
+                    toEye(clipPos[vi + 2u], e2);
+                    const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
+                    const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
+                    bnx += d1y * d2z - d1z * d2y;
+                    bny += d1z * d2x - d1x * d2z;
+                    bnz += d1x * d2y - d1y * d2x;
+                }
+                const float bLen = std::sqrt(bnx * bnx + bny * bny + bnz * bnz);
+                if (bLen > 1e-9f) {
+                    const float upDot = std::fabs((bnx * W_up[0] + bny * W_up[1] + bnz * W_up[2]) / bLen);
+                    const float dx = maxEx - minEx;
+                    const float dy = maxEy - minEy;
+                    const float dz = maxEz - minEz;
+                    const float diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (upDot >= 0.82f && diag > 1e-5f && diag <= maxBlobDiag) {
+                        b.suppressBlobShadow = true;
+                        b.isShadowCaster = false;
+                        b.isTranslucentCaster = false;
+                    }
+                }
             }
         }
 
@@ -4625,7 +4729,10 @@ private:
         }
     }
 
-    id<MTLTexture> ResolveMetalTexture(const POLY& poly, bool* outIsOpaque) {
+    id<MTLTexture> ResolveMetalTexture(const POLY& poly,
+                                       bool* outIsOpaque,
+                                       bool* outIsDarkShadowBlob = nullptr,
+                                       bool* outIsAchromaticSoftMask = nullptr) {
         TextureStore* item = texCache.GetTexture(poly.texParam, poly.texPalette);
         if (!item) {
             // TextureCache::GetTexture() is lookup-only and returns NULL on cache miss;
@@ -4640,6 +4747,8 @@ private:
         const uint32_t h = item->GetHeight();
         if (w == 0 || h == 0 || w > 1024 || h > 1024) {
             if (outIsOpaque) *outIsOpaque = true;
+            if (outIsDarkShadowBlob) *outIsDarkShadowBlob = false;
+            if (outIsAchromaticSoftMask) *outIsAchromaticSoftMask = false;
             return whiteTex_;
         }
 
@@ -4686,6 +4795,8 @@ private:
         if (!needReload) {
             it->second.lastUsedFrame = frameCounter_;
             if (outIsOpaque) *outIsOpaque = it->second.isOpaque;
+            if (outIsDarkShadowBlob) *outIsDarkShadowBlob = it->second.isDarkShadowBlob;
+            if (outIsAchromaticSoftMask) *outIsAchromaticSoftMask = it->second.isAchromaticSoftMask;
             return it->second.texture ?: whiteTex_;
         }
 
@@ -4695,13 +4806,42 @@ private:
         // TextureStore::Load unpacks TexFormat_32bpp into RGBA8888 (FragmentColor) and clears isLoadNeeded
         item->Load(unpackScratch_.data());
 
-        // Single-pass alpha classification (Early-Z/HSR)
+        // Single-pass alpha classification (Early-Z/HSR) + dark blob-shadow texture detection
         uint32_t alphaAnd = 0xFF000000u;
+        uint32_t visPx = 0u;
+        uint32_t transparentPx = 0u;
+        uint32_t sumLuma = 0u;
+        uint32_t maxLuma = 0u;
+        uint32_t maxChroma = 0u;
         const u32* __restrict px = unpackScratch_.data();
         for (size_t k = 0; k < n; ++k) {
-            alphaAnd &= px[k];
+            const uint32_t c0 = px[k];
+            alphaAnd &= c0;
+            const uint32_t a = (c0 >> 24) & 0xFFu;
+            if (a < 16u) {
+                transparentPx++;
+            } else {
+                visPx++;
+                const uint32_t r = c0 & 0xFFu;
+                const uint32_t g = (c0 >> 8) & 0xFFu;
+                const uint32_t b = (c0 >> 16) & 0xFFu;
+                const uint32_t lum = (r + 2u * g + b) >> 2u;
+                const uint32_t mx = std::max(r, std::max(g, b));
+                const uint32_t mn = std::min(r, std::min(g, b));
+                sumLuma += lum;
+                if (lum > maxLuma) maxLuma = lum;
+                const uint32_t ch = mx - mn;
+                if (ch > maxChroma) maxChroma = ch;
+            }
         }
         const bool isOpaque = (alphaAnd == 0xFF000000u);
+        const bool hasAlphaRim = (transparentPx > 0u) || !isOpaque;
+        const bool smallBlobDim = (w <= 64u && h <= 64u);
+        const bool isDarkShadowBlob =
+            smallBlobDim && hasAlphaRim && visPx > 0u &&
+            ((sumLuma / visPx) <= 64u) && (maxLuma <= 128u) && (maxChroma <= 36u);
+        const bool isAchromaticSoftMask =
+            smallBlobDim && hasAlphaRim && visPx > 0u && (maxChroma <= 28u);
         const bool singleBitAlpha =
             (poly.texParam.PackedFormat == TEXMODE_I2 ||
              poly.texParam.PackedFormat == TEXMODE_I4 ||
@@ -4791,6 +4931,8 @@ private:
         }
         if (!mtlTex) {
             if (outIsOpaque) *outIsOpaque = true;
+            if (outIsDarkShadowBlob) *outIsDarkShadowBlob = false;
+            if (outIsAchromaticSoftMask) *outIsAchromaticSoftMask = false;
             return whiteTex_;
         }
 
@@ -4798,6 +4940,8 @@ private:
             id<MTLTexture> scratchTex = makeScratchTex();
             if (!scratchTex) {
                 if (outIsOpaque) *outIsOpaque = true;
+                if (outIsDarkShadowBlob) *outIsDarkShadowBlob = false;
+                if (outIsAchromaticSoftMask) *outIsAchromaticSoftMask = false;
                 return whiteTex_;
             }
             inFlightTexScratch_[drawSlot_ & 1u].push_back(scratchTex);
@@ -4848,12 +4992,16 @@ private:
         entry.lastUsedFrame = frameCounter_;
         entry.isOpaque = isOpaque;
         entry.mipmapped = wantMip;
+        entry.isDarkShadowBlob = isDarkShadowBlob;
+        entry.isAchromaticSoftMask = isAchromaticSoftMask;
         texMap_[key] = entry;
         scaledTexBytes_ += totalEntryBytes;
         if (scaledTexBytes_ > (64u * 1024u * 1024u)) {
             EvictOldTextures(true);
         }
         if (outIsOpaque) *outIsOpaque = isOpaque;
+        if (outIsDarkShadowBlob) *outIsDarkShadowBlob = isDarkShadowBlob;
+        if (outIsAchromaticSoftMask) *outIsAchromaticSoftMask = isAchromaticSoftMask;
         return mtlTex;
     }
 
@@ -5095,6 +5243,8 @@ private:
     Nds3DEnhanceUniforms enhUniforms_{};
     bool hasSunShadowThisFrame_ = false;
     bool hasEnhVertsThisFrame_ = false;
+    bool hasShadowVolumeThisFrame_ = false;
+    bool allShadowVolumesDarkAchromatic_ = true;
     size_t texStageOffset_[2] = {0, 0};
     uint32_t texStageIdleFrames_ = 0;
     bool didStageTexThisFrame_ = false;
