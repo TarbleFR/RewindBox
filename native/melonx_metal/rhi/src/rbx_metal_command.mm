@@ -1684,6 +1684,7 @@ static void ResetMetal4BarrierTrackingLocked(DeviceContext *ctx, bool clearCommi
     ctx->m4RenderEncPendingQueueBarrier = false;
     ctx->m4PreloadQueueBarrierEmitted = false;
     ctx->m4ActiveCoveredPreloadStages = 0u;
+    ctx->m4ActiveCoveredPreloadDispatch = false;
     ctx->m4ActivePreloadBarrierSafe = true;
     ctx->m4ActiveWaitTickBeforeCommit = 0ull;
     ctx->m4ComputeBlitWrittenRanges.clear();
@@ -2293,6 +2294,7 @@ bool EnsureActiveCommandBufferLocked(DeviceContext *ctx) {
         ctx->activeM4Slot = slotIdx;
         ctx->activeCmd4 = cb4;
         ctx->m4ActiveCoveredPreloadStages = 0u;
+        ctx->m4ActiveCoveredPreloadDispatch = false;
         ctx->m4ActivePreloadBarrierSafe = true;
         ctx->activeCmdTag++;
         if (ctx->activeCmdTag == 0u) ctx->activeCmdTag = 1u;
@@ -3045,14 +3047,17 @@ static void FlushDeferredM4RenderQueueBarrierLocked(
     ctx->m4RenderEncPendingQueueBarrier = false;
     RefreshM4CommittedDirtyStagesLocked(ctx);
     uint32_t dirty = ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages;
+    bool preloadUncovered = (ctx->pendingPreloadCmd4 != nil) &&
+        ((ctx->m4ActiveCoveredPreloadStages & (kM4StageVertex | kM4StageFragment)) != (kM4StageVertex | kM4StageFragment) ||
+         (ctx->m4PreloadHadDispatch && !ctx->m4ActiveCoveredPreloadDispatch));
     bool needV = needVertex ||
                  ctx->m4DirtyBufferWriteStagesForVertex != 0u ||
-                 ctx->pendingPreloadCmd4 != nil ||
+                 preloadUncovered ||
                  (dirty != 0u && ctx->m4QueueDirtyStagesForVertex != 0u);
     uint32_t effectiveDirty = dirty | (needV ? ctx->m4QueueDirtyStagesForVertex : 0u);
     if (effectiveDirty != 0u) {
         MTLStages before = needV ? (MTLStageVertex | MTLStageFragment) : MTLStageFragment;
-        uint32_t preloadStages = (ctx->pendingPreloadCmd4 != nil)
+        uint32_t preloadStages = preloadUncovered
             ? (ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit)
             : 0u;
         uint32_t barrierAfter = effectiveDirty | preloadStages;
@@ -3068,6 +3073,9 @@ static void FlushDeferredM4RenderQueueBarrierLocked(
         ctx->m4ActiveCoveredPreloadStages |= needV
             ? (kM4StageVertex | kM4StageFragment)
             : kM4StageFragment;
+        if (preloadUncovered && ctx->m4PreloadHadDispatch && needV) {
+            ctx->m4ActiveCoveredPreloadDispatch = true;
+        }
         ctx->m4CommittedDirtyStages &= ~effectiveDirty;
         ctx->m4ActiveDirtyStages &= ~effectiveDirty;
         if (needV) {
@@ -3224,6 +3232,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             ctx->m4ActiveWaitTickBeforeCommit = 0ull;
             ctx->m4ActiveDirtyStages = 0u;
             ctx->m4ActiveCoveredPreloadStages = 0u;
+            ctx->m4ActiveCoveredPreloadDispatch = false;
             ctx->m4ActivePreloadBarrierSafe = true;
 
             uint64_t cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
@@ -3734,15 +3743,18 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
         uint32_t dirty = isDedicated
             ? ctx->m4QueueDirtyStages
             : (ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages);
+        bool preloadUncovered = !isDedicated && (ctx->pendingPreloadCmd4 != nil) &&
+            ((ctx->m4ActiveCoveredPreloadStages & (kM4StageVertex | kM4StageFragment)) != (kM4StageVertex | kM4StageFragment) ||
+             (ctx->m4PreloadHadDispatch && !ctx->m4ActiveCoveredPreloadDispatch));
         bool needVertexUpfront = !clearOnlyPass &&
                                  (isDedicated ||
                                   ctx->m4DirtyBufferWriteStagesForVertex != 0u ||
-                                  ctx->pendingPreloadCmd4 != nil ||
+                                  preloadUncovered ||
                                   (dirty != 0u && ctx->m4QueueDirtyStagesForVertex != 0u));
         uint32_t effectiveDirty = dirty | (needVertexUpfront ? ctx->m4QueueDirtyStagesForVertex : 0u);
         if (effectiveDirty != 0u) {
             MTLStages before = needVertexUpfront ? (MTLStageVertex | MTLStageFragment) : MTLStageFragment;
-            uint32_t preloadStages = (ctx->pendingPreloadCmd4 != nil)
+            uint32_t preloadStages = preloadUncovered
                 ? (ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit)
                 : 0u;
             uint32_t barrierAfter = isDedicated ? effectiveDirty : (effectiveDirty | preloadStages);
@@ -3759,6 +3771,9 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
                 ctx->m4ActiveCoveredPreloadStages |= needVertexUpfront
                     ? (kM4StageVertex | kM4StageFragment)
                     : kM4StageFragment;
+                if (preloadUncovered && ctx->m4PreloadHadDispatch && needVertexUpfront) {
+                    ctx->m4ActiveCoveredPreloadDispatch = true;
+                }
                 ctx->m4CommittedDirtyStages &= ~effectiveDirty;
                 ctx->m4ActiveDirtyStages &= ~effectiveDirty;
                 if (needVertexUpfront) {
@@ -3893,6 +3908,7 @@ rbx_metal_status_t CommitMetal4PresentLocked(
         rbx_metal::ClearActiveCmdTexturesLocked(ctx);
         ctx->m4ActiveWaitTickBeforeCommit = 0ull;
         ctx->m4ActiveCoveredPreloadStages = 0u;
+        ctx->m4ActiveCoveredPreloadDispatch = false;
         ctx->m4ActivePreloadBarrierSafe = true;
 
         if (pso && srcTex && uniforms && uniformsSize > 0ull) {
@@ -4467,6 +4483,10 @@ bool EncodeInternalComputeDispatchLocked(
                     M4PushBlitRange(ctx->m4PreloadDispatchReadRanges, ctx->m4PreloadDispatchOverflow, r0, 256u);
                 }
                 M4PushBlitRange(ctx->m4PreloadDispatchWrittenRanges, ctx->m4PreloadDispatchOverflow, r1, 256u);
+                if (!ctx->m4PreloadHadDispatch) {
+                    ctx->m4ActiveCoveredPreloadStages = 0u;
+                    ctx->m4ActiveCoveredPreloadDispatch = false;
+                }
                 ctx->m4PreloadEncHadDispatch = true;
                 ctx->m4PreloadHadDispatch = true;
                 id<MTL4ArgumentTable> tbl = (id<MTL4ArgumentTable>)ctx->preloadCsArgTable4;

@@ -1028,6 +1028,7 @@ struct DeviceContext {
     bool m4RenderEncPendingQueueBarrier = false;
     bool m4PreloadQueueBarrierEmitted = false;
     uint32_t m4ActiveCoveredPreloadStages = 0u;
+    bool m4ActiveCoveredPreloadDispatch = false;
     bool m4ActivePreloadBarrierSafe = true;
     uint64_t m4ActiveWaitTickBeforeCommit = 0ull;
     std::vector<M4BlitRange> m4ComputeBlitWrittenRanges;
