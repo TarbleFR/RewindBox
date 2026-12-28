@@ -2758,19 +2758,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         }
                         else if (useBoundedHold && _program.IsAsyncCompileEnabled)
                         {
+                            int remMs = _frameCriticalHoldBudgetMs > 0.5
+                                ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
+                                : 0;
                             _asyncHeldDraws++;
                             long pt0 = Stopwatch.GetTimestamp();
-                            if (_frameCriticalHoldBudgetMs >= 35.0)
-                            {
-                                pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
-                            }
-                            else
-                            {
-                                int remMs = _frameCriticalHoldBudgetMs > 0.5
-                                    ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
-                                    : 0;
-                                pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, remMs);
-                            }
+                            pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, remMs);
                             double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
                             if (pElapsedMs > 0.1)
                             {
