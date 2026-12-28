@@ -1,0 +1,19 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 00000000..11111111 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -22743,9 +22743,13 @@
+         BOOL nominalIdle = background && !required && !rb_cold_worker && rb_idle_default_worker >= 2 &&
+             !active3d && rb_cached_thermal() == 0;
+         BOOL idleFast = fairIdle || nominalIdle;
++        // RewindBox (patch 0567): yield Fair worker w==0 to live urgent burst work
++        // (g_rb_burst_urgent_live), not speculative sibling pre-compiles (g_rb_burst_live).
++        // Seg 93 L833->L1105: front_moved grew 1,460->1,599 while front_taken stayed frozen
++        // at 910 for 300+ frames, driving draws_skipped_shlib to 8,110 and shared_wait to 1,305 ms.
+         BOOL fairUrgentBusy = background && !required && rb_warm_fair_floor && rb_cached_thermal() >= 1 &&
+             (atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire) || rb_disk_observed_busy() ||
+-             atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) > 0);
++             atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) > 0);
+         if (registered && !fairUrgentBusy && g_wu_q.count) {
+             i = g_wu_q.firstObject.longValue;
+             [g_wu_q removeObjectAtIndex:0];
