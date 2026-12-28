@@ -1449,6 +1449,9 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
     uint32_t cpuCustomIdleFrames = 0;
     bool lastAudioFastForward = false;
     double sumEmuMs = 0.0, sumPresMs = 0.0, sumUpMs = 0.0, sumNd1Ms = 0.0, sumNd2Ms = 0.0;
+    auto diagRtStart = inst->runtime.TakeDiagSnapshotAndResetMax();
+    DesmumeMetal::MetalPresenter::DiagSnapshot diagPresStart =
+        inst->presenter ? inst->presenter->GetDiagSnapshot() : DesmumeMetal::MetalPresenter::DiagSnapshot{};
 #ifdef REWINDBOX_PERF
     const size_t eCoreCount = DetectEfficiencyCoreCount();
     RbPerf perfSnapStart = rb_perf_snapshot();
@@ -1812,6 +1815,41 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
 #endif
                 sumEmuMs = sumPresMs = sumUpMs = sumNd1Ms = sumNd2Ms = 0.0;
                 perfLogFrames = 0;
+                {
+                    const auto diagRtEnd = inst->runtime.TakeDiagSnapshotAndResetMax();
+                    const auto diagPresEnd =
+                        inst->presenter ? inst->presenter->GetDiagSnapshot() : DesmumeMetal::MetalPresenter::DiagSnapshot{};
+                    const uint64_t dG3dCnt = diagRtEnd.gpu3dCount - diagRtStart.gpu3dCount;
+                    const double g3dAvg = dG3dCnt ? double(diagRtEnd.gpu3dSumNs - diagRtStart.gpu3dSumNs) * 1e-6 / double(dG3dCnt) : 0.0;
+                    const double g3dMax = double(diagRtEnd.gpu3dMaxNs) * 1e-6;
+                    const uint64_t dQ4Cnt = diagRtEnd.q4Count - diagRtStart.q4Count;
+                    const double q4Avg = dQ4Cnt ? double(diagRtEnd.q4SumNs - diagRtStart.q4SumNs) * 1e-6 / double(dQ4Cnt) : 0.0;
+                    const double q4Max = double(diagRtEnd.q4MaxNs) * 1e-6;
+                    const uint64_t dOvlCnt = diagRtEnd.overlapCount - diagRtStart.overlapCount;
+                    const double ovlAvg = dOvlCnt ? double(diagRtEnd.overlapSumNs - diagRtStart.overlapSumNs) * 1e-6 / double(dOvlCnt) : 0.0;
+                    const uint64_t dTsP = diagRtEnd.tsPresFrames - diagRtStart.tsPresFrames;
+                    const double tsPInv = dTsP ? (1e-6 / double(dTsP)) : 0.0;
+                    auto sp = [&](DesmumeMetal::GpuPresPassStage st) -> double {
+                        const size_t idx = size_t(st);
+                        return double(diagRtEnd.stagePresNs[idx] - diagRtStart.stagePresNs[idx]) * tsPInv;
+                    };
+                    const uint64_t dVj = diagPresEnd.vec2dJobs - diagPresStart.vec2dJobs;
+                    WriteSessionLog(inst,
+                                    "[diag] ts=%u g3d=%.2f(max=%.2f) q4=%.2f(max=%.2f) ovl=%.2f pres=[pre=%.2f vec=%.2f cmp=%.2f cap=%.2f flow=%.2f fi=%.2f] vj=%llu dir=%u fus=%u box=%ux%u pf=%u",
+                                    diagRtEnd.tsAvailable ? 1u : 0u,
+                                    g3dAvg, g3dMax, q4Avg, q4Max, ovlAvg,
+                                    sp(DesmumeMetal::GpuPresPassStage::PreSpatial),
+                                    sp(DesmumeMetal::GpuPresPassStage::Vec2DPlan),
+                                    sp(DesmumeMetal::GpuPresPassStage::Compose),
+                                    sp(DesmumeMetal::GpuPresPassStage::DirectCap),
+                                    sp(DesmumeMetal::GpuPresPassStage::Flow),
+                                    sp(DesmumeMetal::GpuPresPassStage::MetalFxFi),
+                                    static_cast<unsigned long long>(dVj),
+                                    diagPresEnd.dirMask, diagPresEnd.fusedMask,
+                                    diagPresEnd.fiBoxW, diagPresEnd.fiBoxH, diagPresEnd.postFilter);
+                    diagRtStart = diagRtEnd;
+                    diagPresStart = diagPresEnd;
+                }
             }
 
             const double winSec = std::chrono::duration<double>(now - fpsWindowStart).count();
