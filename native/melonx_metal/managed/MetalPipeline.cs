@@ -272,6 +272,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         bool incomplete = false;
         bool allHadPrevPass = true;
         bool anyClearedWhole = false;
+        bool allColorsClearedWhole = true;
         bool hasNon2D = false;
         bool hasSmall2D = false;
         bool hasSquareColor = false;
@@ -286,6 +287,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             MetalTextureAsyncState st = rt.AsyncState;
             if (st.IsPresentationTarget)
             {
+                isBoundedFirstFrameSceneRt = true;
                 return false;
             }
             if (!st.HasCompleteRenderPass)
@@ -299,6 +301,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             if (st.AsyncClearedWholeIn(frame))
             {
                 anyClearedWhole = true;
+            }
+            else
+            {
+                allColorsClearedWhole = false;
             }
             if (IsNon2DAttachment(rt))
             {
@@ -351,7 +357,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             return true;
         }
-        if ((hasSquareColor || isDepthlessColorMrt) && (incomplete || !allHadPrevPass || !anyClearedWhole))
+        if ((hasSquareColor && (incomplete || !allHadPrevPass || !anyClearedWhole)) ||
+            (isDepthlessColorMrt && (incomplete || !allHadPrevPass || !allColorsClearedWhole)))
         {
             return true;
         }
@@ -372,16 +379,24 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         // for 1.4-2.1 s on new outdoor material/shadow misses. Keep square color targets, non-2D
         // LUTs/cubemaps, and depthless MRTs strictly synchronous above.
         bool isDepthOnly2D = colorCount == 0 && hasDepthTarget;
+        if (hasSmall2D && incomplete)
+        {
+            return true;
+        }
         if (isDepthOnly2D || hasSmall2D)
         {
             isBoundedFirstFrameSceneRt = true;
             return false;
         }
 
-        // Sporadic uncleared non-square color RTs on first encounter still hold within the
-        // per-frame budget if already in gameplay, or synchronously during initial boot/menu.
+        // Sporadic uncleared non-square color RTs on first encounter stay synchronous when incomplete
+        // (persistent atlases/LUTs), and hold within the per-frame budget once complete in gameplay.
         if (!anyClearedWhole)
         {
+            if (incomplete)
+            {
+                return true;
+            }
             if (_renderer.HasEnteredGameplay)
             {
                 isBoundedFirstFrameSceneRt = true;
@@ -523,7 +538,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     internal void ResetFrameCompileBudget()
     {
-        _frameCriticalHoldBudgetMs = _renderer.HasEnteredGameplay ? 10.0 : 80.0;
+        _frameCriticalHoldBudgetMs = _renderer.HasEnteredGameplay ? 40.0 : 80.0;
     }
 
     internal MetalProgram CurrentProgram => _program;
@@ -2140,10 +2155,18 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             else if (useBoundedHold && _program.IsAsyncCompileEnabled)
             {
-                int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
                 _asyncHeldDraws++;
                 long ht0 = Stopwatch.GetTimestamp();
-                bool ok = _program.TryWaitNativeReady(remMs);
+                bool ok;
+                if (_frameCriticalHoldBudgetMs >= 35.0)
+                {
+                    ok = _program.EnsureNativeReady(blocking: true);
+                }
+                else
+                {
+                    int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
+                    ok = _program.TryWaitNativeReady(remMs);
+                }
                 double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
                 _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - hElapsed);
                 if (!ok)
@@ -2304,12 +2327,19 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         }
                         else if (useBoundedHold && _program.IsAsyncCompileEnabled)
                         {
-                            int remMs = _frameCriticalHoldBudgetMs > 0.5
-                                ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
-                                : 0;
                             _asyncHeldDraws++;
                             long pt0 = Stopwatch.GetTimestamp();
-                            pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, remMs);
+                            if (_frameCriticalHoldBudgetMs >= 35.0)
+                            {
+                                pso = _program.GetOrCreateGraphicsPipeline(in desc, in psoKey);
+                            }
+                            else
+                            {
+                                int remMs = _frameCriticalHoldBudgetMs > 0.5
+                                    ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
+                                    : 0;
+                                pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, remMs);
+                            }
                             double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
                             if (pElapsedMs > 0.1)
                             {
@@ -2610,10 +2640,18 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             else if (useBoundedHold && _program.IsAsyncCompileEnabled)
             {
-                int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
                 _asyncHeldDraws++;
                 long ht0 = Stopwatch.GetTimestamp();
-                bool ok = _program.TryWaitNativeReady(remMs);
+                bool ok;
+                if (_frameCriticalHoldBudgetMs >= 35.0)
+                {
+                    ok = _program.EnsureNativeReady(blocking: true);
+                }
+                else
+                {
+                    int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
+                    ok = _program.TryWaitNativeReady(remMs);
+                }
                 double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
                 _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - hElapsed);
                 if (!ok)
@@ -2751,12 +2789,19 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         }
                         else if (useBoundedHold && _program.IsAsyncCompileEnabled)
                         {
-                            int remMs = _frameCriticalHoldBudgetMs > 0.5
-                                ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
-                                : 0;
                             _asyncHeldDraws++;
                             long pt0 = Stopwatch.GetTimestamp();
-                            pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, remMs);
+                            if (_frameCriticalHoldBudgetMs >= 35.0)
+                            {
+                                pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
+                            }
+                            else
+                            {
+                                int remMs = _frameCriticalHoldBudgetMs > 0.5
+                                    ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
+                                    : 0;
+                                pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, remMs);
+                            }
                             double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
                             if (pElapsedMs > 0.1)
                             {
