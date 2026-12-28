@@ -186,6 +186,31 @@ typedef struct NeoDesmumeMetalStats {
     char gpuDeviceName[64];
 } NeoDesmumeMetalStats;
 
+// 3D texture upscaling filter mode (applied once per cached texture in GPU compute)
+typedef enum NeoDesmumeMetalTextureFilterMode {
+    NEO_NDS_TEX_FILTER_XBRZ               = 0, // Edge-directed xBRZ
+    NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC = 1, // Generalized Kuwahara + Directional Cubic
+} NeoDesmumeMetalTextureFilterMode;
+
+// Screen-space ambient occlusion mode (per-game configurable)
+typedef enum NeoDesmumeMetalAoMode {
+    NEO_NDS_AO_OFF  = 0, // Disabled (fastest, depth stays TBDR Memoryless)
+    NEO_NDS_AO_SSAO = 1, // Fast single-ring 4-tap SSAO
+    NEO_NDS_AO_MXAO = 2, // Rich dual-ring 8-tap multi-scale MXAO
+} NeoDesmumeMetalAoMode;
+
+// Per-game Lighting & Texture Filter configuration (optional trailing ABI entrypoint)
+typedef struct NeoDesmumeMetalLightingConfig {
+    uint32_t structSize;        // Must equal sizeof(NeoDesmumeMetalLightingConfig)
+    uint32_t aoMode;            // NeoDesmumeMetalAoMode (0=Off, 1=SSAO, 2=MXAO)
+    float    aoDistance;        // 0.4 .. 3.0 (default 1.2)
+    uint32_t smoothedModels;    // 0=off, 1=crease-aware smooth vertex normals
+    uint32_t billboardModels;   // 0=off, 1=volumetric 3D shading/shadows for cutout billboards
+    uint32_t sunShadows;        // 0=off, 1=true 3D Sun Shadow Map
+    uint32_t rimLight;          // 0=off, 1=subtle Fresnel edge rim light
+    uint32_t textureFilterMode; // NeoDesmumeMetalTextureFilterMode (0=xBRZ, 1=Kuwahara+DirCubic)
+} NeoDesmumeMetalLightingConfig;
+
 typedef struct NeoDesmumeMetalAPI {
     uint32_t version;
     uint32_t size;
@@ -268,6 +293,9 @@ typedef struct NeoDesmumeMetalAPI {
 
     // Returns the resolved effective visual theme (1..5) for the active ROM.
     uint32_t (*get_resolved_visual_theme)(void);
+
+    // Optional independent per-game Lighting & Texture Filter configuration.
+    void (*set_lighting_config)(const NeoDesmumeMetalLightingConfig* cfg);
 } NeoDesmumeMetalAPI;
 
 typedef const NeoDesmumeMetalAPI* (*NeoDesmumeMetalGetAPIFn)(uint32_t requestedVersion);

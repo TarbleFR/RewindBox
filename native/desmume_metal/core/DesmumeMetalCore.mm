@@ -204,6 +204,14 @@ struct NeoDesmumeMetalInstance {
     std::atomic<uint32_t> smaaPreset{0};
     std::atomic<uint32_t> visualTheme{0};     // 0=Auto, 1..5=Manual override
     std::atomic<uint32_t> autoVisualTheme{3}; // Detected from ROM header/title (1..5)
+    std::atomic<bool> hasLightingConfig{false};
+    std::atomic<uint32_t> lightingAoMode{0};
+    std::atomic<float> lightingAoDistance{1.2f};
+    std::atomic<bool> lightingSmoothedModels{true};
+    std::atomic<bool> lightingBillboardModels{true};
+    std::atomic<bool> lightingSunShadows{true};
+    std::atomic<bool> lightingRimLight{true};
+    std::atomic<uint32_t> lightingTexFilterMode{NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC};
     std::string romGameCode;
 
     // Emulation thread lifecycle
@@ -1342,6 +1350,14 @@ static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceIni
     m3d.shadowMode = inst->shadowMode.load(std::memory_order_relaxed);
     m3d.smaaPreset = inst->smaaPreset.load(std::memory_order_relaxed);
     m3d.visualTheme = ResolveEffectiveVisualTheme(inst);
+    m3d.textureFilterMode = inst->lightingTexFilterMode.load(std::memory_order_relaxed);
+    m3d.hasExplicitLighting = inst->hasLightingConfig.load(std::memory_order_acquire);
+    m3d.aoMode = inst->lightingAoMode.load(std::memory_order_relaxed);
+    m3d.aoDistance = inst->lightingAoDistance.load(std::memory_order_relaxed);
+    m3d.smoothedModels = inst->lightingSmoothedModels.load(std::memory_order_relaxed);
+    m3d.billboardModels = inst->lightingBillboardModels.load(std::memory_order_relaxed);
+    m3d.sunShadows = inst->lightingSunShadows.load(std::memory_order_relaxed);
+    m3d.rimLight = inst->lightingRimLight.load(std::memory_order_relaxed);
     DesmumeMetal::ApplyMetal3DSettings(m3d);
 
     CommonSettings.GFX3D_EdgeMark = m3d.edgeMarking;
@@ -1398,7 +1414,10 @@ static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceIni
         }
     }
 
-    if (m3d.shadowMode > 0u && m3d.visualTheme != NEO_NDS_THEME_2D_HYBRID) {
+    const bool wantWarmupEnh = m3d.hasExplicitLighting
+        ? (m3d.sunShadows || m3d.smoothedModels || m3d.billboardModels || m3d.rimLight)
+        : (m3d.shadowMode > 0u && m3d.visualTheme != NEO_NDS_THEME_2D_HYBRID);
+    if (wantWarmupEnh) {
         DesmumeMetal::WarmupMetal3DEnhancedPipelines();
     }
 
@@ -2259,8 +2278,14 @@ static int Core_Boot(char* errBuf, size_t errCap) {
     }
     if (inst->running.load(std::memory_order_acquire)) return 0;
 
-    if (inst->shadowMode.load(std::memory_order_acquire) > 0u &&
-        ResolveEffectiveVisualTheme(inst.get()) != NEO_NDS_THEME_2D_HYBRID) {
+    const bool wantWarmupEnh = inst->hasLightingConfig.load(std::memory_order_acquire)
+        ? (inst->lightingSunShadows.load(std::memory_order_relaxed) ||
+           inst->lightingSmoothedModels.load(std::memory_order_relaxed) ||
+           inst->lightingBillboardModels.load(std::memory_order_relaxed) ||
+           inst->lightingRimLight.load(std::memory_order_relaxed))
+        : (inst->shadowMode.load(std::memory_order_acquire) > 0u &&
+           ResolveEffectiveVisualTheme(inst.get()) != NEO_NDS_THEME_2D_HYBRID);
+    if (wantWarmupEnh) {
         DesmumeMetal::WarmupMetal3DEnhancedPipelines();
     }
     SaveBinaryArchive(inst.get(), false);
@@ -2759,6 +2784,34 @@ static uint32_t Core_GetResolvedVisualTheme(void) {
     return ResolveEffectiveVisualTheme(inst.get());
 }
 
+static void Core_SetLightingConfig(const NeoDesmumeMetalLightingConfig* cfg) {
+    if (!cfg || cfg->structSize < sizeof(NeoDesmumeMetalLightingConfig)) return;
+    auto inst = AcquireActive();
+    if (!inst) return;
+    const uint32_t aoMode = (cfg->aoMode <= NEO_NDS_AO_MXAO) ? cfg->aoMode : NEO_NDS_AO_OFF;
+    const float aoDist = std::clamp(cfg->aoDistance, 0.4f, 3.0f);
+    const bool smooth = (cfg->smoothedModels != 0u);
+    const bool billboard = (cfg->billboardModels != 0u);
+    const bool sun = (cfg->sunShadows != 0u);
+    const bool rim = (cfg->rimLight != 0u);
+    const uint32_t texf = (cfg->textureFilterMode <= NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC)
+                              ? cfg->textureFilterMode
+                              : NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC;
+    inst->lightingAoMode.store(aoMode, std::memory_order_relaxed);
+    inst->lightingAoDistance.store(aoDist, std::memory_order_relaxed);
+    inst->lightingSmoothedModels.store(smooth, std::memory_order_relaxed);
+    inst->lightingBillboardModels.store(billboard, std::memory_order_relaxed);
+    inst->lightingSunShadows.store(sun, std::memory_order_relaxed);
+    inst->lightingRimLight.store(rim, std::memory_order_relaxed);
+    inst->lightingTexFilterMode.store(texf, std::memory_order_relaxed);
+    inst->hasLightingConfig.store(true, std::memory_order_release);
+    inst->graphicsDirty.store(true, std::memory_order_release);
+    WriteSessionLog(inst.get(),
+                    "lighting ao=%u dist=%.2f smooth=%u bb=%u sun=%u rim=%u texf=%u",
+                    aoMode, aoDist, smooth ? 1u : 0u, billboard ? 1u : 0u,
+                    sun ? 1u : 0u, rim ? 1u : 0u, texf);
+}
+
 static const NeoDesmumeMetalAPI gApiTable = {
     NEO_DESMUME_METAL_ABI_VERSION,
     sizeof(NeoDesmumeMetalAPI),
@@ -2800,6 +2853,7 @@ static const NeoDesmumeMetalAPI gApiTable = {
     &Core_SetSmaaPreset,
     &Core_SetVisualTheme,
     &Core_GetResolvedVisualTheme,
+    &Core_SetLightingConfig,
 };
 
 } // namespace

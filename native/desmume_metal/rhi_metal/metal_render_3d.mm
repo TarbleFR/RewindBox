@@ -115,8 +115,12 @@ struct alignas(16) Nds3DShadowParams {
     uint32_t shadowMode = 0;
     uint32_t aaPreset = 0;
     float clearDepth = 1.0f;
+    float aoDistance = 1.2f;
+    uint32_t aoMode = 0;
+    uint32_t pad0 = 0;
+    uint32_t pad1 = 0;
 };
-static_assert(sizeof(Nds3DShadowParams) == 32, "Nds3DShadowParams must match MSL layout");
+static_assert(sizeof(Nds3DShadowParams) == 48, "Nds3DShadowParams must match MSL layout");
 
 struct alignas(16) Nds3DEnhanceUniforms {
     float sunVP[16];     // offset   0 (64 B): column-major eye-space E -> Sun clip [-1..1, -1..1, 0..1]
@@ -180,6 +184,13 @@ struct TransBatchNormalAcc {
     float nx = 0.0f;
     float ny = 0.0f;
     float nz = 0.0f;
+};
+
+struct BillboardPolySpan {
+    uint32_t firstVtx = 0;
+    uint32_t vtxCount = 0;
+    uint32_t batchIdx = 0;
+    uint32_t basePolyFlags = 0;
 };
 
 static constexpr uint32_t kSunShadowMapSize = 1536u;
@@ -264,6 +275,7 @@ public:
         }
         if (whiteTex_ && gRuntime) gRuntime->UntrackAndDeferRelease(whiteTex_);
         if (dummyFloatTex_ && gRuntime) gRuntime->UntrackAndDeferRelease(dummyFloatTex_);
+        if (dummySunDepthTex_ && gRuntime) gRuntime->UntrackAndDeferRelease(dummySunDepthTex_);
     }
 
     Metal3DDirectOutput GetDirectOutput() const {
@@ -716,6 +728,22 @@ public:
         activeShadowMode_ = (s.shadowMode >= 2u) ? 2u : s.shadowMode;
         activeSmaaPreset_ = (s.smaaPreset >= 2u) ? 2u : s.smaaPreset;
         activeVisualTheme_ = (s.visualTheme >= 1u && s.visualTheme <= 5u) ? s.visualTheme : 3u;
+        if (s.hasExplicitLighting) {
+            activeAoMode_ = (s.aoMode <= 2u) ? s.aoMode : 0u;
+            activeAoDistance_ = std::clamp(s.aoDistance, 0.4f, 3.0f);
+            activeSmoothedModels_ = s.smoothedModels;
+            activeBillboardModels_ = s.billboardModels;
+            activeSunShadows_ = s.sunShadows;
+            activeRimLight_ = s.rimLight;
+        } else {
+            const bool wantLegacy = (activeShadowMode_ > 0u) && (activeVisualTheme_ != 5u);
+            activeAoMode_ = (wantLegacy && activeVisualTheme_ != 1u) ? 2u : 0u;
+            activeAoDistance_ = 1.2f;
+            activeSmoothedModels_ = wantLegacy;
+            activeBillboardModels_ = false;
+            activeSunShadows_ = wantLegacy;
+            activeRimLight_ = wantLegacy;
+        }
         CommonSettings.GFX3D_Renderer_TextureScalingFactor = 1;
         return Render3D::ApplyRenderingSettings(renderState);
     }
@@ -885,6 +913,8 @@ public:
                                  const INDEXLIST* /*indexList*/) override {
         batches_.clear();
         hasSunShadowThisFrame_ = false;
+        hasEnhVertsThisFrame_ = false;
+        billboardSpans_.clear();
         if (!_clippedPolyList || _clippedPolyCount == 0 || !gRuntime || !gRuntime->Device()) {
             return RENDER3DERROR_NOERR;
         }
@@ -930,8 +960,8 @@ public:
         static constexpr float k31To255 = 255.0f / 31.0f;
 
         const bool alphaBlendGlobal = renderState.enableAlphaBlending != 0;
-        const bool themeAllowsShadows = (activeVisualTheme_ != 5u);
-        const bool wantEnhLighting = (activeShadowMode_ > 0u) && themeAllowsShadows &&
+        const bool wantEnhLighting = (activeSunShadows_ || activeSmoothedModels_ ||
+                                      activeBillboardModels_ || activeRimLight_) &&
                                      (activeMsaaSamples_ == 1u || activeSmaaPreset_ > 0u);
         enhClipPos_.clear();
         if (wantEnhLighting) {
@@ -1116,10 +1146,16 @@ public:
             b.isShadowCaster = isShadowCaster;
             b.isTranslucentCaster = isTranslucentCaster;
             batches_.push_back(b);
+
+            if (wantEnhLighting && activeBillboardModels_ && isScene3D && polyEnableTex &&
+                !texIsOpaque && !isWireframe && !isShadow && vCount >= 3 && vCount <= 6) {
+                billboardSpans_.push_back({firstVtx, addedVerts, uint32_t(batches_.size() - 1u), polyFlags});
+            }
         }
 
         if (wantEnhLighting && vtxWrite > 0u && enhClipPos_.size() == vtxWrite && !batches_.empty()) {
-            BuildEnhancedLighting(vtxWrite, enhClipPos_.data());
+            hasEnhVertsThisFrame_ = true;
+            BuildEnhancedLighting(vtxWrite, enhClipPos_.data(), dstVerts);
         }
 
         // Keep DeSmuME's CPU TextureCache bounded (amortized every 32 frames) and evict stale GPU textures
@@ -1180,14 +1216,11 @@ public:
             const bool needPostAux = (uniforms_.enableEdgeMark != 0u) || (uniforms_.enableFog != 0u) ||
                                      (wantCpuCopy && !postCopyFastPso_);
             const bool hasPostEnhance = (postEnhanceRenderPso_ != nil) || (postEnhancePso_ != nil);
-            const bool themeAllowsShadows = (activeVisualTheme_ != 5u);
             const bool needAa = (activeSmaaPreset_ > 0u) && (postCopyFastPso_ != nil) &&
                                 hasPostEnhance;
-            const bool wantShadows = (activeShadowMode_ > 0u) && themeAllowsShadows;
-            // On Racing theme (Theme 1), true 3D Sun Shadow Map handles kart/tunnel shadows without
-            // screen-space MXAO darkening every surface edge or forcing 19.66 MiB depthTex_ DRAM reads.
-            const bool skipMxaoForRacing = wantShadows && (activeVisualTheme_ == 1u) && (activeMsaaSamples_ <= 1u || needAa);
-            bool needShadows = wantShadows && !skipMxaoForRacing &&
+            const bool wantAo = (activeAoMode_ > 0u);
+            const bool wantSunShadows = activeSunShadows_;
+            bool needShadows = wantAo &&
                                (postCopyFastPso_ != nil) &&
                                (shadowDepthDownPso_ != nil) && (shadowMapPso_ != nil) &&
                                (shadowBlurHPso_ != nil) && (shadowBlurVPso_ != nil) && hasPostEnhance;
@@ -1224,10 +1257,11 @@ public:
                     shadowIdleFrames_++;
                 }
                 if (shadowIdleFrames_ > 180u &&
-                    (shadowTexA_[0] != nil || shadowTexA_[1] != nil || shadowTexB_ != nil || (!wantShadows && sunShadowTex_ != nil))) {
+                    (shadowTexA_[0] != nil || shadowTexA_[1] != nil || shadowTexB_ != nil || (!wantSunShadows && sunShadowTex_ != nil))) {
                     ReleaseShadowTargetsIfIdle();
-                    if (!wantShadows) {
-                        ReleaseSunShadowTargetsIfIdle();
+                    if (!wantSunShadows) {
+                        const bool keepNormals = activeSmoothedModels_ || activeBillboardModels_ || activeRimLight_;
+                        ReleaseSunShadowTargetsIfIdle(!keepNormals);
                     }
                 }
             }
@@ -1395,9 +1429,12 @@ public:
                 shParams.shWidth = (needShadows && activeShadowTexA) ? uint32_t(activeShadowTexA.width) : 1u;
                 shParams.shHeight = (needShadows && activeShadowTexA) ? uint32_t(activeShadowTexA.height) : 1u;
                 shParams.useWBuffer = uniforms_.useWBuffer;
-                shParams.shadowMode = needShadows ? (activeShadowMode_ | themeBits) : 0u;
+                // Bit 4 ensures cool-tinted AO shading in both nds_3d.metal and nds_presentation.metal even when Sun shadows are OFF.
+                shParams.shadowMode = needShadows ? ((activeAoMode_ & 3u) | 4u | themeBits) : 0u;
                 shParams.aaPreset = needAa ? activeSmaaPreset_ : 0u;
                 shParams.clearDepth = uniforms_.clearDepth;
+                shParams.aoDistance = activeAoDistance_;
+                shParams.aoMode = needShadows ? activeAoMode_ : 0u;
                 shSlice = gRuntime->Alloc3DUniform(slot, sizeof(shParams));
                 if (shSlice.cpuPtr) {
                     std::memcpy(shSlice.cpuPtr, &shParams, sizeof(shParams));
@@ -1415,15 +1452,13 @@ public:
             const bool useMsaa = use1Mrt && !needAa && canResolveMsaaDepth && (msaaIdx >= 0) &&
                                  EnsureMsaaPipelines(activeMsaaSamples_) &&
                                  EnsureMsaaTargets(_framebufferWidth, _framebufferHeight, activeMsaaSamples_);
-            const bool useEnhLighting = wantShadows && !useMsaa && hasSunShadowThisFrame_ &&
+            const bool wantAnyEnh = activeSunShadows_ || activeSmoothedModels_ || activeBillboardModels_ || activeRimLight_;
+            const bool runSunShadowPass = activeSunShadows_ && hasSunShadowThisFrame_ && EnsureSunShadowTarget();
+            const bool useEnhLighting = wantAnyEnh && !useMsaa && hasEnhVertsThisFrame_ &&
                                         (smoothNormalBuf_[slot] != nil) &&
-                                        EnsureEnhancedPipelines() && EnsureSunShadowTarget();
-            if (needEnhance) {
-                shParams.shadowMode = needShadows ? (activeShadowMode_ | (useEnhLighting ? 4u : 0u) | themeBits) : 0u;
-                if (shSlice.cpuPtr) {
-                    std::memcpy(shSlice.cpuPtr, &shParams, sizeof(shParams));
-                }
-            }
+                                        EnsureEnhancedPipelines() &&
+                                        (runSunShadowPass || EnsureDummySunDepthTex());
+            id<MTLTexture> activeSunTex = (runSunShadowPass && sunShadowTex_) ? sunShadowTex_ : dummySunDepthTex_;
             UniformSlice enhSlice{};
             if (useEnhLighting) {
                 enhSlice = gRuntime->Alloc3DUniform(slot, sizeof(enhUniforms_));
@@ -1578,7 +1613,7 @@ public:
                         pendingTexUpscales_.clear();
                     }
 
-                    if (useEnhLighting && sunShadowTex_ && enhSlice.cpuPtr && vBuf && !batches_.empty()) {
+                    if (useEnhLighting && runSunShadowPass && sunShadowTex_ && enhSlice.cpuPtr && vBuf && !batches_.empty()) {
                         MTL4RenderPassDescriptor* srp = [MTL4RenderPassDescriptor new];
                         srp.depthAttachment.texture = sunShadowTex_;
                         srp.depthAttachment.loadAction = MTLLoadActionClear;
@@ -1662,7 +1697,7 @@ public:
                     id<MTL4RenderCommandEncoder> enc = [cb4 renderCommandEncoderWithDescriptor:rp];
                     if (enc) {
                         enc.label = @"DesmumeMetal.3D.Geom4";
-                        if (useEnhLighting && sunShadowTex_) {
+                        if (useEnhLighting && runSunShadowPass && sunShadowTex_) {
                             [enc barrierAfterQueueStages:MTLStageFragment
                                             beforeStages:MTLStageFragment
                                        visibilityOptions:MTL4VisibilityOptionDevice];
@@ -1691,11 +1726,11 @@ public:
                         if (!batches_.empty() && vBuf) {
                             [tv setAddress:vBuf.gpuAddress atIndex:0];
                             [tf setAddress:uSlice.gpuAddress atIndex:0];
-                            if (useEnhLighting && smoothNormalBuf_[slot] && sunShadowTex_ && enhSlice.cpuPtr) {
+                            if (useEnhLighting && smoothNormalBuf_[slot] && activeSunTex && enhSlice.cpuPtr) {
                                 [tv setAddress:smoothNormalBuf_[slot].gpuAddress atIndex:1];
                                 [tv setAddress:enhSlice.gpuAddress atIndex:2];
                                 [tf setAddress:enhSlice.gpuAddress atIndex:1];
-                                [tf setTexture:sunShadowTex_.gpuResourceID atIndex:1];
+                                [tf setTexture:activeSunTex.gpuResourceID atIndex:1];
                             }
 
                             uint32_t lastVp = UINT32_MAX;
@@ -2195,7 +2230,7 @@ public:
                     pendingTexUpscales_.clear();
                 }
 
-                if (useEnhLighting && sunShadowTex_ && vBuf && !batches_.empty()) {
+                if (useEnhLighting && runSunShadowPass && sunShadowTex_ && vBuf && !batches_.empty()) {
                     MTLRenderPassDescriptor* srp = [MTLRenderPassDescriptor renderPassDescriptor];
                     srp.depthAttachment.texture = sunShadowTex_;
                     srp.depthAttachment.loadAction = MTLLoadActionClear;
@@ -2295,11 +2330,11 @@ public:
                     if (!batches_.empty() && vBuf) {
                         [enc setVertexBuffer:vBuf offset:0 atIndex:0];
                         [enc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
-                        if (useEnhLighting && smoothNormalBuf_[slot] && sunShadowTex_) {
+                        if (useEnhLighting && smoothNormalBuf_[slot] && activeSunTex) {
                             [enc setVertexBuffer:smoothNormalBuf_[slot] offset:0 atIndex:1];
                             [enc setVertexBytes:&enhUniforms_ length:sizeof(enhUniforms_) atIndex:2];
                             [enc setFragmentBytes:&enhUniforms_ length:sizeof(enhUniforms_) atIndex:1];
-                            [enc setFragmentTexture:sunShadowTex_ atIndex:1];
+                            [enc setFragmentTexture:activeSunTex atIndex:1];
                         }
 
                         uint32_t lastVp = UINT32_MAX;
@@ -3500,6 +3535,24 @@ private:
                enhBlendZBuf1MrtPso_ != nil && enhBlendZBufPso_ != nil;
     }
 
+    bool EnsureDummySunDepthTex() {
+        if (dummySunDepthTex_) return true;
+        if (!gRuntime || !gRuntime->Device()) return false;
+        MTLTextureDescriptor* td =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth16Unorm
+                                                               width:1
+                                                              height:1
+                                                           mipmapped:NO];
+        td.storageMode = MTLStorageModePrivate;
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        dummySunDepthTex_ = [gRuntime->Device() newTextureWithDescriptor:td];
+        if (dummySunDepthTex_) {
+            dummySunDepthTex_.label = @"DesmumeMetal.3D.DummySunDepth";
+            gRuntime->TrackResource(dummySunDepthTex_);
+        }
+        return dummySunDepthTex_ != nil;
+    }
+
     bool EnsureSunShadowTarget() {
         if (sunShadowTex_) return true;
         if (!gRuntime || !gRuntime->Device()) return false;
@@ -3518,25 +3571,33 @@ private:
         return sunShadowTex_ != nil;
     }
 
-    void ReleaseSunShadowTargets() {
+    void ReleaseSunShadowTexOnly() {
         if (sunShadowTex_ && gRuntime) {
             gRuntime->UntrackAndDeferRelease(sunShadowTex_);
         }
         sunShadowTex_ = nil;
+        hasSunShadowThisFrame_ = false;
+    }
+
+    void ReleaseSunShadowTargets() {
+        ReleaseSunShadowTexOnly();
         for (int i = 0; i < 2; ++i) {
             if (smoothNormalBuf_[i] && gRuntime) {
                 gRuntime->UntrackAndDeferRelease(smoothNormalBuf_[i]);
             }
             smoothNormalBuf_[i] = nil;
         }
-        hasSunShadowThisFrame_ = false;
     }
 
-    void ReleaseSunShadowTargetsIfIdle() {
-        if ((!sunShadowTex_ && !smoothNormalBuf_[0] && !smoothNormalBuf_[1]) || !gRuntime) return;
+    void ReleaseSunShadowTargetsIfIdle(bool releaseNormals = true) {
+        if ((!sunShadowTex_ && (!releaseNormals || (!smoothNormalBuf_[0] && !smoothNormalBuf_[1]))) || !gRuntime) return;
         if ((slotSeq_[0] == 0 || gRuntime->Is3DComplete(slotSeq_[0])) &&
             (slotSeq_[1] == 0 || gRuntime->Is3DComplete(slotSeq_[1]))) {
-            ReleaseSunShadowTargets();
+            if (releaseNormals) {
+                ReleaseSunShadowTargets();
+            } else {
+                ReleaseSunShadowTexOnly();
+            }
         }
     }
 
@@ -3546,7 +3607,7 @@ private:
         float w;
     };
 
-    void BuildEnhancedLighting(size_t totalVerts, const CachedClipPos* clipPos) {
+    void BuildEnhancedLighting(size_t totalVerts, const CachedClipPos* clipPos, Nds3DVertex* dstVerts) {
         if (!gRuntime || !gRuntime->Device() || totalVerts == 0u || !clipPos) return;
         const size_t nBytes = totalVerts * 4u;
         id<MTLBuffer> __strong& nBuf = smoothNormalBuf_[drawSlot_];
@@ -3614,22 +3675,24 @@ private:
 
         // Pass 2 (fused with Pass 2b translucent batch normal accumulation):
         // flat generation-stamped open-addressing hash table (zero heap alloc/free per frame),
-        // computing each triangle's eye-space positions, cross product, sqrt and quantKeys ONCE.
-        size_t wantTableSize = 4096u;
-        const size_t targetTableSize = std::min<size_t>(262144u, std::max<size_t>(4096u, totalVerts * 2u));
-        while (wantTableSize < targetTableSize && wantTableSize < 262144u) {
-            wantTableSize <<= 1u;
-        }
-        if (flatNormalTable_.size() < wantTableSize) {
-            flatNormalTable_.assign(wantTableSize, FlatNormalSlot{});
-            flatNormalGen_ = 1u;
-        } else {
-            flatNormalGen_++;
-            if (flatNormalGen_ == 0u) {
-                for (FlatNormalSlot& s : flatNormalTable_) {
-                    s.gen = 0u;
-                }
+        // skipped cleanly when Smoothed Models is disabled.
+        if (activeSmoothedModels_) {
+            size_t wantTableSize = 4096u;
+            const size_t targetTableSize = std::min<size_t>(262144u, std::max<size_t>(4096u, totalVerts * 2u));
+            while (wantTableSize < targetTableSize && wantTableSize < 262144u) {
+                wantTableSize <<= 1u;
+            }
+            if (flatNormalTable_.size() < wantTableSize) {
+                flatNormalTable_.assign(wantTableSize, FlatNormalSlot{});
                 flatNormalGen_ = 1u;
+            } else {
+                flatNormalGen_++;
+                if (flatNormalGen_ == 0u) {
+                    for (FlatNormalSlot& s : flatNormalTable_) {
+                        s.gen = 0u;
+                    }
+                    flatNormalGen_ = 1u;
+                }
             }
         }
         const uint32_t tableMask = uint32_t(flatNormalTable_.size() - 1u);
@@ -3755,32 +3818,34 @@ private:
                 tri.ux = ux;
                 tri.uy = uy;
                 tri.uz = uz;
-                const float* ep[3] = {e0, e1, e2};
-                for (int k = 0; k < 3; ++k) {
-                    const uint64_t key = quantKey(ep[k]);
-                    tri.key[k] = key;
-                    FlatNormalSlot* bk = lookupOrInsert(key);
-                    if (!bk) continue;
-                    int hit = -1;
-                    for (int c = 0; c < bk->count; ++c) {
-                        const float cl2 = bk->nx[c] * bk->nx[c] + bk->ny[c] * bk->ny[c] + bk->nz[c] * bk->nz[c];
-                        if (cl2 > 1e-18f) {
-                            const float rawDot = bk->nx[c] * ux + bk->ny[c] * uy + bk->nz[c] * uz;
-                            if (rawDot > 0.0f && (rawDot * rawDot) > (0.0625f * cl2)) {
-                                hit = c;
-                                break;
+                if (activeSmoothedModels_) {
+                    const float* ep[3] = {e0, e1, e2};
+                    for (int k = 0; k < 3; ++k) {
+                        const uint64_t key = quantKey(ep[k]);
+                        tri.key[k] = key;
+                        FlatNormalSlot* bk = lookupOrInsert(key);
+                        if (!bk) continue;
+                        int hit = -1;
+                        for (int c = 0; c < bk->count; ++c) {
+                            const float cl2 = bk->nx[c] * bk->nx[c] + bk->ny[c] * bk->ny[c] + bk->nz[c] * bk->nz[c];
+                            if (cl2 > 1e-18f) {
+                                const float rawDot = bk->nx[c] * ux + bk->ny[c] * uy + bk->nz[c] * uz;
+                                if (rawDot > 0.0f && (rawDot * rawDot) > (0.0625f * cl2)) {
+                                    hit = c;
+                                    break;
+                                }
                             }
                         }
-                    }
-                    if (hit >= 0) {
-                        bk->nx[hit] += fnx;
-                        bk->ny[hit] += fny;
-                        bk->nz[hit] += fnz;
-                    } else if (bk->count < 3u) {
-                        const uint8_t c = bk->count++;
-                        bk->nx[c] = fnx;
-                        bk->ny[c] = fny;
-                        bk->nz[c] = fnz;
+                        if (hit >= 0) {
+                            bk->nx[hit] += fnx;
+                            bk->ny[hit] += fny;
+                            bk->nz[hit] += fnz;
+                        } else if (bk->count < 3u) {
+                            const uint8_t c = bk->count++;
+                            bk->nx[c] = fnx;
+                            bk->ny[c] = fny;
+                            bk->nz[c] = fnz;
+                        }
                     }
                 }
                 triNormalsScratch_.push_back(tri);
@@ -3870,7 +3935,7 @@ private:
             for (int k = 0; k < 3; ++k) {
                 const uint32_t outIdx = tri.firstVtx + uint32_t(k);
                 float ox = ux, oy = uy, oz = uz;
-                const FlatNormalSlot* bk = lookupOnly(tri.key[k]);
+                const FlatNormalSlot* bk = activeSmoothedModels_ ? lookupOnly(tri.key[k]) : nullptr;
                 if (bk) {
                     int bestSlot = -1;
                     float bestCos2 = 0.0625f; // 0.25^2
@@ -3900,6 +3965,94 @@ private:
                 const uint32_t qy = uint32_t(uint8_t(int8_t(std::clamp(int(std::lround(oy * 127.0f)), -127, 127))));
                 const uint32_t qz = uint32_t(uint8_t(int8_t(std::clamp(int(std::lround(oz * 127.0f)), -127, 127))));
                 packedNormalsScratch_[outIdx] = qx | (qy << 8u) | (qz << 16u);
+            }
+        }
+
+        // Pass 3b: Volumetric cylindrical/spherical normals + grounding byte for flat camera-facing cutout billboards
+        if (activeBillboardModels_ && dstVerts && !billboardSpans_.empty()) {
+            const float maxBbSpan = sceneSpan * 0.48f;
+            for (const BillboardPolySpan& sp : billboardSpans_) {
+                if (sp.vtxCount < 3u || sp.vtxCount > 12u || sp.firstVtx + sp.vtxCount > totalVerts) continue;
+                float e0[3], e1[3], e2[3];
+                toEye(clipPos[sp.firstVtx], e0);
+                toEye(clipPos[sp.firstVtx + 1u], e1);
+                toEye(clipPos[sp.firstVtx + 2u], e2);
+                const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
+                const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
+                float fnx = d1y * d2z - d1z * d2y;
+                float fny = d1z * d2x - d1x * d2z;
+                float fnz = d1x * d2y - d1y * d2x;
+                const float fnLen = std::sqrt(fnx * fnx + fny * fny + fnz * fnz);
+                if (fnLen < 1e-6f) continue;
+                fnx /= fnLen; fny /= fnLen; fnz /= fnLen;
+
+                float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+                for (uint32_t k = 0u; k < sp.vtxCount; ++k) {
+                    float ev[3];
+                    toEye(clipPos[sp.firstVtx + k], ev);
+                    cx += ev[0]; cy += ev[1]; cz += ev[2];
+                }
+                const float invN = 1.0f / float(sp.vtxCount);
+                cx *= invN; cy *= invN; cz *= invN;
+                const float cLen = std::sqrt(cx * cx + cy * cy + cz * cz);
+                if (cLen < 1e-5f) continue;
+                const float vx = -cx / cLen, vy = -cy / cLen, vz = -cz / cLen;
+                if (fnx * vx + fny * vy + fnz * vz < 0.0f) {
+                    fnx = -fnx; fny = -fny; fnz = -fnz;
+                }
+                // Verify upright, camera-facing, localized billboard sprite/foliage quad
+                if (std::fabs(fnx * W_up[0] + fny * W_up[1] + fnz * W_up[2]) >= 0.45f) continue;
+                if (fnx * vx + fny * vy + fnz * vz <= 0.50f) continue;
+
+                float brx = W_up[1] * fnz - W_up[2] * fny;
+                float bry = W_up[2] * fnx - W_up[0] * fnz;
+                float brz = W_up[0] * fny - W_up[1] * fnx;
+                const float brLen = std::sqrt(brx * brx + bry * bry + brz * brz);
+                if (brLen < 1e-5f) continue;
+                brx /= brLen; bry /= brLen; brz /= brLen;
+
+                float minU = 1e30f, maxU = -1e30f, minV = 1e30f, maxV = -1e30f;
+                for (uint32_t k = 0u; k < sp.vtxCount; ++k) {
+                    float ev[3];
+                    toEye(clipPos[sp.firstVtx + k], ev);
+                    const float rx = ev[0] - cx, ry = ev[1] - cy, rz = ev[2] - cz;
+                    const float uC = rx * brx + ry * bry + rz * brz;
+                    const float vC = rx * W_up[0] + ry * W_up[1] + rz * W_up[2];
+                    minU = std::min(minU, uC); maxU = std::max(maxU, uC);
+                    minV = std::min(minV, vC); maxV = std::max(maxV, vC);
+                }
+                const float uSpan = maxU - minU;
+                const float vSpan = maxV - minV;
+                if (uSpan <= 1e-4f || vSpan <= 1e-4f || std::max(uSpan, vSpan) >= maxBbSpan) continue;
+
+                const uint32_t bbFlags = sp.basePolyFlags | (1u << 22u);
+                for (uint32_t k = 0u; k < sp.vtxCount; ++k) {
+                    const uint32_t vi = sp.firstVtx + k;
+                    float ev[3];
+                    toEye(clipPos[vi], ev);
+                    const float rx = ev[0] - cx, ry = ev[1] - cy, rz = ev[2] - cz;
+                    const float uC = rx * brx + ry * bry + rz * brz;
+                    const float vC = rx * W_up[0] + ry * W_up[1] + rz * W_up[2];
+                    const float uNorm = std::clamp(2.0f * (uC - minU) / uSpan - 1.0f, -1.0f, 1.0f);
+                    const float vNorm = std::clamp((vC - minV) / vSpan, 0.0f, 1.0f);
+                    float nx = fnx * 0.62f + brx * (uNorm * 0.68f) + W_up[0] * ((vNorm - 0.35f) * 0.42f);
+                    float ny = fny * 0.62f + bry * (uNorm * 0.68f) + W_up[1] * ((vNorm - 0.35f) * 0.42f);
+                    float nz = fnz * 0.62f + brz * (uNorm * 0.68f) + W_up[2] * ((vNorm - 0.35f) * 0.42f);
+                    const float nLen = std::sqrt(nx * nx + ny * ny + nz * nz);
+                    if (nLen > 1e-5f) {
+                        nx /= nLen; ny /= nLen; nz /= nLen;
+                    }
+                    const uint32_t qx = uint32_t(uint8_t(int8_t(std::clamp(int(std::lround(nx * 127.0f)), -127, 127))));
+                    const uint32_t qy = uint32_t(uint8_t(int8_t(std::clamp(int(std::lround(ny * 127.0f)), -127, 127))));
+                    const uint32_t qz = uint32_t(uint8_t(int8_t(std::clamp(int(std::lround(nz * 127.0f)), -127, 127))));
+                    const uint32_t qw = uint32_t(uint8_t(int8_t(std::clamp(int(std::lround(vNorm * 127.0f)), 0, 127))));
+                    packedNormalsScratch_[vi] = qx | (qy << 8u) | (qz << 16u) | (qw << 24u);
+                    dstVerts[vi].polyFlags = bbFlags;
+                }
+                if (activeSunShadows_ && sp.batchIdx < batches_.size() &&
+                    batches_[sp.batchIdx].isTranslucentCaster) {
+                    batches_[sp.batchIdx].isShadowCaster = true;
+                }
             }
         }
         std::memcpy(nBuf.contents, packedNormalsScratch_.data(), totalVerts * sizeof(uint32_t));
@@ -3939,7 +4092,7 @@ private:
             }
         }
 
-        hasSunShadowThisFrame_ = (finalCasterVerts >= 3u) && (wP92 > wP05 * 1.015f);
+        hasSunShadowThisFrame_ = activeSunShadows_ && (finalCasterVerts >= 3u) && (wP92 > wP05 * 1.015f);
         float maxSpan = sceneSpan;
         float texelWorld = maxSpan / float(kSunShadowMapSize);
         float racingFocusMaxW = wP50 * 1.5f;
@@ -4059,7 +4212,7 @@ private:
             }
         }
 
-        const float modeScale = (activeShadowMode_ >= 2u) ? 1.0f : 0.82f;
+        const float modeScale = (activeShadowMode_ >= 2u || activeShadowMode_ == 0u) ? 1.0f : 0.82f;
         enhUniforms_.sunDir[0] = L[0];
         enhUniforms_.sunDir[1] = L[1];
         enhUniforms_.sunDir[2] = L[2];
@@ -4076,7 +4229,11 @@ private:
         enhUniforms_.shadowTint[1] = ts.shadowTint[1];
         enhUniforms_.shadowTint[2] = ts.shadowTint[2];
         enhUniforms_.shadowTint[3] = ts.backFloor;
-        enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) | 2u | 4u | ((activeVisualTheme_ == 1u) ? 8u : 0u);
+        enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) |
+                             (activeRimLight_ ? 2u : 0u) |
+                             (activeSmoothedModels_ ? 4u : 0u) |
+                             ((activeVisualTheme_ == 1u) ? 8u : 0u) |
+                             (activeBillboardModels_ ? 16u : 0u);
         // Scale-invariant camera-distance falloff: exclude distant sky/hills/backdrop from shadow & lighting tint.
         float farStart = wP50 * 1.85f;
         float farEnd = wP50 * 3.40f;
@@ -4704,6 +4861,7 @@ private:
 
     id<MTLTexture> whiteTex_ = nil;
     id<MTLTexture> dummyFloatTex_ = nil;
+    id<MTLTexture> dummySunDepthTex_ = nil;
     id<MTLTexture> colorTex_[2] = {nil, nil};
     id<MTLTexture> postColorTex_[2] = {nil, nil};
     bool postColorWritable_[2] = {false, false};
@@ -4724,6 +4882,12 @@ private:
     uint32_t activeShadowMode_ = 0;
     uint32_t activeSmaaPreset_ = 0;
     uint32_t activeVisualTheme_ = 3;
+    uint32_t activeAoMode_ = 0;
+    float activeAoDistance_ = 1.2f;
+    bool activeSmoothedModels_ = true;
+    bool activeBillboardModels_ = false;
+    bool activeSunShadows_ = true;
+    bool activeRimLight_ = true;
     id<MTLBuffer> outColor8888Buf_[2] = {nil, nil};
     id<MTLBuffer> outColor5551Buf_ = nil;
     bool polyInfoMemoryless_ = false;
@@ -4772,6 +4936,7 @@ private:
     uint32_t flatNormalGen_ = 0;
     std::vector<CachedTriNormal> triNormalsScratch_;
     std::vector<TransBatchNormalAcc> transBatchNormalScratch_;
+    std::vector<BillboardPolySpan> billboardSpans_;
     std::vector<float> casterWs_;
     std::vector<CachedClipPos> enhClipPos_;
     std::vector<uint32_t> packedNormalsScratch_;
@@ -4781,6 +4946,7 @@ private:
     float smoothTunnelBlend_ = 0.0f;
     Nds3DEnhanceUniforms enhUniforms_{};
     bool hasSunShadowThisFrame_ = false;
+    bool hasEnhVertsThisFrame_ = false;
     size_t texStageOffset_[2] = {0, 0};
     uint32_t activeTexScale_ = 1;
     uint32_t activeTexFilterMode_ = 1;

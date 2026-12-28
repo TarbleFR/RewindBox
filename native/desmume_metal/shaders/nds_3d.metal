@@ -1289,6 +1289,10 @@ struct Nds3DShadowParams {
     uint  shadowMode; // 0 = Off, 1 = RewindBox HD (Natural), 2 = Cinema (Rich/Long)
     uint  aaPreset;   // 0 = Off, 1 = Medium, 2 = High
     float clearDepth;
+    float aoDistance; // 0.4 .. 3.0 (default 1.2)
+    uint  aoMode;     // 0 = legacy SSCS fallback, 1 = SSAO (4-tap), 2 = MXAO (8-tap dual-ring)
+    uint  pad0;
+    uint  pad1;
 };
 
 static inline float sh_linear_depth(float d, uint useWBuffer) {
@@ -1435,9 +1439,57 @@ kernel void nds3d_shadow_map(
     const float shModeMul = (shMode >= 2u) ? 1.0f : 0.82f;
     const float minVisBoost = (shMode >= 2u) ? 0.0f : 0.06f;
 
-    if (sunMapActive) {
-        // True 3D Sun Shadow Map already rendered full directional shadows.
-        // Run 2-ring 4-direction Multi-Scale MXAO Contact AO (8 L2 depth taps at quarter-res).
+    if (sunMapActive || p.aoMode > 0u) {
+        // Explicit Ambient Occlusion mode (1 = fast single-ring SSAO, 2 = dual-ring MXAO)
+        const float distScale = clamp(p.aoDistance, 0.4f, 3.0f) * (1.0f / 1.2f);
+        const float phi0 = ign * 1.5707963f;
+
+        if (p.aoMode == 1u) {
+            // Single-ring 4-direction fast SSAO (4 L2 depth taps at quarter-res)
+            float ssaoBase = 0.30f;
+            float ssaoMinVis = 0.68f;
+            if (themeId == 1u) {
+                ssaoBase = 0.22f;
+                ssaoMinVis = 0.78f;
+            } else if (themeId == 2u) {
+                ssaoBase = 0.34f;
+                ssaoMinVis = 0.64f;
+            } else if (themeId == 4u) {
+                ssaoBase = 0.42f;
+                ssaoMinVis = 0.56f;
+            }
+            const float baseMul = (themeId == 1u) ? 7.5f : ((themeId == 4u) ? 9.5f : 8.5f);
+            const float ssaoMul = baseMul * distScale;
+            const float ndBias  = (themeId == 1u) ? 0.12f : 0.11f;
+            const float rSsaoWorld = dsPxWorld * ssaoMul;
+            const float rSsaoSh = clamp(pxPerDsSh * ssaoMul, 1.5f, 36.0f);
+            const float invSsao = 1.0f / max(rSsaoWorld, 1e-4f);
+
+            float occ = 0.0f;
+            for (uint dirIdx = 0u; dirIdx < 4u; ++dirIdx) {
+                const float a = phi0 + float(dirIdx) * 1.5707963f;
+                float cA;
+                const float sA = sincos(a, cA);
+                const float2 dir = float2(cA, sA);
+                const int2 sp = clamp(int2(gid) + int2(round(dir * rSsaoSh)), int2(0), shMax);
+                const float zS = float(inLinDepth.read(uint2(sp)).g);
+                if (zS > 0.0f) {
+                    const float3 delta = sh_view_pos((float2(sp) + 0.5f) * invSh, zS) - P;
+                    const float dist = length(delta);
+                    const float rel = dist * invSsao;
+                    if (dist > 1e-5f && rel < 1.25f) {
+                        const float nd = max(0.0f, dot(N, delta / dist) - ndBias);
+                        occ += nd * saturate(1.0f - rel * rel * 0.68f);
+                    }
+                }
+            }
+            const float ssao = saturate(occ * (1.0f / 2.0f)) * ssaoBase;
+            const float vis = max(1.0f - ssao * nearFade, min(ssaoMinVis, 0.92f));
+            outShadow.write(half4(half(vis), half(zC), 0.0h, 1.0h), gid);
+            return;
+        }
+
+        // Dual-ring 4-direction Multi-Scale MXAO Contact AO (8 L2 depth taps at quarter-res).
         float mxaoBase = 0.32f;
         float mxaoMinVis = 0.68f;
         if (themeId == 1u) {
@@ -1450,16 +1502,15 @@ kernel void nds3d_shadow_map(
             mxaoBase = 0.46f;
             mxaoMinVis = 0.54f;
         }
-        const float tightMul = (themeId == 1u) ? 5.2f : ((themeId == 4u) ? 5.8f : ((shMode >= 2u) ? 5.5f : 4.5f));
-        const float wideMul  = (themeId == 1u) ? 13.5f : ((themeId == 4u) ? 16.0f : ((shMode >= 2u) ? 15.5f : 12.5f));
+        const float tightMul = ((themeId == 1u) ? 5.2f : ((themeId == 4u) ? 5.8f : ((shMode >= 2u) ? 5.5f : 4.5f))) * distScale;
+        const float wideMul  = ((themeId == 1u) ? 13.5f : ((themeId == 4u) ? 16.0f : ((shMode >= 2u) ? 15.5f : 12.5f))) * distScale;
         const float ndBias   = (themeId == 1u) ? 0.11f : ((themeId == 4u) ? 0.10f : 0.12f);
         const float rTightWorld = dsPxWorld * tightMul;
         const float rWideWorld  = dsPxWorld * wideMul;
-        const float rTightSh = clamp(pxPerDsSh * tightMul, 1.5f, 16.0f);
-        const float rWideSh  = clamp(pxPerDsSh * wideMul, 3.0f, 40.0f);
+        const float rTightSh = clamp(pxPerDsSh * tightMul, 1.5f, 24.0f);
+        const float rWideSh  = clamp(pxPerDsSh * wideMul, 3.0f, 52.0f);
         const float invTight = 1.0f / max(rTightWorld, 1e-4f);
         const float invWide  = 1.0f / max(rWideWorld, 1e-4f);
-        const float phi0 = ign * 1.5707963f;
 
         float tightOcc = 0.0f;
         float wideOcc = 0.0f;
@@ -2123,13 +2174,20 @@ vertex Nds3DVOutEnh nds3d_geometry_vertex_enh(uint vid [[vertex_id]],
     const float refZ = sp.z - (0.00055f + float(1.0h - saturate(ndl)) * 0.0012f);
     o.sunUvZ = float3(suv, refZ);
 
+    const bool isBillboard = (((v.polyFlags >> 22u) & 1u) != 0u) && ((enh.flags & 16u) != 0u);
     half3 litTintDelta = half3(0.0h);
-    if ((enh.flags & 4u) != 0u) {
+    if ((enh.flags & 4u) != 0u || isBillboard) {
         const half wrap = saturate((ndl + 0.65h) * (1.0h / 1.65h));
         const half hemi = upDot * 0.5h + 0.5h;
-        const half3 litTint = mix(half3(0.86h, 0.90h, 1.00h), half3(1.08h, 1.05h, 0.98h), wrap) *
-                              mix(half3(0.93h, 0.94h, 0.97h), half3(1.04h, 1.04h, 1.03h), hemi);
-        litTintDelta = (litTint - half3(1.0h)) * half(enh.params.y);
+        half3 litTint = mix(half3(0.86h, 0.90h, 1.00h), half3(1.08h, 1.05h, 0.98h), wrap) *
+                        mix(half3(0.93h, 0.94h, 0.97h), half3(1.04h, 1.04h, 1.03h), hemi);
+        if (isBillboard) {
+            const half hFrac = half(saturate(float(pn.w) * (1.0f / 127.0f)));
+            const half baseAo = mix(0.84h, 1.05h, smoothstep(0.0h, 0.58h, hFrac));
+            litTint *= baseAo;
+        }
+        const half strength = isBillboard ? max(half(enh.params.y), 0.44h) : half(enh.params.y);
+        litTintDelta = (litTint - half3(1.0h)) * strength;
     }
     o.litTintUp = half4(litTintDelta, upDot);
 
