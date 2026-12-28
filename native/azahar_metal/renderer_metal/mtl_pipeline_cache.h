@@ -438,8 +438,8 @@ private:
     std::unordered_set<u64> session_captured_pso_keys4;
 
     // Strict lock hierarchy: compile4_mutex / sync_compile4_mutex / archive_lookup4_mutex ->
-    // compile_lib4_mutexes[0..2] -> serializer4_mutex; never nested with mutex/archive_mutex.
-    static constexpr std::size_t kAsyncCompileLib4Slots = 2;
+    // compile_lib4_mutexes[0..3] -> serializer4_mutex; never nested with mutex/archive_mutex.
+    static constexpr std::size_t kAsyncCompileLib4Slots = 3;
     static constexpr std::size_t kCompileLib4Slots = kAsyncCompileLib4Slots + 1;
     mutable std::mutex mutex;
     mutable std::shared_mutex archive_mutex;

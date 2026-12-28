@@ -521,7 +521,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
       archive_worker{1, "AzaharMetal.Archive", 4u * 1024u * 1024u},
-      workers{2, "AzaharMetal.PSO", 4u * 1024u * 1024u} {
+      workers{3, "AzaharMetal.PSO", 4u * 1024u * 1024u} {
     profile.has_separable_shaders = false;
     profile.has_clip_planes = true;
     profile.has_geometry_shader = false;
@@ -617,7 +617,7 @@ PipelineCache::~PipelineCache() {
     @autoreleasepool {
         std::scoped_lock c4_lk{compile4_mutex, sync_compile4_mutex, archive_lookup4_mutex,
                                compile_lib4_mutexes[0], compile_lib4_mutexes[1],
-                               compile_lib4_mutexes[2]};
+                               compile_lib4_mutexes[2], compile_lib4_mutexes[3]};
         std::unique_lock clk{serializer4_mutex};
         std::unique_lock lk{archive_mutex};
         read_archives4.clear();
@@ -716,7 +716,7 @@ void PipelineCache::OpenBinaryArchive() {
     stop_prewarm.store(false, std::memory_order_release);
     std::scoped_lock c4_lk{compile4_mutex, sync_compile4_mutex, archive_lookup4_mutex,
                            compile_lib4_mutexes[0], compile_lib4_mutexes[1],
-                           compile_lib4_mutexes[2]};
+                           compile_lib4_mutexes[2], compile_lib4_mutexes[3]};
     std::unique_lock clk{serializer4_mutex};
     std::unique_lock lk{archive_mutex};
     @autoreleasepool {
@@ -1061,10 +1061,8 @@ void PipelineCache::PrewarmFromManifest() {
     };
     std::vector<PsoPrewarmJob> pso_jobs;
 
-    std::unordered_set<u64> covered_vs;
     std::unordered_set<u64> covered_fs;
-    covered_vs.reserve(pso_jobs.size());
-    covered_fs.reserve(pso_jobs.size());
+    covered_fs.reserve(loaded_fs.size());
     {
         std::scoped_lock lk{mutex};
         vs_entries.reserve(loaded_vs.size());
@@ -1104,7 +1102,6 @@ void PipelineCache::PrewarmFromManifest() {
                 auto vit = vs_cache.find(r.st.vs_hash);
                 if (vit == vs_cache.end()) continue;
                 vs_ref = vit->second;
-                covered_vs.insert(r.st.vs_hash);
             }
             auto fit = fs_cache.find(r.st.fs_hash);
             if (fit == fs_cache.end()) continue;
@@ -1120,17 +1117,9 @@ void PipelineCache::PrewarmFromManifest() {
         }
     }
 
-    std::vector<std::shared_ptr<CompiledFunctionEntry>> standalone_vs;
     std::vector<std::shared_ptr<CompiledFunctionEntry>> standalone_fs;
-    if (!loaded_vs.empty() || !loaded_fs.empty()) {
+    if (!loaded_fs.empty()) {
         std::scoped_lock lk{mutex};
-        for (const auto& r : loaded_vs) {
-            if (!covered_vs.contains(r.hash)) {
-                if (auto it = vs_cache.find(r.hash); it != vs_cache.end()) {
-                    standalone_vs.push_back(it->second);
-                }
-            }
-        }
         for (const auto& r : loaded_fs) {
             if (!covered_fs.contains(r.hash)) {
                 if (auto it = fs_cache.find(r.hash); it != fs_cache.end()) {
@@ -1167,8 +1156,8 @@ void PipelineCache::PrewarmFromManifest() {
                               [](const PsoPrewarmJob& j) { return j.rec.in_archive; });
     }
 
-    auto set_prewarm_qos = [this](bool archived) {
-        if (archived && instance.Metrics().render_passes.load(std::memory_order_relaxed) == 0) {
+    auto set_prewarm_qos = [](bool archived) {
+        if (archived) {
             EnsureWorkerUserInitiatedQoS();
         } else {
             EnsureWorkerUtilityQoS();
@@ -1184,11 +1173,11 @@ void PipelineCache::PrewarmFromManifest() {
         }
     };
 
-    for (auto& vs_e : standalone_vs) {
-        workers.QueueLowPriority([this, entry = std::move(vs_e), set_prewarm_qos, yield_for_high_prio]() {
-            set_prewarm_qos(false);
-            if (stop_prewarm.load(std::memory_order_acquire)) return;
-            yield_for_high_prio();
+    // Compile all vertex shaders first at high priority so every VS library is ready immediately
+    // for both specialized PSOs and AOT lit 3D fallbacks across boot and door transitions.
+    for (auto& vs_e : vs_entries) {
+        workers.QueueWork([this, entry = std::move(vs_e)]() {
+            EnsureWorkerUserInitiatedQoS();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             EnsureVertexCompiled(entry, true);
         });
@@ -1886,42 +1875,28 @@ void PipelineCache::TrimTransientMemory() {
         }
     }
     // When compilation workers and archive saves are completely idle, drop compiled
-    // MTLLibrary/MTLFunction objects whose MSL source is preserved in the manifest so LLVM
-    // bytecode/reflection arenas return to iOS. Existing PSOs in pso_cache remain untouched.
+    // FS MTLLibrary/MTLFunction objects whose MSL source is preserved in the manifest (only when
+    // fs_cache exceeds 64 entries). Keep vs_cache hot (~22 small VS < 2 MiB) so AOT lit 3D
+    // fallbacks and door transitions never stall recompiling vertex shaders.
     if (workers.IsIdle() && !archive_save_queued.load(std::memory_order_acquire)) {
-        std::vector<u64> cand_vs;
         std::vector<u64> cand_fs;
         {
             std::scoped_lock lock{mutex};
-            for (const auto& [h, e] : vs_cache) {
-                if (e && e.use_count() == 1 &&
-                    e->ready.load(std::memory_order_acquire) &&
-                    e->ever_compiled.load(std::memory_order_acquire) &&
-                    !e->failed.load(std::memory_order_acquire) &&
-                    (e->library != nil || e->function != nil)) {
-                    cand_vs.push_back(h);
-                }
-            }
-            for (const auto& [h, e] : fs_cache) {
-                if (e && e.use_count() == 1 &&
-                    e->ready.load(std::memory_order_acquire) &&
-                    e->ever_compiled.load(std::memory_order_acquire) &&
-                    !e->failed.load(std::memory_order_acquire) &&
-                    (e->library != nil || e->function != nil)) {
-                    cand_fs.push_back(h);
+            if (fs_cache.size() > 64u) {
+                for (const auto& [h, e] : fs_cache) {
+                    if (e && e.use_count() == 1 &&
+                        e->ready.load(std::memory_order_acquire) &&
+                        e->ever_compiled.load(std::memory_order_acquire) &&
+                        !e->failed.load(std::memory_order_acquire) &&
+                        (e->library != nil || e->function != nil)) {
+                        cand_fs.push_back(h);
+                    }
                 }
             }
         }
-        std::vector<std::pair<u64, std::string>> vs_sources;
         std::vector<std::pair<u64, std::string>> fs_sources;
-        if (!cand_vs.empty() || !cand_fs.empty()) {
+        if (!cand_fs.empty()) {
             std::scoped_lock mlk{manifest_mutex};
-            for (u64 h : cand_vs) {
-                if (auto it = manifest_vs.find(h);
-                    it != manifest_vs.end() && !it->second.msl_source.empty()) {
-                    vs_sources.emplace_back(h, it->second.msl_source);
-                }
-            }
             for (u64 h : cand_fs) {
                 if (auto it = manifest_fs.find(h);
                     it != manifest_fs.end() && !it->second.msl_source.empty()) {
@@ -1929,26 +1904,10 @@ void PipelineCache::TrimTransientMemory() {
                 }
             }
         }
-        if (!vs_sources.empty() || !fs_sources.empty()) {
+        if (!fs_sources.empty()) {
             std::scoped_lock lock{mutex};
             if (workers.IsIdle() && !archive_save_queued.load(std::memory_order_acquire)) {
                 @autoreleasepool {
-                    for (auto& [h, src] : vs_sources) {
-                        auto it = vs_cache.find(h);
-                        if (it == vs_cache.end()) continue;
-                        auto& e = it->second;
-                        if (e && e.use_count() == 1 &&
-                            e->ready.load(std::memory_order_acquire) &&
-                            e->ever_compiled.load(std::memory_order_acquire) &&
-                            !e->failed.load(std::memory_order_acquire)) {
-                            e->library = nil;
-                            e->function = nil;
-                            e->msl_source = std::move(src);
-                            e->has_source.store(true, std::memory_order_release);
-                            e->started.store(false, std::memory_order_release);
-                            e->ready.store(false, std::memory_order_release);
-                        }
-                    }
                     for (auto& [h, src] : fs_sources) {
                         auto it = fs_cache.find(h);
                         if (it == fs_cache.end()) continue;
@@ -2394,21 +2353,10 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         }
     }
 
-    if (!entry->ever_compiled.load(std::memory_order_acquire)) {
-        if (async_shaders) {
-            // Non-blocking VS compilation (parity with Azahar Vulkan ShaderDiskCache): queue Metal
-            // newLibraryWithSource: on the background pool instead of stalling AzaharMetal.Emu.
-            // Any must_wait PSO still calls EnsureVertexCompiled() synchronously when required.
-            if (!entry->ready.load(std::memory_order_acquire) &&
-                !entry->started.load(std::memory_order_acquire)) {
-                workers.QueueWork([this, vs_entry = entry]() {
-                    EnsureWorkerUtilityQoS();
-                    EnsureVertexCompiled(vs_entry, true);
-                });
-            }
-        } else {
-            EnsureVertexCompiled(entry);
-        }
+    if (!entry->ready.load(std::memory_order_acquire)) {
+        // Compile VS immediately on the dedicated non-blocked foreground slot so current_vs is
+        // always ready before BindPipeline() and AOT lit 3D fallbacks never silently return nil.
+        EnsureVertexCompiled(entry, false);
     }
     if (entry->failed.load(std::memory_order_acquire)) {
         current_vs_color_alpha_map = {};
@@ -3859,7 +3807,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
                 if (async_shaders && !must_wait) {
                     pso_entry->queued_high.store(true, std::memory_order_release);
                     workers.QueueWork([pso_entry, finish_pso_build = std::move(finish_pso_build)]() {
-                        EnsureWorkerUtilityQoS();
+                        EnsureWorkerUserInitiatedQoS();
                         bool expected = false;
                         if (!pso_entry->started.compare_exchange_strong(
                                 expected, true, std::memory_order_acq_rel)) {
@@ -3927,7 +3875,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
                         pso_mru_cursor = (pso_mru_cursor + 1u) % PSO_MRU_SIZE;
                     } else {
                         workers.QueueWork([finish_pso_build = std::move(finish_pso_build)]() {
-                            EnsureWorkerUtilityQoS();
+                            EnsureWorkerUserInitiatedQoS();
                             finish_pso_build(true);
                         });
                     }
