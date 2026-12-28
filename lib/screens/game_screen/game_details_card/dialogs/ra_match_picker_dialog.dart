@@ -9,6 +9,7 @@ import '../../../../models/system_model.dart';
 import '../../../../repositories/retro_achievements_repository.dart';
 import '../../../../services/game_service.dart' show GamepadNavigationManager;
 import '../../../../services/logger_service.dart';
+import '../../../../services/retro_achievements_service.dart';
 import '../../../../services/retroachievements_hash_service.dart';
 import '../../../../utils/gamepad_nav.dart';
 
@@ -92,7 +93,7 @@ class _RaMatchPickerDialogState extends State<RaMatchPickerDialog> {
         onDeactivate: _gamepadNav.deactivate,
       );
     });
-    unawaited(_search(_queryController.text));
+    unawaited(_search(_queryController.text, isInitial: true));
   }
 
   @override
@@ -106,12 +107,19 @@ class _RaMatchPickerDialogState extends State<RaMatchPickerDialog> {
     super.dispose();
   }
 
+  static final RegExp _romExtensionPattern = RegExp(
+    r'\.(chd|cue|bin|iso|pbp|m3u|ccd|img|gdi|cso|zso|rvz|wbfs|gcm|nds|dsi|gba|gbc|gb|nes|fds|sfc|smc|snes|n64|z64|v64|md|gen|sms|gg|pce|zip|7z)$',
+    caseSensitive: false,
+  );
+
+  bool _didAutoBroaden = false;
+
   String _initialQuery() {
     final raw = widget.game.name.isNotEmpty
         ? widget.game.name
         : widget.game.romname;
     return raw
-        .replaceAll(RegExp(r'\.[A-Za-z0-9]{1,5}$'), '')
+        .replaceAll(_romExtensionPattern, '')
         .replaceAll(RegExp(r'\s*\([^)]*\)'), '')
         .replaceAll(RegExp(r'\s*\[[^\]]*\]'), '')
         .trim();
@@ -122,18 +130,51 @@ class _RaMatchPickerDialogState extends State<RaMatchPickerDialog> {
     _debounce = Timer(_debounceDuration, () => unawaited(_search(value)));
   }
 
-  Future<void> _search(String query) async {
-    final consoleId = widget.system.raId;
+  Future<String?> _resolveConsoleId() async {
+    final sysId = widget.system.raId;
+    if (sysId != null && sysId.isNotEmpty && sysId != '0') return sysId;
+    final fromFolder = await RetroAchievementsHashService.raConsoleId(
+      widget.game.systemFolderName,
+    );
+    if (fromFolder != null && fromFolder > 0) return fromFolder.toString();
+    final fallback = RetroAchievementsService.getConsoleIdForSystem(
+      widget.game.systemFolderName,
+    );
+    return (fallback != null && fallback > 0) ? fallback.toString() : null;
+  }
+
+  Future<void> _search(String query, {bool isInitial = false}) async {
+    final consoleId = await _resolveConsoleId();
     if (consoleId == null || consoleId.isEmpty) {
       if (mounted) setState(() => _results = const []);
       return;
     }
     if (mounted) setState(() => _searching = true);
     try {
-      final rows = await RetroAchievementsRepository.searchRaGamesByTitle(
+      var rows = await RetroAchievementsRepository.searchRaGamesByTitle(
         consoleId,
         query,
       );
+      if (isInitial && rows.isEmpty && !_didAutoBroaden) {
+        final tokens = RetroAchievementsRepository.normalizeSearchTitle(query)
+            .split(' ')
+            .where((t) => t.length >= 4)
+            .toList(growable: false);
+        if (tokens.isNotEmpty) {
+          _didAutoBroaden = true;
+          final broadened = tokens.first;
+          rows = await RetroAchievementsRepository.searchRaGamesByTitle(
+            consoleId,
+            broadened,
+          );
+          if (rows.isNotEmpty && mounted) {
+            _queryController.value = TextEditingValue(
+              text: broadened,
+              selection: TextSelection.collapsed(offset: broadened.length),
+            );
+          }
+        }
+      }
       if (!mounted) return;
       setState(() {
         _results = rows;

@@ -36,6 +36,8 @@ class GameAchievementsDialog extends StatefulWidget {
 }
 
 class _GameAchievementsDialogState extends State<GameAchievementsDialog> {
+  final GlobalKey<GameDetailsAchievementsTabState> _tabKey =
+      GlobalKey<GameDetailsAchievementsTabState>();
   GameInfoAndUserProgress? _gameInfo;
   RetroAchievementsIdentity? _identity;
   bool _isLoading = false;
@@ -57,6 +59,12 @@ class _GameAchievementsDialogState extends State<GameAchievementsDialog> {
 
   void _initializeGamepad() {
     _gamepadNav = GamepadNavigation(
+      onNavigateUp: () => _tabKey.currentState?.moveUp(),
+      onNavigateDown: () => _tabKey.currentState?.moveDown(),
+      onNavigateLeft: () => _tabKey.currentState?.moveLeft(),
+      onNavigateRight: () => _tabKey.currentState?.moveRight(),
+      onXButton: () => _tabKey.currentState?.cycleFilter(),
+      onSelectModifierX: () => _loadAchievements(forceRefresh: true),
       onBack: () {
         if (mounted) Navigator.of(context).pop();
       },
@@ -125,11 +133,11 @@ class _GameAchievementsDialogState extends State<GameAchievementsDialog> {
     return Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
-      insetPadding: EdgeInsets.symmetric(horizontal: 24.r, vertical: 24.r),
+      insetPadding: EdgeInsets.symmetric(horizontal: 16.r, vertical: 14.r),
       child: Container(
         constraints: BoxConstraints(
-          maxWidth: size.width * 0.7,
-          maxHeight: size.height * 0.7,
+          maxWidth: size.width * 0.90,
+          maxHeight: size.height * 0.88,
         ),
         width: double.infinity,
         height: double.infinity,
@@ -156,6 +164,7 @@ class _GameAchievementsDialogState extends State<GameAchievementsDialog> {
               // Achievements content: the tab widget is designed for a Stack
               // with fixed offsets, so we place it directly in this Stack.
               GameDetailsAchievementsTab(
+                key: _tabKey,
                 gameInfo: _gameInfo,
                 identity: _identity,
                 apiKey: widget.retroAchievementsProvider.apiKey,

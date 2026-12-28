@@ -84,18 +84,42 @@ class RetroAchievementsHelper {
     return (info, identity);
   }
 
+  static final RegExp _romExtensionPattern = RegExp(
+    r'\.(chd|cue|bin|iso|pbp|m3u|ccd|img|gdi|cso|zso|rvz|wbfs|gcm|nds|dsi|gba|gbc|gb|nes|fds|sfc|smc|snes|n64|z64|v64|md|gen|sms|gg|pce|zip|7z)$',
+    caseSensitive: false,
+  );
+
   /// The file's hash with the rules of [RetroAchievementsHashService]: on iOS
   /// always (rcheevos, any size, recomputed once if it came from the older
   /// Dart code); elsewhere only below 512 MB for systems without a specific
   /// algorithm.
-  static Future<String?> hashFor(GameModel game) async {
+  static Future<String?> hashFor(
+    GameModel game, {
+    SystemModel? effectiveSystem,
+    bool forceRefresh = false,
+  }) async {
+    final fallbackFolder = effectiveSystem?.folderName;
+    final fallbackConsoleId = int.tryParse(effectiveSystem?.raId ?? '');
     if (RetroAchievementsNativeHash.available) {
-      return RetroAchievementsHashService.generateHashForGame(game);
+      return RetroAchievementsHashService.generateHashForGame(
+        game,
+        fallbackSystemFolder: fallbackFolder,
+        fallbackConsoleId: fallbackConsoleId,
+        forceRehash: forceRefresh,
+      );
     }
     final cached = game.raHash;
-    if (cached != null && cached.isNotEmpty) return cached;
-    if (RetroAchievementsHashService.hasSpecificHashGenerator(game.systemFolderName)) {
-      return RetroAchievementsHashService.generateHashForGame(game);
+    if (!forceRefresh && cached != null && cached.isNotEmpty) return cached;
+    final systemFolder = (game.systemFolderName?.isNotEmpty ?? false)
+        ? game.systemFolderName
+        : fallbackFolder;
+    if (RetroAchievementsHashService.hasSpecificHashGenerator(systemFolder)) {
+      return RetroAchievementsHashService.generateHashForGame(
+        game,
+        fallbackSystemFolder: fallbackFolder,
+        fallbackConsoleId: fallbackConsoleId,
+        forceRehash: forceRefresh,
+      );
     }
     final romPath = game.romPath;
     if (romPath == null) return null;
@@ -103,7 +127,12 @@ class RetroAchievementsHelper {
     if (!await file.exists()) return null;
     const maxSize = 512 * 1024 * 1024;
     if (await file.length() >= maxSize) return null;
-    return RetroAchievementsHashService.generateHashForGame(game);
+    return RetroAchievementsHashService.generateHashForGame(
+      game,
+      fallbackSystemFolder: fallbackFolder,
+      fallbackConsoleId: fallbackConsoleId,
+      forceRehash: forceRefresh,
+    );
   }
 
   /// Identification by the file itself (NEOSTATION_RA_IDENTIFICATION_V1):
@@ -182,7 +211,11 @@ class RetroAchievementsHelper {
     bool isAllMode = false,
     bool forceRefresh = false,
   }) async {
-    final hash = await hashFor(game);
+    final hash = await hashFor(
+      game,
+      effectiveSystem: effectiveSystem,
+      forceRefresh: forceRefresh,
+    );
     final nestopiaHint = await _isNestopiaActive(game, effectiveSystem);
     final byFile = await fileIdentity(game, hash, forceRefresh: forceRefresh);
     if (byFile != null) {
@@ -214,11 +247,16 @@ class RetroAchievementsHelper {
       }
     }
 
-    if (!RetroAchievementsHashService.hasSpecificHashGenerator(game.systemFolderName)) {
+    final effectiveFolder = (game.systemFolderName?.isNotEmpty ?? false)
+        ? game.systemFolderName
+        : effectiveSystem.folderName;
+    final systemConsoleId = int.tryParse(effectiveSystem.raId ?? '');
+    if (!RetroAchievementsHashService.hasSpecificHashGenerator(effectiveFolder)) {
       final byName = await _findGameIdByName(
         game: game,
         effectiveSystem: effectiveSystem,
         isAllMode: isAllMode,
+        consoleIdOverride: systemConsoleId,
       );
       if (byName != null) {
         return RetroAchievementsIdentity(
@@ -243,18 +281,24 @@ class RetroAchievementsHelper {
     int? candidateId;
     String? candidateTitle;
     try {
-      final systemFolderName = isAllMode && game.systemFolderName != null
+      final systemFolderName = isAllMode && (game.systemFolderName?.isNotEmpty ?? false)
           ? game.systemFolderName!
           : effectiveSystem.primaryFolderName;
-      final lookupCandidate =
-          candidateLookupOverride ?? RetroAchievementsRepository.findCandidateGameByTitle;
-      final candidate = await lookupCandidate(
-        systemFolderName,
-        game.name.isNotEmpty ? game.name : game.romname,
-      );
-      if (candidate != null && candidate.gameId > 0) {
-        candidateId = candidate.gameId;
-        candidateTitle = candidate.title;
+      final lookupCandidate = candidateLookupOverride;
+      final titles = _candidateTitles(game);
+      for (final title in titles) {
+        final candidate = lookupCandidate != null
+            ? await lookupCandidate(systemFolderName, title)
+            : await RetroAchievementsRepository.findCandidateGameByTitle(
+                systemFolderName,
+                title,
+                consoleIdOverride: systemConsoleId,
+              );
+        if (candidate != null && candidate.gameId > 0) {
+          candidateId = candidate.gameId;
+          candidateTitle = candidate.title;
+          break;
+        }
       }
     } catch (e) {
       _log.w('RetroAchievements candidate lookup failed: $e');
@@ -267,6 +311,27 @@ class RetroAchievementsHelper {
       candidateTitle: candidateTitle,
       nestopiaHint: nestopiaHint,
     );
+  }
+
+  static List<String> _candidateTitles(GameModel game) {
+    final seen = <String>{};
+    final out = <String>[];
+    void add(String raw) {
+      final cleaned = raw
+          .replaceAll(_romExtensionPattern, '')
+          .replaceAll(RegExp(r'\([^)]*\)'), ' ')
+          .replaceAll(RegExp(r'\[[^\]]*\]'), ' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (cleaned.isEmpty) return;
+      final key = cleaned.toLowerCase();
+      if (seen.add(key)) out.add(cleaned);
+    }
+
+    add(game.name);
+    add(game.realname);
+    add(game.romname);
+    return out;
   }
 
   /// Evicts previously cached achievement badge images so a forced refresh
@@ -285,27 +350,22 @@ class RetroAchievementsHelper {
     required GameModel game,
     required SystemModel effectiveSystem,
     required bool isAllMode,
+    int? consoleIdOverride,
   }) async {
-    // Filename normalization and metadata matching.
+    // Filename normalization and metadata matching (clean title, realname, then sanitized filename).
     try {
-      var filenameWithoutExt = game.romname.contains('.')
-          ? game.romname.substring(0, game.romname.lastIndexOf('.'))
-          : game.romname;
-
-      filenameWithoutExt = filenameWithoutExt
-          .replaceAll(RegExp(r'\([^)]*\)'), '')
-          .replaceAll(RegExp(r'\[[^\]]*\]'), '')
-          .trim();
-
-      final systemFolderName = isAllMode && game.systemFolderName != null
+      final systemFolderName = isAllMode && (game.systemFolderName?.isNotEmpty ?? false)
           ? game.systemFolderName!
           : effectiveSystem.primaryFolderName;
 
-      final gameId = await RetroAchievementsRepository.findGameIdByFilename(
-        systemFolderName,
-        filenameWithoutExt,
-      );
-      if (gameId != null && gameId != 0) return gameId;
+      for (final title in _candidateTitles(game)) {
+        final gameId = await RetroAchievementsRepository.findGameIdByFilename(
+          systemFolderName,
+          title,
+          consoleIdOverride: consoleIdOverride,
+        );
+        if (gameId != null && gameId > 0) return gameId;
+      }
     } catch (e) {
       _log.e('Database metadata search failed: $e');
     }

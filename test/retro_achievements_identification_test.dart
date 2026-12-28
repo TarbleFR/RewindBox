@@ -11,9 +11,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:neostation/l10n/app_locale.dart';
+import 'package:neostation/models/retro_achievements_game_info.dart';
 import 'package:neostation/models/retro_achievements_session.dart';
 import 'package:neostation/models/game_model.dart';
 import 'package:neostation/models/system_model.dart';
+import 'package:neostation/repositories/retro_achievements_repository.dart';
+import 'package:neostation/screens/game_screen/game_details_card/tabs/game_details_achievements_tab.dart';
 import 'package:neostation/screens/game_screen/game_details_card/tabs/ra_identity_note.dart';
 import 'package:neostation/services/archive_service.dart';
 import 'package:neostation/services/ra_catalogue_service.dart';
@@ -456,7 +459,7 @@ void main() {
           'Title': 'Game ${i + 1}',
           'ConsoleID': 12,
           'ConsoleName': 'PlayStation',
-          'Hashes': ['${(i + 1).toRadixString(16).padLeft(32, '0')}'],
+          'Hashes': [(i + 1).toRadixString(16).padLeft(32, '0')],
         },
       );
       final page1 = [
@@ -548,6 +551,244 @@ void main() {
       } finally {
         workDir.deleteSync(recursive: true);
       }
+    });
+
+    test('title normalization folds accents, Roman numerals, serials, and ranks base games first', () {
+      expect(
+        RetroAchievementsRepository.normalizeSearchTitle('Astérix: Mega Madness (Europe)'),
+        'asterix mega madness',
+      );
+      expect(
+        RetroAchievementsRepository.normalizeSearchTitle('Pokémon: Édition Bleue (France)'),
+        'pokemon edition bleue',
+      );
+      expect(
+        RetroAchievementsRepository.normalizeSearchTitle('Crash Bandicoot III (PAL) [SCES-00344]'),
+        'crash bandicoot 3',
+      );
+      expect(
+        RetroAchievementsRepository.normalizeSearchTitle('Crash_Bandicoot_v1.1'),
+        'crash bandicoot',
+      );
+
+      final entries = [
+        const RaGameListEntry(
+          gameId: 22475,
+          title: '~Prototype~ Crash Bandicoot',
+          consoleId: 12,
+          consoleName: 'PlayStation',
+          numAchievements: 96,
+        ),
+        const RaGameListEntry(
+          gameId: 10434,
+          title: 'Crash Bandicoot',
+          consoleId: 12,
+          consoleName: 'PlayStation',
+          numAchievements: 46,
+        ),
+        const RaGameListEntry(
+          gameId: 10432,
+          title: 'Crash Bandicoot 2: Cortex Strikes Back',
+          consoleId: 12,
+          consoleName: 'PlayStation',
+          numAchievements: 80,
+        ),
+        const RaGameListEntry(
+          gameId: 18223,
+          title: 'Astérix: Mega Madness',
+          consoleId: 12,
+          consoleName: 'PlayStation',
+          numAchievements: 21,
+        ),
+      ];
+
+      final crash = RetroAchievementsRepository.rankAndFilterTitleMatches(
+        entries,
+        'Crash Bandicoot (Europe) (EDC) [SCES-00344]',
+      );
+      expect(crash.first.gameId, 10434);
+
+      final asterix = RetroAchievementsRepository.rankAndFilterTitleMatches(
+        entries,
+        'Asterix Maxi-Delirium',
+      );
+      expect(asterix.first.gameId, 18223);
+    });
+
+    test('hashFor falls back to effectiveSystem and forceRefresh triggers rehash', () async {
+      final psxSystem = SystemModel(
+        folderName: 'psx',
+        realName: 'PlayStation',
+        raId: '12',
+        iconImage: '',
+        color: '#ffffff',
+      );
+      final file = File('${folder.path}/Crash.chd')..writeAsBytesSync(List.filled(4096, 7));
+      final noFolderGame = GameModel(
+        romname: 'Crash.chd',
+        realname: 'Crash Bandicoot',
+        name: 'Crash Bandicoot',
+        year: '',
+        developer: '',
+        publisher: '',
+        genre: '',
+        players: '',
+        rating: 0,
+        systemFolderName: null,
+        romPath: file.path,
+      );
+      nativeAnswer = hashA;
+      expect(
+        await RetroAchievementsHelper.hashFor(noFolderGame, effectiveSystem: psxSystem),
+        hashA,
+      );
+      expect(nativeCalls, hasLength(1));
+
+      nativeAnswer = hashB;
+      expect(
+        await RetroAchievementsHelper.hashFor(
+          noFolderGame,
+          effectiveSystem: psxSystem,
+          forceRefresh: true,
+        ),
+        hashB,
+      );
+      expect(nativeCalls, hasLength(2));
+    });
+  });
+
+  group('compact achievements note & trophy navigation', () {
+    final localization = FlutterLocalization.instance;
+    setUpAll(() async {
+      SharedPreferences.setMockInitialValues({});
+      await localization.ensureInitialized();
+      localization.init(mapLocales: [MapLocale('fr', AppLocale.fr)], initLanguageCode: 'fr');
+      localization.translate('fr');
+    });
+
+    Achievement makeAch(int id, {required bool unlocked}) => Achievement(
+      id: id,
+      title: 'Trophy $id',
+      description: 'Desc $id',
+      points: 5,
+      trueRatio: 10,
+      badgeName: '0000$id',
+      numAwarded: 10,
+      numAwardedHardcore: 5,
+      displayOrder: id,
+      author: 'dev',
+      authorUlid: 'ulid',
+      dateCreated: '2026-01-01',
+      dateModified: '2026-01-01',
+      memAddr: '',
+      dateEarned: unlocked ? '2026-12-01 12:00:00' : null,
+    );
+
+    testWidgets('empty note offers manual match even with no hash and no candidate', (tester) async {
+      var tapped = false;
+      tester.view.physicalSize = const Size(852, 393);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(ScreenUtilInit(
+        designSize: const Size(640, 480),
+        builder: (_, _) => MaterialApp(
+          locale: const Locale('fr'),
+          supportedLocales: localization.supportedLocales,
+          localizationsDelegates: localization.localizationsDelegates,
+          home: Scaffold(
+            body: Center(
+              child: RetroAchievementsIdentityNote(
+                identity: const RetroAchievementsIdentity(match: RetroAchievementsMatch.none),
+                onPickManualMatch: () => tapped = true,
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final button = find.byKey(const ValueKey('ra-identity-manual-match'));
+      expect(button, findsOneWidget);
+      await tester.tap(button);
+      expect(tapped, isTrue);
+    });
+
+    testWidgets('compact title-only strip stays short so trophy grid remains visible and filterable', (tester) async {
+      final tabKey = GlobalKey<GameDetailsAchievementsTabState>();
+      final info = GameInfoAndUserProgress(
+        id: 11351,
+        title: 'Azure Dreams',
+        consoleId: 12,
+        consoleName: 'PlayStation',
+        numDistinctPlayers: 100,
+        numDistinctPlayersCasual: 50,
+        numDistinctPlayersHardcore: 50,
+        numAchievements: 2,
+        numAwardedToUser: 1,
+        numAwardedToUserHardcore: 0,
+        userCompletion: '50.00%',
+        userCompletionHardcore: '0.00%',
+        forumTopicId: 0,
+        flags: 0,
+        imageIcon: '',
+        imageTitle: '',
+        imageIngame: '',
+        imageBoxArt: '',
+        publisher: '',
+        developer: '',
+        genre: '',
+        released: '',
+        releasedAtGranularity: 'year',
+        isFinal: true,
+        richPresencePatch: '',
+        achievements: {
+          '1': makeAch(1, unlocked: true),
+          '2': makeAch(2, unlocked: false),
+        },
+      );
+      tester.view.physicalSize = const Size(852, 393);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(ScreenUtilInit(
+        designSize: const Size(640, 480),
+        builder: (_, _) => MaterialApp(
+          locale: const Locale('fr'),
+          supportedLocales: localization.supportedLocales,
+          localizationsDelegates: localization.localizationsDelegates,
+          home: Scaffold(
+            body: Stack(
+              children: [
+                GameDetailsAchievementsTab(
+                  key: tabKey,
+                  gameInfo: info,
+                  identity: const RetroAchievementsIdentity(
+                    gameId: 11351,
+                    hash: hashB,
+                    match: RetroAchievementsMatch.name,
+                  ),
+                  isLoading: false,
+                  onRefresh: () {},
+                  onPickManualMatch: () {},
+                  onExpand: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      final stripHeight = tester.getSize(find.byKey(const ValueKey('ra-identity-compact-strip'))).height;
+      final gridHeight = tester.getSize(find.byType(GridView)).height;
+      expect(stripHeight, lessThan(48.0));
+      expect(gridHeight, greaterThanOrEqualTo(100.0));
+      expect(find.byKey(const ValueKey('ra-achievements-expand')), findsOneWidget);
+
+      // Cycle filter to locked ("To unlock") and verify selection shows locked trophy.
+      await tester.tap(find.byKey(const ValueKey('ra-achievements-filter')));
+      await tester.pumpAndSettle();
+      expect(find.text('Trophy 2'), findsOneWidget);
+      expect(find.text('Trophy 1'), findsNothing);
     });
   });
 }

@@ -39,19 +39,25 @@ class RetroAchievementsHashService {
 
   static Future<int?> raConsoleId(String? systemFolderName) async {
     if (systemFolderName == null || systemFolderName.isEmpty) return null;
+    final key = systemFolderName.toLowerCase();
     final override = consoleIdOverride;
     if (override != null) return override(systemFolderName);
-    if (_consoleIds.containsKey(systemFolderName)) return _consoleIds[systemFolderName];
+    if (_consoleIds.containsKey(key)) return _consoleIds[key];
     int? id;
     try {
       final system = await SystemRepository.getSystemByFolderName(systemFolderName);
       id = int.tryParse(system?.raId ?? '');
     } catch (e) {
       _log.w('RetroAchievements console id unavailable for $systemFolderName: $e');
-      return null;
     }
-    _consoleIds[systemFolderName] = id;
-    return id;
+    if (id == null || id <= 0) {
+      id = RetroAchievementsService.getConsoleIdForSystem(systemFolderName);
+    }
+    if (id != null && id > 0) {
+      _consoleIds[key] = id;
+      return id;
+    }
+    return null;
   }
 
   /// Generates the appropriate RA hash for a specific game if not already present.
@@ -62,30 +68,45 @@ class RetroAchievementsHashService {
   /// RetroAchievements expects, whatever their size. Hashes computed by the
   /// older Dart code are recomputed once. Elsewhere, the Dart implementation
   /// is used (cartridge rules; discs fall back to a whole-file MD5).
-  static Future<String?> generateHashForGame(GameModel game) async {
+  static Future<String?> generateHashForGame(
+    GameModel game, {
+    String? fallbackSystemFolder,
+    int? fallbackConsoleId,
+    bool forceRehash = false,
+  }) async {
     try {
       final romPath = game.romPath;
       if (romPath == null) return null;
-      final consoleId = await raConsoleId(game.systemFolderName);
+      final effectiveFolder =
+          (game.systemFolderName != null && game.systemFolderName!.isNotEmpty)
+              ? game.systemFolderName
+              : fallbackSystemFolder;
+      final consoleId =
+          await raConsoleId(effectiveFolder) ??
+          ((fallbackConsoleId != null && fallbackConsoleId > 0)
+              ? fallbackConsoleId
+              : null);
       final native = RetroAchievementsNativeHash.available && consoleId != null && consoleId > 0;
 
       if (native) {
-        RomIdentityRecord? record;
-        try {
-          record = await identityStore.rom(romPath);
-        } catch (e) {
-          _log.w('RetroAchievements identity unavailable: $e');
-        }
-        final stored = record?.hash;
-        if (stored != null && stored.isNotEmpty) {
-          final isCurrent = record!.algorithm >= RetroAchievementsNativeHash.algorithm;
-          final alreadyRecognized =
-              record.algorithm >= 2 && record.gameId != null && record.gameId! > 0;
-          if (isCurrent || alreadyRecognized) {
-            return stored;
+        if (!forceRehash) {
+          RomIdentityRecord? record;
+          try {
+            record = await identityStore.rom(romPath);
+          } catch (e) {
+            _log.w('RetroAchievements identity unavailable: $e');
+          }
+          final stored = record?.hash;
+          if (stored != null && stored.isNotEmpty) {
+            final isCurrent = record!.algorithm >= RetroAchievementsNativeHash.algorithm;
+            final alreadyRecognized =
+                record.algorithm >= 2 && record.gameId != null && record.gameId! > 0;
+            if (isCurrent || alreadyRecognized) {
+              return stored;
+            }
           }
         }
-      } else if (game.raHash != null && game.raHash!.isNotEmpty) {
+      } else if (!forceRehash && game.raHash != null && game.raHash!.isNotEmpty) {
         return game.raHash;
       }
 
@@ -109,11 +130,13 @@ class RetroAchievementsHashService {
         return null;
       }
 
-      if (!native) {
+      if (!native && !forceRehash) {
         final existingHash = await RetroAchievementsRepository.getRomRaHash(romPath);
         if (existingHash != null && existingHash.isNotEmpty) {
           return existingHash;
         }
+      }
+      if (!native) {
         final fileSize = await OptimizedMd5Utils.getFileSize(resolvedRomPath);
         if (fileSize > maxFileSizeBytes) {
           return null;
@@ -124,12 +147,12 @@ class RetroAchievementsHashService {
       final bool isArchive =
           (romPathToProcess.toLowerCase().endsWith('.zip') ||
               romPathToProcess.toLowerCase().endsWith('.7z')) &&
-          !isArcadeSystem(game.systemFolderName);
+          !isArcadeSystem(effectiveFolder);
 
       if (isArchive) {
         final extractedPath = await ArchiveService.extractRom(
           romPathToProcess,
-          game.systemFolderName ?? 'unknown',
+          effectiveFolder ?? 'unknown',
         );
         if (extractedPath != null) {
           romPathToProcess = extractedPath;
@@ -150,7 +173,7 @@ class RetroAchievementsHashService {
           final isolateToken = RootIsolateToken.instance!;
           hash = await compute(_generateHashForSystemIsolate, {
             'romPath': romPathToProcess,
-            'systemFolderName': game.systemFolderName,
+            'systemFolderName': effectiveFolder,
             'gameName': game.name,
             'token': isolateToken,
           });
@@ -158,7 +181,7 @@ class RetroAchievementsHashService {
       } finally {
         if (isArchive) {
           await ArchiveService.cleanupTempFolder(
-            game.systemFolderName ?? 'unknown',
+            effectiveFolder ?? 'unknown',
             romPath,
           );
         }

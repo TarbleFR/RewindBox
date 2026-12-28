@@ -290,31 +290,178 @@ class RetroAchievementsRepository {
     return DateTime.fromMillisecondsSinceEpoch(ts, isUtc: true);
   }
 
-  /// Strips diacritics, leading "the ", punctuation and extra spaces for fuzzy
-  /// title matching.
+  /// Strips diacritics, leading/trailing "the", region/disc/serial noise,
+  /// punctuation, and normalizes standalone Roman numerals for matching.
   static String normalizeSearchTitle(String value) {
     var s = value.toLowerCase();
     const accents = {
-      'à': 'a', 'á': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a', 'å': 'a',
-      'è': 'e', 'é': 'e', 'ê': 'e', 'ë': 'e',
-      'ì': 'i', 'í': 'i', 'î': 'i', 'ï': 'i',
-      'ò': 'o', 'ó': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o',
-      'ù': 'u', 'ú': 'u', 'û': 'u', 'ü': 'u',
-      'ý': 'y', 'ÿ': 'y', 'ñ': 'n', 'ç': 'c', 'œ': 'oe', 'æ': 'ae',
+      'à': 'a', 'á': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a', 'å': 'a', 'ā': 'a',
+      'è': 'e', 'é': 'e', 'ê': 'e', 'ë': 'e', 'ē': 'e',
+      'ì': 'i', 'í': 'i', 'î': 'i', 'ï': 'i', 'ī': 'i',
+      'ò': 'o', 'ó': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o', 'ō': 'o',
+      'ù': 'u', 'ú': 'u', 'û': 'u', 'ü': 'u', 'ū': 'u',
+      'ý': 'y', 'ÿ': 'y', 'ñ': 'n', 'ç': 'c', 'ć': 'c', 'č': 'c',
+      'š': 's', 'ž': 'z', 'ł': 'l', 'ß': 'ss', 'œ': 'oe', 'æ': 'ae',
     };
     accents.forEach((k, v) => s = s.replaceAll(k, v));
     s = s
         .replaceAll(RegExp(r'\([^)]*\)'), ' ')
         .replaceAll(RegExp(r'\[[^\]]*\]'), ' ')
+        .replaceAll(RegExp(r',\s*the\b'), ' ')
+        .replaceAll(
+          RegExp(r'\b(?:sces|sles|slus|scus|slps|scps|slpm)[-_ ]?\d{3}\.?\d{2}\b'),
+          ' ',
+        )
         .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(
+          RegExp(
+            r'\b(?:disc|disk|cd)\s*\d+\b|\brev\s+[a-z0-9]+\b|\bv\d+(?:\.\d+)*\b|\b(?:pal|ntsc(?:\s+[uj])?|europe|usa|japan|france|eur|fra|edc|redump)\b',
+          ),
+          ' ',
+        )
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     if (s.startsWith('the ')) s = s.substring(4);
+    const roman = {
+      'ii': '2',
+      'iii': '3',
+      'iv': '4',
+      'vi': '6',
+      'vii': '7',
+      'viii': '8',
+      'ix': '9',
+    };
+    s = s
+        .split(' ')
+        .map((token) => roman[token] ?? token)
+        .join(' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
     return s;
   }
 
+  static bool _isSpecialTagTitle(String rawTitle) {
+    final lower = rawTitle.toLowerCase();
+    return lower.startsWith('~hack~') ||
+        lower.startsWith('~prototype~') ||
+        lower.startsWith('~demo~') ||
+        lower.startsWith('~homebrew~') ||
+        lower.startsWith('~unlicensed~') ||
+        lower.contains('[subset');
+  }
+
+  /// Pure title match scorer (lower is better; `null` = no match).
+  /// Tier 0: exact normalized base game.
+  /// Tier 1: whole-word prefix base game.
+  /// Tier 2: all query tokens contained in base game.
+  /// Tier 3: partial token overlap fallback (only when `allowPartial` is true).
+  /// Special sets (`~Hack~`, `~Prototype~`, `~Demo~`, `[Subset`) receive +10
+  /// unless the query explicitly asks for them.
+  static int? scoreTitleMatch(
+    String rawQuery,
+    String candidateTitle, {
+    bool allowPartial = false,
+  }) {
+    final normQuery = normalizeSearchTitle(rawQuery);
+    final normTitle = normalizeSearchTitle(candidateTitle);
+    if (normTitle.isEmpty) return null;
+
+    final queryLower = rawQuery.toLowerCase();
+    final wantsSpecial = queryLower.contains('hack') ||
+        queryLower.contains('prototype') ||
+        queryLower.contains('demo') ||
+        queryLower.contains('homebrew') ||
+        queryLower.contains('unlicensed') ||
+        queryLower.contains('subset');
+    final specialPenalty = (!wantsSpecial && _isSpecialTagTitle(candidateTitle))
+        ? 10
+        : 0;
+
+    if (normQuery.isEmpty) {
+      return specialPenalty;
+    }
+
+    if (normTitle == normQuery) {
+      return specialPenalty + 0;
+    }
+    if (normTitle.startsWith('$normQuery ')) {
+      return specialPenalty + 1;
+    }
+
+    final queryTokens = normQuery
+        .split(' ')
+        .where((t) => t.isNotEmpty)
+        .toSet();
+    final titleTokens = normTitle
+        .split(' ')
+        .where((t) => t.isNotEmpty)
+        .toSet();
+
+    if (queryTokens.every(titleTokens.contains) ||
+        queryTokens.every(normTitle.contains)) {
+      return specialPenalty + 2;
+    }
+
+    if (!allowPartial) return null;
+    final matchedTokens = queryTokens
+        .where(
+          (q) =>
+              q.length >= 2 &&
+              titleTokens.any((t) => t == q || (q.length >= 4 && t.startsWith(q))),
+        )
+        .length;
+    if (matchedTokens == 0) return null;
+    return specialPenalty + 3 + (queryTokens.length - matchedTokens);
+  }
+
+  /// Pure filter/rank helper shared by live search and unit tests.
+  static List<RaGameListEntry> rankAndFilterTitleMatches(
+    List<RaGameListEntry> entries,
+    String query, {
+    int limit = 40,
+  }) {
+    final normQuery = normalizeSearchTitle(query);
+    if (normQuery.isEmpty) {
+      final sorted = List<RaGameListEntry>.from(entries);
+      sorted.sort((a, b) {
+        final sa = _isSpecialTagTitle(a.title) ? 1 : 0;
+        final sb = _isSpecialTagTitle(b.title) ? 1 : 0;
+        if (sa != sb) return sa.compareTo(sb);
+        final lenCmp = a.title.length.compareTo(b.title.length);
+        if (lenCmp != 0) return lenCmp;
+        return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      });
+      return sorted.take(limit).toList(growable: false);
+    }
+
+    final strictHits = <(int score, RaGameListEntry entry)>[];
+    final partialHits = <(int score, RaGameListEntry entry)>[];
+    for (final entry in entries) {
+      final strict = scoreTitleMatch(query, entry.title, allowPartial: false);
+      if (strict != null) {
+        strictHits.add((strict, entry));
+      } else {
+        final partial = scoreTitleMatch(query, entry.title, allowPartial: true);
+        if (partial != null) {
+          partialHits.add((partial, entry));
+        }
+      }
+    }
+
+    final chosen = strictHits.isNotEmpty ? strictHits : partialHits;
+    chosen.sort((a, b) {
+      final scoreCmp = a.$1.compareTo(b.$1);
+      if (scoreCmp != 0) return scoreCmp;
+      final lenCmp = a.$2.title.length.compareTo(b.$2.title.length);
+      if (lenCmp != 0) return lenCmp;
+      return a.$2.title.toLowerCase().compareTo(b.$2.title.toLowerCase());
+    });
+    return chosen.take(limit).map((e) => e.$2).toList(growable: false);
+  }
+
   /// Searches `app_ra_game_list` for [query] in [consoleId] and its canonical
-  /// sister consoles. Base games are ordered ahead of hacks and subsets.
+  /// sister consoles using diacritic-insensitive Dart normalization so accented
+  /// titles (e.g. "Astérix", "Pokémon") match reliably.
   static Future<List<RaGameListEntry>> searchRaGamesByTitle(
     String consoleId,
     String query, {
@@ -324,28 +471,7 @@ class RetroAchievementsRepository {
     if (parsedConsole == null || parsedConsole <= 0) return const [];
     final consoles = RetroAchievementsService.relatedConsoleIds(parsedConsole);
     final placeholders = List.filled(consoles.length, '?').join(',');
-    final normalized = normalizeSearchTitle(query);
-    final tokens = normalized
-        .split(' ')
-        .where((t) => t.isNotEmpty)
-        .toList(growable: false);
     final db = await SqliteService.getDatabase();
-
-    final whereParts = <String>['g.console_id IN ($placeholders)'];
-    final args = <Object?>[...consoles];
-    if (tokens.isNotEmpty) {
-      for (final token in tokens.take(6)) {
-        whereParts.add('LOWER(g.title) LIKE ?');
-        args.add('%$token%');
-      }
-    }
-    final preferHack = normalized.contains('hack');
-    args.addAll([
-      preferHack ? 1 : 0,
-      preferHack ? 1 : 0,
-      preferHack ? 1 : 0,
-      limit,
-    ]);
 
     final rows = await db.rawQuery('''
       SELECT
@@ -357,22 +483,11 @@ class RetroAchievementsRepository {
         MAX(g.points) AS points,
         COUNT(*) AS hash_count
       FROM app_ra_game_list g
-      WHERE ${whereParts.join(' AND ')}
+      WHERE g.console_id IN ($placeholders)
       GROUP BY g.game_id, g.console_id
-      ORDER BY
-        CASE
-          WHEN ? = 1 AND MAX(g.title) LIKE '~Hack~%' THEN 0
-          WHEN ? = 1 THEN 1
-          WHEN ? = 0 AND MAX(g.title) LIKE '~Hack~%' THEN 1
-          ELSE 0
-        END,
-        CASE WHEN MAX(g.title) LIKE '%[Subset%' THEN 1 ELSE 0 END,
-        LENGTH(MAX(g.title)) ASC,
-        MAX(g.title) ASC
-      LIMIT ?
-    ''', args);
+    ''', consoles);
 
-    return rows
+    final all = rows
         .map(
           (row) => RaGameListEntry(
             gameId: int.tryParse(row['game_id']?.toString() ?? '0') ?? 0,
@@ -387,32 +502,53 @@ class RetroAchievementsRepository {
         )
         .where((e) => e.gameId > 0)
         .toList(growable: false);
+
+    return rankAndFilterTitleMatches(all, query, limit: limit);
+  }
+
+  static Future<int?> _resolveConsoleIdForFolder(
+    String systemFolderName, {
+    int? consoleIdOverride,
+  }) async {
+    if (consoleIdOverride != null && consoleIdOverride > 0) {
+      return consoleIdOverride;
+    }
+    try {
+      final db = await SqliteService.getDatabase();
+      final sysRows = await db.rawQuery(
+        'SELECT ra_id FROM app_systems WHERE folder_name = ? LIMIT 1',
+        [systemFolderName],
+      );
+      if (sysRows.isNotEmpty) {
+        final cid = int.tryParse(sysRows.first['ra_id']?.toString() ?? '');
+        if (cid != null && cid > 0) return cid;
+      }
+    } catch (_) {}
+    final fallback = RetroAchievementsService.getConsoleIdForSystem(systemFolderName);
+    return (fallback != null && fallback > 0) ? fallback : null;
   }
 
   /// Non-binding title suggestion when a ROM's hash is not recognized.
   static Future<({int gameId, String title, int numAchievements})?>
-  findCandidateGameByTitle(String systemFolderName, String rawTitle) async {
-    final cleaned = rawTitle.contains('.')
-        ? rawTitle.substring(0, rawTitle.lastIndexOf('.'))
-        : rawTitle;
-    final normalized = normalizeSearchTitle(cleaned);
+  findCandidateGameByTitle(
+    String systemFolderName,
+    String rawTitle, {
+    int? consoleIdOverride,
+  }) async {
+    final normalized = normalizeSearchTitle(rawTitle);
     if (normalized.length < 3) return null;
 
-    final db = await SqliteService.getDatabase();
-    final sysRows = await db.rawQuery(
-      'SELECT ra_id FROM app_systems WHERE folder_name = ? LIMIT 1',
-      [systemFolderName],
+    final cid = await _resolveConsoleIdForFolder(
+      systemFolderName,
+      consoleIdOverride: consoleIdOverride,
     );
-    int? cid = sysRows.isEmpty
-        ? null
-        : int.tryParse(sysRows.first['ra_id']?.toString() ?? '');
-    cid ??= RetroAchievementsService.getConsoleIdForSystem(systemFolderName);
     if (cid == null || cid <= 0) return null;
 
-    final matches = await searchRaGamesByTitle(cid.toString(), cleaned, limit: 8);
+    final matches = await searchRaGamesByTitle(cid.toString(), rawTitle, limit: 8);
     if (matches.isEmpty) return null;
     for (final entry in matches) {
-      if (normalizeSearchTitle(entry.title) == normalized) {
+      if (normalizeSearchTitle(entry.title) == normalized &&
+          !_isSpecialTagTitle(entry.title)) {
         return (
           gameId: entry.gameId,
           title: entry.title,
@@ -492,73 +628,47 @@ class RetroAchievementsRepository {
   static Future<int?> findGameIdByHash(String md5Hash) =>
       SqliteService.findRetroAchievementsGameIdByHash(md5Hash);
 
-  /// Finds RA game_id by filename for a system, using exact then LIKE matching.
-  /// [filenameWithoutExt] should already be sanitized (no brackets/parens).
-  /// Returns the game_id, or null if not found.
+  /// Finds RA game_id by filename/title for a system using diacritic-insensitive
+  /// normalization and base-game preference (never picks hacks/prototypes/subsets
+  /// unless explicitly requested).
   static Future<int?> findGameIdByFilename(
     String systemFolderName,
-    String filenameWithoutExt,
-  ) async {
-    final db = await SqliteService.getDatabase();
-
-    const consoleSubquery = '''
-      SELECT asys.ra_id
-      FROM app_systems asys
-      WHERE asys.folder_name = ?
-    ''';
-
-    // Exact title match
-    final exactResults = await db.rawQuery(
-      '''
-      SELECT g.game_id
-      FROM app_ra_game_list g
-      WHERE g.console_id = ($consoleSubquery)
-        AND g.title = ?
-      ORDER BY g.title DESC
-      LIMIT 1
-      ''',
-      [systemFolderName, filenameWithoutExt],
+    String filenameWithoutExt, {
+    int? consoleIdOverride,
+  }) async {
+    final normalized = normalizeSearchTitle(filenameWithoutExt);
+    if (normalized.isEmpty) return null;
+    final cid = await _resolveConsoleIdForFolder(
+      systemFolderName,
+      consoleIdOverride: consoleIdOverride,
     );
-    if (exactResults.isNotEmpty) {
-      return int.tryParse(exactResults.first['game_id']?.toString() ?? '0') ??
-          0;
-    }
+    if (cid == null || cid <= 0) return null;
 
-    // LIKE match with normalized search pattern
-    final searchPattern =
-        '%${filenameWithoutExt.replaceAll(' - ', ' ').replaceAll(':', '').replaceAll(' ', '%').trim()}%';
-    final preferHackMatches = filenameWithoutExt.toLowerCase().contains('hack');
-
-    final likeResults = await db.rawQuery(
-      '''
-      SELECT g.game_id
-      FROM app_ra_game_list g
-      WHERE g.console_id = ($consoleSubquery)
-        AND g.title LIKE ? 
-      ORDER BY
-        CASE
-          WHEN ? = 1 AND g.title LIKE '~Hack~%' THEN 0
-          WHEN ? = 1 THEN 1
-          WHEN ? = 0 AND g.title LIKE '~Hack~%' THEN 1
-          ELSE 0
-        END,
-        CASE WHEN g.title LIKE '%[Subset%' THEN 1 ELSE 0 END,
-        LENGTH(g.title) ASC,
-        g.title ASC
-      LIMIT 1
-      ''',
-      [
-        systemFolderName,
-        searchPattern,
-        preferHackMatches ? 1 : 0,
-        preferHackMatches ? 1 : 0,
-        preferHackMatches ? 1 : 0,
-      ],
+    final matches = await searchRaGamesByTitle(
+      cid.toString(),
+      filenameWithoutExt,
+      limit: 12,
     );
-    if (likeResults.isNotEmpty) {
-      return int.tryParse(likeResults.first['game_id']?.toString() ?? '0') ?? 0;
-    }
+    if (matches.isEmpty) return null;
 
+    final queryTokens = normalized
+        .split(' ')
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    final allowLooseToken = queryTokens.length >= 2 ||
+        (queryTokens.length == 1 && queryTokens.first.length >= 5);
+
+    for (final entry in matches) {
+      final score = scoreTitleMatch(
+        filenameWithoutExt,
+        entry.title,
+        allowPartial: false,
+      );
+      if (score == null) continue;
+      if (score >= 10) continue; // skip hack/prototype/demo/subset unless asked
+      if (score == 0 || score == 1) return entry.gameId;
+      if (score == 2 && allowLooseToken) return entry.gameId;
+    }
     return null;
   }
 

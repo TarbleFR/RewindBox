@@ -4,11 +4,14 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:neostation/l10n/app_locale.dart';
+import 'package:neostation/l10n/ra_recognition_locale.dart';
 import 'package:neostation/services/sfx_service.dart';
 import 'package:neostation/themes/corner_radii.dart';
 import '../../../../models/retro_achievements_game_info.dart';
 import '../../../../services/retro_achievements_identity.dart';
 import 'ra_identity_note.dart';
+
+enum _AchievementFilter { all, locked, unlocked }
 
 /// An overlay component that renders RetroAchievements progress, stats, and a navigable grid.
 ///
@@ -34,12 +37,16 @@ class GameDetailsAchievementsTab extends StatefulWidget {
   /// Optional callback opening the manual RetroAchievements game picker.
   final VoidCallback? onPickManualMatch;
 
+  /// Optional callback expanding this tab into a fullscreen achievements dialog.
+  final VoidCallback? onExpand;
+
   const GameDetailsAchievementsTab({
     super.key,
     this.gameInfo,
     this.identity,
     this.apiKey,
     this.onPickManualMatch,
+    this.onExpand,
     required this.isLoading,
     required this.onRefresh,
     this.topOffset = 55.0,
@@ -57,6 +64,7 @@ class GameDetailsAchievementsTab extends StatefulWidget {
 class GameDetailsAchievementsTabState
     extends State<GameDetailsAchievementsTab> {
   int _selectedAchievementIndex = 0;
+  _AchievementFilter _filter = _AchievementFilter.all;
   final Map<int, GlobalKey> _achievementKeys = {};
   final ScrollController _scrollController = ScrollController();
 
@@ -106,7 +114,39 @@ class GameDetailsAchievementsTabState
     return achievements;
   }
 
-  /// Ensures the currently focused achievement is scrolled into the viewport.
+  List<Achievement> _getFilteredAchievements() {
+    final all = _getSortedAchievements();
+    switch (_filter) {
+      case _AchievementFilter.all:
+        return all;
+      case _AchievementFilter.locked:
+        return all
+            .where((a) => a.dateEarned == null || a.dateEarned!.isEmpty)
+            .toList(growable: false);
+      case _AchievementFilter.unlocked:
+        return all
+            .where((a) => a.dateEarned != null && a.dateEarned!.isNotEmpty)
+            .toList(growable: false);
+    }
+  }
+
+  /// Cycles filter between All, To unlock, and Unlocked (also callable via gamepad X).
+  void cycleFilter() {
+    setState(() {
+      _filter = _AchievementFilter.values[
+          (_filter.index + 1) % _AchievementFilter.values.length];
+      _selectedAchievementIndex = 0;
+      _achievementKeys.clear();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scrollController.hasClients) {
+        _scrollController.jumpTo(0);
+      }
+    });
+  }
+
+  /// Ensures the currently focused achievement is scrolled into the viewport,
+  /// including lazy offscreen rows not yet built by [GridView.builder].
   void _scrollToSelectedAchievement() {
     final key = _achievementKeys[_selectedAchievementIndex];
     if (key?.currentContext != null) {
@@ -116,12 +156,29 @@ class GameDetailsAchievementsTabState
         curve: Curves.easeOut,
         alignment: 0.5,
       );
+      return;
     }
+    if (!_scrollController.hasClients) return;
+    final position = _scrollController.position;
+    final viewportWidth = position.viewportDimension;
+    final totalCount = _getFilteredAchievements().length;
+    final totalRows = (totalCount / 6).ceil();
+    if (totalRows <= 1 || position.maxScrollExtent <= 0) return;
+    final targetRow = _selectedAchievementIndex ~/ 6;
+    final approxContent = position.maxScrollExtent + viewportWidth;
+    final rowExtent = approxContent / totalRows;
+    final targetOffset = (targetRow * rowExtent - viewportWidth * 0.35)
+        .clamp(0.0, position.maxScrollExtent);
+    _scrollController.animateTo(
+      targetOffset,
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+    );
   }
 
   /// Gamepad navigation delegate: Move focus up by one grid row (6 items).
   void moveUp() {
-    final achievements = _getSortedAchievements();
+    final achievements = _getFilteredAchievements();
     final count = achievements.length;
     if (count == 0) return;
     setState(() {
@@ -134,7 +191,7 @@ class GameDetailsAchievementsTabState
 
   /// Gamepad navigation delegate: Move focus down by one grid row (6 items).
   void moveDown() {
-    final achievements = _getSortedAchievements();
+    final achievements = _getFilteredAchievements();
     final count = achievements.length;
     if (count == 0) return;
     setState(() {
@@ -147,7 +204,7 @@ class GameDetailsAchievementsTabState
 
   /// Gamepad navigation delegate: Move focus left by one item.
   void moveLeft() {
-    final achievements = _getSortedAchievements();
+    final achievements = _getFilteredAchievements();
     final count = achievements.length;
     if (count == 0) return;
     setState(() {
@@ -159,7 +216,7 @@ class GameDetailsAchievementsTabState
 
   /// Gamepad navigation delegate: Move focus right by one item.
   void moveRight() {
-    final achievements = _getSortedAchievements();
+    final achievements = _getFilteredAchievements();
     final count = achievements.length;
     if (count == 0) return;
     setState(() {
@@ -242,29 +299,33 @@ class GameDetailsAchievementsTabState
           ),
           clipBehavior: Clip.antiAlias,
           child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Symbols.videogame_asset_off_rounded,
-                  size: 48.r,
-                  color: Theme.of(context).colorScheme.onSurface,
-                ),
-                SizedBox(height: 16.r),
-                Text(
-                  AppLocale.noAchievementsFound.getString(context),
-                  style: TextStyle(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.all(10.r),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Symbols.videogame_asset_off_rounded,
+                    size: 40.r,
                     color: Theme.of(context).colorScheme.onSurface,
-                    fontSize: 14.r,
                   ),
-                ),
-                if (widget.identity != null)
-                  RetroAchievementsIdentityNote(
-                    identity: widget.identity!,
-                    apiKey: widget.apiKey,
-                    onPickManualMatch: widget.onPickManualMatch,
+                  SizedBox(height: 10.r),
+                  Text(
+                    AppLocale.noAchievementsFound.getString(context),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurface,
+                      fontSize: 13.r,
+                    ),
                   ),
-              ],
+                  if (widget.identity != null)
+                    RetroAchievementsIdentityNote(
+                      identity: widget.identity!,
+                      apiKey: widget.apiKey,
+                      onPickManualMatch: widget.onPickManualMatch,
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -272,14 +333,24 @@ class GameDetailsAchievementsTabState
     }
 
     // Scenario 3: Achievements resolved successfully.
-    final achievements = _getSortedAchievements();
-    final total = achievements.length;
-    final unlocked = achievements
+    final allAchievements = _getSortedAchievements();
+    final total = allAchievements.length;
+    final unlocked = allAchievements
         .where((a) => a.dateEarned != null && a.dateEarned!.isNotEmpty)
         .length;
+    final locked = total - unlocked;
     final percentage = total > 0
         ? (unlocked / total * 100).toStringAsFixed(0)
         : '0';
+    final achievements = _getFilteredAchievements();
+    final filterLabel = switch (_filter) {
+      _AchievementFilter.all =>
+        RaRecognitionLocale.text(context, RaRecognitionLocale.filterAll),
+      _AchievementFilter.locked =>
+        '${RaRecognitionLocale.text(context, RaRecognitionLocale.filterLocked)} ($locked)',
+      _AchievementFilter.unlocked =>
+        '${RaRecognitionLocale.text(context, RaRecognitionLocale.filterUnlocked)} ($unlocked)',
+    };
 
     return Positioned(
       left: widget.leftOffset.r,
@@ -311,81 +382,144 @@ class GameDetailsAchievementsTabState
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Symbols.emoji_events_rounded,
-                            color: Colors.orange,
-                            size: 13.r,
-                          ),
-                          SizedBox(width: 6.r),
-                          Text(
-                            AppLocale.achievements.getString(context),
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.onSurface,
-                              fontSize: 12.r,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
+                      Icon(
+                        Symbols.emoji_events_rounded,
+                        color: Colors.orange,
+                        size: 13.r,
                       ),
-                      Row(
-                        children: [
-                          Container(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 6.r,
-                              vertical: 2.r,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Theme.of(context).colorScheme.onSurface,
-                              borderRadius: radii.radiusInternal,
-                            ),
-                            child: Text(
-                              '$unlocked / $total ($percentage%)',
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.surface,
-                                fontSize: 9.r,
-                                fontWeight: FontWeight.w200,
-                              ),
-                            ),
+                      SizedBox(width: 4.r),
+                      Expanded(
+                        child: Text(
+                          AppLocale.achievements.getString(context),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.onSurface,
+                            fontSize: 11.r,
+                            fontWeight: FontWeight.bold,
                           ),
-                          SizedBox(width: 6.r),
-                          HeaderActionButton(
-                            // Select + X, or X in the open ⋯ menu.
-                            icon: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Image.asset(
-                                  'assets/images/gamepad/Xbox_View_button.png',
-                                  width: 12.r,
-                                  height: 12.r,
+                        ),
+                      ),
+                      SizedBox(width: 4.r),
+                      Flexible(
+                        flex: 0,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 5.r,
+                                  vertical: 2.r,
                                 ),
-                                SizedBox(width: 2.r),
-                                Image.asset(
-                                  'assets/images/gamepad/Xbox_X_button.png',
-                                  width: 12.r,
-                                  height: 12.r,
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context).colorScheme.onSurface,
+                                  borderRadius: radii.radiusInternal,
+                                ),
+                                child: Text(
+                                  '$unlocked/$total ($percentage%)',
+                                  style: TextStyle(
+                                    color: Theme.of(context).colorScheme.surface,
+                                    fontSize: 8.5.r,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              SizedBox(width: 4.r),
+                              HeaderActionButton(
+                                key: const ValueKey('ra-achievements-filter'),
+                                icon: Icon(
+                                  _filter == _AchievementFilter.locked
+                                      ? Symbols.lock_rounded
+                                      : (_filter == _AchievementFilter.unlocked
+                                            ? Symbols.check_circle_rounded
+                                            : Symbols.filter_list_rounded),
+                                  size: 10.r,
+                                  color: Theme.of(context).colorScheme.onSecondaryContainer,
+                                ),
+                                label: filterLabel,
+                                onTap: () {
+                                  SfxService().playNavSound();
+                                  cycleFilter();
+                                },
+                                backgroundColor: Theme.of(context)
+                                    .colorScheme
+                                    .secondaryContainer,
+                                foregroundColor: Theme.of(context)
+                                    .colorScheme
+                                    .onSecondaryContainer,
+                              ),
+                              SizedBox(width: 4.r),
+                              HeaderActionButton(
+                                icon: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Image.asset(
+                                      'assets/images/gamepad/Xbox_View_button.png',
+                                      width: 11.r,
+                                      height: 11.r,
+                                    ),
+                                    SizedBox(width: 2.r),
+                                    Image.asset(
+                                      'assets/images/gamepad/Xbox_X_button.png',
+                                      width: 11.r,
+                                      height: 11.r,
+                                    ),
+                                  ],
+                                ),
+                                label: AppLocale.refresh
+                                    .getString(context)
+                                    .toUpperCase(),
+                                onTap: widget.onRefresh,
+                                backgroundColor: Theme.of(
+                                  context,
+                                ).colorScheme.primary,
+                                foregroundColor: Theme.of(
+                                  context,
+                                ).colorScheme.onPrimary,
+                              ),
+                              if (widget.onExpand != null) ...[
+                                SizedBox(width: 4.r),
+                                Tooltip(
+                                  message: RaRecognitionLocale.text(
+                                    context,
+                                    RaRecognitionLocale.expandView,
+                                  ),
+                                  child: Material(
+                                    key: const ValueKey('ra-achievements-expand'),
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .surfaceContainerHighest,
+                                    borderRadius: radii.radiusInternal,
+                                    child: InkWell(
+                                      onTap: () {
+                                        SfxService().playNavSound();
+                                        widget.onExpand!();
+                                      },
+                                      borderRadius: radii.radiusInternal,
+                                      child: Padding(
+                                        padding: EdgeInsets.all(3.r),
+                                        child: Icon(
+                                          Symbols.open_in_full_rounded,
+                                          size: 11.r,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ],
-                            ),
-                            label: AppLocale.refresh
-                                .getString(context)
-                                .toUpperCase(),
-                            onTap: widget.onRefresh,
-                            backgroundColor: Theme.of(
-                              context,
-                            ).colorScheme.primary,
-                            foregroundColor: Theme.of(
-                              context,
-                            ).colorScheme.onPrimary,
+                              if (widget.headerAction != null) ...[
+                                SizedBox(width: 4.r),
+                                widget.headerAction!,
+                              ],
+                            ],
                           ),
-                          if (widget.headerAction != null) ...[
-                            SizedBox(width: 6.r),
-                            widget.headerAction!,
-                          ],
-                        ],
+                        ),
                       ),
                     ],
                   ),
@@ -411,34 +545,50 @@ class GameDetailsAchievementsTabState
             Expanded(
               child: Padding(
                 padding: EdgeInsets.symmetric(horizontal: 8.r),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      flex: 4,
-                      child: _SelectedAchievementInfo(
-                        achievements: achievements,
-                        selectedIndex: _selectedAchievementIndex,
+                child: achievements.isEmpty
+                    ? Center(
+                        child: Text(
+                          RaRecognitionLocale.text(
+                            context,
+                            _filter == _AchievementFilter.locked
+                                ? RaRecognitionLocale.noLockedAchievements
+                                : RaRecognitionLocale.noUnlockedAchievements,
+                          ),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.onSurface,
+                            fontSize: 10.r,
+                          ),
+                        ),
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            flex: 4,
+                            child: _SelectedAchievementInfo(
+                              achievements: achievements,
+                              selectedIndex: _selectedAchievementIndex,
+                            ),
+                          ),
+                          SizedBox(width: 12.r),
+                          Expanded(
+                            flex: 6,
+                            child: _AchievementsGrid(
+                              achievements: achievements,
+                              selectedIndex: _selectedAchievementIndex,
+                              scrollController: _scrollController,
+                              getKey: _getAchievementKey,
+                              onSelect: (index) {
+                                SfxService().playNavSound();
+                                setState(() {
+                                  _selectedAchievementIndex = index;
+                                });
+                              },
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                    SizedBox(width: 12.r),
-                    Expanded(
-                      flex: 6,
-                      child: _AchievementsGrid(
-                        achievements: achievements,
-                        selectedIndex: _selectedAchievementIndex,
-                        scrollController: _scrollController,
-                        getKey: _getAchievementKey,
-                        onSelect: (index) {
-                          SfxService().playNavSound();
-                          setState(() {
-                            _selectedAchievementIndex = index;
-                          });
-                        },
-                      ),
-                    ),
-                  ],
-                ),
               ),
             ),
             SizedBox(height: 8.r),
@@ -561,19 +711,35 @@ class _SelectedAchievementInfo extends StatelessWidget {
             ),
           ),
         ),
-        if (isUnlocked) ...[
-          SizedBox(height: 4.r),
-          Center(
-            child: Text(
-              AppLocale.unlocked.getString(context),
-              style: TextStyle(
-                color: Colors.greenAccent,
-                fontSize: 10.r,
-                fontWeight: FontWeight.bold,
+        SizedBox(height: 4.r),
+        Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                isUnlocked ? Symbols.check_circle_rounded : Symbols.lock_rounded,
+                size: 10.r,
+                color: isUnlocked ? Colors.greenAccent : Theme.of(context).colorScheme.onSurfaceVariant,
               ),
-            ),
+              SizedBox(width: 3.r),
+              Text(
+                isUnlocked
+                    ? AppLocale.unlocked.getString(context)
+                    : RaRecognitionLocale.text(
+                        context,
+                        RaRecognitionLocale.filterLocked,
+                      ),
+                style: TextStyle(
+                  color: isUnlocked
+                      ? Colors.greenAccent
+                      : Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontSize: 9.r,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ],
     );
   }

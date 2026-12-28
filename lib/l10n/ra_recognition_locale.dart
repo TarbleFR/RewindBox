@@ -37,6 +37,13 @@ abstract final class RaRecognitionLocale {
   static const String pickerSubtitle = 'ra_rec_picker_subtitle';
   static const String achievementsCount = 'ra_rec_ach_count';
   static const String close = 'ra_rec_close';
+  static const String filterAll = 'ra_rec_filter_all';
+  static const String filterLocked = 'ra_rec_filter_locked';
+  static const String filterUnlocked = 'ra_rec_filter_unlocked';
+  static const String expandView = 'ra_rec_expand_view';
+  static const String identityDetails = 'ra_rec_identity_details';
+  static const String noLockedAchievements = 'ra_rec_no_locked';
+  static const String noUnlockedAchievements = 'ra_rec_no_unlocked';
 
   static const Map<String, Map<String, String>> _tables = {
     'en': {
@@ -72,6 +79,13 @@ abstract final class RaRecognitionLocale {
       pickerSubtitle: 'Select a game to preview its achievements. In-game tracking still requires an accepted ROM hash.',
       achievementsCount: '{count} achievements',
       close: 'Close',
+      filterAll: 'All',
+      filterLocked: 'To unlock',
+      filterUnlocked: 'Unlocked',
+      expandView: 'Full screen',
+      identityDetails: 'Details',
+      noLockedAchievements: 'All achievements unlocked!',
+      noUnlockedAchievements: 'No achievements unlocked yet.',
     },
     'fr': {
       sectionTitle: 'Reconnaissance de la bibliothèque',
@@ -106,6 +120,13 @@ abstract final class RaRecognitionLocale {
       pickerSubtitle: 'Choisissez un jeu pour afficher ses succès. Le suivi en jeu exige toujours une empreinte acceptée.',
       achievementsCount: '{count} succès',
       close: 'Fermer',
+      filterAll: 'Tous',
+      filterLocked: 'À débloquer',
+      filterUnlocked: 'Débloqués',
+      expandView: 'Plein écran',
+      identityDetails: 'Détails',
+      noLockedAchievements: 'Tous les succès sont débloqués !',
+      noUnlockedAchievements: 'Aucun succès débloqué pour l’instant.',
     },
     'de': {
       sectionTitle: 'Bibliothekserkennung',
@@ -140,6 +161,13 @@ abstract final class RaRecognitionLocale {
       pickerSubtitle: 'Wähle ein Spiel für die Vorschau seiner Erfolge. Für Live-Tracking ist weiterhin ein akzeptierter Hash nötig.',
       achievementsCount: '{count} Erfolge',
       close: 'Schließen',
+      filterAll: 'Alle',
+      filterLocked: 'Offen',
+      filterUnlocked: 'Freigeschaltet',
+      expandView: 'Vollbild',
+      identityDetails: 'Details',
+      noLockedAchievements: 'Alle Erfolge freigeschaltet!',
+      noUnlockedAchievements: 'Noch keine Erfolge freigeschaltet.',
     },
     'es': {
       sectionTitle: 'Reconocimiento de la biblioteca',
@@ -174,6 +202,13 @@ abstract final class RaRecognitionLocale {
       pickerSubtitle: 'Elige un juego para ver sus logros. El seguimiento en partida sigue requiriendo un hash aceptado.',
       achievementsCount: '{count} logros',
       close: 'Cerrar',
+      filterAll: 'Todos',
+      filterLocked: 'Por desbloquear',
+      filterUnlocked: 'Desbloqueados',
+      expandView: 'Pantalla completa',
+      identityDetails: 'Detalles',
+      noLockedAchievements: '¡Todos los logros desbloqueados!',
+      noUnlockedAchievements: 'Aún no hay logros desbloqueados.',
     },
     'it': {
       sectionTitle: 'Riconoscimento della libreria',
@@ -208,6 +243,13 @@ abstract final class RaRecognitionLocale {
       pickerSubtitle: 'Scegli un gioco per visualizzarne gli obiettivi. Il tracciamento in gioco richiede comunque un hash accettato.',
       achievementsCount: '{count} obiettivi',
       close: 'Chiudi',
+      filterAll: 'Tutti',
+      filterLocked: 'Da sbloccare',
+      filterUnlocked: 'Sbloccati',
+      expandView: 'Schermo intero',
+      identityDetails: 'Dettagli',
+      noLockedAchievements: 'Tutti gli obiettivi sbloccati!',
+      noUnlockedAchievements: 'Nessun obiettivo sbloccato.',
     },
     'pt': {
       sectionTitle: 'Reconhecimento da biblioteca',
@@ -242,6 +284,13 @@ abstract final class RaRecognitionLocale {
       pickerSubtitle: 'Escolha um jogo para pré-visualizar suas conquistas. O rastreamento no jogo ainda exige um hash aceito.',
       achievementsCount: '{count} conquistas',
       close: 'Fechar',
+      filterAll: 'Todos',
+      filterLocked: 'Para desbloquear',
+      filterUnlocked: 'Desbloqueados',
+      expandView: 'Tela cheia',
+      identityDetails: 'Detalhes',
+      noLockedAchievements: 'Todas as conquistas desbloqueadas!',
+      noUnlockedAchievements: 'Nenhuma conquista desbloqueada ainda.',
     },
     'ru': {
       sectionTitle: 'Распознавание библиотеки',
@@ -276,6 +325,13 @@ abstract final class RaRecognitionLocale {
       pickerSubtitle: 'Выберите игру для просмотра достижений. Отслеживание в игре по-прежнему требует принятого хеша.',
       achievementsCount: 'Достижений: {count}',
       close: 'Закрыть',
+      filterAll: 'Все',
+      filterLocked: 'Осталось',
+      filterUnlocked: 'Открытые',
+      expandView: 'На весь экран',
+      identityDetails: 'Детали',
+      noLockedAchievements: 'Все достижения открыты!',
+      noUnlockedAchievements: 'Пока нет открытых достижений.',
     },
     'id': {
       sectionTitle: 'Pengenalan pustaka',
@@ -310,6 +366,13 @@ abstract final class RaRecognitionLocale {
       pickerSubtitle: 'Pilih game untuk melihat pratinjau pencapaian. Pelacakan dalam game tetap memerlukan hash yang diterima.',
       achievementsCount: '{count} pencapaian',
       close: 'Tutup',
+      filterAll: 'Semua',
+      filterLocked: 'Belum terbuka',
+      filterUnlocked: 'Terbuka',
+      expandView: 'Layar penuh',
+      identityDetails: 'Detail',
+      noLockedAchievements: 'Semua pencapaian sudah terbuka!',
+      noUnlockedAchievements: 'Belum ada pencapaian terbuka.',
     },
     'ja': {
       sectionTitle: 'ライブラリ認識',
@@ -344,6 +407,13 @@ abstract final class RaRecognitionLocale {
       pickerSubtitle: '実績をプレビューするゲームを選択します。ゲーム内追跡には引き続き対応ハッシュが必要です。',
       achievementsCount: '実績 {count} 件',
       close: '閉じる',
+      filterAll: 'すべて',
+      filterLocked: '未解除',
+      filterUnlocked: '解除済み',
+      expandView: '全画面',
+      identityDetails: '詳細',
+      noLockedAchievements: 'すべての実績を解除しました！',
+      noUnlockedAchievements: 'まだ解除された実績はありません。',
     },
     'ko': {
       sectionTitle: '라이브러리 인식',
@@ -378,6 +448,13 @@ abstract final class RaRecognitionLocale {
       pickerSubtitle: '업적을 미리 볼 게임을 선택하세요. 게임 내 추적에는 여전히 허용된 해시가 필요합니다.',
       achievementsCount: '업적 {count}개',
       close: '닫기',
+      filterAll: '전체',
+      filterLocked: '미해금',
+      filterUnlocked: '해금됨',
+      expandView: '전체 화면',
+      identityDetails: '세부 정보',
+      noLockedAchievements: '모든 업적을 달성했습니다!',
+      noUnlockedAchievements: '아직 달성한 업적이 없습니다.',
     },
     'zh': {
       sectionTitle: '游戏库识别',
@@ -412,6 +489,13 @@ abstract final class RaRecognitionLocale {
       pickerSubtitle: '选择一个游戏以预览成就。游戏内追踪仍需受支持的 ROM 哈希。',
       achievementsCount: '{count} 个成就',
       close: '关闭',
+      filterAll: '全部',
+      filterLocked: '待解锁',
+      filterUnlocked: '已解锁',
+      expandView: '全屏',
+      identityDetails: '详情',
+      noLockedAchievements: '所有成就已解锁！',
+      noUnlockedAchievements: '尚未解锁任何成就。',
     },
     'zh_Hant': {
       sectionTitle: '遊戲庫辨識',
@@ -446,6 +530,13 @@ abstract final class RaRecognitionLocale {
       pickerSubtitle: '選擇一個遊戲以預覽成就。遊戲內追蹤仍需受支援的 ROM 雜湊值。',
       achievementsCount: '{count} 個成就',
       close: '關閉',
+      filterAll: '全部',
+      filterLocked: '待解鎖',
+      filterUnlocked: '已解鎖',
+      expandView: '全螢幕',
+      identityDetails: '詳細資料',
+      noLockedAchievements: '所有成就已解鎖！',
+      noUnlockedAchievements: '尚未解鎖任何成就。',
     },
   };
 

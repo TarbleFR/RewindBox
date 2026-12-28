@@ -37,6 +37,7 @@ import 'tabs/game_details_box2d_tab.dart';
 import 'tabs/game_details_screenshot_video_tab.dart';
 import 'tabs/game_details_game_info_tab.dart';
 import 'tabs/game_details_achievements_tab.dart';
+import 'dialogs/game_achievements_dialog.dart';
 import 'dialogs/ra_match_picker_dialog.dart';
 
 /// A comprehensive details view for a selected game, providing access to metadata,
@@ -594,6 +595,20 @@ class _GameDetailsCardListState extends State<GameDetailsCardList> {
     }
   }
 
+  Future<void> _openExpandedAchievementsDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => GameAchievementsDialog(
+        game: _game,
+        system: _effectiveSystem,
+        retroAchievementsProvider: widget.retroAchievementsProvider,
+      ),
+    );
+    if (mounted) {
+      refreshAchievements();
+    }
+  }
+
   /// Hydrates initial media configuration.
   Future<void> _loadVideoConfig() async {
     if (mounted) {
@@ -730,6 +745,7 @@ class _GameDetailsCardListState extends State<GameDetailsCardList> {
               identity: _currentIdentity,
               apiKey: widget.retroAchievementsProvider.apiKey,
               onPickManualMatch: _openManualRaMatch,
+              onExpand: _openExpandedAchievementsDialog,
               isLoading: _isLoadingAchievements,
               onRefresh: refreshAchievements,
             ),
