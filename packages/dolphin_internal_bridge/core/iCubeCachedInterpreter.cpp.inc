@@ -9208,15 +9208,6 @@ struct CachedInterpreter::FastFpHandlers
     FB_FMR = 9,
     FB_FNEG = 10,
     FB_FABS = 11,
-    FB_FNMADDS = 12,
-    FB_FNMSUBS = 13,
-    FB_FADD = 14,
-    FB_FSUB = 15,
-    FB_FMUL = 16,
-    FB_FMADD = 17,
-    FB_FMSUB = 18,
-    FB_FNMADD = 19,
-    FB_FNMSUB = 20,
     FB_NONE = 255,
   };
 
@@ -9251,15 +9242,6 @@ struct CachedInterpreter::FastFpHandlers
     if (fn == &Interpreter::fmulsx) return FB_FMULS;
     if (fn == &Interpreter::fmaddsx) return FB_FMADDS;
     if (fn == &Interpreter::fmsubsx) return FB_FMSUBS;
-    if (fn == &Interpreter::fnmaddsx) return FB_FNMADDS;
-    if (fn == &Interpreter::fnmsubsx) return FB_FNMSUBS;
-    if (fn == &Interpreter::faddx) return FB_FADD;
-    if (fn == &Interpreter::fsubx) return FB_FSUB;
-    if (fn == &Interpreter::fmulx) return FB_FMUL;
-    if (fn == &Interpreter::fmaddx) return FB_FMADD;
-    if (fn == &Interpreter::fmsubx) return FB_FMSUB;
-    if (fn == &Interpreter::fnmaddx) return FB_FNMADD;
-    if (fn == &Interpreter::fnmsubx) return FB_FNMSUB;
     return FB_NONE;
   }
 
@@ -9518,54 +9500,6 @@ s32 CachedInterpreter::ExecuteFpBurst(PowerPC::PowerPCState& ppc_state, const vo
       ppc_state.ps[inst.FD].Fill(static_cast<float>(r));
       break;
     }
-    case FastFpHandlers::FB_FNMADDS:
-    {
-      const double r = CI_FastFma(ppc_state.ps[inst.FA].PS0AsDouble(),
-                                  CI_Force25BitNormalBits(ppc_state.ps[inst.FC].PS0AsU64()),
-                                  ppc_state.ps[inst.FB].PS0AsDouble());
-      ppc_state.ps[inst.FD].Fill(-static_cast<float>(r));
-      break;
-    }
-    case FastFpHandlers::FB_FNMSUBS:
-    {
-      const double r = CI_FastFma(ppc_state.ps[inst.FA].PS0AsDouble(),
-                                  CI_Force25BitNormalBits(ppc_state.ps[inst.FC].PS0AsU64()),
-                                  -ppc_state.ps[inst.FB].PS0AsDouble());
-      ppc_state.ps[inst.FD].Fill(-static_cast<float>(r));
-      break;
-    }
-    case FastFpHandlers::FB_FADD:
-      ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FA].PS0AsDouble() +
-                                   ppc_state.ps[inst.FB].PS0AsDouble());
-      break;
-    case FastFpHandlers::FB_FSUB:
-      ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FA].PS0AsDouble() -
-                                   ppc_state.ps[inst.FB].PS0AsDouble());
-      break;
-    case FastFpHandlers::FB_FMUL:
-      ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FA].PS0AsDouble() *
-                                   ppc_state.ps[inst.FC].PS0AsDouble());
-      break;
-    case FastFpHandlers::FB_FMADD:
-      ppc_state.ps[inst.FD].SetPS0(CI_FastFma(ppc_state.ps[inst.FA].PS0AsDouble(),
-                                              ppc_state.ps[inst.FC].PS0AsDouble(),
-                                              ppc_state.ps[inst.FB].PS0AsDouble()));
-      break;
-    case FastFpHandlers::FB_FMSUB:
-      ppc_state.ps[inst.FD].SetPS0(CI_FastFma(ppc_state.ps[inst.FA].PS0AsDouble(),
-                                              ppc_state.ps[inst.FC].PS0AsDouble(),
-                                              -ppc_state.ps[inst.FB].PS0AsDouble()));
-      break;
-    case FastFpHandlers::FB_FNMADD:
-      ppc_state.ps[inst.FD].SetPS0(-CI_FastFma(ppc_state.ps[inst.FA].PS0AsDouble(),
-                                               ppc_state.ps[inst.FC].PS0AsDouble(),
-                                               ppc_state.ps[inst.FB].PS0AsDouble()));
-      break;
-    case FastFpHandlers::FB_FNMSUB:
-      ppc_state.ps[inst.FD].SetPS0(-CI_FastFma(ppc_state.ps[inst.FA].PS0AsDouble(),
-                                               ppc_state.ps[inst.FC].PS0AsDouble(),
-                                               -ppc_state.ps[inst.FB].PS0AsDouble()));
-      break;
     case FastFpHandlers::FB_FMR:
       ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FB].PS0AsU64());
       break;
@@ -10949,8 +10883,7 @@ void CachedInterpreter::ResetFreeMemoryRanges()
                   ins.Rc = 0;
                 burst.ops[n].kind = kind;
                 burst.ops[n].inst = ins;
-                if ((kind >= FastFpHandlers::FB_FADDS && kind <= FastFpHandlers::FB_FMSUBS) ||
-                    kind >= FastFpHandlers::FB_FNMADDS)
+                if (kind >= FastFpHandlers::FB_FADDS && kind <= FastFpHandlers::FB_FMSUBS)
                   burst.flags |= 1u;
                 ++n;
               }
