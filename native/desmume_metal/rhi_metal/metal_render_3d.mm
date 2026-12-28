@@ -158,8 +158,8 @@ static inline ThemeLightingSpec GetThemeLightingSpec(uint32_t themeId) {
             return {-0.52f, 0.80f, 0.28f, 0.58f, {0.48f, 0.52f, 0.62f}, 0.78f, 0.00f, 0.26f, 0.36f, 1.50f};
         case 2u: // Cozy & Pastel (Animal Crossing, Pokemon, Nintendogs): elongated golden afternoon
             return {-0.82f, 0.50f, 0.28f, 0.72f, {0.44f, 0.48f, 0.60f}, 0.74f, 0.08f, 0.30f, 0.44f, 1.35f};
-        case 4u: // RPG & Dark Worlds (Suikoden, DQ, FF, Golden Sun): true cast shadows + sculpted character/structure depth
-            return {-0.78f, 0.55f, 0.28f, 0.76f, {0.40f, 0.43f, 0.56f}, 0.68f, 0.07f, 0.36f, 0.46f, 1.05f};
+        case 4u: // RPG & Dark Worlds (Suikoden, DQ, FF, Golden Sun): sculpted Dec 26 cast shadows + warm key lift
+            return {-0.82f, 0.48f, 0.28f, 0.80f, {0.32f, 0.36f, 0.48f}, 0.66f, 0.11f, 0.34f, 0.48f, 1.15f};
         case 3u: // 3D Adventure & Action (balanced fallback)
         default:
             return {-0.74f, 0.61f, 0.28f, 0.64f, {0.46f, 0.50f, 0.62f}, 0.78f, 0.06f, 0.28f, 0.40f, 1.35f};
@@ -4931,7 +4931,8 @@ private:
         enhUniforms_.shadowTint[2] = ts.shadowTint[2];
         enhUniforms_.shadowTint[3] = ts.backFloor;
         const bool enableVertexAoAtten =
-            (activeSunShadows_ || activeSmoothedModels_ || activeAoMode_ > 0u) && (activeVisualTheme_ != 5u);
+            (activeSunShadows_ || activeSmoothedModels_ || activeAoMode_ > 0u) &&
+            (activeVisualTheme_ != 4u) && (activeVisualTheme_ != 5u);
         enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) |
                              (activeRimLight_ ? 2u : 0u) |
                              (activeSmoothedModels_ ? 4u : 0u) |

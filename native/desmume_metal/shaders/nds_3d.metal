@@ -1542,8 +1542,8 @@ kernel void nds3d_shadow_map(
             mxaoBase = 0.34f;
             mxaoMinVis = 0.66f;
         } else if (themeId == 4u) {
-            mxaoBase = 0.34f;
-            mxaoMinVis = 0.66f;
+            mxaoBase = 0.44f;
+            mxaoMinVis = 0.56f;
         }
         const float tightMul = ((themeId == 1u) ? 5.2f : ((themeId == 4u) ? 5.6f : ((shMode >= 2u) ? 5.5f : 4.5f))) * distScale;
         const float wideMul  = ((themeId == 1u) ? 13.5f : ((themeId == 4u) ? 12.0f : ((themeId == 2u) ? 12.5f : ((shMode >= 2u) ? 12.0f : 11.5f)))) * distScale;
