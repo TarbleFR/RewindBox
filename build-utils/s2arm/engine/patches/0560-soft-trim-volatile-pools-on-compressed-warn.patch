@@ -1,0 +1,62 @@
+RewindBox (patch 0560): soft-trim volatile reuse pools on benign WARN under VM compression
+
+- Seg 89 (IPA 989) hit 1 memoryWarning at compressed=771 MiB / decompressions=5121/s while
+  0486 ignored the WARN freeing only 16 KiB via malloc_zone_pressure_relief.
+- When WARN fires with compressed >= 512 MiB, release volatile caches only (DLSS spares,
+  recycled placement heaps up to 256 MiB, reusable shared textures, snapshots) without
+  evicting MSL/PSO caches or pausing prewarm. Opt-out via S2A_RB_WARN_SOFT_TRIM=0.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 09a3ccc1c..b8d31d8f0 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -6410,6 +6410,21 @@ static int rb_warn_headroom_filter_on(void) {
+     }
+     return v;
+ }
++// RewindBox (patch 0560): when iOS fires a non-critical WARN while process compressed memory
++// is already >= 512 MiB (Seg 89 L2323: compressed=771 MiB, decompressions=5121/s, malloc relief
++// freed only 16 KiB), release volatile reuse pools (DLSS spares, recycled heaps, shared texture
++// reuse queue, snapshots) without touching shader/PSO caches or pausing prewarm.
++// Opt-out via S2A_RB_WARN_SOFT_TRIM=0.
++static int rb_warn_soft_trim_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_WARN_SOFT_TRIM");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ #endif
+ static int rb_mem_low(void) {
+     static dispatch_once_t once;
+@@ -6422,13 +6437,25 @@ static int rb_mem_low(void) {
+                 uint64_t room = rb_ios_headroom();
+                 uint64_t mroom = rb_metal_working_room();
+                 if (rb_gov_warn_event_benign(pflags, DISPATCH_MEMORYPRESSURE_CRITICAL, room, mroom, rb_lowva_archive_ok(0))) {
++                    uint64_t comp = atomic_load_explicit(&rb_gov_compressed, memory_order_acquire);
++                    int trimmed = 0;
++                    if (rb_warn_soft_trim_on() && comp != UINT64_MAX && comp >= (512ull << 20)) {
++                        rb_dlss_spare_drop();
++                        rh_drop_all();
++                        pthread_mutex_lock(&g_smu);
++                        if (g_txr_n) { txr_let_go(); trimmed = 1; }
++                        pthread_mutex_unlock(&g_smu);
++                        atomic_store_explicit(&g_snp_give, 1, memory_order_relaxed);
++                        trimmed = 1;
++                    }
+                     size_t released = malloc_zone_pressure_relief(NULL, 0);
+                     static _Atomic uint64_t benign_n;
+                     uint64_t k = atomic_fetch_add_explicit(&benign_n, 1, memory_order_relaxed) + 1;
+                     if (k <= 8 || !(k & (k - 1)))
+-                        MLOG("[RB-MEM-GOV] benign WARN ignored #%llu (event=%lu headroom_MiB=%lld metal_room_MiB=%lld allocator_released=%zu; S2A_RB_WARN_HEADROOM_FILTER=0 restores)",
++                        MLOG("[RB-MEM-GOV] benign WARN ignored #%llu (event=%lu headroom_MiB=%lld metal_room_MiB=%lld compressed_MiB=%lld soft_trim=%d allocator_released=%zu; S2A_RB_WARN_HEADROOM_FILTER=0 restores)",
+                              (unsigned long long)k, pflags, (long long)(room >> 20),
+-                             mroom == UINT64_MAX ? -1ll : (long long)(mroom >> 20), released);
++                             mroom == UINT64_MAX ? -1ll : (long long)(mroom >> 20),
++                             comp == UINT64_MAX ? -1ll : (long long)(comp >> 20), trimmed, released);
+                     return;
+                 }
+             }
