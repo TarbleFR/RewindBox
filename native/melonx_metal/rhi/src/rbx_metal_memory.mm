@@ -2791,8 +2791,57 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                 }
                 return RBX_METAL_OK;
             }
+            const bool srcMayAliasCopy = rbx_metal::DoesRangeOverlapTextureAliasLocked(sit->second, src_offset, size);
+            const bool dstMayAliasCopy = rbx_metal::DoesRangeOverlapTextureAliasLocked(dit->second, dst_offset, size);
+            bool srcConflictsCopy = rbx_metal::DoesBufferRangeConflictActiveCmdLocked(ctx, sit->second, src_offset, size);
+            bool dstConflictsCopy = rbx_metal::DoesBufferRangeConflictActiveCmdLocked(ctx, dit->second, dst_offset, size);
+            uint64_t completedSeqCopy = ctx->asyncState
+                ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+                : 0ull;
+            uint64_t doneM4Copy = rbx_metal::Metal4CompletedTickLocked(ctx);
+            uint64_t srcInFlightCopy = srcMayAliasCopy
+                ? rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, sit->second)
+                : rbx_metal::GetBufferRangeInFlightCmdSeqLocked(ctx, sit->second, src_offset, size, completedSeqCopy);
+            uint64_t dstInFlightCopy = dstMayAliasCopy
+                ? rbx_metal::GetBufferInFlightCmdSeqLocked(ctx, dit->second)
+                : rbx_metal::GetBufferRangeInFlightCmdSeqLocked(ctx, dit->second, dst_offset, size, completedSeqCopy);
+            if (completedSeqCopy < std::max(srcInFlightCopy, dstInFlightCopy)) {
+                completedSeqCopy = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
+                doneM4Copy = rbx_metal::Metal4CompletedTickLocked(ctx);
+            }
+            bool srcPreloadBusyCopy = srcMayAliasCopy
+                ? rbx_metal::IsResourcePreloadActiveLocked(ctx, sit->second.lastPreloadTag)
+                : rbx_metal::IsBufferRangePreloadActiveLocked(ctx, sit->second, src_offset, size);
+            bool dstPreloadBusyCopy = dstMayAliasCopy
+                ? rbx_metal::IsResourcePreloadActiveLocked(ctx, dit->second.lastPreloadTag)
+                : rbx_metal::IsBufferRangePreloadActiveLocked(ctx, dit->second, dst_offset, size);
+            bool srcHasPendingWriteCopy =
+                rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, sit->second, src_offset, size) ||
+                srcPreloadBusyCopy ||
+                (sit->second.lastGpuMutateSeq > completedSeqCopy) ||
+                (sit->second.lastGpuWriteM4Tick > doneM4Copy) ||
+                srcMayAliasCopy ||
+                !sit->second.nonAliasSourceBufTexHandles.empty();
+            bool dstHasPendingWriteCopy =
+                rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, dit->second, dst_offset, size) ||
+                dstPreloadBusyCopy ||
+                (dit->second.lastGpuMutateSeq > completedSeqCopy) ||
+                (dit->second.lastGpuWriteM4Tick > doneM4Copy) ||
+                dstMayAliasCopy ||
+                !dit->second.nonAliasSourceBufTexHandles.empty();
+            bool copyNoQueueHazard = !srcConflictsCopy && !dstConflictsCopy &&
+                                     (completedSeqCopy >= srcInFlightCopy) &&
+                                     (completedSeqCopy >= dstInFlightCopy) &&
+                                     !srcPreloadBusyCopy && !dstPreloadBusyCopy &&
+                                     !srcHasPendingWriteCopy && !dstHasPendingWriteCopy &&
+                                     !rbx_metal::HasOverlappingInPassShadowLocked(sit->second, src_offset, size) &&
+                                     !rbx_metal::HasOverlappingInPassShadowLocked(dit->second, dst_offset, size);
+            bool copyPureWarQueueHazard = !srcHasPendingWriteCopy && !dstHasPendingWriteCopy;
             if (!rbx_metal::EncodeCopyBufferLocked(ctx, /*preload=*/false, sit->second.buffer, src_offset, dit->second.buffer, dst_offset, size,
-                                                   /*dstMayAliasTexture=*/rbx_metal::DoesRangeOverlapTextureAliasLocked(dit->second, dst_offset, size))) {
+                                                   /*dstMayAliasTexture=*/dstMayAliasCopy,
+                                                   /*srcIsImmutableStaging=*/false,
+                                                   /*dstNoQueueHazard=*/copyNoQueueHazard,
+                                                   /*dstPureWarQueueHazard=*/copyPureWarQueueHazard)) {
                 if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                     *out_ended_render_pass = 1u;
                 }
