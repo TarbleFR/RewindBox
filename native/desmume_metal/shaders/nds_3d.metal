@@ -2181,6 +2181,89 @@ fragment void nds3d_shadow_depth_alphatest_fragment(Nds3DSunVOut in [[stage_in]]
     }
 }
 
+struct Nds3DShadowCatcherVOut {
+    float4 position [[position, invariant]];
+    float3 sunUvZ;
+    float2 radialUv;
+    float  clipW;
+};
+
+vertex Nds3DShadowCatcherVOut nds3d_shadow_catcher_vertex(
+    uint vid [[vertex_id]],
+    const device Nds3DVertex* verts [[buffer(0)]],
+    constant Nds3DEnhanceUniforms& enh [[buffer(2)]]) {
+    const Nds3DVertex v = verts[vid];
+    Nds3DShadowCatcherVOut o;
+    o.position = float4(v.position.x, v.position.y, 0.5f * (v.position.z + v.position.w), v.position.w);
+    const float3 eyePos = nds3d_eye_pos(v.position);
+    const float3 Esh = eyePos + enh.groundUp.xyz * (enh.params.w * 0.65f) + enh.sunDir.xyz * (enh.params.w * 0.45f);
+    const float3 sp = (enh.sunVP * float4(Esh, 1.0f)).xyz;
+    o.sunUvZ = float3(sp.x * 0.5f + 0.5f, 0.5f - sp.y * 0.5f, sp.z - 0.00045f);
+    o.radialUv = v.texCoord;
+    o.clipW = v.position.w;
+    return o;
+}
+
+static inline half4 eval_nds3d_shadow_catcher(
+    Nds3DShadowCatcherVOut in,
+    depth2d<float, access::sample> sunShadowMap,
+    constant Nds3DEnhanceUniforms& enh) {
+    const float2 suv = in.sunUvZ.xy;
+    const float refZ = in.sunUvZ.z;
+    if (suv.x <= 0.005f || suv.x >= 0.995f || suv.y <= 0.005f || suv.y >= 0.995f ||
+        refZ <= 0.0f || refZ >= 0.999f) {
+        return half4(0.0h);
+    }
+    constexpr sampler sShadow(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::less);
+    const float invSz = enh.params.z;
+    const float2 o0 = float2(0.72f, 0.42f) * invSz;
+    const float2 o1 = float2(-0.42f, 0.72f) * invSz;
+    const half v0 = half(sunShadowMap.sample_compare(sShadow, suv + o0, refZ));
+    const half v1 = half(sunShadowMap.sample_compare(sShadow, suv - o0, refZ));
+    const half v2 = half(sunShadowMap.sample_compare(sShadow, suv + o1, refZ));
+    const half v3 = half(sunShadowMap.sample_compare(sShadow, suv - o1, refZ));
+    const half sunVis = (v0 + v1 + v2 + v3) * 0.25h;
+    const half distFade = half(1.0f - smoothstep(enh.farStartW, enh.farEndW, in.clipW));
+    const half sunEdgeFade = 1.0h - smoothstep(0.90h, 0.995h, max(abs(half(suv.x) * 2.0h - 1.0h), abs(half(suv.y) * 2.0h - 1.0h)));
+    const half radialFade = 1.0h - smoothstep(0.72h, 1.0h, half(length(in.radialUv)));
+    const half occ = (1.0h - sunVis) * distFade * sunEdgeFade * radialFade;
+    const half shadowAlpha = clamp(occ * half(enh.sunDir.w) * 0.62h, 0.0h, 0.49h);
+    const half3 shadowRgb = half3(0.025h, 0.042h, 0.115h);
+    return half4(shadowRgb, shadowAlpha);
+}
+
+fragment half4 nds3d_shadow_catcher_fragment_zbuf(
+    Nds3DShadowCatcherVOut in [[stage_in]],
+    depth2d<float, access::sample> sunShadowMap [[texture(1)]],
+    constant Nds3DEnhanceUniforms& enh [[buffer(1)]]) {
+    const half4 c = eval_nds3d_shadow_catcher(in, sunShadowMap, enh);
+    if (c.a < 0.008h) {
+        discard_fragment();
+    }
+    return c;
+}
+
+fragment Nds3DFragOut1Mrt nds3d_shadow_catcher_fragment_wbuf(
+    Nds3DShadowCatcherVOut in [[stage_in]],
+    depth2d<float, access::sample> sunShadowMap [[texture(1)]],
+    constant Nds3DFrameUniforms& u [[buffer(0)]],
+    constant Nds3DEnhanceUniforms& enh [[buffer(1)]]) {
+    const half4 c = eval_nds3d_shadow_catcher(in, sunShadowMap, enh);
+    if (c.a < 0.008h) {
+        discard_fragment();
+    }
+    Nds3DVOut baseW;
+    baseW.position = in.position;
+    baseW.texCoord = in.radialUv;
+    baseW.color = c;
+    baseW.clipW = in.clipW;
+    baseW.polyFlags = 0u;
+    Nds3DFragOut1Mrt out;
+    out.color = c;
+    out.depthOut = compute_nds3d_depth(baseW, u);
+    return out;
+}
+
 struct Nds3DVOutEnh {
     float4 position [[position, invariant]];
     float2 texCoord;

@@ -197,6 +197,12 @@ struct BillboardPolySpan {
     uint32_t basePolyFlags = 0;
 };
 
+struct ShadowCatcherBatch {
+    uint32_t firstVertex = 0;
+    uint32_t vertexCount = 0;
+    uint32_t viewportVal = 0;
+};
+
 static constexpr uint32_t kSunShadowMapSize = 1536u;
 
 struct PendingTexUpscale {
@@ -706,6 +712,8 @@ public:
         fusedIdleFrames_ = 0;
         postTexFusedIdleFrames_ = 0;
         hasSunShadowThisFrame_ = false;
+        shadowCatcherBatches_.clear();
+        shadowCatcherClipPos_.clear();
         smoothGroundUp_[0] = 0.0f;
         smoothGroundUp_[1] = 0.766f;
         smoothGroundUp_[2] = -0.643f;
@@ -981,6 +989,8 @@ public:
         batches_.clear();
         sunOffscreenBatches_.clear();
         sunOffscreenClipPos_.clear();
+        shadowCatcherBatches_.clear();
+        shadowCatcherClipPos_.clear();
         hasSunShadowThisFrame_ = false;
         hasEnhVertsThisFrame_ = false;
         hasShadowVolumeThisFrame_ = false;
@@ -1083,6 +1093,10 @@ public:
         };
 
         static constexpr size_t kMaxOffscreenSunVerts = 8192u;
+        static constexpr size_t kMaxShadowCatcherVerts = 512u;
+        const bool canSuppressBlobsPre =
+            wantEnhLighting && activeSunShadows_ &&
+            (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u);
         size_t offscreenSunVerts = 0u;
         if (wantOffscreenSunCasters) {
             const size_t rawCount = rawPolyList_->count;
@@ -1096,7 +1110,8 @@ public:
             }
         }
 
-        const size_t totalBufVerts = totalVerts + offscreenSunVerts;
+        const size_t shadowCatcherReserve = canSuppressBlobsPre ? kMaxShadowCatcherVerts : 0u;
+        const size_t totalBufVerts = totalVerts + offscreenSunVerts + shadowCatcherReserve;
         const size_t neededBytes = totalBufVerts * sizeof(Nds3DVertex);
         id<MTLBuffer> __strong& vBuf = vertexBuf_[drawSlot_];
         if (!vBuf || vBuf.length < neededBytes) {
@@ -1278,7 +1293,7 @@ public:
                 mv.colorRgba8 = r8 | (g8 << 8u) | (b8 << 16u) | alphaShift;
                 mv.polyFlags = polyFlags;
                 if (wantEnhLighting) {
-                    enhClipPos_.push_back({v.coord[0], v.coord[1], v.coord[3]});
+                    enhClipPos_.push_back({v.coord[0], v.coord[1], v.coord[2], v.coord[3]});
                 }
             };
 
@@ -1419,7 +1434,7 @@ public:
                     mv.texCoord[1] = v.texcoord[1] * invH;
                     mv.colorRgba8 = 0xFFFFFFFFu;
                     mv.polyFlags = polyFlags;
-                    sunOffscreenClipPos_.push_back({v.coord[0], v.coord[1], v.coord[3]});
+                    sunOffscreenClipPos_.push_back({v.coord[0], v.coord[1], v.coord[2], v.coord[3]});
                 };
 
                 for (int k = 1; k + 1 < rc; ++k) {
@@ -1449,7 +1464,7 @@ public:
 
         if (wantEnhLighting && mainVerts > 0u && enhClipPos_.size() == mainVerts && !batches_.empty()) {
             hasEnhVertsThisFrame_ = true;
-            BuildEnhancedLighting(mainVerts, enhClipPos_.data(), dstVerts);
+            BuildEnhancedLighting(mainVerts, enhClipPos_.data(), dstVerts, vtxWrite, totalBufVerts);
         }
         {
             uint64_t ndVerts = 0;
@@ -2103,10 +2118,41 @@ public:
                                 useEnhLighting && runSunShadowPass &&
                                 (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u) &&
                                 hasShadowVolumeThisFrame_ && allShadowVolumesDarkAchromatic_;
+                            id<MTLRenderPipelineState> activeShadowCatcherPso =
+                                use1Mrt ? (useZBufFast ? shadowCatcherZBuf1MrtPso_ : shadowCatcher1MrtPso_)
+                                        : (useZBufFast ? shadowCatcherZBufPso_ : shadowCatcherPso_);
+                            bool shadowCatchersEmitted = false;
+                            auto emitShadowCatchers = [&]() {
+                                if (shadowCatchersEmitted || !useEnhLighting || !runSunShadowPass ||
+                                    !activeShadowCatcherPso || !dssShadowCatcher_ || shadowCatcherBatches_.empty()) {
+                                    return;
+                                }
+                                shadowCatchersEmitted = true;
+                                bindDepthBias(false);
+                                bindPso(activeShadowCatcherPso);
+                                bindDss(dssShadowCatcher_);
+                                bindStencil(0x80u);
+                                [enc setCullMode:MTLCullModeNone];
+                                lastCullDs = 0xFFu;
+                                for (const ShadowCatcherBatch& sc : shadowCatcherBatches_) {
+                                    if (sc.viewportVal != lastVp) {
+                                        [enc setViewport:makeViewport(sc.viewportVal)];
+                                        lastVp = sc.viewportVal;
+                                    }
+                                    [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                                            vertexStart:sc.firstVertex
+                                            vertexCount:sc.vertexCount];
+                                }
+                            };
+                            const bool emitCatchersBeforeTrans =
+                                !hasShadowVolumeThisFrame_ || suppressNativeShadowVolumes;
 
                             auto emitBatch = [&](const DrawBatch& b) {
                                 if (b.suppressBlobShadow) return;
                                 if (b.isShadow && suppressNativeShadowVolumes) return;
+                                if (emitCatchersBeforeTrans && b.isTranslucent) {
+                                    emitShadowCatchers();
+                                }
                                 if (b.viewportVal != lastVp) {
                                     [enc setViewport:makeViewport(b.viewportVal)];
                                     lastVp = b.viewportVal;
@@ -2200,6 +2246,7 @@ public:
                                     emitBatch(b);
                                 }
                             }
+                            emitShadowCatchers();
                         }
                         [enc endEncoding];
                     }
@@ -2725,10 +2772,41 @@ public:
                             useEnhLighting && runSunShadowPass &&
                             (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u) &&
                             hasShadowVolumeThisFrame_ && allShadowVolumesDarkAchromatic_;
+                        id<MTLRenderPipelineState> activeShadowCatcherPso =
+                            use1Mrt ? (useZBufFast ? shadowCatcherZBuf1MrtPso_ : shadowCatcher1MrtPso_)
+                                    : (useZBufFast ? shadowCatcherZBufPso_ : shadowCatcherPso_);
+                        bool shadowCatchersEmitted = false;
+                        auto emitShadowCatchers = [&]() {
+                            if (shadowCatchersEmitted || !useEnhLighting || !runSunShadowPass ||
+                                !activeShadowCatcherPso || !dssShadowCatcher_ || shadowCatcherBatches_.empty()) {
+                                return;
+                            }
+                            shadowCatchersEmitted = true;
+                            bindDepthBias(false);
+                            bindPso(activeShadowCatcherPso);
+                            bindDss(dssShadowCatcher_);
+                            bindStencil(0x80u);
+                            [enc setCullMode:MTLCullModeNone];
+                            lastCullDs = 0xFFu;
+                            for (const ShadowCatcherBatch& sc : shadowCatcherBatches_) {
+                                if (sc.viewportVal != lastVp) {
+                                    [enc setViewport:makeViewport(sc.viewportVal)];
+                                    lastVp = sc.viewportVal;
+                                }
+                                [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                                        vertexStart:sc.firstVertex
+                                        vertexCount:sc.vertexCount];
+                            }
+                        };
+                        const bool emitCatchersBeforeTrans =
+                            !hasShadowVolumeThisFrame_ || suppressNativeShadowVolumes;
 
                         auto emitBatch = [&](const DrawBatch& b) {
                             if (b.suppressBlobShadow) return;
                             if (b.isShadow && suppressNativeShadowVolumes) return;
+                            if (emitCatchersBeforeTrans && b.isTranslucent) {
+                                emitShadowCatchers();
+                            }
                             if (b.viewportVal != lastVp) {
                                 [enc setViewport:makeViewport(b.viewportVal)];
                                 lastVp = b.viewportVal;
@@ -2817,6 +2895,7 @@ public:
                                 emitBatch(b);
                             }
                         }
+                        emitShadowCatchers();
                     }
                     [enc endEncoding];
                 }
@@ -3878,6 +3957,49 @@ private:
         makeEnhPair(fEnh1, false, enhOpaque1MrtPso_, enhBlend1MrtPso_);
         makeEnhPair(fEnhZ1, false, enhOpaqueZBuf1MrtPso_, enhBlendZBuf1MrtPso_);
         enhOpaqueZBufNoDiscard1MrtPso_ = makeEnhPso(fEnhZOpq1, false);
+
+        id<MTLFunction> vCatcher = [gLibrary newFunctionWithName:@"nds3d_shadow_catcher_vertex"];
+        id<MTLFunction> fCatcherZ = [gLibrary newFunctionWithName:@"nds3d_shadow_catcher_fragment_zbuf"];
+        id<MTLFunction> fCatcherW = [gLibrary newFunctionWithName:@"nds3d_shadow_catcher_fragment_wbuf"];
+        auto makeCatcherPso = [&](id<MTLFunction> fragFn, bool twoMrt) -> id<MTLRenderPipelineState> {
+            if (!vCatcher || !fragFn) return nil;
+            MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
+            d.vertexFunction = vCatcher;
+            d.fragmentFunction = fragFn;
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            d.colorAttachments[0].blendingEnabled = YES;
+            d.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
+            d.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
+            d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOneMinusDestinationAlpha;
+            d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorDestinationAlpha;
+            d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOneMinusDestinationAlpha;
+            d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+            if (twoMrt) {
+                d.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+                d.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
+            }
+            d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+            return gRuntime->NewRenderPSO(d, gArchive, &err);
+        };
+        shadowCatcherPso_ = makeCatcherPso(fCatcherW, true);
+        shadowCatcherZBufPso_ = makeCatcherPso(fCatcherZ, true);
+        shadowCatcher1MrtPso_ = makeCatcherPso(fCatcherW, false);
+        shadowCatcherZBuf1MrtPso_ = makeCatcherPso(fCatcherZ, false);
+        MTLStencilDescriptor* scSt = [MTLStencilDescriptor new];
+        scSt.stencilCompareFunction = MTLCompareFunctionNotEqual;
+        scSt.readMask = 0x80u;
+        scSt.writeMask = 0x80u;
+        scSt.stencilFailureOperation = MTLStencilOperationKeep;
+        scSt.depthFailureOperation = MTLStencilOperationKeep;
+        scSt.depthStencilPassOperation = MTLStencilOperationReplace;
+        MTLDepthStencilDescriptor* scDd = [MTLDepthStencilDescriptor new];
+        scDd.depthCompareFunction = MTLCompareFunctionLessEqual;
+        scDd.depthWriteEnabled = NO;
+        scDd.frontFaceStencil = scSt;
+        scDd.backFaceStencil = scSt;
+        dssShadowCatcher_ = [dev newDepthStencilStateWithDescriptor:scDd];
+
         return sunDepthOpaquePso_ != nil && sunDepthAlphaPso_ != nil &&
                enhOpaqueZBuf1MrtPso_ != nil && enhOpaqueZBufPso_ != nil &&
                enhBlendZBuf1MrtPso_ != nil && enhBlendZBufPso_ != nil;
@@ -3952,10 +4074,15 @@ private:
     struct CachedClipPos {
         float x;
         float y;
+        float z;
         float w;
     };
 
-    void BuildEnhancedLighting(size_t totalVerts, const CachedClipPos* clipPos, Nds3DVertex* dstVerts) {
+    void BuildEnhancedLighting(size_t totalVerts,
+                               const CachedClipPos* clipPos,
+                               Nds3DVertex* dstVerts,
+                               size_t& vtxWrite,
+                               size_t totalBufVerts) {
         if (!gRuntime || !gRuntime->Device() || totalVerts == 0u || !clipPos) return;
         const size_t nBytes = totalVerts * 4u;
         id<MTLBuffer> __strong& nBuf = smoothNormalBuf_[drawSlot_];
@@ -4597,6 +4724,116 @@ private:
             const float cx = std::floor(0.5f * (minX + maxX) / texelWorld + 0.5f) * texelWorld;
             const float cy = std::floor(0.5f * (minY + maxY) / texelWorld + 0.5f) * texelWorld;
 
+            if (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u) {
+                const float maxBlobDiag = sceneSpan * 0.16f;
+                for (DrawBatch& b : batches_) {
+                    if (!b.blobShadowCandidate || b.vertexCount < 3u) continue;
+                    float bnx = 0.0f, bny = 0.0f, bnz = 0.0f;
+                    float minEx = 1e30f, maxEx = -1e30f;
+                    float minEy = 1e30f, maxEy = -1e30f;
+                    float minEz = 1e30f, maxEz = -1e30f;
+                    const uint32_t end = b.firstVertex + b.vertexCount;
+                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                        float ev[3];
+                        toEye(clipPos[vi], ev);
+                        minEx = std::min(minEx, ev[0]); maxEx = std::max(maxEx, ev[0]);
+                        minEy = std::min(minEy, ev[1]); maxEy = std::max(maxEy, ev[1]);
+                        minEz = std::min(minEz, ev[2]); maxEz = std::max(maxEz, ev[2]);
+                    }
+                    for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
+                        float e0[3], e1[3], e2[3];
+                        toEye(clipPos[vi], e0);
+                        toEye(clipPos[vi + 1u], e1);
+                        toEye(clipPos[vi + 2u], e2);
+                        const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
+                        const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
+                        bnx += d1y * d2z - d1z * d2y;
+                        bny += d1z * d2x - d1x * d2z;
+                        bnz += d1x * d2y - d1y * d2x;
+                    }
+                    const float bLen = std::sqrt(bnx * bnx + bny * bny + bnz * bnz);
+                    if (bLen > 1e-9f) {
+                        const float upDot = std::fabs((bnx * W_up[0] + bny * W_up[1] + bnz * W_up[2]) / bLen);
+                        const float dx = maxEx - minEx;
+                        const float dy = maxEy - minEy;
+                        const float dz = maxEz - minEz;
+                        const float diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+                        if (upDot >= 0.82f && diag > 1e-5f && diag <= maxBlobDiag) {
+                            b.suppressBlobShadow = true;
+                            b.isShadowCaster = false;
+                            b.isTranslucentCaster = false;
+                            if (dstVerts && (b.vertexCount % 3u) == 0u && vtxWrite + b.vertexCount <= totalBufVerts) {
+                                float mX = 0.0f, mY = 0.0f, mZ = 0.0f, mW = 0.0f;
+                                uint32_t uniqCount = 0u;
+                                auto accUnique = [&](uint32_t idx) {
+                                    mX += clipPos[idx].x;
+                                    mY += clipPos[idx].y;
+                                    mZ += clipPos[idx].z;
+                                    mW += clipPos[idx].w;
+                                    uniqCount++;
+                                };
+                                accUnique(b.firstVertex);
+                                accUnique(b.firstVertex + 1u);
+                                accUnique(b.firstVertex + 2u);
+                                for (uint32_t t = 3u; t + 2u < b.vertexCount; t += 3u) {
+                                    accUnique(b.firstVertex + t + 2u);
+                                }
+                                if (uniqCount > 0u) {
+                                    const float invU = 1.0f / float(uniqCount);
+                                    mX *= invU; mY *= invU; mZ *= invU; mW *= invU;
+                                    const CachedClipPos mClip{mX, mY, mZ, mW};
+                                    float mEye[3];
+                                    toEye(mClip, mEye);
+                                    float rOrig = 0.0f;
+                                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                                        float ev[3];
+                                        toEye(clipPos[vi], ev);
+                                        const float ex = ev[0] - mEye[0], ey = ev[1] - mEye[1], ez = ev[2] - mEye[2];
+                                        const float u = ex * W_right[0] + ey * W_right[1] + ez * W_right[2];
+                                        const float v = ex * W_fwd[0] + ey * W_fwd[1] + ez * W_fwd[2];
+                                        rOrig = std::max(rOrig, std::sqrt(u * u + v * v));
+                                    }
+                                    float sQuad = 9.0f;
+                                    const float minAllowW = std::max(mW * 0.22f, 0.05f);
+                                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                                        const float dw = clipPos[vi].w - mW;
+                                        if (dw < -1e-6f) {
+                                            sQuad = std::min(sQuad, (minAllowW - mW) / dw);
+                                        }
+                                    }
+                                    sQuad = std::max(sQuad, 1.0f);
+                                    const float invExpR = 1.0f / std::max(rOrig * sQuad, 1e-4f);
+                                    const uint32_t firstCatcherVtx = uint32_t(vtxWrite);
+                                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                                        const float px = mX + sQuad * (clipPos[vi].x - mX);
+                                        const float py = mY + sQuad * (clipPos[vi].y - mY);
+                                        const float pz = mZ + sQuad * (clipPos[vi].z - mZ);
+                                        const float pw = mW + sQuad * (clipPos[vi].w - mW);
+                                        const CachedClipPos ec{px, py, pz, pw};
+                                        float eExp[3];
+                                        toEye(ec, eExp);
+                                        const float ex = eExp[0] - mEye[0], ey = eExp[1] - mEye[1], ez = eExp[2] - mEye[2];
+                                        const float ru = (ex * W_right[0] + ey * W_right[1] + ez * W_right[2]) * invExpR;
+                                        const float rv = (ex * W_fwd[0] + ey * W_fwd[1] + ez * W_fwd[2]) * invExpR;
+                                        Nds3DVertex& mv = dstVerts[vtxWrite++];
+                                        mv.position[0] = px;
+                                        mv.position[1] = py;
+                                        mv.position[2] = pz;
+                                        mv.position[3] = pw;
+                                        mv.texCoord[0] = ru;
+                                        mv.texCoord[1] = rv;
+                                        mv.colorRgba8 = 0xFFFFFFFFu;
+                                        mv.polyFlags = 0u;
+                                        shadowCatcherClipPos_.push_back(ec);
+                                    }
+                                    shadowCatcherBatches_.push_back({firstCatcherVtx, b.vertexCount, b.viewportVal});
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             float minZ = 1e30f, maxZ = -1e30f;
             bool anyZ = false;
             for (const DrawBatch& b : batches_) {
@@ -4620,6 +4857,20 @@ private:
             for (const CachedClipPos& op : sunOffscreenClipPos_) {
                 float e[3];
                 toEye(op, e);
+                const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
+                const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
+                if (lx < cx - halfSpan * 1.25f || lx > cx + halfSpan * 1.25f ||
+                    ly < cy - halfSpan * 1.25f || ly > cy + halfSpan * 1.25f) {
+                    continue;
+                }
+                const float lz = e[0] * F[0] + e[1] * F[1] + e[2] * F[2];
+                minZ = std::min(minZ, lz);
+                maxZ = std::max(maxZ, lz);
+                anyZ = true;
+            }
+            for (const CachedClipPos& sc : shadowCatcherClipPos_) {
+                float e[3];
+                toEye(sc, e);
                 const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
                 const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
                 if (lx < cx - halfSpan * 1.25f || lx > cx + halfSpan * 1.25f ||
@@ -4659,50 +4910,6 @@ private:
                 m[4]  = R[1] * invHalf;  m[5]  = U[1] * invHalf;  m[6]  = F[1] * invSpanZ; m[7]  = 0.0f;
                 m[8]  = R[2] * invHalf;  m[9]  = U[2] * invHalf;  m[10] = F[2] * invSpanZ; m[11] = 0.0f;
                 m[12] = -cx * invHalf;   m[13] = -cy * invHalf;   m[14] = -minZ * invSpanZ; m[15] = 1.0f;
-            }
-        }
-
-        if (hasSunShadowThisFrame_ &&
-            (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u)) {
-            const float maxBlobDiag = sceneSpan * 0.16f;
-            for (DrawBatch& b : batches_) {
-                if (!b.blobShadowCandidate || b.vertexCount < 3u) continue;
-                float bnx = 0.0f, bny = 0.0f, bnz = 0.0f;
-                float minEx = 1e30f, maxEx = -1e30f;
-                float minEy = 1e30f, maxEy = -1e30f;
-                float minEz = 1e30f, maxEz = -1e30f;
-                const uint32_t end = b.firstVertex + b.vertexCount;
-                for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
-                    float ev[3];
-                    toEye(clipPos[vi], ev);
-                    minEx = std::min(minEx, ev[0]); maxEx = std::max(maxEx, ev[0]);
-                    minEy = std::min(minEy, ev[1]); maxEy = std::max(maxEy, ev[1]);
-                    minEz = std::min(minEz, ev[2]); maxEz = std::max(maxEz, ev[2]);
-                }
-                for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
-                    float e0[3], e1[3], e2[3];
-                    toEye(clipPos[vi], e0);
-                    toEye(clipPos[vi + 1u], e1);
-                    toEye(clipPos[vi + 2u], e2);
-                    const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
-                    const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
-                    bnx += d1y * d2z - d1z * d2y;
-                    bny += d1z * d2x - d1x * d2z;
-                    bnz += d1x * d2y - d1y * d2x;
-                }
-                const float bLen = std::sqrt(bnx * bnx + bny * bny + bnz * bnz);
-                if (bLen > 1e-9f) {
-                    const float upDot = std::fabs((bnx * W_up[0] + bny * W_up[1] + bnz * W_up[2]) / bLen);
-                    const float dx = maxEx - minEx;
-                    const float dy = maxEy - minEy;
-                    const float dz = maxEz - minEz;
-                    const float diag = std::sqrt(dx * dx + dy * dy + dz * dz);
-                    if (upDot >= 0.82f && diag > 1e-5f && diag <= maxBlobDiag) {
-                        b.suppressBlobShadow = true;
-                        b.isShadowCaster = false;
-                        b.isTranslucentCaster = false;
-                    }
-                }
             }
         }
 
@@ -5456,6 +5663,11 @@ private:
     id<MTLRenderPipelineState> enhOpaqueZBufNoDiscard1MrtPso_ = nil;
     id<MTLRenderPipelineState> enhBlend1MrtPso_ = nil;
     id<MTLRenderPipelineState> enhBlendZBuf1MrtPso_ = nil;
+    id<MTLRenderPipelineState> shadowCatcherPso_ = nil;
+    id<MTLRenderPipelineState> shadowCatcherZBufPso_ = nil;
+    id<MTLRenderPipelineState> shadowCatcher1MrtPso_ = nil;
+    id<MTLRenderPipelineState> shadowCatcherZBuf1MrtPso_ = nil;
+    id<MTLDepthStencilState> dssShadowCatcher_ = nil;
     id<MTLDepthStencilState> dssSunDepth_ = nil;
     id<MTLDepthStencilState> dssOpaque_[4] = {nil, nil, nil, nil};
     id<MTLDepthStencilState> dssTranslucent_[4] = {nil, nil, nil, nil};
@@ -5548,6 +5760,8 @@ private:
     std::vector<CachedClipPos> enhClipPos_;
     std::vector<CachedClipPos> sunOffscreenClipPos_;
     std::vector<DrawBatch> sunOffscreenBatches_;
+    std::vector<CachedClipPos> shadowCatcherClipPos_;
+    std::vector<ShadowCatcherBatch> shadowCatcherBatches_;
     std::vector<uint8_t> rawPolyClipState_;
     const POLYLIST* rawPolyList_ = nullptr;
     const VERT* rawVertList_ = nullptr;

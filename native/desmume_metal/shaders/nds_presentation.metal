@@ -1870,7 +1870,7 @@ fragment half4 nds_present_direct3d_base_vec2d_plan_fragment(
         const uint plan = underPlanTex.read(qid).r;
         half3 underRgb = sample_2d_xbrz_from_plan(
             underTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb;
-        if (u.postFilter >= 6u && !blendUnder && plan != 0u) {
+        if (u.postFilter >= 6u && (!blendUnder || a3Saved < 192u) && plan != 0u) {
             const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.82h : 0.66h;
             underRgb = nds2d_remake_enhance(underTex, ip, f, int2(256, 192), underRgb, bgStrength, u.texFilterMode);
         }
@@ -2180,7 +2180,7 @@ fragment half4 nds_present_direct3d_base_vec2d_plan_enh_fragment(
         const uint plan = underPlanTex.read(qid).r;
         half3 underRgb = sample_2d_xbrz_from_plan(
             underTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb;
-        if (u.postFilter >= 6u && !blendUnder && plan != 0u) {
+        if (u.postFilter >= 6u && (!blendUnder || a3Saved < 192u) && plan != 0u) {
             const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.82h : 0.66h;
             underRgb = nds2d_remake_enhance(underTex, ip, f, int2(256, 192), underRgb, bgStrength, u.texFilterMode);
         }
