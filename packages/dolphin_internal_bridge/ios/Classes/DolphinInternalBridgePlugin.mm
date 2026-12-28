@@ -11,6 +11,7 @@
 #include <cmath>
 #include "NeoUnifiedNativeImport.h"
 #import "DolphinFramePacing.h"
+#import "DolphinCrashJournal.h"
 #import "RBLiveDiagnosticJournal.h"
 #include "DOLMetalFXCapabilities.h"
 #include "DolphinDisplayTrial.h"
@@ -2604,6 +2605,49 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
     // Controller skins (docs/dolphin-skins.md): the core reads the render
     // surface now; from here on a skin moves it by a transform only.
     dispatch_sync(dispatch_get_main_queue(), ^{ [controller lockRenderSurface]; });
+    {
+      NSString* documentsDir =
+          NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+      if (documentsDir.length > 0) {
+        NSString* crashDir =
+            [[documentsDir stringByAppendingPathComponent:@"Diagnostics"]
+                stringByAppendingPathComponent:@"Dolphin"];
+        [NSFileManager.defaultManager createDirectoryAtPath:crashDir
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:nil];
+        NSString* crashPath = [crashDir stringByAppendingPathComponent:@"Dolphin-crash.log"];
+        DolphinCrashJournalInstall(crashPath.fileSystemRepresentation);
+        DolphinCrashJournalSetSessionActive(1);
+        NSString* dualCoreText = @"unknown";
+        if (userDirectory.length > 0) {
+          NSString* iniPath =
+              [[userDirectory stringByAppendingPathComponent:@"Config"]
+                  stringByAppendingPathComponent:@"Dolphin.ini"];
+          NSString* ini = [NSString stringWithContentsOfFile:iniPath
+                                                    encoding:NSUTF8StringEncoding
+                                                       error:nil];
+          if (ini.length > 0) {
+            for (NSString* line in [ini componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+              NSString* trimmed = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+              if ([trimmed hasPrefix:@"CPUThread"]) {
+                NSRange eq = [trimmed rangeOfString:@"="];
+                if (eq.location != NSNotFound) {
+                  NSString* val = [[trimmed substringFromIndex:eq.location + 1]
+                      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+                  dualCoreText = val.lowercaseString;
+                  break;
+                }
+              }
+            }
+          }
+        }
+        NSString* note = [NSString stringWithFormat:@"session start system=%@ gameId=%@ title=%@ dualCore=%@ wiiMenu=%d",
+                          system ?: @"", self.activeDisplayGameId ?: @"",
+                          self.activeGameTitle ?: @"", dualCoreText, wiiMenu ? 1 : 0];
+        DolphinCrashJournalNote(note.UTF8String);
+      }
+    }
     int32_t launchFlags = wiiMenu
         ? neostation_dolphin_launch_wii_menu((__bridge void*)layer, metalScale, logPath.fileSystemRepresentation)
         : neostation_dolphin_launch(gamePath.fileSystemRepresentation, system.UTF8String,
@@ -2619,6 +2663,11 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
     NSString* activeCpuCore = jitInitialized ? @"JITARM64" : (cirInitialized ? @"CachedInterpreter (CIR)" : @"");
     state[@"cpuCore"] = activeCpuCore;
     if (jitInitialized) state[@"jitFallbackReason"] = @"";
+    if (activeCpuCore.length > 0) {
+      NSString* coreNote = [NSString stringWithFormat:@"cpuCore=%@ metal=%d gameSubmitted=%d",
+                            activeCpuCore, metalInitialized ? 1 : 0, gameSubmitted ? 1 : 0];
+      DolphinCrashJournalNote(coreNote.UTF8String);
+    }
 
     if (!jitInitialized && !cirInitialized) {
       fail(@"cpu.initialize_failed", @"Dolphin could not initialize JITARM64 or CachedInterpreter (CIR).");
@@ -3717,6 +3766,8 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
   [self.helperSession close];
   self.helperSession = nil;
   neostation_dolphin_stop(self.activeLogPath.fileSystemRepresentation);
+  DolphinCrashJournalNote("session stopped cleanly");
+  DolphinCrashJournalSetSessionActive(0);
   DOLRestoreDisplayTrial(self.activeUserDirectory);
   [self endAchievementSession];
   [self cleanupSharedResourcesAndUI];
@@ -4047,6 +4098,8 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
   DOLAppendJSONLog(logPath, @"session.stop_requested", @"Stopping the Dolphin session.",
                    @{ @"reason" : reason ?: @"unknown" });
   const BOOL savesFlushed = neostation_dolphin_stop(logPath.fileSystemRepresentation) == 1;
+  DolphinCrashJournalNote("session stopped cleanly");
+  DolphinCrashJournalSetSessionActive(0);
   if (DOLNetPlayABI() > 0) DOLNetPlayLeave();
   const BOOL displayRestored=DOLRestoreDisplayTrial(self.activeUserDirectory);
   DOLAppendJSONLog(logPath,@"display.trial_restored",@"Restored only temporary display keys; kept other settings and cheats.",@{@"success":@(displayRestored)});

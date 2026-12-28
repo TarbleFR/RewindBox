@@ -27,6 +27,9 @@ static NSString* const DOLTraceKey=@"NeoStation.Dolphin.DisplayTrial.Trace";
 // per-frame trace.
 static const double DOLSlowFrameMs=25.0;
 static const double DOLVerySlowFrameMs=50.0;
+// 5.0 s rolling window at the 10 Hz frame-time sampler so HUD p99 reacts cleanly
+// instead of holding stale load-screen spikes for 25.6 s.
+static constexpr NSUInteger kDOLFrameWindowCapacity=50;
 NSInteger DOLFrameProfile(void) {
   id v=[NSUserDefaults.standardUserDefaults objectForKey:DOLProfileKey];
   return [v isKindOfClass:NSNumber.class] && [v integerValue]>=0 && [v integerValue]<=2?[v integerValue]:2;
@@ -55,7 +58,7 @@ static double DOLMemoryFootprintMB(void) {
 - (void)tick:(CADisplayLink*)link;
 @end
 @interface DolphinFramePacing () {
-  double _frameWindow[256];
+  double _frameWindow[kDOLFrameWindowCapacity];
   NSUInteger _frameWindowCount;
   NSUInteger _frameWindowHead;
   NSUInteger _frameGenInactiveSamples;
@@ -117,6 +120,9 @@ static double DOLMemoryFootprintMB(void) {
 - (void)startWithView:(UIView*)view {
   NSAssert(NSThread.isMainThread,@"Display link belongs to the main run loop");
   [self stop];self.view=view;self.running=YES;self.frameGenerationActive=NO;
+  [self.sampleLock lock];
+  _frameWindowCount=0;_frameWindowHead=0;
+  [self.sampleLock unlock];
   _frameGenPromoted=self.frameGenerationEnabled;_frameGenInactiveSamples=0;
   for(NSString* name in @[UIApplicationDidBecomeActiveNotification,UIApplicationWillResignActiveNotification,
       NSProcessInfoPowerStateDidChangeNotification,NSProcessInfoThermalStateDidChangeNotification])
@@ -224,12 +230,12 @@ static double DOLMemoryFootprintMB(void) {
   if(lastFrameMs>=DOLSlowFrameMs){self.intervalSlow++;self.totalSlow++;}
   if(lastFrameMs>=DOLVerySlowFrameMs){self.intervalVerySlow++;self.totalVerySlow++;}
   _frameWindow[_frameWindowHead]=lastFrameMs;
-  _frameWindowHead=(_frameWindowHead+1)&255;
-  if(_frameWindowCount<256)_frameWindowCount++;
+  _frameWindowHead=(_frameWindowHead+1)%kDOLFrameWindowCapacity;
+  if(_frameWindowCount<kDOLFrameWindowCapacity)_frameWindowCount++;
   [self.sampleLock unlock];
 }
 - (NSDictionary*)frameTimeSummary {
-  double sorted[256];
+  double sorted[kDOLFrameWindowCapacity];
   NSUInteger windowCount=0;
   double worst=0;
   NSUInteger total=0,slow=0,verySlow=0;
