@@ -633,9 +633,9 @@ internal sealed class MetalRenderer : IRenderer
         else if (!strict && !_pipeline.IsRenderPassActive)
         {
             // Commit true DMA texture-to-buffer readback copies immediately before the next 3D
-            // pass queues behind them. Pace runtime-writable Compute+StorageWrite at 6 ms to avoid
-            // 14-16 commits/frame storms; decouple non-strict CopyBuffer pacing at 2 ms using its
-            // own timestamp so frequent 3D commits don't reset LastCommitTicks and starve copies.
+            // pass queues behind them. Pace runtime-writable Compute+StorageWrite at 1 ms so guest
+            // CPU waits don't merge behind the next 3D render pass; keep decoupled non-strict
+            // CopyBuffer pacing at 2 ms using its own timestamp.
             if (_pipeline.HasPendingReadbackCopy)
             {
                 flushNow = true;
@@ -643,7 +643,7 @@ internal sealed class MetalRenderer : IRenderer
             else if (_pipeline.HasPendingComputeWrite)
             {
                 long lastCommit = _pipeline.LastCommitTicks;
-                long minComputeWriteInterval = Stopwatch.Frequency / 166L; // 6 ms pacing
+                long minComputeWriteInterval = Stopwatch.Frequency / 1000L; // 1 ms pacing
                 if (lastCommit == 0 || (Stopwatch.GetTimestamp() - lastCommit) >= minComputeWriteInterval)
                 {
                     flushNow = true;
