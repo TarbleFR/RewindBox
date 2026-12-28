@@ -8,8 +8,6 @@
 #include <chrono>
 #include <utility>
 
-#include <fmt/format.h>
-
 #include "common/scope_exit.h"
 #include "video_core/renderer_metal/mtl_common.h"
 #include "video_core/renderer_metal/mtl_instance.h"
@@ -661,65 +659,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
 
         instance.Metrics().render_passes.fetch_add(1, std::memory_order_relaxed);
         scheduler.MakeDirty(StateFlags::AllDirty);
-
-        // Temporary rc89 zero-flush pass layout dump (remove cleanly after next iPhone capture).
-        if (!dump_done_title || !dump_done_game) {
-            const u64 rf = color_surf
-                               ? color_surf->runtime.CurrentFrame()
-                               : (color_surf_in ? color_surf_in->runtime.CurrentFrame()
-                                                : (depth_surf ? depth_surf->runtime.CurrentFrame()
-                                                              : 0u));
-            if (rf != dump_cur_frame) {
-                if (dump_active_bucket == 1u) {
-                    dump_done_title = true;
-                } else if (dump_active_bucket == 2u) {
-                    dump_done_game = true;
-                }
-                dump_active_bucket = 0u;
-                dump_emitted_in_frame = 0u;
-                if (rf >= 300u) {
-                    if (!dump_done_title && dump_cur_frame_passes >= 15u &&
-                        dump_cur_frame_draws >= 200u) {
-                        dump_active_bucket = 1u;
-                    } else if (!dump_done_game && dump_cur_frame_passes >= 5u &&
-                               dump_cur_frame_passes <= 12u && dump_cur_frame_draws >= 50u) {
-                        dump_active_bucket = 2u;
-                    }
-                }
-                dump_cur_frame = rf;
-                dump_cur_frame_passes = 0u;
-                dump_cur_frame_draws = 0u;
-            }
-            const u32 p_idx = dump_cur_frame_passes++;
-            const u32 cap = (dump_active_bucket == 1u) ? 28u : 16u;
-            if (dump_active_bucket != 0u && dump_emitted_in_frame < cap) {
-                const char c_la = color_needs_clear ? 'C' : (eff_overrides.discard_color_load ? 'D' : 'L');
-                const char c_sa = (color_tex && color_tex.storageMode == MTLStorageModeMemoryless) ? 'D' : 'S';
-                const bool d_ml = depth_tex && (depth_tex.storageMode == MTLStorageModeMemoryless);
-                const char d_la = depth_needs_clear ? 'C'
-                                : (d_ml || eff_overrides.discard_depth_load || clear_after_discard) ? 'D'
-                                : 'L';
-                const char d_sa = current_depth_discarded ? 'D' : 'S';
-                const char s_la = depth_needs_clear ? 'C'
-                                : stencil_plan.virtual_plane ? 'V'
-                                : (d_ml || eff_overrides.discard_stencil_load || clear_after_discard) ? 'D'
-                                : 'L';
-                const char s_sa = current_stencil_stored && !current_depth_discarded ? 'S' : 'D';
-                dump_pending_line = fmt::format(
-                    "b={} f={} p={} sh={} c={:#x} d={:#x} rt={}x{}/{}x{} trim={} la={}{}{} sa={}{}{} ml={} fc={} ov={} pop={} st={}",
-                    dump_active_bucket, rf, p_idx, shadow_rendering ? 1 : 0,
-                    color_surf ? color_surf->addr : (color_surf_in ? color_surf_in->addr : 0u),
-                    depth_surf ? depth_surf->addr : 0u,
-                    target_w, target_h, full_w, full_h, is_trimmed ? 1 : 0,
-                    c_la, d_la, s_la, c_sa, d_sa, s_sa,
-                    d_ml ? 1 : 0, full_clear_dontcare ? 1 : 0,
-                    eff_overrides.depth_overwrite_only ? 1 : 0,
-                    (depth_surf && depth_surf->populated_by_copy) ? 1 : 0,
-                    want_stencil_store ? 1 : 0);
-            } else {
-                dump_pending_line.clear();
-            }
-        }
     }
 }
 
@@ -748,16 +687,6 @@ void RenderManager::EndRendering() {
     }
     id<MTLTexture> closed_depth_tex = current_depth;
     const u32 closed_pass_draws = pass_draws;
-    if (!dump_done_title || !dump_done_game) {
-        dump_cur_frame_draws += closed_pass_draws;
-        if (!dump_pending_line.empty()) {
-            instance.EmitDiagnostic(
-                "rb-metal-pass-dump",
-                fmt::format("{} drw={}", dump_pending_line, closed_pass_draws));
-            dump_pending_line.clear();
-            ++dump_emitted_in_frame;
-        }
-    }
     @autoreleasepool {
         if (active_encoder4) {
 #if RB_HAS_METAL4_SDK
