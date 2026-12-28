@@ -2,15 +2,27 @@ RewindBox (patch 0560): soft-trim volatile reuse pools on benign WARN under VM c
 
 - Seg 89 (IPA 989) hit 1 memoryWarning at compressed=771 MiB / decompressions=5121/s while
   0486 ignored the WARN freeing only 16 KiB via malloc_zone_pressure_relief.
-- When WARN fires with compressed >= 512 MiB, release volatile caches only (DLSS spares,
-  recycled placement heaps up to 256 MiB, reusable shared textures, snapshots) without
-  evicting MSL/PSO caches or pausing prewarm. Opt-out via S2A_RB_WARN_SOFT_TRIM=0.
+- When WARN fires with compressed >= 512 MiB, call rb_press_soft_trim() (defined next to
+  rb_press_release() so rb_dlss_spare_drop, rh_drop_all, g_smu, g_txr_n, txr_let_go and
+  g_snp_give are in scope; guarded by TARGET_OS_IOS) to release volatile caches only
+  (DLSS spares, recycled heaps, shared texture reuse queue, snapshots) without evicting
+  MSL/PSO caches or pausing prewarm. Opt-out via S2A_RB_WARN_SOFT_TRIM=0.
 
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 09a3ccc1c..b8d31d8f0 100644
+index 09a3ccc1c..3318857a5 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
-@@ -6410,6 +6410,21 @@ static int rb_warn_headroom_filter_on(void) {
+@@ -6379,6 +6379,9 @@ static _Atomic uint64_t g_spec_pressure_until;
+ static _Atomic int g_snp_give, g_snp_sweep;   // RewindBox (patch 0071 review): the snapshot pools let everything go (the low-region ledger) / their idle textures (the 300-frame report) at the next submission end (snp_maint)
+ static void rb_heap_pressure_relief(unsigned long flags);
+ static void rb_press_release(void);   // the event handler's release (defined with the ring, after tex_put)
++#if TARGET_OS_IOS
++static int rb_press_soft_trim(void);  // RewindBox (patch 0560): defined next to rb_press_release
++#endif
+ static void rb_low_from(uint64_t f, int event) {   // any thread: a low state starts, or goes on, for RB_PRESS_HOLD frames from frame f
+     if (event) atomic_store(&g_spec_pressure_until, bp_now() + 5000000000ull);
+     if (f >= atomic_load(&g_rb_low_until)) { atomic_fetch_add(&g_rb_low_n, 1); atomic_fetch_add(&g_rb_press, 1); }   // a new one: counted, and every pool lets go once
+@@ -6410,6 +6413,21 @@ static int rb_warn_headroom_filter_on(void) {
      }
      return v;
  }
@@ -32,21 +44,13 @@ index 09a3ccc1c..b8d31d8f0 100644
  #endif
  static int rb_mem_low(void) {
      static dispatch_once_t once;
-@@ -6422,13 +6437,25 @@ static int rb_mem_low(void) {
+@@ -6422,13 +6440,17 @@ static int rb_mem_low(void) {
                  uint64_t room = rb_ios_headroom();
                  uint64_t mroom = rb_metal_working_room();
                  if (rb_gov_warn_event_benign(pflags, DISPATCH_MEMORYPRESSURE_CRITICAL, room, mroom, rb_lowva_archive_ok(0))) {
 +                    uint64_t comp = atomic_load_explicit(&rb_gov_compressed, memory_order_acquire);
-+                    int trimmed = 0;
-+                    if (rb_warn_soft_trim_on() && comp != UINT64_MAX && comp >= (512ull << 20)) {
-+                        rb_dlss_spare_drop();
-+                        rh_drop_all();
-+                        pthread_mutex_lock(&g_smu);
-+                        if (g_txr_n) { txr_let_go(); trimmed = 1; }
-+                        pthread_mutex_unlock(&g_smu);
-+                        atomic_store_explicit(&g_snp_give, 1, memory_order_relaxed);
-+                        trimmed = 1;
-+                    }
++                    int trimmed = (rb_warn_soft_trim_on() && comp != UINT64_MAX && comp >= (512ull << 20))
++                        ? rb_press_soft_trim() : 0;
                      size_t released = malloc_zone_pressure_relief(NULL, 0);
                      static _Atomic uint64_t benign_n;
                      uint64_t k = atomic_fetch_add_explicit(&benign_n, 1, memory_order_relaxed) + 1;
@@ -60,3 +64,22 @@ index 09a3ccc1c..b8d31d8f0 100644
                      return;
                  }
              }
+@@ -7148,6 +7170,18 @@ static void ghost_trim_all(void) {   // RewindBox (patch 0071 review), g_smu not
+ }
+ static int snap_share_on(void);   // RewindBox (patch 0071): defined with snp_get
+ static void rb_dlss_spare_drop(void);
++#if TARGET_OS_IOS
++static int rb_press_soft_trim(void) {   // RewindBox (patch 0560): called from rb_mem_low() utility queue on benign WARN under VM compression
++    rb_dlss_spare_drop();
++    rh_drop_all();
++    pthread_mutex_lock(&g_smu);
++    int had_txr = g_txr_n > 0;
++    if (had_txr) txr_let_go();
++    pthread_mutex_unlock(&g_smu);
++    atomic_store_explicit(&g_snp_give, 1, memory_order_relaxed);
++    return had_txr ? 2 : 1;
++}
++#endif
+ static void rb_press_release(void) {   // RewindBox (patch 0071 review): the memory-pressure event handler (a utility queue; any frame or none): the kept shared textures go, the ring comes down
+     rb_dlss_spare_drop();
+     rh_drop_all();
