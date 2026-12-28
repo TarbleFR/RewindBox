@@ -788,14 +788,14 @@ internal sealed class MetalRenderer : IRenderer
                 int dirtyPsos = _shaderCache.DirtyCompiles;
                 int dirtyStages = _shaderCache.DirtyStages;
                 bool quietCandidate = dirtyPsos >= 48 || dirtyStages >= 128;
-                bool capCandidate = dirtyPsos >= 320;
+                bool capCandidate = dirtyPsos >= 192 || dirtyStages >= 256;
                 if (quietCandidate || capCandidate)
                 {
                     long prevArchTick = Interlocked.Read(ref _lastArchiveCheckpointTick);
                     long elapsedTicks = prevArchTick == 0 ? long.MaxValue : (nowTick - prevArchTick);
                     bool shouldSave =
                         (quietCandidate && elapsedTicks >= freq * 60L && _compileScheduler.IsQuietForArchiveSave(1000)) ||
-                        (capCandidate && elapsedTicks >= freq * 90L);
+                        (capCandidate && elapsedTicks >= freq * 60L);
                     if (shouldSave &&
                         Interlocked.CompareExchange(ref _lastArchiveCheckpointTick, nowTick, prevArchTick) == prevArchTick)
                     {
