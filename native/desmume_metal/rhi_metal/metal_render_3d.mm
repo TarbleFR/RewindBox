@@ -4635,6 +4635,7 @@ private:
         }
 
         hasSunShadowThisFrame_ = activeSunShadows_ && (finalCasterVerts >= 3u) && (wP92 > wP05 * 1.015f);
+        bool isRpg3DEnvScene = false;
         float maxSpan = sceneSpan;
         float texelWorld = maxSpan / float(kSunShadowMapSize);
         float racingFocusMaxW = wP50 * 1.5f;
@@ -4834,6 +4835,47 @@ private:
                 }
             }
 
+            isRpg3DEnvScene =
+                (activeVisualTheme_ == 4u) && (wP92 > wP05 * 1.80f) && shadowCatcherBatches_.empty();
+            if (isRpg3DEnvScene) {
+                const float minCeilArea = sceneSpan * sceneSpan * 0.01f;
+                const float farWallMinW = wP50 * 1.45f;
+                for (DrawBatch& b : batches_) {
+                    if (!b.isShadowCaster || b.wireframe || b.vertexCount < 3u) continue;
+                    const uint32_t end = b.firstVertex + b.vertexCount;
+                    float batchMinW = 1e30f;
+                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                        batchMinW = std::min(batchMinW, std::max(clipPos[vi].w, 1e-4f));
+                    }
+                    if (batchMinW > farWallMinW) {
+                        b.isShadowCaster = false;
+                        continue;
+                    }
+                    float bnx = 0.0f, bny = 0.0f, bnz = 0.0f;
+                    for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
+                        float e0[3], e1[3], e2[3];
+                        toEye(clipPos[vi], e0);
+                        toEye(clipPos[vi + 1u], e1);
+                        toEye(clipPos[vi + 2u], e2);
+                        const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
+                        const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
+                        bnx += d1y * d2z - d1z * d2y;
+                        bny += d1z * d2x - d1x * d2z;
+                        bnz += d1x * d2y - d1y * d2x;
+                    }
+                    const float batchArea = std::sqrt(bnx * bnx + bny * bny + bnz * bnz);
+                    if (batchArea > minCeilArea) {
+                        if (b.cullMode == 1u) {
+                            bnx = -bnx; bny = -bny; bnz = -bnz;
+                        }
+                        const float batchAvgUpDot = (bnx * W_up[0] + bny * W_up[1] + bnz * W_up[2]) / batchArea;
+                        if (batchAvgUpDot < -0.35f) {
+                            b.isShadowCaster = false;
+                        }
+                    }
+                }
+            }
+
             float minZ = 1e30f, maxZ = -1e30f;
             bool anyZ = false;
             for (const DrawBatch& b : batches_) {
@@ -4939,7 +4981,7 @@ private:
                              ((activeVisualTheme_ == 1u) ? 8u : 0u) |
                              (activeBillboardModels_ ? 16u : 0u) |
                              (enableVertexAoAtten ? 32u : 0u) |
-                             ((activeVisualTheme_ == 4u) ? 64u : 0u);
+                             (isRpg3DEnvScene ? 64u : 0u);
         // Scale-invariant camera-distance falloff: exclude distant sky/hills/backdrop from shadow & lighting tint.
         float farStart = wP50 * 1.85f;
         float farEnd = wP50 * 3.40f;
@@ -4954,9 +4996,15 @@ private:
             farStart = wP50 * 2.20f;
             farEnd = wP50 * 4.00f;
         } else if (activeVisualTheme_ == 4u) {
-            // Preserve crisp cast shadows across short & medium distance characters, monsters, and 3D structures.
-            farStart = wP50 * 2.15f;
-            farEnd = wP50 * 3.85f;
+            if (isRpg3DEnvScene) {
+                // Combat/3D arena: exclude distant backdrop walls while keeping characters, monsters, and near ground crisp.
+                farStart = wP50 * 1.90f;
+                farEnd = wP50 * 3.15f;
+            } else {
+                // Pre-rendered 2D exploration: keep full cast shadows across all party members and ground catchers.
+                farStart = wP50 * 2.45f;
+                farEnd = wP50 * 4.20f;
+            }
         }
         enhUniforms_.farStartW = std::max(farStart, 1e-4f);
         enhUniforms_.farEndW = std::max(farEnd, enhUniforms_.farStartW * 1.15f + 1e-3f);

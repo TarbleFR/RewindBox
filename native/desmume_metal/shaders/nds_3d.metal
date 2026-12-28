@@ -1401,10 +1401,10 @@ kernel void nds3d_shadow_depth_down(
     const uint themeId = (p.shadowMode >> 3u) & 7u;
     const float farFade = (p.useWBuffer != 0u)
         ? ((themeId == 1u) ? (1.0f - smoothstep(0.56f, 0.86f, dC))
-                           : ((themeId == 4u) ? (1.0f - smoothstep(0.72f, 0.93f, dC))
+                           : ((themeId == 4u) ? (1.0f - smoothstep(0.48f, 0.75f, dC))
                                               : (1.0f - smoothstep(0.58f, 0.90f, dC))))
         : ((themeId == 1u) ? (1.0f - smoothstep(0.972f, 0.994f, dC))
-                           : ((themeId == 4u) ? (1.0f - smoothstep(0.985f, 0.997f, dC))
+                           : ((themeId == 4u) ? (1.0f - smoothstep(0.962f, 0.986f, dC))
                                               : (1.0f - smoothstep(0.975f, 0.995f, dC))));
     const float nearFade = smoothstep(0.0015f, 0.015f, dC) * farFade;
     outLinDepth.write(half4(half(nearFade), half(zC), 0.0h, 1.0h), gid);
@@ -2448,11 +2448,11 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
         half effShadowStr = isRacing ? mix(half(enh.sunDir.w), min(half(enh.sunDir.w) + 0.24h, 0.86h), tunnelBoost)
                                      : half(enh.sunDir.w);
         if ((enh.flags & 64u) != 0u) {
-            // RPG theme: attenuate shadows on steep distant cave/combat walls while keeping
-            // full sculpted cast shadows on characters, monsters, and foreground/exploration ground.
-            const float rpgFarWall = smoothstep(enh.farStartW * 0.62f, enh.farStartW * 1.15f, in.clipW) *
-                                     (1.0f - smoothstep(0.32f, 0.56f, abs(float(upDot))));
-            effShadowStr *= mix(1.0h, 0.42h, half(rpgFarWall));
+            // RPG 3D combat/arena: exclude cave/arena vertical walls and ceilings behind characters & monsters
+            // while keeping full cast shadows on characters, monsters, and the ground directly beneath them.
+            const float rpgEnvWall = smoothstep(enh.farStartW * 0.58f, enh.farStartW * 0.95f, in.clipW) *
+                                     (1.0f - smoothstep(0.32f, 0.58f, float(upDot)));
+            effShadowStr *= (1.0h - half(rpgEnvWall));
         }
         const half3 effShadowTint = isRacing ? mix(half3(enh.shadowTint.xyz), half3(0.32h, 0.36h, 0.48h), tunnelBoost * 0.80h)
                                              : half3(enh.shadowTint.xyz);
