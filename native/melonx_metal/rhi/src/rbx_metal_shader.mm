@@ -2788,7 +2788,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                     bool writingPrimary = !localPrimaryWritten;
                     bool allShardsFull = false;
                     uint32_t targetShard = writingPrimary ? 0u : pickNextShardIndex(&allShardsFull);
-                    if (!writingPrimary && allShardsFull && batch.harvestedCount < 24u) {
+                    if (!writingPrimary && allShardsFull && batch.harvestedCount < 8u) {
                         restoreBatchToSlot(batch);
                         continue;
                     }
@@ -5221,7 +5221,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                                         if (fastLookupUs >= 60000) {
                                             uint32_t slowStreak =
                                                 ctx->m4FastLookupConsecutiveSlow.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-                                            if (slowStreak >= 6u) {
+                                            if (slowStreak >= 32u) {
                                                 ctx->m4FastLookupDisabled.store(true, std::memory_order_release);
                                                 NSLog(@"[RewindBoxMetalRHI] Disabled synchronous Metal 4 archive_only_fast_lookup after %u consecutive slow misses (last=%lld us)",
                                                       slowStreak,
