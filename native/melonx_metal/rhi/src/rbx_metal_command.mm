@@ -3012,11 +3012,14 @@ static void FlushDeferredM4RenderQueueBarrierLocked(
     uint32_t dirty = ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages;
     bool needV = needVertex ||
                  ctx->m4DirtyBufferWriteStagesForVertex != 0u ||
-                 ctx->pendingPreloadCmd4 != nil;
+                 ctx->pendingPreloadCmd4 != nil ||
+                 (dirty != 0u && ctx->m4QueueDirtyStagesForVertex != 0u);
     uint32_t effectiveDirty = dirty | (needV ? ctx->m4QueueDirtyStagesForVertex : 0u);
     if (effectiveDirty != 0u) {
         MTLStages before = needV ? (MTLStageVertex | MTLStageFragment) : MTLStageFragment;
-        uint32_t preloadStages = ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit;
+        uint32_t preloadStages = (ctx->pendingPreloadCmd4 != nil)
+            ? (ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit)
+            : 0u;
         uint32_t barrierAfter = effectiveDirty | preloadStages;
         [enc4 barrierAfterQueueStages:ToMTLStages(barrierAfter)
                          beforeStages:before
@@ -3692,11 +3695,14 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
         bool needVertexUpfront = !clearOnlyPass &&
                                  (isDedicated ||
                                   ctx->m4DirtyBufferWriteStagesForVertex != 0u ||
-                                  ctx->pendingPreloadCmd4 != nil);
+                                  ctx->pendingPreloadCmd4 != nil ||
+                                  (dirty != 0u && ctx->m4QueueDirtyStagesForVertex != 0u));
         uint32_t effectiveDirty = dirty | (needVertexUpfront ? ctx->m4QueueDirtyStagesForVertex : 0u);
         if (effectiveDirty != 0u) {
             MTLStages before = needVertexUpfront ? (MTLStageVertex | MTLStageFragment) : MTLStageFragment;
-            uint32_t preloadStages = ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit;
+            uint32_t preloadStages = (ctx->pendingPreloadCmd4 != nil)
+                ? (ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit)
+                : 0u;
             uint32_t barrierAfter = isDedicated ? effectiveDirty : (effectiveDirty | preloadStages);
             [enc4 barrierAfterQueueStages:ToMTLStages(barrierAfter)
                              beforeStages:before
