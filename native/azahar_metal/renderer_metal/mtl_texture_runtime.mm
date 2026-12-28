@@ -85,6 +85,10 @@ Handle::Handle(Handle&& other) noexcept
       height(std::exchange(other.height, 0)), levels(std::exchange(other.levels, 0)),
       layers(std::exchange(other.layers, 0)),
       outer_pad_clear_valid(std::exchange(other.outer_pad_clear_valid, false)),
+      outer_pad_is_depth(std::exchange(other.outer_pad_is_depth, false)),
+      outer_pad_has_stencil(std::exchange(other.outer_pad_has_stencil, false)),
+      outer_pad_clear_stencil(std::exchange(other.outer_pad_clear_stencil, 0u)),
+      outer_pad_clear_depth(std::exchange(other.outer_pad_clear_depth, 1.0f)),
       outer_pad_clear_color(other.outer_pad_clear_color),
       outer_pad_dirty_w(std::exchange(other.outer_pad_dirty_w, 0u)),
       outer_pad_dirty_h(std::exchange(other.outer_pad_dirty_h, 0u)) {
@@ -104,6 +108,10 @@ Handle& Handle::operator=(Handle&& other) noexcept {
     levels = std::exchange(other.levels, 0);
     layers = std::exchange(other.layers, 0);
     outer_pad_clear_valid = std::exchange(other.outer_pad_clear_valid, false);
+    outer_pad_is_depth = std::exchange(other.outer_pad_is_depth, false);
+    outer_pad_has_stencil = std::exchange(other.outer_pad_has_stencil, false);
+    outer_pad_clear_stencil = std::exchange(other.outer_pad_clear_stencil, 0u);
+    outer_pad_clear_depth = std::exchange(other.outer_pad_clear_depth, 1.0f);
     outer_pad_clear_color = other.outer_pad_clear_color;
     outer_pad_dirty_w = std::exchange(other.outer_pad_dirty_w, 0u);
     outer_pad_dirty_h = std::exchange(other.outer_pad_dirty_h, 0u);
@@ -193,6 +201,9 @@ void Handle::Create(u32 w, u32 h, u32 lvls, TextureType type, MTLPixelFormat for
         levels = static_cast<u32>(texture.mipmapLevelCount);
         layers = is_cube ? 6u : 1u;
         outer_pad_clear_valid = false;
+        outer_pad_is_depth = false;
+        outer_pad_has_stencil = false;
+        outer_pad_clear_stencil = 0u;
         outer_pad_dirty_w = 0u;
         outer_pad_dirty_h = 0u;
         if (storage_mode != MTLStorageModeMemoryless) {
@@ -258,6 +269,9 @@ void Handle::Destroy() {
         levels = 0;
         layers = 0;
         outer_pad_clear_valid = false;
+        outer_pad_is_depth = false;
+        outer_pad_has_stencil = false;
+        outer_pad_clear_stencil = 0u;
         outer_pad_dirty_w = 0u;
         outer_pad_dirty_h = 0u;
     }

@@ -89,6 +89,10 @@ struct Handle {
     u32 levels{0};
     u32 layers{0};
     bool outer_pad_clear_valid{false};
+    bool outer_pad_is_depth{false};
+    bool outer_pad_has_stencil{false};
+    u8 outer_pad_clear_stencil{0};
+    f32 outer_pad_clear_depth{1.0f};
     std::array<f32, 4> outer_pad_clear_color{};
     u32 outer_pad_dirty_w{0};
     u32 outer_pad_dirty_h{0};
@@ -404,6 +408,9 @@ public:
     }
     void InvalidateOuterPadClear() noexcept {
         handles[current].outer_pad_clear_valid = false;
+        handles[current].outer_pad_is_depth = false;
+        handles[current].outer_pad_has_stencil = false;
+        handles[current].outer_pad_clear_stencil = 0u;
         handles[current].outer_pad_dirty_w = 0u;
         handles[current].outer_pad_dirty_h = 0u;
     }
@@ -414,6 +421,7 @@ public:
             return;
         }
         handles[current].outer_pad_clear_valid = true;
+        handles[current].outer_pad_is_depth = false;
         handles[current].outer_pad_clear_color = rgba;
         handles[current].outer_pad_dirty_w = std::min(dirty_w, full_w);
         handles[current].outer_pad_dirty_h = std::min(dirty_h, full_h);
@@ -424,7 +432,38 @@ public:
             return false;
         }
         const Handle& h = handles[current];
-        if (!h.outer_pad_clear_valid || h.outer_pad_clear_color != rgba ||
+        if (!h.outer_pad_clear_valid || h.outer_pad_is_depth || h.outer_pad_clear_color != rgba ||
+            (h.outer_pad_dirty_w >= full_w && h.outer_pad_dirty_h >= full_h)) {
+            return false;
+        }
+        out_dirty_w = std::min(h.outer_pad_dirty_w, full_w);
+        out_dirty_h = std::min(h.outer_pad_dirty_h, full_h);
+        return true;
+    }
+    void MarkOuterPadDepthClear(f32 depth, bool has_stencil, u8 stencil, u32 dirty_w, u32 dirty_h,
+                                u32 full_w, u32 full_h) noexcept {
+        if (!SupportsOuterPadTracking() || (dirty_w >= full_w && dirty_h >= full_h)) {
+            InvalidateOuterPadClear();
+            return;
+        }
+        handles[current].outer_pad_clear_valid = true;
+        handles[current].outer_pad_is_depth = true;
+        handles[current].outer_pad_has_stencil = has_stencil;
+        handles[current].outer_pad_clear_depth = depth;
+        handles[current].outer_pad_clear_stencil = has_stencil ? stencil : 0u;
+        handles[current].outer_pad_dirty_w = std::min(dirty_w, full_w);
+        handles[current].outer_pad_dirty_h = std::min(dirty_h, full_h);
+    }
+    bool IsOuterPadCleanForDepthClear(f32 depth, bool has_stencil, u8 stencil, u32 full_w,
+                                      u32 full_h, u32& out_dirty_w,
+                                      u32& out_dirty_h) const noexcept {
+        if (!SupportsOuterPadTracking()) {
+            return false;
+        }
+        const Handle& h = handles[current];
+        if (!h.outer_pad_clear_valid || !h.outer_pad_is_depth ||
+            h.outer_pad_clear_depth != depth ||
+            (has_stencil && (!h.outer_pad_has_stencil || h.outer_pad_clear_stencil != stencil)) ||
             (h.outer_pad_dirty_w >= full_w && h.outer_pad_dirty_h >= full_h)) {
             return false;
         }
@@ -441,9 +480,15 @@ public:
         h.outer_pad_dirty_h = std::max(h.outer_pad_dirty_h, std::min(draw_t, full_h));
         if (h.outer_pad_dirty_w >= full_w && h.outer_pad_dirty_h >= full_h) {
             h.outer_pad_clear_valid = false;
+            h.outer_pad_is_depth = false;
+            h.outer_pad_has_stencil = false;
+            h.outer_pad_clear_stencil = 0u;
             h.outer_pad_dirty_w = 0u;
             h.outer_pad_dirty_h = 0u;
         }
+    }
+    void NoteDepthDrawExtent(u32 draw_r, u32 draw_t, u32 full_w, u32 full_h) noexcept {
+        NoteColorDrawExtent(draw_r, draw_t, full_w, full_h);
     }
     bool IsUniformClearWhite() const noexcept {
         if (pixel_format != VideoCore::PixelFormat::RGBA8 || IsCustom() || HasDeferredBlit()) {

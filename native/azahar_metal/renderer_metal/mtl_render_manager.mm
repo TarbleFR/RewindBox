@@ -277,6 +277,9 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             if (color_surf) {
                 color_surf->NoteColorDrawExtent(draw_r, draw_t, current_full_w, current_full_h);
             }
+            if (depth_surf) {
+                depth_surf->NoteDepthDrawExtent(draw_r, draw_t, current_full_w, current_full_h);
+            }
             pass_max_r = std::max(pass_max_r, draw_r);
             pass_max_t = std::max(pass_max_t, draw_t);
         }
@@ -439,10 +442,19 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             };
         }
 
+        f32 eff_depth_clear = 1.0f;
+        u8 eff_stencil_clear = 0u;
+        if (!shadow_rendering && depth_surf && depth_needs_clear) {
+            const auto& dv = depth_surf->PendingClearValue();
+            eff_depth_clear = dv.depth;
+            eff_stencil_clear = dv.stencil;
+        }
+
         u32 target_w = full_w;
         u32 target_h = full_h;
         bool is_trimmed = false;
         bool color_outer_pad_clean = false;
+        bool depth_outer_pad_clean = false;
         int trim_idx = -1;
         const bool trim_candidate =
             !shadow_rendering && !same_pass_trim_split && !same_depth_stencil_upgrade &&
@@ -476,8 +488,18 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                     const u32 dw = depth_surf->PendingClearWidth();
                     const u32 dh = depth_surf->PendingClearHeight();
                     if (dw == 0u || dh == 0u) {
-                        req_clear_w = full_w;
-                        req_clear_h = full_h;
+                        u32 dpad_w = 0u;
+                        u32 dpad_h = 0u;
+                        if (depth_surf->IsOuterPadCleanForDepthClear(
+                                eff_depth_clear, has_stencil_att, eff_stencil_clear, full_w, full_h,
+                                dpad_w, dpad_h)) {
+                            depth_outer_pad_clean = true;
+                            req_clear_w = std::max(req_clear_w, dpad_w);
+                            req_clear_h = std::max(req_clear_h, dpad_h);
+                        } else {
+                            req_clear_w = full_w;
+                            req_clear_h = full_h;
+                        }
                     } else {
                         req_clear_w = std::max(req_clear_w, std::min(dw, full_w));
                         req_clear_h = std::max(req_clear_h, std::min(dh, full_h));
@@ -769,6 +791,29 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             }
             if (depth_surf) {
                 depth_surf->InvalidateUniformClear();
+                if (discard_depth_store_plan ||
+                    (has_stencil_att && stencil_plan.virtual_plane && !depth_needs_clear)) {
+                    depth_surf->InvalidateOuterPadClear();
+                } else if (depth_needs_clear) {
+                    if ((!is_trimmed && target_w == full_w && target_h == full_h) ||
+                        depth_outer_pad_clean) {
+                        depth_surf->MarkOuterPadDepthClear(eff_depth_clear, has_stencil_att,
+                                                           eff_stencil_clear, clamped_draw_r,
+                                                           clamped_draw_t, full_w, full_h);
+                    } else {
+                        depth_surf->InvalidateOuterPadClear();
+                    }
+                } else if (eff_overrides.discard_depth_load) {
+                    if (!is_trimmed) {
+                        depth_surf->InvalidateOuterPadClear();
+                    } else {
+                        depth_surf->NoteDepthDrawExtent(std::max(clamped_draw_r, target_w),
+                                                        std::max(clamped_draw_t, target_h), full_w,
+                                                        full_h);
+                    }
+                } else {
+                    depth_surf->NoteDepthDrawExtent(clamped_draw_r, clamped_draw_t, full_w, full_h);
+                }
             }
         }
         current_shadow_pass = shadow_rendering;
