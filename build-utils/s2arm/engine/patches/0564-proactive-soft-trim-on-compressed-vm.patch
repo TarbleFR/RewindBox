@@ -1,0 +1,60 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 00000000..11111111 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -6389,6 +6389,20 @@
+ static unsigned rb_gov_tier_now(void) {
+     return rb_gov_on() ? (atomic_load_explicit(&rb_gov_plan, memory_order_relaxed) & 3u) : 0u;
+ }
++#if TARGET_OS_IOS
++int nvn_be_stopping(void);
++static int rb_warn_soft_trim_on(void);
++static int rb_comp_soft_trim_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_COMP_SOFT_TRIM");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++#endif
+ static void rb_gov_before_submit(void) {
+     if (rb_working_set_on()) {
+         rb_gov_sample(0);
+@@ -6398,6 +6412,34 @@
+         (void)rb_mem_low();
+         rb_gov_trim_uploads();
+         if (rb_gov_tier_now() >= 1u) rh_trim();
++#if TARGET_OS_IOS
++        // RewindBox (patch 0564): Seg 92 hit compressed=854 MiB (L2290) and 869 MB (L2696)
++        // with 0 iOS WARN events, so 0560 never fired. Proactively soft-trim volatile reuse
++        // pools off the submit thread (QOS_CLASS_UTILITY, 15 s cooldown) when compressed >= 640 MiB,
++        // without raising rb_gov_tier or touching shader/PSO caches. Opt-out: S2A_RB_COMP_SOFT_TRIM=0.
++        uint64_t comp = atomic_load_explicit(&rb_gov_compressed, memory_order_relaxed);
++        if (comp != UINT64_MAX && comp >= (640ull << 20) && rb_warn_soft_trim_on() && rb_comp_soft_trim_on()) {
++            static _Atomic uint64_t next_ns;
++            static _Atomic int pending;
++            uint64_t now = bp_now();
++            if (now >= atomic_load_explicit(&next_ns, memory_order_relaxed) &&
++                !atomic_exchange_explicit(&pending, 1, memory_order_acq_rel)) {
++                atomic_store_explicit(&next_ns, now + 15000000000ull, memory_order_relaxed);
++                uint64_t comp_snap = comp;
++                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool {
++                    if (!nvn_be_stopping() && !dm_gfx_session_stopping()) {
++                        int trimmed = rb_press_soft_trim();
++                        static _Atomic uint64_t n;
++                        uint64_t k = atomic_fetch_add_explicit(&n, 1, memory_order_relaxed) + 1;
++                        if (k <= 8 || !(k & (k - 1)))
++                            MLOG("[RB-MEM-GOV] proactive soft_trim #%llu (compressed_MiB=%llu result=%d; S2A_RB_COMP_SOFT_TRIM=0 disables)",
++                                 (unsigned long long)k, (unsigned long long)(comp_snap >> 20), trimmed);
++                    }
++                    atomic_store_explicit(&pending, 0, memory_order_release);
++                }});
++            }
++        }
++#endif
+     }
+ }
+ #if TARGET_OS_IOS
