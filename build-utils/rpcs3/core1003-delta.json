@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core1003-delta.patch",
-  "patch_sha256": "a3e418238659fc4963e3e74b4df59a3c29429ed2d7886b5e0d013cb0dc3912a0",
+  "patch_sha256": "7869e5517e8523ba827df4a79b8ca7b02a30f8b0750e5256ee15bdb8183894c9",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -264,7 +264,7 @@
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp": "ff56d4926ae38c09c71ee37ccc9c36fc248ef8886672c92f128677f693e82938",
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.h": "974de74f52b0d2691262b452182afd52eb15031ab6283377b81504673879b828",
     "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "0ce8ff04df21f29076fbfca6ce648b0e55836ff3f70ebfe260fb36c6722a7714",
-    "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "571171ed99b6a65bc92ab5d349ff7c975aa03b19be30522c1f0366f3cfb1741f",
+    "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "986e43c4129d993ec99c9d625378bda44c4ee6a138ad8d4c9aa7c3d1331ba524",
     "rpcs3/Emu/RSX/Metal/tests/mtl_texture_formats_test.cpp": "f5a462e8cab28723a416f67328ed124af4157cd18728b1960503ffe8c20eebdb",
     "rpcs3/Emu/RSX/NV47/FW/draw_call.cpp": "c663f5c87b83df5dc205d4b0bd79925dad94acca6ba807fdb0db9a158a50b2d5",
     "rpcs3/Emu/RSX/NV47/HW/nv0039.cpp": "cfacb8cc5fdbf93cafcbcdaaa7f6116d6902a1033713515e4ad57232191b68d0",
@@ -1106,7 +1106,7 @@
   },
   "increment_from_core1002": {
     "patch": "build-utils/rpcs3/core1003-from-1002.patch",
-    "patch_sha256": "db23aa6366b3c87db09b4f234ed3709f09d4557f8ff33e1ac26e22b1a8af1fee",
+    "patch_sha256": "39397ddf707f8431f36a0c9b8f898f95a8c1d04d64a3a3fc23b051ba1c302a17",
     "review": "Core 1003 (Metal 4 + native AOT shaders + Apple Silicon UMA & P-cores structural pass across 20 existing canonical files, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU 012ac8b1b21455c6 unchanged, SPU 7b677f1bdf3d51e7 unchanged, Vulkan default, FrameGen OFF, SPU Safe, PPU LLVM Extended, IEEE-safe VS/FS math preserved): (1) AOT shaders boot (b2f0884, MTLVertexProgram.cpp, MTLFragmentProgram.cpp, MTLAPI.h, MTLAPIApple.mm, MTLProgramBuffer.cpp): wire rpcs3::ios::spirv_cache into Metal shader Compile() and block on g_serializer_capture_lock during boot precompile so 0 of 155 boot misses drop to the uncaptured twin (Seg 39/40: 27.6-29.0s warmup, 111/155 archive_uncaptured); (2) AOT shaders GPU exec (fa72a89, MTLFragmentProgram.cpp, MTLPipelineCache.h v8->v9, mtl_m5_unit_test.cpp, MTLM4Shaders.h, MTLComputeTasks.cpp): emit post_rop _mtl_sanitize_color only for programmable blending/sRGB and add zero-branch specialized fragment shaders for dominant typeless pairs (D32S8u/f<->BGRA8/RGBA8, BGRA8<->RGBA8 swap_rb8, R32F<->BGRA8); (3) Metal 4 renderer (8ba7075, MTLCommandContext.h/.cpp, MTLTexture.cpp, MTLDraw.cpp, MTLRenderTargets.cpp): shared GPU-private 1 MiB zero buffer for pass-free color subresource clears, RO color attachment direct TBDR sampling (guarded by existing WAR check), batched commit_framebuffer_memory_region DMA submits in prepare_rtts(), and deferred full-surface clears for MSAA render targets; (4) UMA memory (e9e8086, MTLCommandContext.h/.cpp, MTLGSRender.h/.cpp, MTLVertexBuffers.cpp, MTLTextureCache.h/.cpp, MTLDraw.cpp): two-tier MTLResidencySet (permanent + dynamic, deferred collect removals released after commit_residency), immutable full-ring attrib texel buffer view, single-buffer in-place readback_mode::copy with 4x bswap intrinsics and m_converted guard in get_gpu_copy_source, and 64B iOS uniform ring alignment; (5) P-cores 2P+4E (1b0f314, IOSThermalGovernor955.h): remove Nominal p_cores/non_spu_cores catch-22 that trapped gov_tier=0 under GPU load in Seg 39 W20-W21 (17.25 FPS -> 23.22 FPS at tier 2, QOS_CLASS_DEFAULT -8). Reuses verified MoltenVK dep 52107629429 (5aba309c) for unchanged host bridge f1adbcca. Compile only, nothing measured on a device.",
     "files_modified": [
       "rpcs3/Emu/RSX/Metal/MTLAPI.h",
@@ -1149,7 +1149,7 @@
       "rpcs3/Emu/RSX/Metal/MTLTextureCache.h": "ed66c26d2c108732855bdb04352256a570aeaf7e5d882619506d033f1ef473cb",
       "rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp": "c04b1447c29ecf8b274d78c8fa213c0b477ec9a2cfed336b3bd0841bc51e970b",
       "rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp": "ff56d4926ae38c09c71ee37ccc9c36fc248ef8886672c92f128677f693e82938",
-      "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "571171ed99b6a65bc92ab5d349ff7c975aa03b19be30522c1f0366f3cfb1741f",
+      "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "986e43c4129d993ec99c9d625378bda44c4ee6a138ad8d4c9aa7c3d1331ba524",
       "rpcs3/ios/IOSThermalGovernor955.h": "0ca255f55c94751e7ca151c3e32874d8f0bde002330b37343c03ed10b5b60487"
     },
     "new_files": []
