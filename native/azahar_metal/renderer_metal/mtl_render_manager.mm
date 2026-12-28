@@ -224,7 +224,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         if (current_depth_discarded && depth_surf) {
             depth_surf->runtime.MarkFullClearDepthRead(depth_surf->addr, depth_surf->width,
                                                        depth_surf->height, 180u);
-            depth_surf->full_clear_dead_store_streak = 0u;
+            depth_surf->ResetFullClearDeadStoreStreaks();
         }
     }
 
@@ -256,7 +256,14 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         bool full_clear_dontcare = false;
         bool started_with_full_clear = false;
         bool pass_owns_full_clear = false;
+        u32 cur_depth_slot = Surface::kMaxDepthPassSlots;
         if (depth_surf) {
+            const bool continuing_same_depth_pass =
+                same_depth_stencil_upgrade || same_pass_trim_split;
+            cur_depth_slot = continuing_same_depth_pass
+                                 ? static_cast<u32>(depth_surf->last_depth_pass_slot)
+                                 : depth_surf->depth_pass_count_in_frame;
+            const u32 prev_depth_slot = static_cast<u32>(depth_surf->last_depth_pass_slot);
             const bool full_clear_depth = depth_needs_clear || eff_overrides.discard_depth_load;
             const bool full_clear_stencil = !has_stencil_att || depth_needs_clear ||
                                             stencil_plan.virtual_plane ||
@@ -267,8 +274,9 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 (same_depth_stencil_upgrade && depth_surf->last_depth_pass_was_full_clear);
             if (started_with_full_clear) {
                 if (depth_surf->last_depth_pass_was_full_clear &&
-                    depth_surf->full_clear_dead_store_streak < 32u) {
-                    ++depth_surf->full_clear_dead_store_streak;
+                    prev_depth_slot < Surface::kMaxDepthPassSlots &&
+                    depth_surf->full_clear_dead_store_streak[prev_depth_slot] < 32u) {
+                    ++depth_surf->full_clear_dead_store_streak[prev_depth_slot];
                 }
             } else if (same_depth_stencil_upgrade) {
                 // Mid-pass virtual-stencil upgrade on the same render pass is not a cross-pass
@@ -279,11 +287,17 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                     clear_after_discard = true;
                 }
             } else if (depth_surf->last_depth_pass_was_full_clear) {
-                depth_surf->runtime.MarkFullClearDepthRead(depth_surf->addr, depth_surf->width,
-                                                           depth_surf->height, 180u);
-                depth_surf->full_clear_dead_store_streak = 0u;
+                if (depth_surf->last_depth_pass_discarded) {
+                    depth_surf->runtime.MarkFullClearDepthRead(depth_surf->addr, depth_surf->width,
+                                                               depth_surf->height, 180u);
+                    depth_surf->ResetFullClearDeadStoreStreaks();
+                } else if (prev_depth_slot < Surface::kMaxDepthPassSlots) {
+                    depth_surf->full_clear_dead_store_streak[prev_depth_slot] = 0u;
+                }
             }
-            ++depth_surf->depth_pass_count_in_frame;
+            if (!continuing_same_depth_pass) {
+                ++depth_surf->depth_pass_count_in_frame;
+            }
             if (!depth_needs_clear && !eff_overrides.discard_depth_load) {
                 depth_surf->depth_loaded_in_frame = true;
                 depth_surf->single_pass_clear_streak = 0;
@@ -318,7 +332,8 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 depth_surf->levels == 1u &&
                 depth_surf->texture_type == VideoCore::TextureType::Texture2D &&
                 !depth_surf->populated_by_copy &&
-                depth_surf->full_clear_dead_store_streak >= 16u &&
+                cur_depth_slot < Surface::kMaxDepthPassSlots &&
+                depth_surf->full_clear_dead_store_streak[cur_depth_slot] >= 16u &&
                 !depth_surf->runtime.IsFullClearDepthRead(depth_surf->addr, depth_surf->width,
                                                           depth_surf->height);
         }
@@ -646,6 +661,9 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         if (depth_surf) {
             depth_surf->last_depth_pass_was_full_clear = pass_owns_full_clear;
             depth_surf->last_depth_pass_discarded = current_depth_discarded;
+            depth_surf->last_depth_pass_slot = (cur_depth_slot < Surface::kMaxDepthPassSlots)
+                                                   ? static_cast<u8>(cur_depth_slot)
+                                                   : 0xFFu;
             if (current_depth_discarded) {
                 depth_surf->last_full_clear_discard_frame = depth_surf->runtime.CurrentFrame();
             }

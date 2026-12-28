@@ -193,7 +193,7 @@ public:
     /// promote to MTLStorageModeMemoryless only when never read back or resumed across passes.
     void MarkPersistentDepth(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 180u);
     [[nodiscard]] bool IsPersistentDepth(PAddr addr, u32 width, u32 height) const;
-    void MarkFullClearDepthRead(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 3600u);
+    void MarkFullClearDepthRead(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 300u);
     [[nodiscard]] bool IsFullClearDepthRead(PAddr addr, u32 width, u32 height) const;
     [[nodiscard]] bool HasPendingClearSurface(PAddr addr, u32 width, u32 height) const noexcept;
     [[nodiscard]] u64 CurrentFrame() const noexcept { return current_frame; }
@@ -526,6 +526,12 @@ public:
     [[nodiscard]] bool CanRecycle() const noexcept;
     void PrepareForRecycle() noexcept;
     void ClearPreStagedDepth() noexcept;
+    void ResetFullClearDeadStoreStreaks() noexcept {
+        full_clear_dead_store_streak.fill(0u);
+        last_depth_pass_slot = 0xFFu;
+        last_depth_pass_was_full_clear = false;
+        last_depth_pass_discarded = false;
+    }
     void MarkCopyViewDirty() noexcept {
         copy_view_dirty = true;
         copy_view_full_dirty = true;
@@ -669,12 +675,14 @@ public:
     u32 copy_dirty_y1{0};
     const void* copy_view_src_ptr{nullptr};
     u32 copy_view_gen{0};
+    static constexpr u32 kMaxDepthPassSlots = 4u;
     u32 depth_pass_count_in_frame{0};
     bool depth_loaded_in_frame{false};
     u32 single_pass_clear_streak{0};
     bool last_depth_pass_was_full_clear{false};
     bool last_depth_pass_discarded{false};
-    u32 full_clear_dead_store_streak{0};
+    u8 last_depth_pass_slot{0xFFu};
+    std::array<u32, kMaxDepthPassSlots> full_clear_dead_store_streak{};
     u64 last_full_clear_discard_frame{0};
     bool has_upper_pad_write{false};
     u32 partial_detach_streak{0};

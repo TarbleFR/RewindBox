@@ -4360,6 +4360,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         const bool depth_always = (!ds.depth_test_enable || ds.depth_compare_op == CF::Always);
         const bool stencil_always =
             (!ds.stencil_test_enable || ds.stencil_compare_op == CF::Always);
+        load_overrides.depth_overwrite_only =
+            (depth_surf != nullptr && ds.depth_write_enable && depth_always && stencil_always);
         const bool can_fuse_color = color_surf && color_overwrite_eligible;
         const bool can_fuse_depth =
             depth_surf && ds.depth_write_enable && depth_always && stencil_always;
@@ -4428,7 +4430,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                     }
                     if (can_discard_depth && check_cov_cached(depth_surf, depth_lvl)) {
                         load_overrides.discard_depth_load = true;
-                        load_overrides.depth_overwrite_only = true;
                         if (can_discard_stencil) {
                             load_overrides.discard_stencil_load = true;
                         }
