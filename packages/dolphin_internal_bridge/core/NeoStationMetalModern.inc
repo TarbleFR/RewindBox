@@ -71,6 +71,7 @@ MRCOwned<id<MTLLibrary>> Metal4CompileLibraryFromMSL(id<MTLDevice> device,
                                                      bool is_foreground,
                                                      NSError** out_error);
 void Metal4RecordAotArchiveStats(bool hit, bool added, bool saved);
+void Metal4RecordAotArchiveInit(bool loaded, u64 bytes, bool load_failed);
 void Metal4ClearMslLibraryCache();
 
 // Residency management: every buffer/texture used by Metal 4 encoders MUST be registered.
@@ -1202,6 +1203,9 @@ struct Metal4ContextState
   std::atomic<u64> stats_aot_misses{0};
   std::atomic<u64> stats_aot_adds{0};
   std::atomic<u64> stats_aot_saves{0};
+  std::atomic<u64> stats_aot_init_loaded{0};
+  std::atomic<u64> stats_aot_init_bytes{0};
+  std::atomic<u64> stats_aot_init_failed{0};
   MRCOwned<id> timeline_event4;
   MRCOwned<id> event_listener4;
   dispatch_queue_t event_queue4 = nullptr;
@@ -1732,21 +1736,27 @@ void EmitRaceTraceAndClear(Metal4ContextState& ctx)
   const u64 aot_miss = ctx.stats_aot_misses.load(std::memory_order_relaxed);
   const u64 aot_add = ctx.stats_aot_adds.load(std::memory_order_relaxed);
   const u64 aot_save = ctx.stats_aot_saves.load(std::memory_order_relaxed);
+  const u64 aot_init_ok = ctx.stats_aot_init_loaded.load(std::memory_order_relaxed);
+  const u64 aot_init_kb = ctx.stats_aot_init_bytes.load(std::memory_order_relaxed) / 1024ULL;
+  const u64 aot_init_fail = ctx.stats_aot_init_failed.load(std::memory_order_relaxed);
   const u64 lib_hit = ctx.stats_msl_lib_hits.load(std::memory_order_relaxed);
   const u64 lib_cmp = ctx.stats_msl_lib_compiles.load(std::memory_order_relaxed);
   std::string payload;
-  payload.reserve(entries.size() * 144u + 256u);
-  char hdr[288];
+  payload.reserve(entries.size() * 144u + 320u);
+  char hdr[352];
   const int hn = std::snprintf(
       hdr, sizeof(hdr),
       "META frame=%llu sum_ms=%.2f halfTex[ok=%llu warn=%llu fail=%llu] "
-      "aot[hit=%llu miss=%llu add=%llu save=%llu libH=%llu libC=%llu]\n",
+      "aot[hit=%llu miss=%llu add=%llu save=%llu libH=%llu libC=%llu "
+      "init[ok=%u kb=%llu fail=%u]]\n",
       static_cast<unsigned long long>(frame_id), sum_us / 1000.0,
       static_cast<unsigned long long>(ht_ok), static_cast<unsigned long long>(ht_warn),
       static_cast<unsigned long long>(ht_fail), static_cast<unsigned long long>(aot_hit),
       static_cast<unsigned long long>(aot_miss), static_cast<unsigned long long>(aot_add),
       static_cast<unsigned long long>(aot_save), static_cast<unsigned long long>(lib_hit),
-      static_cast<unsigned long long>(lib_cmp));
+      static_cast<unsigned long long>(lib_cmp), static_cast<unsigned>(aot_init_ok ? 1u : 0u),
+      static_cast<unsigned long long>(aot_init_kb),
+      static_cast<unsigned>(aot_init_fail ? 1u : 0u));
   if (hn > 0)
     payload.append(hdr, static_cast<size_t>(std::min<int>(hn, static_cast<int>(sizeof(hdr) - 1))));
   char ms_buf[32];
@@ -2040,6 +2050,9 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.stats_aot_misses.store(0, std::memory_order_relaxed);
       ctx.stats_aot_adds.store(0, std::memory_order_relaxed);
       ctx.stats_aot_saves.store(0, std::memory_order_relaxed);
+      ctx.stats_aot_init_loaded.store(0, std::memory_order_relaxed);
+      ctx.stats_aot_init_bytes.store(0, std::memory_order_relaxed);
+      ctx.stats_aot_init_failed.store(0, std::memory_order_relaxed);
       ctx.timeline_event4 = MRCTransfer(static_cast<id>(ev4));
       dispatch_queue_attr_t qattr = dispatch_queue_attr_make_with_qos_class(
           DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
@@ -2358,6 +2371,14 @@ void Metal::Metal4RecordAotArchiveStats(bool hit, bool added, bool saved)
     ctx.stats_aot_adds.fetch_add(1, std::memory_order_relaxed);
   if (saved)
     ctx.stats_aot_saves.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Metal::Metal4RecordAotArchiveInit(bool loaded, u64 bytes, bool load_failed)
+{
+  auto& ctx = GetMetal4();
+  ctx.stats_aot_init_loaded.store(loaded ? 1u : 0u, std::memory_order_relaxed);
+  ctx.stats_aot_init_bytes.store(bytes, std::memory_order_relaxed);
+  ctx.stats_aot_init_failed.store(load_failed ? 1u : 0u, std::memory_order_relaxed);
 }
 
 void Metal::Metal4ClearMslLibraryCache()
@@ -2773,13 +2794,15 @@ int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
                               static_cast<size_t>(s.ts_cursor) * sizeof(MTL4TimestampHeapEntry))
               {
                 const auto* entries = static_cast<const MTL4TimestampHeapEntry*>([data bytes]);
+                const u32 safe_spans =
+                    std::min<u32>(s.span_count, Metal4ContextState::kMaxGpuSpansPerSlot);
                 double trace_span_us[Metal4ContextState::kMaxGpuSpansPerSlot];
                 if (match_race_trace)
                 {
-                  for (u32 si = 0; si < s.span_count; ++si)
+                  for (u32 si = 0; si < safe_spans; ++si)
                     trace_span_us[si] = -1.0;
                 }
-                for (u32 si = 0; si < s.span_count; ++si)
+                for (u32 si = 0; si < safe_spans; ++si)
                 {
                   const auto& sp = s.spans[si];
                   if (sp.start_idx < s.ts_cursor && sp.end_idx < s.ts_cursor &&
@@ -2802,7 +2825,7 @@ int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
                 if (match_race_trace)
                 {
                   std::lock_guard<std::mutex> rlk(ctx.race_trace_mtx);
-                  for (u32 si = 0; si < s.span_count; ++si)
+                  for (u32 si = 0; si < safe_spans; ++si)
                   {
                     if (trace_span_us[si] < 0.0)
                       continue;
@@ -2914,6 +2937,11 @@ int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
     ctx.slot_cursor = (chosen + 1) % Metal4ContextState::kSlotCount;
     id<MTL4CommandAllocator> alloc = static_cast<id<MTL4CommandAllocator>>(slot.allocator.Get());
     id<MTL4CommandBuffer> cb = static_cast<id<MTL4CommandBuffer>>(slot.cmdbuf.Get());
+    if (!alloc || !cb)
+    {
+      slot.in_use = false;
+      return -1;
+    }
     [alloc reset];
     [cb beginCommandBufferWithAllocator:alloc];
     if (label)
@@ -3510,6 +3538,8 @@ u64 Metal::Metal4CommitBatch(
           continue;
         id<MTL4CommandBuffer> cb =
             static_cast<id<MTL4CommandBuffer>>(ctx.slots[idx].cmdbuf.Get());
+        if (!cb)
+          continue;
         [cb endCommandBuffer];
         cbs[valid++] = cb;
       }
@@ -3595,7 +3625,8 @@ u64 Metal::Metal4CommitBatch(
         [q4 signalDrawable:drawable];
         [drawable present];
       }
-      [q4 signalEvent:static_cast<id<MTLSharedEvent>>(ctx.timeline_event4.Get()) value:tick];
+      if (ctx.timeline_event4.Get() != nil)
+        [q4 signalEvent:static_cast<id<MTLSharedEvent>>(ctx.timeline_event4.Get()) value:tick];
       if (signal_extra_shared_event && signal_extra_value > 0)
       {
         [q4 signalEvent:static_cast<id<MTLSharedEvent>>(signal_extra_shared_event)
@@ -3781,35 +3812,41 @@ struct Metal::PipelineBinaryArchive::ArchiveState
         {
           if (refresh_read_archive && !state->shutting_down.load(std::memory_order_acquire))
           {
+            // Perform filesystem rename and descriptor reload completely outside read_mtx so
+            // render/shader threads keep reading the previous immutable archive without stalling.
+            File::Rename(tmp_path, state->path);
             MRCOwned<id<MTLBinaryArchive>> reloaded;
+            NSString* ns_perm = [NSString stringWithUTF8String:state->path.c_str()];
+            NSURL* perm_url = ns_perm ? [NSURL fileURLWithPath:ns_perm] : nil;
+            if (perm_url && state->device)
             {
-              std::unique_lock<std::shared_mutex> wlock(state->read_mtx);
-              state->has_read_archive.store(false, std::memory_order_release);
-              state->read_archive = nullptr;
-              File::Rename(tmp_path, state->path);
-              NSString* ns_perm = [NSString stringWithUTF8String:state->path.c_str()];
-              NSURL* perm_url = ns_perm ? [NSURL fileURLWithPath:ns_perm] : nil;
-              if (perm_url && state->device)
+              auto rdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
+              [rdesc setUrl:perm_url];
+              NSError* rerr = nil;
+              id<MTLBinaryArchive> raw =
+                  [state->device.Get() newBinaryArchiveWithDescriptor:rdesc error:&rerr];
+              if (raw)
+                reloaded = MRCTransfer(raw);
+            }
+            if (reloaded)
+            {
+              MRCOwned<id<MTLBinaryArchive>> old_archive;
               {
-                auto rdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
-                [rdesc setUrl:perm_url];
-                NSError* rerr = nil;
-                id<MTLBinaryArchive> raw =
-                    [state->device.Get() newBinaryArchiveWithDescriptor:rdesc error:&rerr];
-                if (raw)
-                  reloaded = MRCTransfer(raw);
+                std::unique_lock<std::shared_mutex> wlock(state->read_mtx);
+                old_archive = std::move(state->read_archive);
+                state->read_archive = std::move(reloaded);
+                state->has_read_archive.store(true, std::memory_order_release);
               }
-              state->read_archive = std::move(reloaded);
-              state->has_read_archive.store(static_cast<bool>(state->read_archive),
-                                            std::memory_order_release);
+              // old_archive releases outside read_mtx.
             }
           }
           else
           {
+            MRCOwned<id<MTLBinaryArchive>> old_archive;
             {
               std::unique_lock<std::shared_mutex> wlock(state->read_mtx);
               state->has_read_archive.store(false, std::memory_order_release);
-              state->read_archive = nullptr;
+              old_archive = std::move(state->read_archive);
             }
             File::Rename(tmp_path, state->path);
           }
@@ -3855,7 +3892,7 @@ struct Metal::PipelineBinaryArchive::ArchiveState
   static void MaybeCheckpoint(dispatch_queue_t io_queue,
                               const std::shared_ptr<ArchiveState>& state)
   {
-    static constexpr u32 kCheckpointBatchCount = 64;
+    static constexpr u32 kCheckpointBatchCount = 256;
     if (!state || state->shutting_down.load(std::memory_order_acquire) || Metal::IsBackgrounded())
       return;
     if (state->added_count >= state->saved_count + kCheckpointBatchCount)
@@ -3953,13 +3990,18 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
       MRCOwned<id<MTLBinaryArchive>> read_archive;
       MRCOwned<id<MTLBinaryArchive>> write_archive;
 
+      bool init_loaded = false;
+      u64 init_bytes = 0;
+      bool init_failed = false;
       if (url && File::Exists(path))
       {
+        init_bytes = File::GetSize(path);
         auto rdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
         [rdesc setUrl:url];
         id<MTLBinaryArchive> raw_read = [device newBinaryArchiveWithDescriptor:rdesc error:&err];
         if (raw_read)
         {
+          init_loaded = true;
           read_archive = MRCTransfer(raw_read);
           err = nil;
           auto wdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
@@ -3971,10 +4013,12 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
         else
         {
           // Stale or incompatible archive (e.g., OS/driver update): silently discard and recreate.
+          init_failed = true;
           File::Delete(path);
           err = nil;
         }
       }
+      Metal::Metal4RecordAotArchiveInit(init_loaded, init_bytes, init_failed);
       if (!read_archive && !write_archive)
       {
         auto wdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
@@ -4056,7 +4100,7 @@ MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderP
                                           reflection:out_reflection
                                                error:out_error];
     // Archive asynchronously on a process-lifetime background serial queue (E-cores).
-    static constexpr u32 kMaxPendingAdds = 512;
+    static constexpr u32 kMaxPendingAdds = 1536;
     dispatch_queue_t io_queue = GetBinaryArchiveIoQueue();
     if (compiled && state && io_queue &&
         !BinaryArchiveMemoryWarning().load(std::memory_order_acquire) &&
@@ -4162,7 +4206,7 @@ MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComput
                                               options:MTLPipelineOptionArgumentInfo
                                            reflection:out_reflection
                                                 error:out_error];
-    static constexpr u32 kMaxPendingAdds = 512;
+    static constexpr u32 kMaxPendingAdds = 1536;
     dispatch_queue_t io_queue = GetBinaryArchiveIoQueue();
     if (compiled && state && io_queue &&
         !BinaryArchiveMemoryWarning().load(std::memory_order_acquire) &&
@@ -5653,6 +5697,11 @@ int Metal::MetalFXFrameInterpolator::AcquireFGSlot4(id* out_cb4, NSString* label
     }
     id<MTL4CommandAllocator> alloc = static_cast<id<MTL4CommandAllocator>>(slot.allocator.Get());
     id<MTL4CommandBuffer> cb = static_cast<id<MTL4CommandBuffer>>(slot.cmdbuf.Get());
+    if (!alloc || !cb)
+    {
+      slot.in_use = false;
+      return -1;
+    }
     [alloc reset];
     [cb beginCommandBufferWithAllocator:alloc];
     if (label)
