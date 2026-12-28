@@ -3048,6 +3048,17 @@ id<MTLTexture> Surface::StorageView() noexcept {
     return handles[current].StorageView();
 }
 
+id<MTLTexture> Surface::ShadowRenderView() noexcept {
+    flags |= VideoCore::SurfaceFlagBits::ShadowSource;
+    EnsureShaderStorage(true);
+    MaterializeDeferredBlit();
+    EnsureCurrentHandle();
+    is_storage = true;
+    InvalidateUploadedAlpha();
+    MarkCopyViewDirty();
+    return handles[current].StorageView();
+}
+
 id<MTLTexture> Surface::CopyImageView() noexcept {
     last_used_frame = runtime.CurrentFrame();
     copy_handle_last_used_frame = runtime.CurrentFrame();

@@ -239,7 +239,7 @@ constexpr MTLBlendFactor SanitizeDestBlendFactor(MTLBlendFactor f) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 22u;
+constexpr u32 kManifestVersion = 23u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -639,11 +639,11 @@ std::string PipelineCache::GetArchivePath() const {
     }
     const NSOperatingSystemVersion os_ver = [[NSProcessInfo processInfo] operatingSystemVersion];
     if (instance.IsMetal4Active()) {
-        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v11.mtl4archive", cache_dir, program_id,
+        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v12.mtl4archive", cache_dir, program_id,
                            instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                            static_cast<long>(os_ver.minorVersion));
     }
-    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v15.metallibarchive", cache_dir, program_id,
+    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v16.metallibarchive", cache_dir, program_id,
                        instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                        static_cast<long>(os_ver.minorVersion));
 }
@@ -713,7 +713,7 @@ void PipelineCache::OpenBinaryArchive() {
             if (@available(iOS 26.0, *)) {
                 const NSOperatingSystemVersion os_ver =
                     [[NSProcessInfo processInfo] operatingSystemVersion];
-                for (u32 legacy_ver : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u}) {
+                for (u32 legacy_ver : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u}) {
                     const std::string legacy_path = fmt::format(
                         "{}/{:016X}_{}_ios{}_{}_msl4_v{}.mtl4archive", cache_dir, program_id,
                         instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
@@ -2836,7 +2836,13 @@ MTLRenderPipelineDescriptor* PipelineCache::MakeRenderPipelineDescriptor(
     desc.vertexDescriptor = MakeVertexDescriptor(st.vertex_layout, st.is_trivial_vs);
     desc.rasterSampleCount = std::max<NSUInteger>(1u, st.attachments.sample_count);
 
-    if (!st.is_shadow_rendering && color_fmt != MTLPixelFormatInvalid) {
+    if (st.is_shadow_rendering) {
+        MTLRenderPipelineColorAttachmentDescriptor* ca = desc.colorAttachments[0];
+        ca.pixelFormat =
+            (color_fmt != MTLPixelFormatInvalid) ? color_fmt : MTLPixelFormatR32Uint;
+        ca.writeMask = MTLColorWriteMaskAll;
+        ca.blendingEnabled = NO;
+    } else if (color_fmt != MTLPixelFormatInvalid) {
         MTLRenderPipelineColorAttachmentDescriptor* ca = desc.colorAttachments[0];
         ca.pixelFormat = color_fmt;
 
@@ -3124,7 +3130,13 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
             const bool hw_blend = (st.blending.blend_enable != 0) &&
                                   !st.blending.rgb_blend_emulation &&
                                   !st.blending.alpha_blend_emulation;
-            if (!st.is_shadow_rendering && color_fmt != MTLPixelFormatInvalid) {
+            if (st.is_shadow_rendering) {
+                MTL4RenderPipelineColorAttachmentDescriptor* ca = desc4.colorAttachments[0];
+                ca.pixelFormat =
+                    (color_fmt != MTLPixelFormatInvalid) ? color_fmt : MTLPixelFormatR32Uint;
+                ca.writeMask = MTLColorWriteMaskAll;
+                ca.blendingState = MTL4BlendStateDisabled;
+            } else if (color_fmt != MTLPixelFormatInvalid) {
                 MTL4RenderPipelineColorAttachmentDescriptor* ca = desc4.colorAttachments[0];
                 ca.pixelFormat = color_fmt;
                 u32 mask = st.blending.color_write_mask;

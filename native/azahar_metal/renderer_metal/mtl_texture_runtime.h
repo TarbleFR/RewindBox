@@ -606,6 +606,7 @@ public:
     id<MTLTexture> StencilView() noexcept;
     id<MTLTexture> RawStencilView() noexcept;
     id<MTLTexture> StorageView() noexcept;
+    id<MTLTexture> ShadowRenderView() noexcept;
     id<MTLTexture> CustomNormalView() const noexcept { return handles[Type::Custom].Texture(); }
 #endif
 

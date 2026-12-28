@@ -125,6 +125,7 @@ private:
     id<MTLTexture> current_color{nil};
     id<MTLTexture> current_depth{nil};
     id<MTLTexture> current_shadow_tex{nil};
+    id<MTLTexture> current_shadow_parent{nil};
     id<MTLTexture> last_closed_depth_tex{nil};
     MTLPixelFormat current_color_format{MTLPixelFormatInvalid};
     MTLPixelFormat current_depth_format{MTLPixelFormatInvalid};

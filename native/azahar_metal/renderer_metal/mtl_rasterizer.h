@@ -211,7 +211,6 @@ private:
 #ifdef __OBJC__
     std::array<id<MTLTexture>, 7> bound_textures{};
     std::array<id<MTLSamplerState>, 3> bound_samplers{};
-    id<MTLTexture> bound_shadow_rw{nil};
     id<MTLTexture> const_unshadowed_2d_storage{nil};
 
     // Per-encoder binding cache to eliminate redundant Metal encoder calls
@@ -225,7 +224,6 @@ private:
     u32 bound_lut_rgba_off{0xFFFFFFFFu};
     std::array<id<MTLTexture>, 7> bound_enc_textures{};
     std::array<id<MTLSamplerState>, 3> bound_enc_samplers{};
-    id<MTLTexture> bound_enc_shadow_rw{nil};
 #endif
 };
 

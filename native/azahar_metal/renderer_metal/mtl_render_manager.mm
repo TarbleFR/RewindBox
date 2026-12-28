@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <utility>
 
 #include "common/scope_exit.h"
@@ -28,7 +29,8 @@ bool RenderManager::UsesTexture(id<MTLTexture> tex) const noexcept {
     if ((!active_encoder && !active_encoder4) || !tex) {
         return false;
     }
-    return current_color == tex || current_depth == tex;
+    return current_color == tex || current_depth == tex || current_shadow_tex == tex ||
+           current_shadow_parent == tex;
 }
 
 void RenderManager::EmitMidPassBlitBarrier4() {
@@ -122,27 +124,38 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
 
     Surface* color_surf = shadow_rendering ? nullptr : color_surf_in;
     Surface* depth_surf = shadow_rendering ? nullptr : depth_surf_in;
-    if (color_surf) {
-        color_surf->EnsureCurrentHandle();
+    id<MTLTexture> shadow_rt = nil;
+    id<MTLTexture> shadow_parent = nil;
+    if (shadow_rendering) {
+        if (!color_surf_in) {
+            EndRendering();
+            return;
+        }
+        shadow_rt = color_surf_in->ShadowRenderView();
+        shadow_parent = color_surf_in->Texture();
+        if (!shadow_rt || shadow_rt.pixelFormat != MTLPixelFormatR32Uint) {
+            EndRendering();
+            return;
+        }
+    } else {
+        if (color_surf) {
+            color_surf->EnsureCurrentHandle();
+        }
+        if (depth_surf) {
+            depth_surf->EnsureCurrentHandle();
+        }
     }
-    if (depth_surf) {
-        depth_surf->EnsureCurrentHandle();
-    }
-    id<MTLTexture> color_tex = color_surf ? color_surf->Texture() : nil;
+    id<MTLTexture> color_tex = shadow_rendering ? shadow_rt : (color_surf ? color_surf->Texture() : nil);
     id<MTLTexture> depth_tex = depth_surf ? depth_surf->Texture() : nil;
-    const u32 color_lvl = shadow_rendering ? 0u : framebuffer->ColorLevel();
+    const u32 color_lvl = framebuffer->ColorLevel();
     const u32 depth_lvl = shadow_rendering ? 0u : framebuffer->DepthLevel();
 
     u32 full_w = 0;
     u32 full_h = 0;
     bool mismatched_dims = false;
     if (shadow_rendering) {
-        full_w = std::max<u32>(1u, framebuffer->Width());
-        full_h = std::max<u32>(1u, framebuffer->Height());
-        // Flush any pending clear on the shadow storage texture before binding it read/write.
-        if (color_surf_in) {
-            color_surf_in->EnsureMaterialized();
-        }
+        full_w = std::max<u32>(1u, static_cast<u32>(shadow_rt.width) >> color_lvl);
+        full_h = std::max<u32>(1u, static_cast<u32>(shadow_rt.height) >> color_lvl);
     } else if (color_tex && depth_tex) {
         const u32 cw = std::max<u32>(1u, static_cast<u32>(color_tex.width) >> color_lvl);
         const u32 ch = std::max<u32>(1u, static_cast<u32>(color_tex.height) >> color_lvl);
@@ -171,7 +184,9 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             ? std::clamp<u32>(std::max(draw_scissor.bottom, draw_scissor.top), 1u, full_h)
             : full_h;
 
-    const bool color_needs_clear = color_surf && color_surf->HasPendingClear();
+    const bool color_needs_clear = shadow_rendering
+                                       ? (color_surf_in && color_surf_in->HasPendingClear())
+                                       : (color_surf && color_surf->HasPendingClear());
     const bool depth_needs_clear = depth_surf && depth_surf->HasPendingClear();
     bool has_stencil_att =
         depth_tex != nil && depth_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
@@ -250,6 +265,8 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         }
         if (color_surf) {
             color_surf->last_used_frame = color_surf->runtime.CurrentFrame();
+        } else if (shadow_rendering && color_surf_in) {
+            color_surf_in->last_used_frame = color_surf_in->runtime.CurrentFrame();
         }
         // Only count a new render pass after the fast-path merge above returns!
         bool clear_after_discard = false;
@@ -439,11 +456,30 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
 
         const auto fill_descriptor = [&](auto* desc) {
             if (shadow_rendering) {
-                // Attachmentless shadow pass: fragment shader writes shadow_buffer [[texture(7)]]
-                // via raster_order_group(0), avoiding simultaneous color-attachment/storage hazard.
-                desc.renderTargetWidth = target_w;
-                desc.renderTargetHeight = target_h;
-                desc.defaultRasterSampleCount = 1;
+                // Apple Silicon TBDR programmable blending on R32Uint [[color(0)]]: keeps all
+                // UpdateShadow() RMWs inside on-chip tile memory and fuses full-surface clears
+                // directly into MTLLoadActionClear (zero DRAM read/write clear pass or ROG stall).
+                MTLRenderPassColorAttachmentDescriptor* att = desc.colorAttachments[0];
+                att.texture = shadow_rt;
+                att.level = color_lvl;
+                att.slice = 0;
+                if (color_needs_clear) {
+                    const auto cv = color_surf_in->ConsumePendingClear();
+                    color_surf_in->MarkCopyViewDirty();
+                    const auto to_u8 = [](f32 v) noexcept -> u32 {
+                        return static_cast<u32>(std::clamp<s32>(
+                            static_cast<s32>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)), 0,
+                            255));
+                    };
+                    const u32 packed = to_u8(cv.color[0]) | (to_u8(cv.color[1]) << 8u) |
+                                       (to_u8(cv.color[2]) << 16u) | (to_u8(cv.color[3]) << 24u);
+                    att.loadAction = MTLLoadActionClear;
+                    att.clearColor = MTLClearColorMake(static_cast<double>(packed), 0.0, 0.0, 0.0);
+                } else {
+                    att.loadAction = MTLLoadActionLoad;
+                }
+                att.storeAction = MTLStoreActionStore;
+                color_fmt = MTLPixelFormatR32Uint;
                 return;
             }
             if (mismatched_dims || is_trimmed) {
@@ -537,8 +573,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             }
         };
 
-        id<MTLTexture> shadow_tex =
-            (shadow_rendering && color_surf_in) ? color_surf_in->Texture() : nil;
         if (instance.IsMetal4Active()) {
 #if RB_HAS_METAL4_SDK
             if (@available(iOS 26.0, *)) {
@@ -558,8 +592,11 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 std::array<id<MTLTexture>, 2> pass_writes{};
                 u32 pass_write_count = 0;
                 if (shadow_rendering) {
-                    if (shadow_tex) {
-                        pass_writes[pass_write_count++] = shadow_tex;
+                    if (shadow_rt) {
+                        pass_writes[pass_write_count++] = shadow_rt;
+                    }
+                    if (shadow_parent && shadow_parent != shadow_rt) {
+                        pass_writes[pass_write_count++] = shadow_parent;
                     }
                 } else {
                     if (color_tex) {
@@ -576,10 +613,13 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 [enc4 setArgumentTable:(id<MTL4ArgumentTable>)scheduler.FsArgTable()
                               atStages:MTLRenderStageFragment];
                 active_encoder4 = enc4;
-                if (shadow_tex) {
-                    scheduler.NoteTextureTouchedInCb4(shadow_tex);
+                if (shadow_rt) {
+                    scheduler.NoteTextureTouchedInCb4(shadow_rt);
                 }
-                if (color_tex) {
+                if (shadow_parent && shadow_parent != shadow_rt) {
+                    scheduler.NoteTextureTouchedInCb4(shadow_parent);
+                }
+                if (!shadow_rendering && color_tex) {
                     scheduler.NoteTextureTouchedInCb4(color_tex);
                 }
                 if (depth_tex) {
@@ -607,7 +647,8 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         }
         current_color = color_tex;
         current_depth = depth_tex;
-        current_shadow_tex = shadow_tex;
+        current_shadow_tex = shadow_rt;
+        current_shadow_parent = shadow_parent;
         current_color_level = color_lvl;
         current_depth_level = depth_lvl;
         current_width = std::max<u32>(1u, target_w);
@@ -622,6 +663,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         if (shadow_rendering) {
             if (color_surf_in) {
                 color_surf_in->InvalidateUniformClear();
+                color_surf_in->InvalidateOuterPadClear();
                 color_surf_in->InvalidateUploadedAlpha();
             }
         } else {
@@ -720,7 +762,7 @@ void RenderManager::EndRendering() {
 #endif
             active_encoder4 = nil;
             if (current_shadow_pass) {
-                scheduler.MarkRenderWrite4(current_shadow_tex, nil);
+                scheduler.MarkRenderWrite4(current_shadow_tex, current_shadow_parent);
             } else {
                 id<MTLTexture> w_color =
                     (current_color && current_color.storageMode != MTLStorageModeMemoryless)
@@ -755,6 +797,7 @@ void RenderManager::EndRendering() {
         current_color = nil;
         current_depth = nil;
         current_shadow_tex = nil;
+        current_shadow_parent = nil;
         current_color_level = 0;
         current_depth_level = 0;
         if (active_trim_idx >= 0 && active_trim_idx < static_cast<int>(kTrimHistorySize) &&

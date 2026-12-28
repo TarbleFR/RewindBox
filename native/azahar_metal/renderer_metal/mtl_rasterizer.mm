@@ -2153,12 +2153,6 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             user_config.use_custom_normal.Assign(1);
         }
     }
-
-    if (shadow_rendering && fb_color_id) {
-        bound_shadow_rw = res_cache.GetSurface(fb_color_id).StorageView();
-    } else {
-        bound_shadow_rw = nil;
-    }
 }
 
 void RasterizerMetal::RefreshCachedVSPica() {
@@ -3602,7 +3596,6 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
         bound_lut_rgba_off = 0xFFFFFFFFu;
         bound_enc_textures.fill(nil);
         bound_enc_samplers.fill(nil);
-        bound_enc_shadow_rw = nil;
     }
 
     id<MTLBuffer> ubuf = uniform_buffer.Handle();
@@ -3680,12 +3673,6 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
                 bound_enc_textures[TEXTURE_SLOT_NORMAL] = bound_textures[TEXTURE_SLOT_NORMAL];
                 scheduler.NoteTextureTouchedInCb4(bound_textures[TEXTURE_SLOT_NORMAL]);
             }
-            if (bound_shadow_rw && bound_enc_shadow_rw != bound_shadow_rw) {
-                scheduler.EnsureFragmentTextureReadable4(enc4_obj, bound_shadow_rw);
-                [fs_tbl setTexture:bound_shadow_rw.gpuResourceID atIndex:7];
-                bound_enc_shadow_rw = bound_shadow_rw;
-                scheduler.NoteTextureTouchedInCb4(bound_shadow_rw);
-            }
         }
 #endif
         return;
@@ -3750,10 +3737,6 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
         bound_enc_textures[TEXTURE_SLOT_NORMAL] != bound_textures[TEXTURE_SLOT_NORMAL]) {
         [enc setFragmentTexture:bound_textures[TEXTURE_SLOT_NORMAL] atIndex:TEXTURE_SLOT_NORMAL];
         bound_enc_textures[TEXTURE_SLOT_NORMAL] = bound_textures[TEXTURE_SLOT_NORMAL];
-    }
-    if (bound_shadow_rw && bound_enc_shadow_rw != bound_shadow_rw) {
-        [enc setFragmentTexture:bound_shadow_rw atIndex:7];
-        bound_enc_shadow_rw = bound_shadow_rw;
     }
 }
 
@@ -4773,13 +4756,11 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             color_surf->Texture() == active_color &&
             framebuffer->ColorLevel() == renderpass_cache.ActiveColorLevel() &&
             renderpass_cache.CurrentWidth() >= sc_r && renderpass_cache.CurrentHeight() >= sc_t) {
-            bool active_depth_bound = (bound_shadow_rw == active_depth);
-            if (!active_depth_bound) {
-                for (u32 slot = 0; slot <= TEXTURE_SLOT_NORMAL; ++slot) {
-                    if (bound_textures[slot] == active_depth) {
-                        active_depth_bound = true;
-                        break;
-                    }
+            bool active_depth_bound = false;
+            for (u32 slot = 0; slot <= TEXTURE_SLOT_NORMAL; ++slot) {
+                if (bound_textures[slot] == active_depth) {
+                    active_depth_bound = true;
+                    break;
                 }
             }
             if (!active_depth_bound) {
@@ -4811,9 +4792,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
         if (user_config.use_custom_normal != 0 && bound_textures[TEXTURE_SLOT_NORMAL]) {
             initial_reads[initial_read_count++] = bound_textures[TEXTURE_SLOT_NORMAL];
-        }
-        if (bound_shadow_rw) {
-            initial_reads[initial_read_count++] = bound_shadow_rw;
         }
     }
 
@@ -5170,10 +5148,8 @@ void RasterizerMetal::ResetBoundTexturesToNull() {
     bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube.SampleView();
     bound_textures[TEXTURE_SLOT_NORMAL] = null_2d.SampleView();
     bound_samplers.fill(null_smp.Handle());
-    bound_shadow_rw = nil;
     bound_enc_textures.fill(nil);
     bound_enc_samplers.fill(nil);
-    bound_enc_shadow_rw = nil;
 }
 
 void RasterizerMetal::ClearAll(bool flush) {

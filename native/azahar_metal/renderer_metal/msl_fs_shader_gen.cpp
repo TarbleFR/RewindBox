@@ -217,8 +217,9 @@ public:
             blend_logic_fb_fetch ||
             (!is_shadow && !alpha_never && !depth_only_noop && tex0_fb_fetch_used);
 
-        result.writes_depth = write_frag_depth;
-        result.uses_framebuffer_fetch = use_fb_fetch && !depth_only_noop;
+        result.writes_depth = write_frag_depth && !is_shadow;
+        result.uses_framebuffer_fetch =
+            (use_fb_fetch || (is_shadow && !alpha_never)) && !depth_only_noop;
         result.is_shadow_rendering = is_shadow;
         result.alpha_test_never = alpha_never;
         result.depth_only_noop = depth_only_noop;
@@ -290,7 +291,7 @@ public:
             }
         }
 
-        if (write_frag_depth) {
+        if (!is_shadow && write_frag_depth) {
             out += "struct GuestFragOut {\n"
                    "    half4 color [[color(0)]];\n"
                    "    float depth [[depth(any)]];\n"
@@ -299,7 +300,7 @@ public:
 
         // Function signature (only bind textures/buffers/samplers actually referenced)
         if (is_shadow) {
-            out += "fragment void guest_fs_main(\n";
+            out += "fragment uint4 guest_fs_main(\n";
         } else if (write_frag_depth) {
             out += "fragment GuestFragOut guest_fs_main(\n";
         } else {
@@ -354,10 +355,8 @@ public:
                 need_smp0 = true;
             }
             if (is_shadow) {
-                out += ",\n    texture2d<uint, access::read_write> shadow_buffer [[texture(7), "
-                       "raster_order_group(0)]]";
-            }
-            if (use_fb_fetch) {
+                out += ",\n    uint4 fb_shadow [[color(0)]]";
+            } else if (use_fb_fetch) {
                 out += ",\n    half4 fb_dst_color [[color(0)]]";
             }
             if (need_smp0) {
@@ -375,12 +374,12 @@ public:
         // Early exit if alpha test is Never
         if (alpha_never) {
             out += "    discard_fragment();\n";
-            if (write_frag_depth) {
+            if (is_shadow) {
+                out += "    return uint4(0u);\n}\n";
+            } else if (write_frag_depth) {
                 out += "    return GuestFragOut{half4(0.0h), 0.0f};\n}\n";
-            } else if (!is_shadow) {
-                out += "    return half4(0.0h);\n}\n";
             } else {
-                out += "}\n";
+                out += "    return half4(0.0h);\n}\n";
             }
             result.source = std::move(out);
             return result;
@@ -583,12 +582,13 @@ public:
         if (config.texture.fog_mode == TexturingRegs::FogMode::Fog) {
             WriteFog();
         } else if (config.texture.fog_mode == TexturingRegs::FogMode::Gas) {
-            if (write_frag_depth) {
+            if (is_shadow) {
+                out += "    discard_fragment();\n"
+                       "    return uint4(0u);\n}\n";
+            } else if (write_frag_depth) {
                 out += "    return GuestFragOut{half4(0.0h), depth};\n}\n";
-            } else if (!is_shadow) {
-                out += "    return half4(0.0h);\n}\n";
             } else {
-                out += "}\n";
+                out += "    return half4(0.0h);\n}\n";
             }
             result.source = std::move(out);
             return result;
@@ -2447,7 +2447,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         default: return;
         }
         const char* ret_stmt = cur_is_shadow
-                                   ? "return;"
+                                   ? "return uint4(0u);"
                                    : (cur_write_frag_depth ? "return GuestFragOut{half4(0.0h), 0.0f};"
                                                            : "return half4(0.0h);");
         out += fmt::format("    if (!(int(rint(float({}) * 255.0f)) {} fs.alphatest_ref)) "
@@ -2468,13 +2468,10 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
     void WriteShadowStore() {
         out += "    uint sh_d = uint(saturate(depth) * float(0xFFFFFF));\n"
                "    uint sh_s = uint(float(saturate(combiner_output.g)) * 255.0f);\n"
-               "    uint2 sh_coord = uint2(in.position.xy);\n"
-               "    uint old_sh = shadow_buffer.read(sh_coord).x;\n"
+               "    uint old_sh = fb_shadow.x;\n"
                "    uint new_sh = UpdateShadow(old_sh, sh_d, sh_s, "
                "fs.shadow_bias_constant, fs.shadow_bias_linear);\n"
-               "    if (new_sh != old_sh) {\n"
-               "        shadow_buffer.write(uint4(new_sh, 0u, 0u, 0u), sh_coord);\n"
-               "    }\n";
+               "    return uint4(new_sh, 0u, 0u, 0u);\n";
     }
 
     std::string BlendFactorExpr(FramebufferRegs::BlendFactor f, bool is_alpha) {
