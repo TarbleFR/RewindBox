@@ -9398,6 +9398,7 @@ struct CachedInterpreter::FastFpHandlers
 s32 CachedInterpreter::ExecuteFpBurst(PowerPC::PowerPCState& ppc_state, const void* payload,
                                       const void* const* ci_pages, const u32* ci_dbat)
 {
+  static_assert(offsetof(FpBurstOperands, ops) == 8);
   const auto& ops = *static_cast<const FpBurstOperands*>(payload);
   const u32 count = ops.count;
   const size_t total_bytes = 8u + static_cast<size_t>(count) * sizeof(FpBurstOperands::Op);

@@ -914,7 +914,6 @@ struct CachedInterpreter::FpBurstOperands
   u32 pad1;
   Op ops[kMaxOps];
 };
-static_assert(offsetof(CachedInterpreter::FpBurstOperands, ops) == 8);
 
 // RewindBox CIR+: 8-byte payload (16-byte record total = 5.3 B/inst) for fused 3-op PPC
 // stack-frame prologue (stwu rA,d0(rA); mflr rT; stw rT,d1(rA)) and epilogue
