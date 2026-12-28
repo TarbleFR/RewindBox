@@ -774,18 +774,18 @@ kernel void azahar_fg_luma_pyramid(
     uint2 gid [[thread_position_in_grid]],
     uint2 tid [[thread_position_in_threadgroup]]) {
     threadgroup half sh[16][16];
-    constexpr sampler lin(coord::pixel, address::clamp_to_edge, filter::linear);
+    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);
     const uint qw = dst4.get_width();
     const uint qh = dst4.get_height();
-    const uint2 cg = min(gid, uint2(max(qw, 1u) - 1u, max(qh, 1u) - 1u));
-    const float2 base = float2(cg * 4u);
-    const half4 s00 = src.sample(lin, base + float2(1.0f, 1.0f));
-    const half4 s10 = src.sample(lin, base + float2(3.0f, 1.0f));
-    const half4 s01 = src.sample(lin, base + float2(1.0f, 3.0f));
-    const half4 s11 = src.sample(lin, base + float2(3.0f, 3.0f));
     const uint hw = dst_half.get_width();
     const uint hh = dst_half.get_height();
+    const uint2 max_h = uint2(max(hw, 1u) - 1u, max(hh, 1u) - 1u);
+    const float2 inv_h = 1.0f / float2(max(hw, 1u), max(hh, 1u));
     const uint2 hbase = gid * 2u;
+    const half4 s00 = src.sample(lin, (float2(min(hbase, max_h)) + 0.5f) * inv_h);
+    const half4 s10 = src.sample(lin, (float2(min(hbase + uint2(1u, 0u), max_h)) + 0.5f) * inv_h);
+    const half4 s01 = src.sample(lin, (float2(min(hbase + uint2(0u, 1u), max_h)) + 0.5f) * inv_h);
+    const half4 s11 = src.sample(lin, (float2(min(hbase + uint2(1u, 1u), max_h)) + 0.5f) * inv_h);
     if (hbase.x < hw && hbase.y < hh) {
         dst_half.write(half4(s00.rgb, 1.0h), hbase);
         if (hbase.x + 1u < hw) dst_half.write(half4(s10.rgb, 1.0h), hbase + uint2(1u, 0u));

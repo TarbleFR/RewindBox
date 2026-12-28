@@ -962,8 +962,18 @@ bool PresentEnhancer::EnsureFiResources(Scheduler& scheduler, u32 surf_w, u32 su
                 return false;
             }
 
-            const u32 mv_w = std::max<u32>(surf_w / 4u, 16u);
-            const u32 mv_h = std::max<u32>(surf_h / 4u, 16u);
+            constexpr u32 kMaxFiInterpPixels = 480'000u;
+            u32 mv_w = std::max<u32>(surf_w / 4u, 16u);
+            u32 mv_h = std::max<u32>(surf_h / 4u, 16u);
+            const u64 raw_interp_px = static_cast<u64>(mv_w * 2u) * static_cast<u64>(mv_h * 2u);
+            if (raw_interp_px > kMaxFiInterpPixels) {
+                const double scale = std::sqrt(static_cast<double>(kMaxFiInterpPixels) /
+                                               static_cast<double>(raw_interp_px));
+                mv_w = std::max<u32>(
+                    16u, static_cast<u32>(std::floor(static_cast<double>(mv_w) * scale)) & ~7u);
+                mv_h = std::max<u32>(
+                    16u, static_cast<u32>(std::floor(static_cast<double>(mv_h) * scale)) & ~7u);
+            }
             const u32 interp_w = mv_w * 2u;
             const u32 interp_h = mv_h * 2u;
             const u32 l16_w = std::max<u32>(mv_w / 4u, 8u);
