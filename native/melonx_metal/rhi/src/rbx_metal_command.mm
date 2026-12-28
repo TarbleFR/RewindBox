@@ -2638,6 +2638,15 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                           visibilityOptions:preVis];
             ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
             ctx->m4BarCompIntra.fetch_add(1u, std::memory_order_relaxed);
+            if (preRawStages != 0u) {
+                if (ctx->m4PreloadBlitOverflow || ctx->m4PreloadDispatchOverflow || dstRange.resource == nullptr) {
+                    ctx->m4CiOpq.fetch_add(1u, std::memory_order_relaxed);
+                } else {
+                    ctx->m4CiRaw.fetch_add(1u, std::memory_order_relaxed);
+                }
+            } else {
+                ctx->m4CiWar.fetch_add(1u, std::memory_order_relaxed);
+            }
             if ((preIntraAfter & kM4StageBlit) != 0u) {
                 ctx->m4PreloadBlitReadRanges.clear();
                 if ((preRawStages & kM4StageBlit) != 0u) {
@@ -2753,6 +2762,19 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                       visibilityOptions:vis];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4BarCompIntra.fetch_add(1u, std::memory_order_relaxed);
+        if (!canDropExplicit && ctx->m4ComputeEncExplicitBarrierAfter != 0u) {
+            ctx->m4CiExp.fetch_add(1u, std::memory_order_relaxed);
+        } else if (rawStages != 0u) {
+            if (ctx->m4ComputeDispatchOpaque || ctx->m4ComputeBlitOverflow ||
+                ctx->inPassComputeHasUntrackedBinds || dstRange.resource == nullptr ||
+                ctx->m4ComputeDispatchWriteTexOpaque) {
+                ctx->m4CiOpq.fetch_add(1u, std::memory_order_relaxed);
+            } else {
+                ctx->m4CiRaw.fetch_add(1u, std::memory_order_relaxed);
+            }
+        } else {
+            ctx->m4CiWar.fetch_add(1u, std::memory_order_relaxed);
+        }
         ctx->m4ComputeEncDirtyStages &= ~rawStages;
         ctx->m4ComputeEncExplicitBarrierAfter &= ~rawStages;
         if ((intraAfter & kM4StageBlit) != 0u) {
@@ -2945,6 +2967,19 @@ void PrepareM4ComputeDispatchBarrierLocked(
                       visibilityOptions:vis];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4BarCompIntra.fetch_add(1u, std::memory_order_relaxed);
+        if (!canDropExplicit && ctx->m4ComputeEncExplicitBarrierAfter != 0u) {
+            ctx->m4CiExp.fetch_add(1u, std::memory_order_relaxed);
+        } else if (rawStages != 0u) {
+            if (curOpaque || ctx->m4ComputeDispatchOpaque || ctx->m4ComputeBlitOverflow ||
+                ctx->inPassComputeHasUntrackedBinds || opaqueReadConflict ||
+                curWriteTexOpaque || ctx->m4ComputeDispatchWriteTexOpaque) {
+                ctx->m4CiOpq.fetch_add(1u, std::memory_order_relaxed);
+            } else {
+                ctx->m4CiRaw.fetch_add(1u, std::memory_order_relaxed);
+            }
+        } else {
+            ctx->m4CiWar.fetch_add(1u, std::memory_order_relaxed);
+        }
         ctx->m4ComputeEncDirtyStages &= ~rawStages;
         ctx->m4ComputeEncExplicitBarrierAfter &= ~rawStages;
         if ((intraAfter & kM4StageBlit) != 0u) {
@@ -3026,6 +3061,10 @@ static void FlushDeferredM4RenderQueueBarrierLocked(
                     visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4BarRenQ.fetch_add(1u, std::memory_order_relaxed);
+        if ((effectiveDirty & (kM4StageVertex | kM4StageFragment)) != 0u) ctx->m4RqR.fetch_add(1u, std::memory_order_relaxed);
+        if ((effectiveDirty & kM4StageDispatch) != 0u) ctx->m4RqC.fetch_add(1u, std::memory_order_relaxed);
+        if ((effectiveDirty & kM4StageBlit) != 0u) ctx->m4RqB.fetch_add(1u, std::memory_order_relaxed);
+        if (preloadStages != 0u) ctx->m4RqP.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4ActiveCoveredPreloadStages |= needV
             ? (kM4StageVertex | kM4StageFragment)
             : kM4StageFragment;
@@ -3058,6 +3097,9 @@ static inline void PrepareM4RenderDrawLocked(
                     visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4BarRenQ.fetch_add(1u, std::memory_order_relaxed);
+        if ((ctx->m4QueueDirtyStagesForVertex & (kM4StageVertex | kM4StageFragment)) != 0u) ctx->m4RqR.fetch_add(1u, std::memory_order_relaxed);
+        if ((ctx->m4QueueDirtyStagesForVertex & kM4StageDispatch) != 0u) ctx->m4RqC.fetch_add(1u, std::memory_order_relaxed);
+        if ((ctx->m4QueueDirtyStagesForVertex & kM4StageBlit) != 0u) ctx->m4RqB.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4QueueDirtyStagesForVertex = 0u;
         ctx->m4DirtyBufferWriteStagesForVertex = 0u;
         ctx->m4ActiveCoveredPreloadStages |= kM4StageVertex;
@@ -3710,6 +3752,10 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
             ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
             ctx->m4BarRenQ.fetch_add(1u, std::memory_order_relaxed);
             if (!isDedicated) {
+                if ((effectiveDirty & (kM4StageVertex | kM4StageFragment)) != 0u) ctx->m4RqR.fetch_add(1u, std::memory_order_relaxed);
+                if ((effectiveDirty & kM4StageDispatch) != 0u) ctx->m4RqC.fetch_add(1u, std::memory_order_relaxed);
+                if ((effectiveDirty & kM4StageBlit) != 0u) ctx->m4RqB.fetch_add(1u, std::memory_order_relaxed);
+                if (preloadStages != 0u) ctx->m4RqP.fetch_add(1u, std::memory_order_relaxed);
                 ctx->m4ActiveCoveredPreloadStages |= needVertexUpfront
                     ? (kM4StageVertex | kM4StageFragment)
                     : kM4StageFragment;
@@ -4515,6 +4561,17 @@ bool EncodeInternalComputeDispatchLocked(
                                   visibilityOptions:vis];
                     ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
                     ctx->m4BarCompIntra.fetch_add(1u, std::memory_order_relaxed);
+                    if (ctx->m4ComputeEncExplicitBarrierAfter != 0u) {
+                        ctx->m4CiExp.fetch_add(1u, std::memory_order_relaxed);
+                    } else if (rawStages != 0u) {
+                        if (ctx->m4ComputeBlitOverflow || ctx->m4ComputeDispatchOpaque) {
+                            ctx->m4CiOpq.fetch_add(1u, std::memory_order_relaxed);
+                        } else {
+                            ctx->m4CiRaw.fetch_add(1u, std::memory_order_relaxed);
+                        }
+                    } else {
+                        ctx->m4CiWar.fetch_add(1u, std::memory_order_relaxed);
+                    }
                     ctx->m4ComputeEncDirtyStages &= ~rawStages;
                     ctx->m4ComputeEncExplicitBarrierAfter &= ~rawStages;
                     if ((intraAfter & kM4StageBlit) != 0u) {

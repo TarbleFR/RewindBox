@@ -1071,11 +1071,19 @@ struct DeviceContext {
     uint64_t lastPreloadM4Tick = 0ull;
     std::atomic<uint64_t> m4Commits{0};
     std::atomic<uint64_t> m4Barriers{0};
-    // [temp-probe] Seg 88 attribution: break down 429-476 barriers/frame across 4 buckets.
+    // [temp-probe] Seg 88/91 attribution: break down barriers across 4 buckets + compI/renQ reasons.
     std::atomic<uint64_t> m4BarCompQ{0};
     std::atomic<uint64_t> m4BarCompIntra{0};
     std::atomic<uint64_t> m4BarRenQ{0};
     std::atomic<uint64_t> m4BarRenV{0};
+    std::atomic<uint64_t> m4CiExp{0};
+    std::atomic<uint64_t> m4CiOpq{0};
+    std::atomic<uint64_t> m4CiRaw{0};
+    std::atomic<uint64_t> m4CiWar{0};
+    std::atomic<uint64_t> m4RqR{0};
+    std::atomic<uint64_t> m4RqC{0};
+    std::atomic<uint64_t> m4RqB{0};
+    std::atomic<uint64_t> m4RqP{0};
     std::atomic<uint64_t> m4SlotWaits{0};
     std::atomic<uint64_t> m4SlotWaitUs{0};
     uint32_t featureFlags = 0u;
