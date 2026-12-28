@@ -229,7 +229,7 @@ inline constexpr uint32_t kMaxFramesInFlight            = 2u;
 #if TARGET_OS_OSX
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
 #else
-inline constexpr size_t   kMaxCompiledShaderCache       = 64u;
+inline constexpr size_t   kMaxCompiledShaderCache       = 128u;
 #endif
 inline constexpr size_t   kMaxArgRingPoolChunks            = 2u;
 inline constexpr size_t   kMaxUploadRingPoolChunks         = 2u;
@@ -980,7 +980,7 @@ struct DeviceContext {
     bool hasMetal4Compiler = false;
     id metalFxCompiler4 = nil;        // lazy id<MTL4Compiler> dedicated to MetalFX Spatial Scaler only
     std::mutex m4CompilerRegistryMutex;
-    std::array<std::shared_ptr<Metal4WorkerCompilerSlot>, 2> sharedM4CaptureSlots;
+    std::array<std::shared_ptr<Metal4WorkerCompilerSlot>, 1> sharedM4CaptureSlots;
     std::vector<std::shared_ptr<Metal4WorkerCompilerSlot>> m4WorkerCompilers;
     id queue4 = nil;                  // id<MTL4CommandQueue>
     id timelineEvent4 = nil;          // id<MTLSharedEvent>

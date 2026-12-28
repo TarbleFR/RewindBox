@@ -2737,7 +2737,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                 for (const auto &b : batches) totalHarvested += b.harvestedCount;
                 NSError *lastFailErr = nil;
 
-                auto pickNextShardIndex = [&]() -> uint32_t {
+                auto pickNextShardIndex = [&](bool *outAllFull) -> uint32_t {
                     uint32_t freeShard = 0u;
                     uint64_t smallestBytes = UINT64_MAX;
                     uint32_t smallestShard = localShardIdx;
@@ -2752,6 +2752,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                                 smallestShard = s;
                             }
                         }
+                        if (outAllFull) *outAllFull = (freeShard == 0u);
                         return (freeShard != 0u) ? freeShard : smallestShard;
                     }
                     for (uint32_t s = 1u; s <= kMaxMetal4ArchiveShards; ++s) {
@@ -2768,12 +2769,29 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                             smallestShard = s;
                         }
                     }
+                    if (outAllFull) *outAllFull = (freeShard == 0u);
                     return (freeShard != 0u) ? freeShard : smallestShard;
+                };
+
+                auto restoreBatchToSlot = [&](DetachedSerializerBatch &failed) {
+                    if (!failed.serializer || !failed.originSlot) return;
+                    std::lock_guard<std::mutex> capLk(failed.originSlot->captureMutex);
+                    if (!failed.originSlot->serializer) {
+                        failed.originSlot->serializer = failed.serializer;
+                        failed.originSlot->capturedPsoHashes = std::move(failed.capturedHashes);
+                        failed.originSlot->harvestedCount.store(failed.harvestedCount, std::memory_order_release);
+                    }
+                    failed.serializer = nil;
                 };
 
                 for (auto &batch : batches) {
                     bool writingPrimary = !localPrimaryWritten;
-                    uint32_t targetShard = writingPrimary ? 0u : pickNextShardIndex();
+                    bool allShardsFull = false;
+                    uint32_t targetShard = writingPrimary ? 0u : pickNextShardIndex(&allShardsFull);
+                    if (!writingPrimary && allShardsFull && batch.harvestedCount < 24u) {
+                        restoreBatchToSlot(batch);
+                        continue;
+                    }
                     NSString *dstPath = writingPrimary
                         ? reqBasePath
                         : [NSString stringWithFormat:@"%@.s%u", reqBasePath, targetShard];
@@ -2794,16 +2812,6 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                         serialized = NO;
                     }
                     batch.serializer = nil;
-                    auto restoreBatchToSlot = [&](DetachedSerializerBatch &failed) {
-                        if (!failed.serializer || !failed.originSlot) return;
-                        std::lock_guard<std::mutex> capLk(failed.originSlot->captureMutex);
-                        if (!failed.originSlot->serializer) {
-                            failed.originSlot->serializer = failed.serializer;
-                            failed.originSlot->capturedPsoHashes = std::move(failed.capturedHashes);
-                            failed.originSlot->harvestedCount.store(failed.harvestedCount, std::memory_order_release);
-                        }
-                        failed.serializer = nil;
-                    };
                     if (!serialized) {
                         failSlots++;
                         if (serErr) lastFailErr = serErr;
@@ -4333,7 +4341,6 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 directArgWriteOk);
         }
 
-        rbx_metal::CompiledShaderCacheEntry evictedCacheEntry;
         std::lock_guard<std::mutex> lock(ctx->mutex);
         if (!ctx->device || (ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire))) {
             return RBX_METAL_ERR_NO_DEVICE;
@@ -4422,78 +4429,8 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         rec.spirvSize = desc->spirv_byte_length;
         rec.compileFlags = compileFlags;
 
-        size_t totalCachedShaders = 0u;
-        for (const auto &[ck, cvec] : ctx->compiledShaderCache) {
-            (void)ck;
-            totalCachedShaders += cvec.size();
-        }
-        if (totalCachedShaders >= rbx_metal::kMaxCompiledShaderCache) {
-            uint64_t lruKey = 0ull;
-            size_t lruIdx = SIZE_MAX;
-            uint64_t bestTick = UINT64_MAX;
-            for (const auto &[ck, cvec] : ctx->compiledShaderCache) {
-                for (size_t i = 0; i < cvec.size(); ++i) {
-                    if (cvec[i].lastUseTick < bestTick) {
-                        bestTick = cvec[i].lastUseTick;
-                        lruKey = ck;
-                        lruIdx = i;
-                    }
-                }
-            }
-            if (lruIdx != SIZE_MAX) {
-                auto evIt = ctx->compiledShaderCache.find(lruKey);
-                if (evIt != ctx->compiledShaderCache.end() && lruIdx < evIt->second.size()) {
-                    // Move evicted Obj-C driver objects out of ctx->mutex before releasing.
-                    evictedCacheEntry = std::move(evIt->second[lruIdx]);
-                    evIt->second.erase(evIt->second.begin() + static_cast<ptrdiff_t>(lruIdx));
-                    if (evIt->second.empty()) {
-                        ctx->compiledShaderCache.erase(evIt);
-                    }
-                    totalCachedShaders--;
-                }
-            }
-        }
-        if (totalCachedShaders < rbx_metal::kMaxCompiledShaderCache) {
-            rbx_metal::CompiledShaderCacheEntry ce;
-            ce.library = library;
-            ce.function = fn;
-            ce.stage = desc->stage;
-            ce.firstVbSlot = firstVbSlot;
-            ce.tgSizeX = tgX;
-            ce.tgSizeY = tgY;
-            ce.tgSizeZ = tgZ;
-            ce.needsBufferSizes = needsBufSizes;
-            ce.preciseMath = desc->precise_math;
-            ce.hasDualSourceOutput = hasDualSrc;
-            ce.mslHash = mslHashVal;
-            ce.entryName = std::move(entryName);
-            ce.bindings = std::move(bindings);
-            for (uint32_t s = 0u; s < 8u; ++s) ce.setArgBufSlot[s] = setArgBufSlot[s];
-            for (uint32_t s = 0u; s < 4u; ++s) {
-                ce.extraSetKind[s] = extraSetKind[s];
-                ce.extraSetSamplerOffset[s] = extraSetSamplerOffset[s];
-                ce.setBufferSizesArgId[s] = setBufferSizesArgId[s];
-                ce.setArgEncoders[s] = encs[s];
-                ce.setArgEncodedLength[s] = encLens[s];
-                ce.setArgAlignment[s] = encAligns[s];
-                ce.setDefaults[s] = std::move(setDefaults[s]);
-                ce.setArgDescs[s] = std::move(setArgDescs[s]);
-                ce.setSlotKind[s] = std::move(slotKind[s]);
-                ce.setSlotTexType[s] = std::move(slotTexType[s]);
-                ce.setSlotWritable[s] = std::move(slotWritable[s]);
-                ce.setDefaultBytes[s] = std::move(defaultBytes[s]);
-                ce.setDefaultDummyBitmask[s] = defaultDummyMask[s];
-                ce.setSlotByteOffset[s] = std::move(slotByteOffset[s]);
-                ce.setDirectArgWriteOk[s] = directArgWriteOk[s];
-            }
-            ce.spirvHashHi = cacheHash;
-            ce.spirvHashLo = cacheHashLo;
-            ce.spirvSize = desc->spirv_byte_length;
-            ce.compileFlags = compileFlags;
-            ce.lastUseTick = ++ctx->shaderCacheUseCounter;
-            ctx->compiledShaderCache[cacheHash].push_back(std::move(ce));
-        }
-
+        // Victim cache policy: live shaders are already indexed in liveShaderIndex;
+        // promote only destroyed shaders into compiledShaderCache inside rbx_metal_shader_destroy.
         uint64_t handle = ctx->shaders.insert(std::move(rec));
         IndexLiveShaderLocked(ctx, handle, cacheHash);
         ctx->shadersCompiled.fetch_add(1u, std::memory_order_relaxed);
@@ -4531,11 +4468,99 @@ void rbx_metal_shader_destroy(rbx_metal_device_t device, rbx_metal_shader_t shad
     if (shader == 0) return;
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return;
+    // Declare evictedCacheEntry before ctx->mutex so released Obj-C objects drop outside the lock.
+    rbx_metal::CompiledShaderCacheEntry evictedCacheEntry;
+    (void)evictedCacheEntry;
     std::lock_guard<std::mutex> lock(ctx->mutex);
     auto it = ctx->shaders.find(shader);
     if (it == ctx->shaders.end()) return;
     uint64_t hashHi = it->second.spirvHashHi;
     UnindexLiveShaderLocked(ctx, shader, hashHi);
+    auto &rec = it->second;
+    if (rec.library && rec.function && hashHi != 0ull) {
+        auto dupIt = ctx->compiledShaderCache.find(hashHi);
+        if (dupIt != ctx->compiledShaderCache.end()) {
+            for (auto &existing : dupIt->second) {
+                if (existing.spirvHashHi == rec.spirvHashHi &&
+                    existing.spirvHashLo == rec.spirvHashLo &&
+                    existing.spirvSize == rec.spirvSize &&
+                    existing.compileFlags == rec.compileFlags) {
+                    existing.lastUseTick = ++ctx->shaderCacheUseCounter;
+                    ctx->shaders.erase(it);
+                    return;
+                }
+            }
+        }
+        size_t totalCachedShaders = 0u;
+        for (const auto &[ck, cvec] : ctx->compiledShaderCache) {
+            (void)ck;
+            totalCachedShaders += cvec.size();
+        }
+        if (totalCachedShaders >= rbx_metal::kMaxCompiledShaderCache) {
+            uint64_t lruKey = 0ull;
+            size_t lruIdx = SIZE_MAX;
+            uint64_t bestTick = UINT64_MAX;
+            for (const auto &[ck, cvec] : ctx->compiledShaderCache) {
+                for (size_t i = 0; i < cvec.size(); ++i) {
+                    if (cvec[i].lastUseTick < bestTick) {
+                        bestTick = cvec[i].lastUseTick;
+                        lruKey = ck;
+                        lruIdx = i;
+                    }
+                }
+            }
+            if (lruIdx != SIZE_MAX) {
+                auto evIt = ctx->compiledShaderCache.find(lruKey);
+                if (evIt != ctx->compiledShaderCache.end() && lruIdx < evIt->second.size()) {
+                    evictedCacheEntry = std::move(evIt->second[lruIdx]);
+                    evIt->second.erase(evIt->second.begin() + static_cast<ptrdiff_t>(lruIdx));
+                    if (evIt->second.empty()) {
+                        ctx->compiledShaderCache.erase(evIt);
+                    }
+                    totalCachedShaders--;
+                }
+            }
+        }
+        if (totalCachedShaders < rbx_metal::kMaxCompiledShaderCache) {
+            rbx_metal::CompiledShaderCacheEntry ce;
+            ce.library = std::move(rec.library);
+            ce.function = std::move(rec.function);
+            ce.stage = rec.stage;
+            ce.firstVbSlot = rec.firstVbSlot;
+            ce.tgSizeX = rec.tgSizeX;
+            ce.tgSizeY = rec.tgSizeY;
+            ce.tgSizeZ = rec.tgSizeZ;
+            ce.needsBufferSizes = rec.needsBufferSizes;
+            ce.preciseMath = rec.preciseMath;
+            ce.hasDualSourceOutput = rec.hasDualSourceOutput;
+            ce.mslHash = rec.mslHash;
+            ce.entryName = std::move(rec.entryName);
+            ce.bindings = std::move(rec.bindings);
+            for (uint32_t s = 0u; s < 8u; ++s) ce.setArgBufSlot[s] = rec.setArgBufSlot[s];
+            for (uint32_t s = 0u; s < 4u; ++s) {
+                ce.extraSetKind[s] = rec.extraSetKind[s];
+                ce.extraSetSamplerOffset[s] = rec.extraSetSamplerOffset[s];
+                ce.setBufferSizesArgId[s] = rec.setBufferSizesArgId[s];
+                ce.setArgEncoders[s] = rec.setDirectArgWriteOk[s] ? nil : rec.setArgEncoders[s];
+                ce.setArgEncodedLength[s] = rec.setArgEncodedLength[s];
+                ce.setArgAlignment[s] = rec.setArgAlignment[s];
+                ce.setDefaults[s] = std::move(rec.setDefaults[s]);
+                ce.setSlotKind[s] = std::move(rec.setSlotKind[s]);
+                ce.setSlotTexType[s] = std::move(rec.setSlotTexType[s]);
+                ce.setSlotWritable[s] = std::move(rec.setSlotWritable[s]);
+                ce.setDefaultBytes[s] = std::move(rec.setDefaultBytes[s]);
+                ce.setDefaultDummyBitmask[s] = rec.setDefaultDummyBitmask[s];
+                ce.setSlotByteOffset[s] = std::move(rec.setSlotByteOffset[s]);
+                ce.setDirectArgWriteOk[s] = rec.setDirectArgWriteOk[s];
+            }
+            ce.spirvHashHi = rec.spirvHashHi;
+            ce.spirvHashLo = rec.spirvHashLo;
+            ce.spirvSize = rec.spirvSize;
+            ce.compileFlags = rec.compileFlags;
+            ce.lastUseTick = ++ctx->shaderCacheUseCounter;
+            ctx->compiledShaderCache[hashHi].push_back(std::move(ce));
+        }
+    }
     ctx->shaders.erase(it);
 }
 

@@ -787,7 +787,7 @@ internal sealed class MetalRenderer : IRenderer
             {
                 int dirtyPsos = _shaderCache.DirtyCompiles;
                 int dirtyStages = _shaderCache.DirtyStages;
-                bool quietCandidate = dirtyPsos >= 48 || dirtyStages >= 128;
+                bool quietCandidate = dirtyPsos >= 64 || (dirtyStages >= 192 && dirtyPsos >= 32);
                 bool capCandidate = dirtyPsos >= 320;
                 if (quietCandidate || capCandidate)
                 {
@@ -799,7 +799,7 @@ internal sealed class MetalRenderer : IRenderer
                     if (shouldSave &&
                         Interlocked.CompareExchange(ref _lastArchiveCheckpointTick, nowTick, prevArchTick) == prevArchTick)
                     {
-                        _shaderCache.TryScheduleQuietCheckpoint(48, 128);
+                        _shaderCache.TryScheduleQuietCheckpoint(32, 192);
                     }
                 }
             }

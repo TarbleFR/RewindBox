@@ -5749,10 +5749,10 @@ rbx_metal_status_t rbx_metal_memory_trim(
                 const size_t keepShaderEntries = memWarn
                     ? 0u
                     : ((hardPressure || devCurBytes >= (1050ull * 1024ull * 1024ull))
-                        ? 16u
+                        ? 32u
                         : ((critical || devCurBytes >= (900ull * 1024ull * 1024ull))
-                            ? 32u
-                            : 64u));
+                            ? 64u
+                            : 128u));
                 if (totalCached > keepShaderEntries) {
                     std::vector<uint64_t> ticks;
                     ticks.reserve(totalCached);

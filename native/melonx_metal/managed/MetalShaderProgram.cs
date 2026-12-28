@@ -956,12 +956,13 @@ internal sealed class MetalDeferredStagePool : IDisposable
 
     public void SaveDiskIndex()
     {
-        string idxPath;
-        MemoryOwner<byte> owner = null;
-        byte[] soh = null;
-        int totalLen = 0;
+        byte[] buf = null;
+        string idxPath = null;
+        bool wrote = false;
         try
         {
+            const int ChunkBytes = 16384;
+            buf = s_sohScratchPool.Rent(ChunkBytes);
             lock (_lock)
             {
                 if (!_indexDirty || !IsDiskBacked || string.IsNullOrWhiteSpace(_diskIndexPath) || _diskIndex.Count == 0)
@@ -969,51 +970,57 @@ internal sealed class MetalDeferredStagePool : IDisposable
                     return;
                 }
                 idxPath = _diskIndexPath;
-                int count = _diskIndex.Count;
-                totalLen = 24 + count * DiskIndexRecordBytes;
-                RentScratch(totalLen, out owner, out soh, out Span<byte> data);
-                BinaryPrimitives.WriteUInt64LittleEndian(data.Slice(0, 8), DiskIndexMagic);
-                BinaryPrimitives.WriteUInt32LittleEndian(data.Slice(8, 4), DiskIndexVersion);
-                BinaryPrimitives.WriteUInt32LittleEndian(data.Slice(12, 4), (uint)count);
-                BinaryPrimitives.WriteInt64LittleEndian(data.Slice(16, 8), _spillOffset);
-                int i = 0;
-                foreach (var kv in _diskIndex)
-                {
-                    int off = 24 + i * DiskIndexRecordBytes;
-                    BinaryPrimitives.WriteUInt64LittleEndian(data.Slice(off, 8), kv.Key.HashHi);
-                    BinaryPrimitives.WriteUInt64LittleEndian(data.Slice(off + 8, 8), kv.Key.HashLo);
-                    BinaryPrimitives.WriteInt32LittleEndian(data.Slice(off + 16, 4), kv.Key.RawLength);
-                    BinaryPrimitives.WriteInt32LittleEndian(data.Slice(off + 20, 4), kv.Value.StoredLength);
-                    byte flags = 0;
-                    if (kv.Value.DeclaresPointSize) flags |= 1;
-                    if (kv.Value.Compressed) flags |= 2;
-                    data[off + 24] = flags;
-                    data[off + 25] = 0;
-                    data[off + 26] = 0;
-                    data[off + 27] = 0;
-                    BinaryPrimitives.WriteInt64LittleEndian(data.Slice(off + 28, 8), kv.Value.Offset);
-                    i++;
-                }
-                _indexDirty = false;
-            }
-            try
-            {
                 string tmpPath = idxPath + ".tmp";
-                ReadOnlySpan<byte> outSpan = owner != null ? owner.Span.Slice(0, totalLen) : soh.AsSpan(0, totalLen);
-                using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 16384))
+                try
                 {
-                    fs.Write(outSpan);
+                    using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, ChunkBytes))
+                    {
+                        Span<byte> hdr = buf.AsSpan(0, 24);
+                        BinaryPrimitives.WriteUInt64LittleEndian(hdr.Slice(0, 8), DiskIndexMagic);
+                        BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(8, 4), DiskIndexVersion);
+                        BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(12, 4), (uint)_diskIndex.Count);
+                        BinaryPrimitives.WriteInt64LittleEndian(hdr.Slice(16, 8), _spillOffset);
+                        int bufPos = 24;
+                        foreach (var kv in _diskIndex)
+                        {
+                            if (bufPos + DiskIndexRecordBytes > ChunkBytes)
+                            {
+                                fs.Write(buf, 0, bufPos);
+                                bufPos = 0;
+                            }
+                            Span<byte> rec = buf.AsSpan(bufPos, DiskIndexRecordBytes);
+                            BinaryPrimitives.WriteUInt64LittleEndian(rec.Slice(0, 8), kv.Key.HashHi);
+                            BinaryPrimitives.WriteUInt64LittleEndian(rec.Slice(8, 8), kv.Key.HashLo);
+                            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(16, 4), kv.Key.RawLength);
+                            BinaryPrimitives.WriteInt32LittleEndian(rec.Slice(20, 4), kv.Value.StoredLength);
+                            byte flags = 0;
+                            if (kv.Value.DeclaresPointSize) flags |= 1;
+                            if (kv.Value.Compressed) flags |= 2;
+                            rec[24] = flags;
+                            rec[25] = 0;
+                            rec[26] = 0;
+                            rec[27] = 0;
+                            BinaryPrimitives.WriteInt64LittleEndian(rec.Slice(28, 8), kv.Value.Offset);
+                            bufPos += DiskIndexRecordBytes;
+                        }
+                        if (bufPos > 0)
+                        {
+                            fs.Write(buf, 0, bufPos);
+                        }
+                    }
+                    File.Move(tmpPath, idxPath, overwrite: true);
+                    _indexDirty = false;
+                    wrote = true;
                 }
-                File.Move(tmpPath, idxPath, overwrite: true);
-            }
-            catch
-            {
-                lock (_lock) { _indexDirty = true; }
+                catch
+                {
+                    if (!wrote) _indexDirty = true;
+                }
             }
         }
         finally
         {
-            ReturnScratch(owner, soh);
+            if (buf != null) s_sohScratchPool.Return(buf);
         }
     }
 
@@ -1077,7 +1084,7 @@ internal sealed class MetalDeferredStagePool : IDisposable
         }
 
         bool declaresPointSize = isVertex && SpirvDeclaresPointSize(rawSpirv);
-        using var compMs = rawSpirv.Length >= 512 ? MemoryStreamManager.Shared.GetStream() : null;
+        using var compMs = (!IsDiskBacked && rawSpirv.Length >= 512) ? MemoryStreamManager.Shared.GetStream() : null;
         bool useComp = false;
         if (compMs != null)
         {
@@ -1471,7 +1478,7 @@ internal sealed class MetalShaderCache : IDisposable
     }
 
     private const ulong ObservedManifestMagic = 0x4F50534F4D313031UL; // "OPSOM101"
-    private const uint ObservedManifestVersion = 1u;
+    private const uint ObservedManifestVersion = 2u;
     private const int MaxObservedManifestPsos = 4096;
     private const int MaxManifestPsosPerProgram = 8;
 
@@ -1889,7 +1896,8 @@ internal sealed class MetalShaderCache : IDisposable
                     string cacheDir = Path.Combine(baseDir, safeScope, "cache", "metal");
                     Directory.CreateDirectory(cacheDir);
                     _stagePool.InitializeDiskBacking(cacheDir);
-                    LoadObservedManifest(Path.Combine(cacheDir, "observed_pso_v1.manifest"));
+                    TryDeleteLegacyArchive(Path.Combine(cacheDir, "observed_pso_v1.manifest"));
+                    LoadObservedManifest(Path.Combine(cacheDir, "observed_pso_v2.manifest"));
                     TryDeleteLegacyArchive(Path.Combine(cacheDir, "archive_v2.mtlarchive"));
                     TryDeleteLegacyArchive(Path.Combine(cacheDir, "archive_v3.mtlarchive"));
                     _archivePath = Path.Combine(cacheDir, "archive_v4.mtlarchive");
@@ -2875,6 +2883,11 @@ internal sealed class MetalProgram : IProgram
             // and look up the archived PSO outside _compileSync so QOS_CLASS_BACKGROUND never
             // priority-inverts RenderThread, then hold _compileSync only for the 1 us swap.
             ulong vsHandle = 0;
+            ulong altVsHandle = 0;
+            RbxMetalShaderBinding[] altVsBindings = null;
+            uint altFirstVb = 0;
+            bool altVsNeedsSizes = false;
+            bool altFlipVertY = !matchedFlipVertY;
             ulong fsHandle = 0;
             ulong pso = 0;
             bool retained = false;
@@ -2967,19 +2980,45 @@ internal sealed class MetalProgram : IProgram
                         Volatile.Read(ref _nativeReady) == 0 &&
                         Volatile.Read(ref _compileClaimed) == 0)
                     {
-                        // Pre-create remaining observed PSOs sharing (FlipVertY, EnablePointSize) BEFORE
-                        // publishing _nativeReady=1 so Dispose/eviction can never race or leak native handles.
+                        // Pre-create remaining observed PSOs (including the opposite FlipVertY orientation
+                        // when present in the manifest) BEFORE publishing _nativeReady=1 so Dispose/eviction
+                        // can never race or leak native handles.
                         extraPsos = new List<(GraphicsPipelineKey, ulong)>(matchedManifestEntries.Count - 1);
+                        bool altVsTried = false;
                         for (int mi = 1; mi < matchedManifestEntries.Count; mi++)
                         {
                             var me = matchedManifestEntries[mi];
-                            if ((me.FlipVertY != 0) != matchedFlipVertY || me.EnablePointSize != 0) continue;
+                            if (me.EnablePointSize != 0) continue;
+                            bool meFlip = me.FlipVertY != 0;
                             if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _nativeReady) != 0) break;
+                            ulong useVs = vsHandle;
+                            if (meFlip != matchedFlipVertY)
+                            {
+                                if (!altVsTried)
+                                {
+                                    altVsTried = true;
+                                    if (!CompileSingleStage(
+                                            vsSpan,
+                                            RbxMetalShaderStage.Vertex,
+                                            enablePointSize: false,
+                                            flipVertY: altFlipVertY,
+                                            out altVsHandle,
+                                            out altVsBindings,
+                                            out altFirstVb,
+                                            out altVsNeedsSizes,
+                                            out _))
+                                    {
+                                        altVsHandle = 0;
+                                    }
+                                }
+                                if (altVsHandle == 0) continue;
+                                useVs = altVsHandle;
+                            }
                             RbxMetalRenderPipelineDesc extraDesc = me.ToDesc(_shaderCache.NativeHandle);
-                            extraDesc.VertexShader = vsHandle;
+                            extraDesc.VertexShader = useVs;
                             extraDesc.FragmentShader = fsHandle;
                             extraDesc.ArchiveOnlyFastLookup = 1;
-                            GraphicsPipelineKey extraKey = BuildKeyFromDescAndClass(in extraDesc, (RbxMetalTopologyClass)me.TopologyClass, flipVertY: matchedFlipVertY, isMetal4: _shaderCache.IsMetal4);
+                            GraphicsPipelineKey extraKey = BuildKeyFromDescAndClass(in extraDesc, (RbxMetalTopologyClass)me.TopologyClass, flipVertY: meFlip, isMetal4: _shaderCache.IsMetal4);
                             if (extraKey.Equals(key)) continue;
                             bool dup = false;
                             for (int ei = 0; ei < extraPsos.Count; ei++)
@@ -3018,6 +3057,19 @@ internal sealed class MetalProgram : IProgram
                                 Volatile.Write(ref _initialVertexVariantIdx, initVsIdx);
                                 Volatile.Write(ref _vertexVariantHandles[initVsIdx], vsHandle);
                                 Volatile.Write(ref _vertexVariantAttempted[initVsIdx], 1);
+                                if (altVsHandle != 0)
+                                {
+                                    int altVsIdx = GetVertexVariantIndex(enablePointSize: false, flipVertY: altFlipVertY);
+                                    PrepareBindingLayout(altVsBindings, out uint altVsSetsMask, out uint altVsTboSetsMask, out int[] altVsSetOffsets);
+                                    _vertexVariantBindings[altVsIdx] = altVsBindings;
+                                    _vertexVariantSetsMasks[altVsIdx] = altVsSetsMask;
+                                    _vertexVariantTboSetsMasks[altVsIdx] = altVsTboSetsMask;
+                                    _vertexVariantSetOffsets[altVsIdx] = altVsSetOffsets;
+                                    _vertexVariantFirstVbSlots[altVsIdx] = altFirstVb;
+                                    _vertexVariantNeedsSizes[altVsIdx] = altVsNeedsSizes;
+                                    Volatile.Write(ref _vertexVariantHandles[altVsIdx], altVsHandle);
+                                    Volatile.Write(ref _vertexVariantAttempted[altVsIdx], 1);
+                                }
                                 _vertexDeclaresPointSize = vsRef.Value.Entry.DeclaresPointSize;
                                 _vertexStageKey = vsRef.Value.Key;
                                 _vertexStageEntry = vsRef.Value.Entry;
@@ -3076,6 +3128,7 @@ internal sealed class MetalProgram : IProgram
                 {
                     if (pso != 0) MetalRhiNative.PipelineDestroy(_device, pso);
                     if (fsHandle != 0) MetalRhiNative.ShaderDestroy(_device, fsHandle);
+                    if (altVsHandle != 0) MetalRhiNative.ShaderDestroy(_device, altVsHandle);
                     if (vsHandle != 0) MetalRhiNative.ShaderDestroy(_device, vsHandle);
                 }
             }
