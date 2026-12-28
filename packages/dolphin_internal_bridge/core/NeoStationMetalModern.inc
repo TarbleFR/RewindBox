@@ -5716,10 +5716,7 @@ int Metal::MetalFXFrameInterpolator::AcquireFGSlot4(id* out_cb4, NSString* label
     id<MTL4CommandAllocator> alloc = static_cast<id<MTL4CommandAllocator>>(slot.allocator.Get());
     id<MTL4CommandBuffer> cb = static_cast<id<MTL4CommandBuffer>>(slot.cmdbuf.Get());
     if (!alloc || !cb)
-    {
-      slot.in_use = false;
       return -1;
-    }
     [alloc reset];
     [cb beginCommandBufferWithAllocator:alloc];
     if (label)
