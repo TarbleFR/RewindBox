@@ -894,9 +894,6 @@ void ReleaseRingPoolsLocked(
             if (len <= kArgRingChunkBytes && ctx->argRingFree.size() < keepFreeCount) {
                 ctx->argRingFree.push_back(b);
             } else {
-                if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
-                    [b setPurgeableState:MTLPurgeableStateEmpty];
-                }
                 UntrackResidencyResourceLocked(ctx, b, len);
                 reclaimed += len;
             }
@@ -916,9 +913,6 @@ void ReleaseRingPoolsLocked(
             if (len <= kUploadRingChunkBytes && ctx->uploadRingFree.size() < keepFreeCount) {
                 ctx->uploadRingFree.push_back(b);
             } else {
-                if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
-                    [b setPurgeableState:MTLPurgeableStateEmpty];
-                }
                 UntrackResidencyResourceLocked(ctx, b, len);
                 reclaimed += len;
             }
@@ -936,9 +930,6 @@ void ReleaseRingPoolsLocked(
             if (len <= kPrivateScratchRingChunkBytes && ctx->privateScratchRingFree.size() < keepFreeCount) {
                 ctx->privateScratchRingFree.push_back(b);
             } else {
-                if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
-                    [b setPurgeableState:MTLPurgeableStateEmpty];
-                }
                 UntrackResidencyResourceLocked(ctx, b, len);
                 reclaimed += len;
             }
@@ -1357,16 +1348,8 @@ void DrainDeferredRetirementsLocked(DeviceContext *ctx, bool forceAll) {
                 }
             }
         }
-        // Mark retired idle TBO fallback backing buffers volatile so iOS can instantly reclaim
-        // up to 32 MiB under system memory pressure while preserving zero-alloc reuse when free.
-        for (auto &entry : ctx->tboFallbackPool) {
-            if (entry.buffer && !entry.isVolatile &&
-                entry.retireSeq <= completed &&
-                (m4Idle || entry.retireM4Tick <= doneM4)) {
-                [entry.buffer setPurgeableState:MTLPurgeableStateVolatile];
-                entry.isVolatile = true;
-            }
-        }
+        // Pooled TBO fallback buffers remain tracked by the committed MTLResidencySet;
+        // never call setPurgeableState:Volatile on residency-tracked resources.
     }
 }
 

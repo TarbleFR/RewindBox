@@ -4000,10 +4000,7 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
                 ctx->tboFallbackPoolBytes + rec.fallbackBackingSize <= rbx_metal::kMaxTboFallbackPoolBytes) {
                 uint64_t retireSeq = inUse ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u) : 0ull;
                 uint64_t retireM4 = inUse ? rbx_metal::NextRetireM4TickLocked(ctx) : 0ull;
-                bool markVolatile = !inUse;
-                if (markVolatile) {
-                    [rec.backingBuffer setPurgeableState:MTLPurgeableStateVolatile];
-                }
+                bool markVolatile = false;
                 ctx->tboFallbackPool.push_back(rbx_metal::PooledBackingBuffer{
                     rec.backingBuffer, rec.fallbackBackingSize, retireSeq, retireM4, markVolatile});
                 ctx->tboFallbackPoolBytes += rec.fallbackBackingSize;
@@ -5831,14 +5828,8 @@ rbx_metal_status_t rbx_metal_memory_trim(
                         ++idx;
                     }
                 }
-                for (auto &entry : ctx->tboFallbackPool) {
-                    if (entry.buffer && !entry.isVolatile &&
-                        entry.retireSeq <= completedSeq &&
-                        (m4Idle || entry.retireM4Tick <= doneM4)) {
-                        [entry.buffer setPurgeableState:MTLPurgeableStateVolatile];
-                        entry.isVolatile = true;
-                    }
-                }
+                // Pooled TBO fallback buffers stay tracked by the committed MTLResidencySet;
+                // never mark them MTLPurgeableStateVolatile while resident.
             }
             if (constrained) {
                 {
