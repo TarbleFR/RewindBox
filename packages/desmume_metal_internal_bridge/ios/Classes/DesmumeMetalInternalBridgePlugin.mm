@@ -195,12 +195,11 @@ static inline void DesmumeMetalSetLightingConfigSafe(const NeoDesmumeMetalAPI* a
 static inline NeoDesmumeMetalLightingConfig DesmumeMetalDefaultLightingForTheme(uint32_t resolvedTheme,
                                                                                  BOOL enabled,
                                                                                  uint32_t texFilterMode) {
+    (void)texFilterMode;
     NeoDesmumeMetalLightingConfig cfg{};
     cfg.structSize = sizeof(cfg);
     cfg.aoDistance = (resolvedTheme == NEO_NDS_THEME_RPG_DARK) ? 1.1f : 1.2f;
-    cfg.textureFilterMode = (texFilterMode <= NEO_NDS_TEX_FILTER_NATIVE)
-                                ? texFilterMode
-                                : NEO_NDS_TEX_FILTER_AUTO;
+    cfg.textureFilterMode = enabled ? NEO_NDS_TEX_FILTER_ANIME4K_HD : NEO_NDS_TEX_FILTER_NATIVE;
     if (!enabled || resolvedTheme == NEO_NDS_THEME_2D_HYBRID) {
         cfg.aoMode = NEO_NDS_AO_OFF;
         cfg.smoothedModels = 0u;
@@ -222,7 +221,7 @@ static inline NeoDesmumeMetalLightingConfig DesmumeMetalParseLightingConfig(NSDi
     NeoDesmumeMetalLightingConfig cfg{};
     cfg.structSize = sizeof(cfg);
     cfg.aoDistance = 1.2f;
-    cfg.textureFilterMode = NEO_NDS_TEX_FILTER_AUTO;
+    cfg.textureFilterMode = NEO_NDS_TEX_FILTER_ANIME4K_HD;
     if (outHasExplicit) *outHasExplicit = NO;
     if (![dict isKindOfClass:NSDictionary.class]) return cfg;
     if ([dict[@"aoMode"] respondsToSelector:@selector(unsignedIntValue)]) {
@@ -245,9 +244,9 @@ static inline NeoDesmumeMetalLightingConfig DesmumeMetalParseLightingConfig(NSDi
     }
     if ([dict[@"textureFilterMode"] respondsToSelector:@selector(unsignedIntValue)]) {
         const uint32_t rawF = [dict[@"textureFilterMode"] unsignedIntValue];
-        cfg.textureFilterMode = (rawF <= NEO_NDS_TEX_FILTER_NATIVE)
-                                    ? rawF
-                                    : NEO_NDS_TEX_FILTER_AUTO;
+        cfg.textureFilterMode = (rawF == NEO_NDS_TEX_FILTER_NATIVE)
+                                    ? NEO_NDS_TEX_FILTER_NATIVE
+                                    : NEO_NDS_TEX_FILTER_ANIME4K_HD;
     }
     if (outHasExplicit && [dict[@"hasPerGameLightingOverride"] respondsToSelector:@selector(boolValue)]) {
         *outHasExplicit = [dict[@"hasPerGameLightingOverride"] boolValue];
@@ -2421,19 +2420,15 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 - (void)setRewindBoxPresetEnabled:(BOOL)enabled {
     NeoDesmumeMetalGraphicsConfig nc = self.graphicsConfig;
     const uint32_t resolvedTheme = DesmumeMetalGetResolvedVisualThemeSafe(_api);
-    const uint32_t curTexFilter =
-        (self.lightingConfig.textureFilterMode <= NEO_NDS_TEX_FILTER_NATIVE)
-            ? self.lightingConfig.textureFilterMode
-            : NEO_NDS_TEX_FILTER_AUTO;
-    NeoDesmumeMetalLightingConfig nl = DesmumeMetalDefaultLightingForTheme(resolvedTheme, enabled, curTexFilter);
+    const uint32_t texFilter = enabled ? NEO_NDS_TEX_FILTER_ANIME4K_HD : NEO_NDS_TEX_FILTER_NATIVE;
+    NeoDesmumeMetalLightingConfig nl = DesmumeMetalDefaultLightingForTheme(resolvedTheme, enabled, texFilter);
     if (enabled) {
-        const BOOL isNativeTex = (curTexFilter == NEO_NDS_TEX_FILTER_NATIVE);
         self.shadowMode = 2u;      // Auto theme lighting & shadows
         self.smaaPreset = 2u;      // High fused 3D anti-aliasing
         self.msaaSamples = 1u;     // Avoid redundant MSAA stacking over post-AA
-        nc.textureScaling = isNativeTex ? 1u : 4u;
-        nc.textureSmoothing = isNativeTex ? 0u : 1u;
-        nc.postFilter = isNativeTex ? NEO_NDS_POST_NEAREST : NEO_NDS_POST_HD_SMOOTH;
+        nc.textureScaling = 4u;
+        nc.textureSmoothing = 1u;
+        nc.postFilter = NEO_NDS_POST_HD_SMOOTH;
     } else {
         self.shadowMode = 0u;
         self.smaaPreset = 0u;
@@ -2450,106 +2445,6 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     DesmumeMetalSetLightingConfigSafe(_api, &nl);
     self.graphicsConfig = nc;
     [self commitGraphicsChange];
-}
-
-- (NSString*)textureFilterLabel:(uint32_t)mode {
-    switch (mode) {
-        case NEO_NDS_TEX_FILTER_ANIME4K_HD:
-            return DMMLoc(self.localeTag, @"Anime4K HD", @"Anime4K HD");
-        case NEO_NDS_TEX_FILTER_REDS_REMASTER:
-            return DMMLoc(self.localeTag, @"reDS Remaster", @"reDS Remaster");
-        case NEO_NDS_TEX_FILTER_NATIVE:
-            return DMMLoc(self.localeTag, @"Natif", @"Native");
-        case NEO_NDS_TEX_FILTER_AUTO:
-        default:
-            return DMMLoc(self.localeTag, @"Automatique (RewindBox)", @"Automatic (RewindBox)");
-    }
-}
-
-- (void)setTextureFilterMode:(uint32_t)mode {
-    const uint32_t clamped = (mode <= NEO_NDS_TEX_FILTER_NATIVE) ? mode : NEO_NDS_TEX_FILTER_AUTO;
-    const BOOL presetOn = [self isRewindBoxPresetEnabled];
-    const uint32_t resolvedTheme = DesmumeMetalGetResolvedVisualThemeSafe(_api);
-    NeoDesmumeMetalLightingConfig nl = DesmumeMetalDefaultLightingForTheme(resolvedTheme, presetOn, clamped);
-    self.lightingConfig = nl;
-    self.hasPerGameLightingOverride = NO;
-    DesmumeMetalSetLightingConfigSafe(_api, &nl);
-    if (presetOn) {
-        NeoDesmumeMetalGraphicsConfig nc = self.graphicsConfig;
-        const BOOL isNativeTex = (clamped == NEO_NDS_TEX_FILTER_NATIVE);
-        nc.textureScaling = isNativeTex ? 1u : 4u;
-        nc.textureSmoothing = isNativeTex ? 0u : 1u;
-        nc.postFilter = isNativeTex ? NEO_NDS_POST_NEAREST : NEO_NDS_POST_HD_SMOOTH;
-        self.graphicsConfig = nc;
-        [self commitGraphicsChange];
-    } else {
-        [self emitSettingsChanged];
-        [self reloadMenuData];
-    }
-}
-
-- (void)presentTextureFilterPicker {
-    if (!_menuNav) return;
-    __weak __typeof__(self) weakSelf = self;
-    const uint32_t curMode = self.lightingConfig.textureFilterMode;
-    static const uint32_t kOrder[4] = {
-        NEO_NDS_TEX_FILTER_AUTO,
-        NEO_NDS_TEX_FILTER_ANIME4K_HD,
-        NEO_NDS_TEX_FILTER_REDS_REMASTER,
-        NEO_NDS_TEX_FILTER_NATIVE,
-    };
-    NSMutableArray<RBDesmumeMetalMenuRow*>* rows = [NSMutableArray arrayWithCapacity:4];
-    for (size_t i = 0; i < 4; ++i) {
-        const uint32_t m = kOrder[i];
-        NSString* detail = @"";
-        switch (m) {
-            case NEO_NDS_TEX_FILTER_AUTO:
-                detail = DMMLoc(self.localeTag,
-                                @"Meilleur mode par jeu et contenu (2D/UI & 3D)",
-                                @"Best mode per game and content (2D/UI & 3D)");
-                break;
-            case NEO_NDS_TEX_FILTER_ANIME4K_HD:
-                detail = DMMLoc(self.localeTag,
-                                @"Traits nets encrés, portraits & rendu cel-shaded remake",
-                                @"Crisp inked lines, portraits & cel-shaded remake look");
-                break;
-            case NEO_NDS_TEX_FILTER_REDS_REMASTER:
-                detail = DMMLoc(self.localeTag,
-                                @"Surfaces 3D peintes lisses avec contours propres",
-                                @"Smooth painted 3D surfaces with fitted edges");
-                break;
-            case NEO_NDS_TEX_FILTER_NATIVE:
-            default:
-                detail = DMMLoc(self.localeTag,
-                                @"Pixel-art d'origine sans filtrage",
-                                @"Original pixel-art without filtering");
-                break;
-        }
-        RBDesmumeMetalMenuRow* row = [RBDesmumeMetalMenuRow
-            rowWithTitle:[self textureFilterLabel:m]
-                  detail:detail
-             destructive:NO handler:^{
-            __strong __typeof__(weakSelf) s = weakSelf;
-            if (!s) return;
-            [s setTextureFilterMode:m];
-            [s->_menuNav popViewControllerAnimated:YES];
-        }];
-        row.checked = (curMode == m);
-        [rows addObject:row];
-    }
-    RBDesmumeMetalMenuViewController* picker = [[RBDesmumeMetalMenuViewController alloc] init];
-    picker.localeTag = self.localeTag;
-    picker.title = DMMLoc(self.localeTag, @"Filtre de textures", @"Texture Filter");
-    picker.sections = @[
-        @{
-            @"title": DMMLoc(self.localeTag,
-                             @"Appliqué instantanément sans redémarrer",
-                             @"Applied instantly without restarting"),
-            @"rows": rows,
-        }
-    ];
-    picker.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
-    [_menuNav pushViewController:picker animated:YES];
 }
 
 - (NSString*)visualThemeName:(uint32_t)theme {
@@ -2856,15 +2751,6 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         if (!s) return;
         [s setRewindBoxPresetEnabled:![s isRewindBoxPresetEnabled]];
     }]];
-
-    if (presetOn) {
-        [gfxRows addObject:[RBDesmumeMetalMenuRow
-            rowWithTitle:DMMLoc(self.localeTag, @"Filtre de textures", @"Texture Filter")
-                  detail:[self textureFilterLabel:self.lightingConfig.textureFilterMode]
-             destructive:NO handler:^{
-            [weakSelf presentTextureFilterPicker];
-        }]];
-    }
 
     [gfxRows addObject:[RBDesmumeMetalMenuRow
         rowWithTitle:DMMLoc(self.localeTag, @"Résolution interne", @"Internal Resolution")
@@ -3628,7 +3514,9 @@ static UIViewController* TopPresenterViewController(void) {
                 const BOOL initialPresetOn = (initialShadowMode > 0u) || (initialSmaaPreset > 0u) ||
                                              (gfxCfg.textureScaling > 1u) || (gfxCfg.postFilter == NEO_NDS_POST_HD_SMOOTH);
                 effectiveInitialLighting = DesmumeMetalDefaultLightingForTheme(
-                    resolvedTheme, initialPresetOn, parsedInitialLighting.textureFilterMode);
+                    resolvedTheme,
+                    initialPresetOn,
+                    initialPresetOn ? NEO_NDS_TEX_FILTER_ANIME4K_HD : NEO_NDS_TEX_FILTER_NATIVE);
                 DesmumeMetalSetLightingConfigSafe(gDmCoreAPI, &effectiveInitialLighting);
             }
 

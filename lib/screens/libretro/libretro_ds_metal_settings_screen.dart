@@ -154,8 +154,8 @@ class _LibretroDsMetalSettingsScreenState
             ],
           ),
 
-          // 1b. Single Unified RewindBox Preset + clean 4-mode texture filter selector
-          //     (all internal lighting, AO, shadows, rim light, smoothing, and text knobs stay hidden)
+          // 1b. Single Unified RewindBox Preset
+          //     (Anime4K HD texture filter, lighting, AO, shadows, rim light, smoothing, and text stay internal)
           _sectionCard(
             theme,
             _tr('RewindBox Préréglages', 'RewindBox Presets'),
@@ -180,59 +180,6 @@ class _LibretroDsMetalSettingsScreenState
                 value: _s.rewindBoxPresetEnabled,
                 onChanged: (v) => _update(_s.withRewindBoxPreset(v)),
               ),
-              if (_s.rewindBoxPresetEnabled) ...[
-                const Divider(height: 16),
-                DropdownButtonFormField<int>(
-                  key: ValueKey('texf_${_s.textureFilterMode}'),
-                  initialValue: _s.textureFilterMode.clamp(0, 3),
-                  decoration: InputDecoration(
-                    labelText: _tr('Filtre de textures', 'Texture Filter'),
-                  ),
-                  items: [
-                    DropdownMenuItem(
-                      value: 0,
-                      child: Text(_tr('Automatique (RewindBox)', 'Automatic (RewindBox)')),
-                    ),
-                    DropdownMenuItem(
-                      value: 2,
-                      child: Text(_tr('Anime4K HD', 'Anime4K HD')),
-                    ),
-                    DropdownMenuItem(
-                      value: 1,
-                      child: Text(_tr('reDS Remaster', 'reDS Remaster')),
-                    ),
-                    DropdownMenuItem(
-                      value: 3,
-                      child: Text(_tr('Natif', 'Native')),
-                    ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) _update(_s.withTextureFilterMode(v));
-                  },
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  switch (_s.textureFilterMode) {
-                    2 => _tr(
-                        'Privilégie les traits nets encrés, les aplats propres et les portraits façon remake.',
-                        'Prioritizes crisp inked outlines, cel-shaded fills, and remake-style portraits.',
-                      ),
-                    1 => _tr(
-                        'Remasterisation équilibrée avec contours propres pour les décors 3D peints.',
-                        'Balanced remastering with clean edges for painted 3D worlds.',
-                      ),
-                    3 => _tr(
-                        'Pixel-art Nintendo DS d’origine sans filtrage.',
-                        'Original Nintendo DS pixel-art with no filtering.',
-                      ),
-                    _ => _tr(
-                        'Sélectionne automatiquement le meilleur rendu pour les portraits, l’interface et la 3D.',
-                        'Selects the best rendering automatically for portraits, UI, and 3D environments.',
-                      ),
-                  },
-                  style: theme.textTheme.bodySmall,
-                ),
-              ],
               const SizedBox(height: 8),
               Container(
                 padding: const EdgeInsets.all(10),

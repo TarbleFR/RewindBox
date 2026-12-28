@@ -140,7 +140,7 @@ class DesmumeMetalSettings {
     this.screenGap = 0, // 0..64 px
     this.textureSmoothing = false,
     this.textureScaling = 1, // 1=Native, 2=2x, 4=4x
-    this.textureFilterMode = 0, // 0=Auto (RewindBox), 1=reDS Remaster, 2=Anime4K HD, 3=Native
+    this.textureFilterMode = 2, // 2=Anime4K HD (Preset ON), 3=Native (Preset OFF)
     this.edgeMarking = true,
     this.fogEnabled = true,
     this.postFilter = 1, // 0=Nearest, 1=Bilinear, 2=DS LCD Grid, 3=CAS Sharp, 4=2D Sharp, 5=2D xBRZ, 6=HD Smooth, 7=Smooth Text
@@ -258,7 +258,7 @@ class DesmumeMetalSettings {
   /// Unified RewindBox preset index (kept for compatibility): 0 = DS Natif, 2 = All-Max.
   int get rewindBoxPreset => rewindBoxPresetEnabled ? 2 : 0;
 
-  /// Toggles the single unified RewindBox preset (ON activates ALL enhancements automatically).
+  /// Toggles the single unified RewindBox preset (ON activates ALL enhancements + Anime4K HD automatically).
   DesmumeMetalSettings withRewindBoxPreset(bool enabled, {bool? smoothText}) {
     if (!enabled) {
       final wantSmooth = smoothText ?? false;
@@ -267,31 +267,30 @@ class DesmumeMetalSettings {
         smaaPreset: 0,
         msaaSamples: 1,
         textureScaling: 1,
+        textureFilterMode: 3,
         textureSmoothing: false,
         postFilter: wantSmooth ? 7 : 1,
         lighting: DesmumeMetalLightingSettings.off,
       );
     }
-    final mode = textureFilterMode.clamp(0, 3);
-    final isNativeTex = mode == 3;
-    final wantSmooth = smoothText ?? !isNativeTex;
+    final wantSmooth = smoothText ?? true;
     return copyWith(
       shadowMode: 2,
       smaaPreset: 2,
       msaaSamples: 1,
-      textureScaling: isNativeTex ? 1 : 4,
-      textureFilterMode: mode,
-      textureSmoothing: !isNativeTex,
-      postFilter: wantSmooth ? 6 : (isNativeTex ? 0 : 1),
+      textureScaling: 4,
+      textureFilterMode: 2,
+      textureSmoothing: true,
+      postFilter: wantSmooth ? 6 : 1,
       lighting: DesmumeMetalLightingSettings.presetDefaults,
     );
   }
 
-  /// Hot-switches the 4-mode texture remastering filter inside RewindBox Presets.
+  /// Normalizes texture filter selection (only Anime4K HD [2] and Native [3] remain; reDS removed).
   DesmumeMetalSettings withTextureFilterMode(int mode) {
-    final nextMode = mode.clamp(0, 3);
+    final nextMode = (mode == 3) ? 3 : 2;
     if (!rewindBoxPresetEnabled) {
-      return copyWith(textureFilterMode: nextMode);
+      return copyWith(textureFilterMode: 3);
     }
     final isNativeTex = nextMode == 3;
     return copyWith(
@@ -320,7 +319,7 @@ class DesmumeMetalSettings {
     'textureSmoothing': textureSmoothing,
     'textureScaling': textureScaling,
     'textureFilterMode': textureFilterMode,
-    'textureFilterVersion': 2,
+    'textureFilterVersion': 3,
     'edgeMarking': edgeMarking,
     'fogEnabled': fogEnabled,
     'postFilter': postFilter,
@@ -382,6 +381,19 @@ class DesmumeMetalSettings {
       }
     }
 
+    final parsedTexScale = switch (i('textureScaling', 1)) { 2 => 2, 4 => 4, _ => 1 };
+    final parsedPostFilter = i('postFilter', 1).clamp(0, 7);
+    final parsedSmaa = i('smaaPreset', 0).clamp(0, 2);
+    final parsedPresetOn = parsedShadowMode > 0 ||
+        parsedSmaa > 0 ||
+        parsedTexScale > 1 ||
+        parsedPostFilter == 6 ||
+        parsedLighting.anyEnabled;
+    final texFilterVer = i('textureFilterVersion', 1);
+    final rawTexFilter = i('textureFilterMode', parsedPresetOn ? 2 : 3).clamp(0, 3);
+    final migratedTexFilter = parsedPresetOn ? 2 : 3;
+    final needsV3Migration = (texFilterVer < 3) || (rawTexFilter != migratedTexFilter);
+
     return DesmumeMetalSettings(
       backend: parseBackend(j['backend']),
       rendererMode: i('rendererMode', 0).clamp(0, 1),
@@ -389,18 +401,12 @@ class DesmumeMetalSettings {
       layoutMode: i('layoutMode', 0).clamp(0, 7),
       swapScreens: b('swapScreens', false),
       screenGap: i('screenGap', 0).clamp(0, 64),
-      textureSmoothing: b('textureSmoothing', false),
-      textureScaling: switch (i('textureScaling', 1)) { 2 => 2, 4 => 4, _ => 1 },
-      textureFilterMode: () {
-        final ver = i('textureFilterVersion', 1);
-        final raw = i('textureFilterMode', 0).clamp(0, 3);
-        // One-time migration from legacy v1 default (1 = Kuwahara+DirCubic) to v2 default (0 = Auto RewindBox).
-        if (ver < 2 && raw == 1) return 0;
-        return raw;
-      }(),
+      textureSmoothing: parsedPresetOn ? true : false,
+      textureScaling: parsedPresetOn ? (needsV3Migration ? 4 : parsedTexScale) : 1,
+      textureFilterMode: migratedTexFilter,
       edgeMarking: b('edgeMarking', true),
       fogEnabled: b('fogEnabled', true),
-      postFilter: i('postFilter', 1).clamp(0, 7),
+      postFilter: parsedPresetOn ? (needsV3Migration ? 6 : parsedPostFilter) : parsedPostFilter,
       sharpness: f('sharpness', 0.25).clamp(0.0, 1.0),
       metalfxSpatial: b('metalfxSpatial', false),
       frameInterpMode: i('frameInterpMode', 0).clamp(0, 1),
@@ -570,7 +576,9 @@ abstract final class DesmumeMetalInternalService {
         postFilter: (event['postFilter'] as num?)?.toInt().clamp(0, 7) ?? cur.postFilter,
         textureSmoothing: (event['textureSmoothing'] is bool) ? event['textureSmoothing'] as bool : cur.textureSmoothing,
         textureScaling: switch ((event['textureScaling'] as num?)?.toInt()) { 2 => 2, 4 => 4, 1 => 1, _ => cur.textureScaling },
-        textureFilterMode: (event['textureFilterMode'] as num?)?.toInt().clamp(0, 3) ?? cur.textureFilterMode,
+        textureFilterMode: (event['textureFilterMode'] as num?) != null
+            ? (((event['textureFilterMode'] as num).toInt() == 3) ? 3 : 2)
+            : cur.textureFilterMode,
         edgeMarking: (event['edgeMarking'] is bool) ? event['edgeMarking'] as bool : cur.edgeMarking,
         fogEnabled: (event['fogEnabled'] is bool) ? event['fogEnabled'] as bool : cur.fogEnabled,
         metalfxSpatial: (event['metalfxSpatial'] is bool) ? event['metalfxSpatial'] as bool : cur.metalfxSpatial,
@@ -891,11 +899,12 @@ abstract final class DesmumeMetalInternalService {
     final presetOn = settings.rewindBoxPresetEnabled;
     final effectiveLighting =
         presetOn ? DesmumeMetalLightingSettings.presetDefaults : DesmumeMetalLightingSettings.off;
+    final effectiveTexFilter = presetOn ? 2 : 3;
     final graphicsPayload = <String, Object?>{
       ...settings.toJson(),
       // Internal lighting & visual theme are always auto-orchestrated by Game ID / Theme in the engine.
       'visualTheme': 0,
-      'textureFilterMode': settings.textureFilterMode.clamp(0, 3),
+      'textureFilterMode': effectiveTexFilter,
       'aoMode': effectiveLighting.aoMode,
       'aoDistance': effectiveLighting.aoDistance,
       'smoothedModels': effectiveLighting.smoothedModels,
@@ -917,7 +926,7 @@ abstract final class DesmumeMetalInternalService {
           'scale=${settings.resolutionScale}x metalfx=${settings.metalfxSpatial} '
           'fi=${settings.frameInterpMode} target_hz=${settings.frameInterpTargetHz} '
           'shadow=${settings.shadowMode} smaa=${settings.smaaPreset} filter=${settings.postFilter} '
-          'texf=${settings.textureFilterMode} theme=auto '
+          'texf=$effectiveTexFilter theme=auto '
           'jit_prepared=$jitPrepared rom=${p.basename(originalRomPath)}\n';
       await logFile.writeAsString(header, mode: FileMode.append, flush: true);
     } catch (_) {}
