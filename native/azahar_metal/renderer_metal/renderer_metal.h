@@ -191,6 +191,18 @@ private:
     u32 fb_cpu_uploads_frame{0};
     std::chrono::steady_clock::time_point last_swap_time{};
 
+    // Temporary rc93 auto-trigger state for Metal 4 per-pass GPU attribution probe.
+    u64 probe_frame_num{0};
+    u64 probe_win_frames{0};
+    u64 probe_prev_gpu_3ds_ns{0};
+    u64 probe_prev_gpu_ns{0};
+    u64 probe_prev_shw{0};
+    u64 probe_last_fire_frame{0};
+    bool probe_noshw_slow_done{false};
+    bool probe_noshw_peak_done{false};
+    bool probe_shw_slow_done{false};
+    bool probe_capturing_frame{false};
+
 #ifdef __OBJC__
     CAMetalLayer* main_layer{nil};
     CAMetalLayer* secondary_layer{nil};

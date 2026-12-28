@@ -4886,6 +4886,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         bl.color_write_mask == 0u;
 
     bool succeeded = true;
+    u32 probe_draw_verts = 0;
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
         const bool wait_built =
@@ -4945,6 +4946,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 }
             }
             renderpass_cache.NoteDrawCall();
+            probe_draw_verts = hw_use_indices ? hw_index_count : num_vertices;
             drew = true;
         }
     } else {
@@ -4980,6 +4982,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                         vertexCount:sw_vertex_count];
             }
             renderpass_cache.NoteDrawCall();
+            probe_draw_verts = sw_vertex_count;
             drew = true;
         }
     }
@@ -5074,6 +5077,24 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             if ((fs_diag & PicaFsDiagBit::TwoSidedLit) != 0u) {
                 metrics.RecordPicaStat(PicaDiagStat::TwoSidedLit);
             }
+        }
+        if (scheduler.IsGpuProbeActive() && renderpass_cache.IsRendering()) {
+            using CFmt = Pica::FramebufferRegs::ColorFormat;
+            const u32 p_full_mask =
+                (cur_targets.color_fmt == CFmt::RGB565 || cur_targets.color_fmt == CFmt::RGB8)
+                    ? 0x7u
+                    : 0xFu;
+            const bool p_pmask = !shadow_rendering && write_color_fb &&
+                                 (bl.color_write_mask != p_full_mask);
+            renderpass_cache.NoteProbeDraw(
+                pipeline_cache.CurrentFSHash(), probe_draw_verts,
+                pipeline_cache.CurrentFSUsedTexMask(), pipeline_cache.CurrentFSUsesLighting(),
+                tex0_diag_kind == 2u, tex0_diag_kind == 1u,
+                (fs_diag & PicaFsDiagBit::Fog) != 0u, (fs_diag & PicaFsDiagBit::ProcTex) != 0u,
+                p_pmask, (fs_diag & PicaFsDiagBit::TevPrevRgbToA) != 0u, fallback_alpha_test,
+                !shadow_rendering && bl.blend_enable != 0,
+                pipeline_cache.CurrentFSUsesFramebufferFetch(),
+                pipeline_cache.CurrentFSWritesDepth());
         }
     }
 
