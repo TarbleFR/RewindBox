@@ -1368,6 +1368,7 @@ static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceIni
 
     if (inst->presenter) {
         inst->presenter->ApplyConfig(cfg);
+        inst->presenter->SetTextureFilterMode(m3d.textureFilterMode, m3d.visualTheme);
     }
 
     const bool wantDirect = (rendererMode == NEO_NDS_RENDERER_METAL_HW && scale >= 2u);

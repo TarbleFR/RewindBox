@@ -122,6 +122,7 @@ public:
     void SetMaxDisplayHz(uint32_t hz);
     void SetExternalLayer(CAMetalLayer* layer);
     void ApplyConfig(const NeoDesmumeMetalGraphicsConfig& cfg);
+    void SetTextureFilterMode(uint32_t filterMode, uint32_t visualTheme);
     void SetCustomScreenRects(bool enabled,
                               float topX, float topY, float topW, float topH,
                               float botX, float botY, float botW, float botH);
@@ -258,6 +259,8 @@ private:
 
     std::mutex cfgMutex_;
     NeoDesmumeMetalGraphicsConfig cfg_{};
+    std::atomic<uint32_t> texFilterMode_{0};
+    std::atomic<uint32_t> visualTheme_{3};
     bool customRectsEnabled_ = false;
     float customTopNorm_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float customBotNorm_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -323,6 +326,7 @@ private:
     uint32_t vec2dScreenPlanRing_[2] = {0, 0};
     id<MTLTexture> vec2dScreenPlanSrc_[2] = {nil, nil};
     bool vec2dScreenPlanSoft_[2] = {false, false};
+    uint32_t vec2dScreenPlanFilter_[2] = {0, 0};
     bool vec2dScreenPlanValid_[2] = {false, false};
 
     // GPU-Direct DISPCAPCNT -> VRAM capture banks (0..3 = VRAM A..D), allocated lazily

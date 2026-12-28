@@ -186,10 +186,14 @@ typedef struct NeoDesmumeMetalStats {
     char gpuDeviceName[64];
 } NeoDesmumeMetalStats;
 
-// 3D texture upscaling filter mode (applied once per cached texture in GPU compute)
+// 3D & 2D texture remastering filter mode
 typedef enum NeoDesmumeMetalTextureFilterMode {
-    NEO_NDS_TEX_FILTER_XBRZ               = 0, // Edge-directed xBRZ
-    NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC = 1, // Generalized Kuwahara + Directional Cubic
+    NEO_NDS_TEX_FILTER_AUTO               = 0, // Automatique (RewindBox — Anime4K HD on 2D/UI/cel + reDS on painted 3D)
+    NEO_NDS_TEX_FILTER_REDS_REMASTER      = 1, // reDS Remaster (Directional Cubic -> Edge-Preserving Kuwahara -> FCB)
+    NEO_NDS_TEX_FILTER_ANIME4K_HD         = 2, // Anime4K HD (crisp inked lineart, cel-shaded fills, remake portraits/sprites)
+    NEO_NDS_TEX_FILTER_NATIVE             = 3, // Natif (original pixel-art without filtering)
+    NEO_NDS_TEX_FILTER_XBRZ               = 0, // Legacy alias
+    NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC = 1, // Legacy alias
 } NeoDesmumeMetalTextureFilterMode;
 
 // Screen-space ambient occlusion mode (per-game configurable)

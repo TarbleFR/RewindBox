@@ -179,7 +179,12 @@ struct NdsPresentUniforms {
     float gamma;
     uint32_t isRgb555Input;
     uint32_t rotMode;
+    uint32_t texFilterMode;
+    uint32_t visualTheme;
+    uint32_t padU0;
+    uint32_t padU1;
 };
+static_assert(sizeof(NdsPresentUniforms) == 80, "NdsPresentUniforms must match MSL layout");
 
 struct NdsCaptureBlendUniforms {
     uint32_t mode;
@@ -195,9 +200,10 @@ struct NdsCaptureBlendUniforms {
 struct NdsVec2DPlanParams {
     uint32_t alphaOverlay;
     uint32_t softPixels;
-    uint32_t pad0;
-    uint32_t pad1;
+    uint32_t texFilterMode;
+    uint32_t visualTheme;
 };
+static_assert(sizeof(NdsVec2DPlanParams) == 16, "NdsVec2DPlanParams must match MSL layout");
 
 struct NdsFusedPostEnhanceParams {
     uint32_t fbWidth;
@@ -450,6 +456,17 @@ void MetalPresenter::SetCustomScreenRects(bool enabled,
     customBotNorm_[3] = bh;
     if (changed) {
         fgResetNext_ = true;
+    }
+}
+
+void MetalPresenter::SetTextureFilterMode(uint32_t filterMode, uint32_t visualTheme) {
+    const uint32_t clampedFilter = (filterMode <= NEO_NDS_TEX_FILTER_NATIVE) ? filterMode : NEO_NDS_TEX_FILTER_AUTO;
+    const uint32_t clampedTheme = (visualTheme >= 1u && visualTheme <= 5u) ? visualTheme : 3u;
+    const uint32_t prevFilter = texFilterMode_.exchange(clampedFilter, std::memory_order_relaxed);
+    visualTheme_.store(clampedTheme, std::memory_order_relaxed);
+    if (prevFilter != clampedFilter) {
+        vec2dScreenPlanValid_[0] = false;
+        vec2dScreenPlanValid_[1] = false;
     }
 }
 
@@ -1017,6 +1034,10 @@ bool MetalPresenter::EncodeVec2DPlanPass(FramePacket& pkt,
     const bool want[2] = {topUsePlan, botUsePlan};
     id<MTLTexture> __strong* outs[2] = {&outTopPlan, &outBotPlan};
 
+    const uint32_t effTexFilter = texFilterMode_.load(std::memory_order_relaxed);
+    const uint32_t effTheme = visualTheme_.load(std::memory_order_relaxed);
+    const bool effSoftPixels = softPixels && (effTexFilter != NEO_NDS_TEX_FILTER_NATIVE);
+
     for (int s = 0; s < 2; ++s) {
         if (directBinds) {
             directBinds[s].underPlanTex = nil;
@@ -1040,7 +1061,8 @@ bool MetalPresenter::EncodeVec2DPlanPass(FramePacket& pkt,
         } else if (srcs[s] && srcs[s].width == 256u && srcs[s].height == 192u) {
             const bool needUpdate = !vec2dScreenPlanValid_[s] || changed[s] ||
                                     vec2dScreenPlanSrc_[s] != srcs[s] ||
-                                    vec2dScreenPlanSoft_[s] != softPixels;
+                                    vec2dScreenPlanSoft_[s] != effSoftPixels ||
+                                    vec2dScreenPlanFilter_[s] != effTexFilter;
             if (needUpdate) {
                 const uint32_t nextRing = vec2dScreenPlanValid_[s] ? (vec2dScreenPlanRing_[s] ^ 1u) : 0u;
                 id<MTLTexture> pTex = EnsureVec2DPlanTex(
@@ -1049,7 +1071,8 @@ bool MetalPresenter::EncodeVec2DPlanPass(FramePacket& pkt,
                 if (pTex) {
                     vec2dScreenPlanRing_[s] = nextRing;
                     vec2dScreenPlanSrc_[s] = srcs[s];
-                    vec2dScreenPlanSoft_[s] = softPixels;
+                    vec2dScreenPlanSoft_[s] = effSoftPixels;
+                    vec2dScreenPlanFilter_[s] = effTexFilter;
                     vec2dScreenPlanValid_[s] = true;
                     jobs[jobCount++] = {srcs[s], pTex, 0u};
                 }
@@ -1075,7 +1098,7 @@ bool MetalPresenter::EncodeVec2DPlanPass(FramePacket& pkt,
             [enc setArgumentTable:tc];
             [enc setComputePipelineState:vec2dPlanPso_];
             for (int i = 0; i < jobCount; ++i) {
-                NdsVec2DPlanParams pp{jobs[i].alphaOverlay, softPixels ? 1u : 0u, 0u, 0u};
+                NdsVec2DPlanParams pp{jobs[i].alphaOverlay, effSoftPixels ? 1u : 0u, effTexFilter, effTheme};
                 UniformSlice sl = rt_->AllocUniform(pkt.slotIndex, sizeof(pp));
                 if (!sl.cpuPtr) continue;
                 std::memcpy(sl.cpuPtr, &pp, sizeof(pp));
@@ -1098,7 +1121,7 @@ bool MetalPresenter::EncodeVec2DPlanPass(FramePacket& pkt,
         enc.label = @"DesmumeMetal.Vec2DPlan3";
         [enc setComputePipelineState:vec2dPlanPso_];
         for (int i = 0; i < jobCount; ++i) {
-            NdsVec2DPlanParams pp{jobs[i].alphaOverlay, softPixels ? 1u : 0u, 0u, 0u};
+            NdsVec2DPlanParams pp{jobs[i].alphaOverlay, effSoftPixels ? 1u : 0u, effTexFilter, effTheme};
             [enc setTexture:jobs[i].srcTex atIndex:0];
             [enc setTexture:jobs[i].dstPlan atIndex:1];
             [enc setBytes:&pp length:sizeof(pp) atIndex:0];
@@ -1145,6 +1168,8 @@ void MetalPresenter::EncodeDirectPrecompPass(FramePacket& pkt,
     u.contrast = 1.0f;
     u.gamma = 1.0f;
     u.isRgb555Input = ignoreMasterBrightness ? 2u : 0u;
+    u.texFilterMode = texFilterMode_.load(std::memory_order_relaxed);
+    u.visualTheme = visualTheme_.load(std::memory_order_relaxed);
 
 #if DM_HAS_METAL4_SDK
     if (pkt.useMetal4 && pkt.m4CmdBuf) {
@@ -2314,6 +2339,8 @@ void MetalPresenter::EncodeComposePass(FramePacket& pkt,
         u.contrast = std::clamp(cfg.contrast, 0.5f, 2.0f);
         u.gamma = std::clamp(cfg.gamma, 0.5f, 2.2f);
         u.rotMode = rotMode;
+        u.texFilterMode = texFilterMode_.load(std::memory_order_relaxed);
+        u.visualTheme = visualTheme_.load(std::memory_order_relaxed);
         return u;
     };
 

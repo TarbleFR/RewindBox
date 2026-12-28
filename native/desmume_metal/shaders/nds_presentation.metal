@@ -29,6 +29,10 @@ struct NdsPresentUniforms {
     float  gamma;           // 0.5 .. 2.2
     uint   isRgb555Input;   // 0=RGBA8/BGRA8, 1=convert from BGR555, 2=skip MasterBrightness (DISPCAPCNT)
     uint   rotMode;         // 0=0 deg, 1=90 deg CCW (Book Left), 2=90 deg CW (Book Right)
+    uint   texFilterMode;   // 0=Auto, 1=reDS Remaster, 2=Anime4K HD, 3=Native
+    uint   visualTheme;     // 1..5 resolved theme
+    uint   padU0;
+    uint   padU1;
 };
 
 struct NdsPresentOut {
@@ -809,89 +813,204 @@ fragment half4 nds_present_direct3d_fast_fragment(
     return half4(rgb, 1.0h);
 }
 
-// Zero-ringing HD-2D sprite/portrait enhancer for secondary 2D screens & painted RPG layers:
-// combines adaptive local sharpness, top-left directional micro-relief (matching 3D sun),
-// anime ink-contour depth, and subtle midtone contrast/vibrancy while keeping flat UI fills
-// noise-free and high-contrast monochrome text halo-free.
-static inline half3 nds2d_hd2d_enhance(texture2d<half, access::sample> tex,
-                                       int2 ip,
-                                       int2 sz,
-                                       half3 baseRgb,
-                                       half strength) {
-    if (strength <= 0.004h) {
+// Remake-grade 2D HD enhancer for portraits, sprites, painted RPG layers, & HUD/text:
+//   - Anime4K-style directional lineart thinning (Push-Grad) + ink core darkening
+//   - Fitted Colour Boundaries (anti-aliased cel-shaded transitions, zero watercolor Kuwahara)
+//   - Explicit 1-px micro-detail protection (pupils, eye catchlights, eyelashes, thin mouths)
+//   - Flex Font crisp glyph & HUD digit edge tightening with zero-halo highlight clamping
+//   - Strict opaque-neighbor safety when isOverlay == true (zero black/white sprite fringes)
+static inline half3 nds2d_bilerp_3x3(half3 p00, half3 p10, half3 p01, half3 p11, float2 t) {
+    const half tx = half(saturate(t.x));
+    const half ty = half(saturate(t.y));
+    return mix(mix(p00, p10, tx), mix(p01, p11, tx), ty);
+}
+
+static inline half3 nds2d_sample_3x3_offset(
+    half3 nw, half3 n, half3 ne,
+    half3 w,  half3 c, half3 e,
+    half3 sw, half3 s, half3 se,
+    float2 off) {
+    const float2 o = clamp(off, float2(-1.0f), float2(1.0f));
+    const bool right = (o.x >= 0.0f);
+    const bool down = (o.y >= 0.0f);
+    const float ax = abs(o.x);
+    const float ay = abs(o.y);
+    const half3 p00 = c;
+    const half3 p10 = right ? e : w;
+    const half3 p01 = down ? s : n;
+    const half3 p11 = right ? (down ? se : ne) : (down ? sw : nw);
+    return nds2d_bilerp_3x3(p00, p10, p01, p11, float2(ax, ay));
+}
+
+static inline half3 nds2d_fetch_safe_nb(texture2d<half, access::sample> tex,
+                                        int2 p,
+                                        int2 sz,
+                                        half3 fallbackRgb,
+                                        bool isOverlay) {
+    if (!isOverlay) {
+        return nds2d_fetch_rgba_clamped(tex, p, sz, false).rgb;
+    }
+    const int2 cp = clamp(p, int2(0), sz - int2(1));
+    constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+    const half4 raw = tex.sample(sNear, (float2(cp) + 0.5f) / float2(sz));
+    return (raw.a >= 0.98h) ? raw.rgb : fallbackRgb;
+}
+
+static inline half3 nds2d_remake_enhance_core(texture2d<half, access::sample> tex,
+                                              int2 ip,
+                                              float2 f,
+                                              int2 sz,
+                                              half3 baseRgb,
+                                              half strength,
+                                              uint texFilterMode,
+                                              bool isOverlay) {
+    if (texFilterMode == 3u || strength <= 0.004h) {
         return baseRgb;
     }
-    const half3 n = nds2d_fetch_rgba_clamped(tex, ip + int2( 0, -1), sz, false).rgb;
-    const half3 s = nds2d_fetch_rgba_clamped(tex, ip + int2( 0,  1), sz, false).rgb;
-    const half3 w = nds2d_fetch_rgba_clamped(tex, ip + int2(-1,  0), sz, false).rgb;
-    const half3 e = nds2d_fetch_rgba_clamped(tex, ip + int2( 1,  0), sz, false).rgb;
+
+    const half3 nw = nds2d_fetch_safe_nb(tex, ip + int2(-1, -1), sz, baseRgb, isOverlay);
+    const half3 n  = nds2d_fetch_safe_nb(tex, ip + int2( 0, -1), sz, baseRgb, isOverlay);
+    const half3 ne = nds2d_fetch_safe_nb(tex, ip + int2( 1, -1), sz, baseRgb, isOverlay);
+    const half3 w  = nds2d_fetch_safe_nb(tex, ip + int2(-1,  0), sz, baseRgb, isOverlay);
+    const half3 e  = nds2d_fetch_safe_nb(tex, ip + int2( 1,  0), sz, baseRgb, isOverlay);
+    const half3 sw = nds2d_fetch_safe_nb(tex, ip + int2(-1,  1), sz, baseRgb, isOverlay);
+    const half3 s  = nds2d_fetch_safe_nb(tex, ip + int2( 0,  1), sz, baseRgb, isOverlay);
+    const half3 se = nds2d_fetch_safe_nb(tex, ip + int2( 1,  1), sz, baseRgb, isOverlay);
+
     const half3 lumaW = half3(0.2126h, 0.7152h, 0.0722h);
-    const half lC = dot(baseRgb, lumaW);
-    const half lN = dot(n, lumaW);
-    const half lS = dot(s, lumaW);
-    const half lW = dot(w, lumaW);
-    const half lE = dot(e, lumaW);
-    const half lMin = min(lC, min(min(lN, lS), min(lW, lE)));
-    const half lMax = max(lC, max(max(lN, lS), max(lW, lE)));
+    const half lC  = dot(baseRgb, lumaW);
+    const half lNW = dot(nw, lumaW);
+    const half lN  = dot(n, lumaW);
+    const half lNE = dot(ne, lumaW);
+    const half lW  = dot(w, lumaW);
+    const half lE  = dot(e, lumaW);
+    const half lSW = dot(sw, lumaW);
+    const half lS  = dot(s, lumaW);
+    const half lSE = dot(se, lumaW);
+
+    const half minCardL = min(min(lN, lS), min(lW, lE));
+    const half maxCardL = max(max(lN, lS), max(lW, lE));
+    const half lMin = min(lC, min(min(minCardL, lNW), min(lNE, min(lSW, lSE))));
+    const half lMax = max(lC, max(max(maxCardL, lNW), max(lNE, max(lSW, lSE))));
     const half lRange = lMax - lMin;
-    const half activeGate = smoothstep(0.020h, 0.065h, lRange);
-    if (activeGate <= 0.004h) {
+    if (lRange <= 0.015h) {
         return baseRgb;
     }
 
-    const half cMax = max(baseRgb.r, max(baseRgb.g, baseRgb.b));
-    const half cMin = min(baseRgb.r, min(baseRgb.g, baseRgb.b));
-    const half chromaC = cMax - cMin;
-    const half3 avg = (n + s + w + e) * 0.25h;
-    const half cN = max(n.r, max(n.g, n.b)) - min(n.r, min(n.g, n.b));
-    const half cS = max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b));
-    const half cW = max(w.r, max(w.g, w.b)) - min(w.r, min(w.g, w.b));
-    const half cE = max(e.r, max(e.g, e.b)) - min(e.r, min(e.g, e.b));
-    const half nbChroma = max(max(cN, cS), max(cW, cE));
-    const half localChroma = max(chromaC, nbChroma);
+    const half3 minRgb = min(baseRgb, min(min(min(n, s), min(w, e)), min(min(nw, ne), min(sw, se))));
+    const half3 maxRgb3x3 = max(baseRgb, max(max(max(n, s), max(w, e)), max(max(nw, ne), max(sw, se))));
 
-    // Protect high-contrast monochrome text/borders from halos while keeping colorful sprites & portraits crisp.
-    const half pureMonoCenter = (1.0h - smoothstep(0.04h, 0.14h, chromaC)) *
-                                (smoothstep(0.88h, 0.96h, lC) + (1.0h - smoothstep(0.04h, 0.12h, lC)));
-    const half monoTextMask = smoothstep(0.46h, 0.68h, lRange) *
-                              max(1.0h - smoothstep(0.07h, 0.20h, localChroma), pureMonoCenter * 0.78h);
-    const half artGate = activeGate * (1.0h - monoTextMask);
-    const half spriteGate = activeGate * smoothstep(0.035h, 0.12h, localChroma);
-
-    // 1. Adaptive zero-ringing local sharpness (enhanced CAS)
-    const half3 mn = min(baseRgb, min(min(n, s), min(w, e)));
-    const half3 mx = max(baseRgb, max(max(n, s), max(w, e)));
-    const half oversh = 0.036h * artGate * strength;
-    half3 rgb = clamp(baseRgb + (baseRgb - avg) * (0.84h * artGate * strength),
-                      max(mn - oversh, half3(0.0h)),
-                      min(mx + oversh, half3(1.0h)));
-
-    // 2. Directional HD-2D top-left key micro-relief + micro-rim (matches 3D sun angle for visual cohesion)
-    const half grad = clamp((lC - lN) * 0.54h + (lC - lW) * 0.46h +
-                            (lC - lS) * 0.18h + (lC - lE) * 0.16h,
-                            -0.38h, 0.38h);
-    const half reliefW = artGate * mix(0.65h, 1.0h, spriteGate) * strength;
-    if (grad > 0.0h) {
-        rgb = rgb + half3(1.06h, 1.02h, 0.93h) * (grad * 0.22h * reliefW);
-    } else {
-        rgb = rgb + half3(0.84h, 0.89h, 1.06h) * (grad * 0.21h * reliefW);
+    // 1. Subtle 5-bit DS RGB555 debanding on smooth skin/sky gradients
+    if (lRange < 0.055h) {
+        const half3 cardAvg = (n + s + w + e) * 0.25h;
+        return clamp(mix(baseRgb, cardAvg, 0.18h * strength), minRgb, maxRgb3x3);
     }
-    const half rimEdge = clamp((max(lC - lN, 0.0h) + max(lC - lW, 0.0h)) * 0.5h, 0.0h, 0.25h);
-    rgb = rgb + half3(1.04h, 1.02h, 0.96h) * (rimEdge * 0.18h * spriteGate * (1.0h - monoTextMask) * strength);
 
-    // 3. Crisp anime ink-line / sprite-contour reinforcement
-    const half avgL = (lN + lS + lW + lE) * 0.25h;
-    const half inkDip = smoothstep(0.050h, 0.18h, avgL - lC) * (1.0h - smoothstep(0.18h, 0.44h, lC));
-    rgb = mix(rgb, rgb * 0.72h, inkDip * spriteGate * 0.85h * strength);
+    // 2. Micro-detail protection: 1-px white eye catchlights & 1-px dark pupils
+    const half catchlightMask = smoothstep(0.12h, 0.22h, lC - maxCardL) * smoothstep(0.58h, 0.72h, lC);
+    const half pupilMask = smoothstep(0.18h, 0.34h, minCardL - lC) *
+                           (1.0h - smoothstep(0.16h, 0.30h, lC)) *
+                           smoothstep(0.50h, 0.68h, maxCardL);
+    const half detailProtect = clamp(max(catchlightMask, pupilMask), 0.0h, 1.0h);
 
-    // 4. Midtone micro-contrast & controlled vibrancy integration (protects neon-saturated minimap grass)
-    rgb = clamp(rgb, half3(0.0h), half3(1.0h));
-    const half lNew = dot(rgb, lumaW);
-    const half midWeight = 1.0h - abs(lNew * 2.0h - 1.0h);
-    rgb = rgb + (rgb - half3(0.48h)) * (0.16h * spriteGate * midWeight * strength);
-    const half satGate = spriteGate * (1.0h - smoothstep(0.42h, 0.68h, chromaC));
-    rgb = mix(half3(dot(rgb, lumaW)), rgb, 1.0h + 0.14h * satGate * strength);
-    return clamp(rgb, half3(0.0h), half3(1.0h));
+    // 3. Flex Font / HUD glyph & digit detection (white digits + dark outlines)
+    const half chromaC = max(baseRgb.r, max(baseRgb.g, baseRgb.b)) - min(baseRgb.r, min(baseRgb.g, baseRgb.b));
+    const half isBrightGlyph = smoothstep(0.55h, 0.72h, lC) *
+                               (1.0h - smoothstep(0.12h, 0.28h, chromaC)) *
+                               smoothstep(0.38h, 0.58h, lRange) *
+                               (1.0h - smoothstep(0.22h, 0.36h, lMin));
+    const half isDarkOutlineOnBright = (1.0h - smoothstep(0.20h, 0.36h, lC)) *
+                                       (1.0h - smoothstep(0.14h, 0.28h, chromaC)) *
+                                       smoothstep(0.38h, 0.58h, lRange) *
+                                       smoothstep(0.58h, 0.76h, lMax);
+    const half glyphMask = clamp(max(isBrightGlyph, isDarkOutlineOnBright), 0.0h, 1.0h);
+
+    half3 rgb = baseRgb;
+
+    // 4. Anime4K directional lineart thinning (Push-Grad) & ink ridge darkening
+    //    Active for Auto (0) and Anime4K HD (2); skipped for pure reDS Remaster (1)
+    if (texFilterMode != 1u) {
+        const float gx = (float(lNE) + 2.0f * float(lE) + float(lSE)) -
+                         (float(lNW) + 2.0f * float(lW) + float(lSW));
+        const float gy = (float(lSW) + 2.0f * float(lS) + float(lSE)) -
+                         (float(lNW) + 2.0f * float(lN) + float(lNE));
+        const float gLenSq = gx * gx + gy * gy;
+        if (gLenSq > 1e-5f) {
+            const float2 edgeN = float2(gx, gy) * rsqrt(gLenSq);
+            const float2 subOff = f - 0.5f;
+            const half3 rgbPos = nds2d_sample_3x3_offset(nw, n, ne, w, baseRgb, e, sw, s, se, subOff + edgeN * 0.45f);
+            const half3 rgbNeg = nds2d_sample_3x3_offset(nw, n, ne, w, baseRgb, e, sw, s, se, subOff - edgeN * 0.45f);
+            const half lPos = dot(rgbPos, lumaW);
+            const half lNeg = dot(rgbNeg, lumaW);
+            const half lBright = max(lPos, lNeg);
+            const half lDark = min(lPos, lNeg);
+            const half3 fillRgb = (lPos >= lNeg) ? rgbPos : rgbNeg;
+
+            // Line thinning on shoulders of dark ink strokes (eyes, hair strands, jawlines)
+            const half shoulderGate = smoothstep(0.16h, 0.34h, lRange) *
+                                      (1.0h - smoothstep(0.28h, 0.44h, lDark)) *
+                                      smoothstep(0.06h, 0.16h, lBright - lC);
+            const half thinAmt = shoulderGate * 0.32h * strength * (1.0h - detailProtect) * (1.0h - glyphMask);
+            rgb = mix(rgb, fillRgb, thinAmt);
+
+            // Ink core ridge darkening (keeps thin anime strokes continuous and crisp)
+            const half avgSides = 0.5h * (lPos + lNeg);
+            const half inkCore = smoothstep(0.05h, 0.16h, min(lPos, lNeg) - lC + 0.04h) *
+                                 smoothstep(0.05h, 0.16h, avgSides - lC) *
+                                 (1.0h - smoothstep(0.22h, 0.40h, lC));
+            rgb = mix(rgb, rgb * 0.72h, inkCore * 0.75h * strength * (1.0h - catchlightMask));
+        }
+    }
+
+    // 5. Crisp zero-halo Flex Font / HUD digit S-curve tightening
+    if (glyphMask > 0.01h) {
+        const half invR = 1.0h / max(lRange, 1e-4h);
+        const half tL = saturate((dot(rgb, lumaW) - lMin) * invR);
+        const half sL = tL * tL * (3.0h - 2.0h * tL);
+        const half tightL = mix(tL, sL * sL * (3.0h - 2.0h * sL), 0.75h);
+        const half3 glyphFit = mix(minRgb, maxRgb3x3, tightL);
+        rgb = mix(rgb, glyphFit, glyphMask * 0.62h * strength);
+    }
+
+    // 6. Fitted Colour Boundaries (FCB): crisp cel-shaded borders without watercolor Kuwahara blur
+    if (lRange > 0.06h && lRange < 0.75h && detailProtect < 0.99h) {
+        const half invR = 1.0h / max(lRange, 1e-4h);
+        const half t = saturate((dot(rgb, lumaW) - lMin) * invR);
+        const half s = t * t * (3.0h - 2.0h * t);
+        const half3 fitted = mix(minRgb, maxRgb3x3, s);
+        const half fcbAmt = ((texFilterMode == 1u) ? 0.30h : 0.38h) *
+                            smoothstep(0.06h, 0.18h, lRange) *
+                            (1.0h - detailProtect) *
+                            (1.0h - glyphMask) *
+                            strength;
+        rgb = mix(rgb, fitted, fcbAmt);
+    }
+
+    // Strict highlight clamping: never exceed local maxRgb3x3 (zero white ringing/halo)
+    return clamp(rgb, max(minRgb * 0.80h, half3(0.0h)), maxRgb3x3);
+}
+
+static inline half3 nds2d_remake_enhance(texture2d<half, access::sample> tex,
+                                         int2 ip,
+                                         float2 f,
+                                         int2 sz,
+                                         half3 baseRgb,
+                                         half strength,
+                                         uint texFilterMode) {
+    return nds2d_remake_enhance_core(tex, ip, f, sz, baseRgb, strength, texFilterMode, false);
+}
+
+static inline half4 nds2d_remake_enhance_overlay(texture2d<half, access::sample> overTex,
+                                                 int2 ip,
+                                                 float2 f,
+                                                 int2 sz,
+                                                 half4 baseRgba,
+                                                 uint texFilterMode) {
+    if (texFilterMode == 3u || baseRgba.a <= 0.05h) {
+        return baseRgba;
+    }
+    const half3 enh = nds2d_remake_enhance_core(overTex, ip, f, sz, baseRgba.rgb, 0.96h, texFilterMode, true);
+    return half4(enh, baseRgba.a);
 }
 
 // Lean neutral-grade Vector 2D presentation shader (postFilter >= 5):
@@ -906,8 +1025,9 @@ fragment half4 nds_present_vector2d_fast_fragment(
             tex, in.uv, u.srcTexSize, u.dstPixelSize, u.rotMode, false, softPixels).rgba.rgb;
         if (softPixels) {
             const int2 sz = max(int2(u.srcTexSize + 0.5f), int2(1));
-            const int2 ip = clamp(int2(floor(in.uv * float2(sz))), int2(0), sz - int2(1));
-            rgb = nds2d_hd2d_enhance(tex, ip, sz, rgb, 0.95h);
+            const float2 tc = in.uv * float2(sz);
+            const int2 ip = clamp(int2(floor(tc)), int2(0), sz - int2(1));
+            rgb = nds2d_remake_enhance(tex, ip, fract(tc), sz, rgb, 0.95h, u.texFilterMode);
         }
         return half4(rgb, 1.0h);
     }
@@ -1020,6 +1140,9 @@ fragment half4 nds_present_direct3d_over_vec2d_fragment(
         if (maxGa >= 0.98h) {
             overRec = sample_2d_xbrz_rgba(
                 overTex, in.uv, float2(256.0f, 192.0f), u.dstPixelSize, u.rotMode, true, u.postFilter >= 6u);
+            if (u.postFilter >= 6u && u.texFilterMode != 3u && overRec.rgba.a > 0.05h) {
+                overRec.rgba = nds2d_remake_enhance_overlay(overTex, ip, f, sz, overRec.rgba, u.texFilterMode);
+            }
         }
 
         if (overRec.rgba.a >= 0.996h) {
@@ -1060,8 +1183,8 @@ fragment half4 nds_present_direct3d_over_vec2d_fragment(
 struct NdsVec2DPlanParams {
     uint alphaOverlay;
     uint softPixels;
-    uint pad0;
-    uint pad1;
+    uint texFilterMode;
+    uint visualTheme;
 };
 
 struct NdsSpanEval {
@@ -1313,7 +1436,22 @@ kernel void nds_vec2d_plan_kernel(
         return;
     }
 
-    if (softPixels) {
+    if (softPixels && p.texFilterMode != 3u) {
+        // Protect 1-pixel eye catchlights & dark pupils from diagonal/U-cap/L-curve rounding.
+        const half3 lumaW = half3(0.2126h, 0.7152h, 0.0722h);
+        const half lE0 = dot(E.rgb, lumaW);
+        const half lH0 = dot(pxH.rgb, lumaW);
+        const half lV0 = dot(pxV.rgb, lumaW);
+        const half lO0 = dot(nds2d_classify_raw(tile[cy * 20 + (cx - sx)], alphaOverlay).rgb, lumaW);
+        const half lT0 = dot(nds2d_classify_raw(tile[(cy - sy) * 20 + cx], alphaOverlay).rgb, lumaW);
+        const half maxCard = max(max(lH0, lV0), max(lO0, lT0));
+        const half minCard = min(min(lH0, lV0), min(lO0, lT0));
+        const bool isCatchlight = (lE0 > maxCard + 0.14h) && (lE0 > 0.62h);
+        const bool isPupil = (lE0 < minCard - 0.18h) && (lE0 < 0.25h) && (maxCard > 0.58h);
+        if (isCatchlight || isPupil) {
+            outPlan.write(uint4(0u, 0u, 0u, 0u), gid);
+            return;
+        }
         const NdsSpanEval vSpan = nds2d_eval_axis_span(tile, cx, cy, int2(sx, 0), int2(0, sy), E, pxH, alphaOverlay);
         const NdsSpanEval hSpan = nds2d_eval_axis_span(tile, cx, cy, int2(0, sy), int2(sx, 0), E, pxV, alphaOverlay);
         const bool vVis = vSpan.valid && vSpan.hasVisible;
@@ -1662,8 +1800,8 @@ fragment half4 nds_present_vector2d_plan_fragment(
     half3 rgb = sample_2d_xbrz_from_plan(
         tex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, softPixels).rgba.rgb;
     if (softPixels && plan != 0u) {
-        const half hdStrength = ((plan & 0x0Fu) <= 1u) ? 1.0h : 0.86h;
-        rgb = nds2d_hd2d_enhance(tex, ip, int2(256, 192), rgb, hdStrength);
+        const half hdStrength = ((plan & 0x0Fu) <= 1u) ? 1.0h : 0.88h;
+        rgb = nds2d_remake_enhance(tex, ip, f, int2(256, 192), rgb, hdStrength, u.texFilterMode);
     }
     return half4(rgb, 1.0h);
 }
@@ -1734,8 +1872,8 @@ fragment half4 nds_present_direct3d_base_vec2d_plan_fragment(
         half3 underRgb = sample_2d_xbrz_from_plan(
             underTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb;
         if (u.postFilter >= 6u && !blendUnder && plan != 0u) {
-            const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.72h : 0.56h;
-            underRgb = nds2d_hd2d_enhance(underTex, ip, int2(256, 192), underRgb, bgStrength);
+            const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.82h : 0.66h;
+            underRgb = nds2d_remake_enhance(underTex, ip, f, int2(256, 192), underRgb, bgStrength, u.texFilterMode);
         }
         if (blendUnder) {
             const half wSrc = half(a3Saved + 1u) * (1.0h / 256.0h);
@@ -2044,8 +2182,8 @@ fragment half4 nds_present_direct3d_base_vec2d_plan_enh_fragment(
         half3 underRgb = sample_2d_xbrz_from_plan(
             underTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb;
         if (u.postFilter >= 6u && !blendUnder && plan != 0u) {
-            const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.72h : 0.56h;
-            underRgb = nds2d_hd2d_enhance(underTex, ip, int2(256, 192), underRgb, bgStrength);
+            const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.82h : 0.66h;
+            underRgb = nds2d_remake_enhance(underTex, ip, f, int2(256, 192), underRgb, bgStrength, u.texFilterMode);
         }
         if (blendUnder) {
             const half wSrc = half(a3Saved + 1u) * (1.0h / 256.0h);
@@ -2087,8 +2225,11 @@ fragment half4 nds_present_direct3d_over_vec2d_plan_fragment(
             rgb = clamp(over.rgb + rgb * evb, half3(0.0h), half3(1.0h));
         }
     } else if (plan != 0xFFFFu) {
-        const Nds2DReconResult overRec = sample_2d_xbrz_from_plan(
+        Nds2DReconResult overRec = sample_2d_xbrz_from_plan(
             overTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, true, u.postFilter >= 6u);
+        if (u.postFilter >= 6u && u.texFilterMode != 3u && overRec.rgba.a > 0.05h) {
+            overRec.rgba = nds2d_remake_enhance_overlay(overTex, ip, f, int2(256, 192), overRec.rgba, u.texFilterMode);
+        }
         if (overRec.rgba.a >= 0.996h) {
             rgb = overRec.rgba.rgb;
         } else {
