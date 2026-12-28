@@ -29,7 +29,7 @@ struct NdsPresentUniforms {
     float  gamma;           // 0.5 .. 2.2
     uint   isRgb555Input;   // 0=RGBA8/BGRA8, 1=convert from BGR555, 2=skip MasterBrightness (DISPCAPCNT)
     uint   rotMode;         // 0=0 deg, 1=90 deg CCW (Book Left), 2=90 deg CW (Book Right)
-    uint   texFilterMode;   // 0=Auto, 1=reDS Remaster, 2=Anime4K HD, 3=Native
+    uint   texFilterMode;   // 2=Anime4K HD, 3=Native
     uint   visualTheme;     // 1..5 resolved theme
     uint   padU0;
     uint   padU1;
@@ -928,8 +928,7 @@ static inline half3 nds2d_remake_enhance_core(texture2d<half, access::sample> te
     half3 rgb = baseRgb;
 
     // 4. Anime4K directional lineart thinning (Push-Grad) & ink ridge darkening
-    //    Active for Auto (0) and Anime4K HD (2); skipped for pure reDS Remaster (1)
-    if (texFilterMode != 1u) {
+    {
         const float gx = (float(lNE) + 2.0f * float(lE) + float(lSE)) -
                          (float(lNW) + 2.0f * float(lW) + float(lSW));
         const float gy = (float(lSW) + 2.0f * float(lS) + float(lSE)) -
@@ -978,7 +977,7 @@ static inline half3 nds2d_remake_enhance_core(texture2d<half, access::sample> te
         const half t = saturate((dot(rgb, lumaW) - lMin) * invR);
         const half s = t * t * (3.0h - 2.0h * t);
         const half3 fitted = mix(minRgb, maxRgb3x3, s);
-        const half fcbAmt = ((texFilterMode == 1u) ? 0.30h : 0.38h) *
+        const half fcbAmt = 0.38h *
                             smoothstep(0.06h, 0.18h, lRange) *
                             (1.0h - detailProtect) *
                             (1.0h - glyphMask) *

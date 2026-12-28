@@ -212,7 +212,7 @@ struct NeoDesmumeMetalInstance {
     std::atomic<bool> lightingBillboardModels{true};
     std::atomic<bool> lightingSunShadows{true};
     std::atomic<bool> lightingRimLight{true};
-    std::atomic<uint32_t> lightingTexFilterMode{NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC};
+    std::atomic<uint32_t> lightingTexFilterMode{NEO_NDS_TEX_FILTER_ANIME4K_HD};
     std::string romGameCode;
 
     // Emulation thread lifecycle
@@ -2901,9 +2901,9 @@ static void Core_SetLightingConfig(const NeoDesmumeMetalLightingConfig* cfg) {
     const bool billboard = (cfg->billboardModels != 0u);
     const bool sun = (cfg->sunShadows != 0u);
     const bool rim = (cfg->rimLight != 0u);
-    const uint32_t texf = (cfg->textureFilterMode <= NEO_NDS_TEX_FILTER_NATIVE)
-                              ? cfg->textureFilterMode
-                              : NEO_NDS_TEX_FILTER_AUTO;
+    const uint32_t texf = (cfg->textureFilterMode == NEO_NDS_TEX_FILTER_NATIVE)
+                              ? NEO_NDS_TEX_FILTER_NATIVE
+                              : NEO_NDS_TEX_FILTER_ANIME4K_HD;
     inst->lightingAoMode.store(aoMode, std::memory_order_relaxed);
     inst->lightingAoDistance.store(aoDist, std::memory_order_relaxed);
     inst->lightingSmoothedModels.store(smooth, std::memory_order_relaxed);

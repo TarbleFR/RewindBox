@@ -186,10 +186,10 @@ typedef struct NeoDesmumeMetalStats {
     char gpuDeviceName[64];
 } NeoDesmumeMetalStats;
 
-// 3D & 2D texture remastering filter mode
+// 3D & 2D texture remastering filter mode (ABI numeric values preserved; 0/1 redirect to Anime4K HD)
 typedef enum NeoDesmumeMetalTextureFilterMode {
-    NEO_NDS_TEX_FILTER_AUTO               = 0, // Automatique (RewindBox — Anime4K HD on 2D/UI/cel + reDS on painted 3D)
-    NEO_NDS_TEX_FILTER_REDS_REMASTER      = 1, // reDS Remaster (Directional Cubic -> Edge-Preserving Kuwahara -> FCB)
+    NEO_NDS_TEX_FILTER_AUTO               = 0, // Legacy alias -> Anime4K HD
+    NEO_NDS_TEX_FILTER_REDS_REMASTER      = 1, // Legacy alias -> Anime4K HD (reDS Remaster removed)
     NEO_NDS_TEX_FILTER_ANIME4K_HD         = 2, // Anime4K HD (crisp inked lineart, cel-shaded fills, remake portraits/sprites)
     NEO_NDS_TEX_FILTER_NATIVE             = 3, // Natif (original pixel-art without filtering)
     NEO_NDS_TEX_FILTER_XBRZ               = 0, // Legacy alias
@@ -212,7 +212,7 @@ typedef struct NeoDesmumeMetalLightingConfig {
     uint32_t billboardModels;   // 0=off, 1=volumetric 3D shading/shadows for cutout billboards
     uint32_t sunShadows;        // 0=off, 1=true 3D Sun Shadow Map
     uint32_t rimLight;          // 0=off, 1=subtle Fresnel edge rim light
-    uint32_t textureFilterMode; // NeoDesmumeMetalTextureFilterMode (0=xBRZ, 1=Kuwahara+DirCubic)
+    uint32_t textureFilterMode; // NeoDesmumeMetalTextureFilterMode (2=Anime4K HD, 3=Native)
 } NeoDesmumeMetalLightingConfig;
 
 typedef struct NeoDesmumeMetalAPI {

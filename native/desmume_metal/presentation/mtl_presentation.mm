@@ -460,7 +460,8 @@ void MetalPresenter::SetCustomScreenRects(bool enabled,
 }
 
 void MetalPresenter::SetTextureFilterMode(uint32_t filterMode, uint32_t visualTheme) {
-    const uint32_t clampedFilter = (filterMode <= NEO_NDS_TEX_FILTER_NATIVE) ? filterMode : NEO_NDS_TEX_FILTER_AUTO;
+    const uint32_t clampedFilter =
+        (filterMode == NEO_NDS_TEX_FILTER_NATIVE) ? NEO_NDS_TEX_FILTER_NATIVE : NEO_NDS_TEX_FILTER_ANIME4K_HD;
     const uint32_t clampedTheme = (visualTheme >= 1u && visualTheme <= 5u) ? visualTheme : 3u;
     const uint32_t prevFilter = texFilterMode_.exchange(clampedFilter, std::memory_order_relaxed);
     visualTheme_.store(clampedTheme, std::memory_order_relaxed);
