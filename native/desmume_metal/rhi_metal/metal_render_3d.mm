@@ -123,10 +123,10 @@ struct alignas(16) Nds3DEnhanceUniforms {
     float params[4];     // offset  80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
     float groundUp[4];   // offset  96 (16 B): xyz = unit scene ground-up vector W_up in E space, w = sunLiftStrength
     float shadowTint[4]; // offset 112 (16 B): xyz = directional shadow multiplier, w = backFloor
-    uint32_t flags = 0;  // offset 128 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
+    uint32_t flags = 0;  // offset 128 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals, bit3=isRacingTheme
     float farStartW = 1e9f; // offset 132 ( 4 B): clipW where shadow/lighting falloff starts
     float farEndW = 2e9f;   // offset 136 ( 4 B): clipW where shadow/lighting fully fades to 0 (distant bg untouched)
-    uint32_t pad2 = 0;
+    float tunnelBlend = 0.0f; // offset 140 ( 4 B): smoothed overhead tunnel/overpass blend (Theme 1)
 };
 static_assert(sizeof(Nds3DEnhanceUniforms) == 144, "Nds3DEnhanceUniforms must match MSL layout");
 
@@ -145,8 +145,8 @@ struct ThemeLightingSpec {
 
 static inline ThemeLightingSpec GetThemeLightingSpec(uint32_t themeId) {
     switch (themeId) {
-        case 1u: // Racing & Arcade (Mario Kart DS, Ridge Racer, DKR): crisp near-field sun, light localized edges
-            return {-0.58f, 0.78f, 0.24f, 0.44f, {0.64f, 0.68f, 0.78f}, 0.86f, 0.03f, 0.24f, 0.36f, 1.30f};
+        case 1u: // Racing & Arcade (Mario Kart DS, Ridge Racer, DKR): rich near/mid cast shadows, clean sides, deep tunnels
+            return {-0.66f, 0.68f, 0.32f, 0.72f, {0.44f, 0.48f, 0.60f}, 0.72f, 0.07f, 0.32f, 0.44f, 1.05f};
         case 2u: // Cozy & Pastel (Animal Crossing, Pokemon, Nintendogs): elongated golden afternoon
             return {-0.82f, 0.50f, 0.28f, 0.72f, {0.44f, 0.48f, 0.60f}, 0.74f, 0.08f, 0.30f, 0.44f, 1.35f};
         case 4u: // RPG & Dark Worlds (Suikoden, DQ, FF, Golden Sun): true cast shadows + sculpted character/structure depth
@@ -671,6 +671,7 @@ public:
         smoothGroundUp_[2] = -0.643f;
         hasSmoothGroundUp_ = false;
         smoothShadowSpan_ = 0.0f;
+        smoothTunnelBlend_ = 0.0f;
         gRbMetalDirect2D3D.rendererReady = 0;
         // Mirror Render3D::Reset() without faulting 19.66 MiB of unused CPU _3DFramebufferMain.
         _clearColor6665.color = 0;
@@ -3649,6 +3650,14 @@ private:
             return nullptr;
         };
 
+        const bool isRacingTheme = (activeVisualTheme_ == 1u);
+        const float prevUp[3] = {smoothGroundUp_[0], smoothGroundUp_[1], smoothGroundUp_[2]};
+        float tunnelCeilMinX = 1e9f;
+        float tunnelCeilMaxX = -1e9f;
+        float tunnelCeilMaxY = -1e9f;
+        float tunnelScreenArea = 0.0f;
+        const float tunnelMaxW = wP50 * 2.25f;
+
         float gxSum = 0.0f, gySum = 0.0f, gzSum = 0.0f;
         float groundWeightSum = 0.0f;
         triNormalsScratch_.clear();
@@ -3691,6 +3700,31 @@ private:
                     bnx += fnx; bny += fny; bnz += fnz;
                 }
                 const float ux = fnx * invLen, uy = fny * invLen, uz = fnz * invLen;
+                if (isRacingTheme && b.isShadowCaster && !b.isTranslucent) {
+                    const float upDotPrev = ux * prevUp[0] + uy * prevUp[1] + uz * prevUp[2];
+                    if (upDotPrev < -0.55f) {
+                        const float avgW = (clipPos[vi].w + clipPos[vi + 1u].w + clipPos[vi + 2u].w) * (1.0f / 3.0f);
+                        if (avgW > 1e-4f && avgW <= tunnelMaxW) {
+                            const float iw0 = 1.0f / std::max(clipPos[vi].w, 1e-4f);
+                            const float iw1 = 1.0f / std::max(clipPos[vi + 1u].w, 1e-4f);
+                            const float iw2 = 1.0f / std::max(clipPos[vi + 2u].w, 1e-4f);
+                            const float nx0 = clipPos[vi].x * iw0, ny0 = clipPos[vi].y * iw0;
+                            const float nx1 = clipPos[vi + 1u].x * iw1, ny1 = clipPos[vi + 1u].y * iw1;
+                            const float nx2 = clipPos[vi + 2u].x * iw2, ny2 = clipPos[vi + 2u].y * iw2;
+                            const float tMinX = std::min(nx0, std::min(nx1, nx2));
+                            const float tMaxX = std::max(nx0, std::max(nx1, nx2));
+                            const float tMaxY = std::max(ny0, std::max(ny1, ny2));
+                            const float avgNy = (ny0 + ny1 + ny2) * (1.0f / 3.0f);
+                            if (avgNy > 0.30f && tMaxX > -0.65f && tMinX < 0.65f) {
+                                tunnelCeilMinX = std::min(tunnelCeilMinX, tMinX);
+                                tunnelCeilMaxX = std::max(tunnelCeilMaxX, tMaxX);
+                                tunnelCeilMaxY = std::max(tunnelCeilMaxY, tMaxY);
+                                const float ndcA = 0.5f * std::fabs((nx1 - nx0) * (ny2 - ny0) - (nx2 - nx0) * (ny1 - ny0));
+                                tunnelScreenArea += std::min(ndcA, 2.0f);
+                            }
+                        }
+                    }
+                }
                 if (uy > 0.25f && uz < 0.25f && uz > -0.94f) {
                     gxSum += fnx;
                     gySum += fny;
@@ -3735,6 +3769,15 @@ private:
             if (isTransCasterNoDw) {
                 transBatchNormalScratch_.push_back({bi, bnx, bny, bnz});
             }
+        }
+
+        if (isRacingTheme) {
+            const bool spansCenter = (tunnelCeilMinX < -0.25f) && (tunnelCeilMaxX > 0.25f) && (tunnelCeilMaxY >= 0.78f);
+            const float rawTunnel = spansCenter ? std::clamp((tunnelScreenArea - 0.16f) / 0.26f, 0.0f, 1.0f) : 0.0f;
+            smoothTunnelBlend_ += 0.25f * (rawTunnel - smoothTunnelBlend_);
+            if (smoothTunnelBlend_ < 0.002f) smoothTunnelBlend_ = 0.0f;
+        } else {
+            smoothTunnelBlend_ = 0.0f;
         }
 
         float targetUp[3] = {0.0f, 0.766f, -0.643f};
@@ -3882,7 +3925,7 @@ private:
         float texelWorld = maxSpan / float(kSunShadowMapSize);
         if (hasSunShadowThisFrame_) {
             const float focusMaxW = (activeVisualTheme_ == 1u)
-                ? std::min(maxW, std::max(wP50 * 2.2f, wP92 * 0.82f))
+                ? std::min(maxW, std::max(wP92 * 1.08f, wP50 * 2.85f))
                 : ((activeVisualTheme_ == 4u)
                     ? std::min(maxW, std::max(wP92 * 1.20f, wP50 * 3.0f))
                     : std::min(maxW, std::max(wP92 * 1.35f, wP50 * 4.0f)));
@@ -4005,13 +4048,13 @@ private:
         enhUniforms_.shadowTint[1] = ts.shadowTint[1];
         enhUniforms_.shadowTint[2] = ts.shadowTint[2];
         enhUniforms_.shadowTint[3] = ts.backFloor;
-        enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) | 2u | 4u;
+        enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) | 2u | 4u | ((activeVisualTheme_ == 1u) ? 8u : 0u);
         // Scale-invariant camera-distance falloff: exclude distant sky/hills/backdrop from shadow & lighting tint.
         float farStart = wP50 * 1.85f;
         float farEnd = wP50 * 3.40f;
         if (activeVisualTheme_ == 1u) {
-            farStart = wP50 * 1.05f;
-            farEnd = wP50 * 2.05f;
+            farStart = wP50 * 1.75f;
+            farEnd = wP50 * 3.25f;
         } else if (activeVisualTheme_ == 4u) {
             // Preserve crisp cast shadows across short & medium distance characters, monsters, and 3D structures.
             farStart = wP50 * 2.15f;
@@ -4019,6 +4062,7 @@ private:
         }
         enhUniforms_.farStartW = std::max(farStart, 1e-4f);
         enhUniforms_.farEndW = std::max(farEnd, enhUniforms_.farStartW * 1.15f + 1e-3f);
+        enhUniforms_.tunnelBlend = (activeVisualTheme_ == 1u) ? smoothTunnelBlend_ : 0.0f;
     }
 
     void UpgradePolyInfoToPrivate() {
@@ -4213,6 +4257,7 @@ private:
         smoothGroundUp_[2] = -0.643f;
         hasSmoothGroundUp_ = false;
         smoothShadowSpan_ = 0.0f;
+        smoothTunnelBlend_ = 0.0f;
         targetW_ = targetH_ = 0;
     }
 
@@ -4682,6 +4727,7 @@ private:
     float smoothGroundUp_[3] = {0.0f, 0.766f, -0.643f};
     bool hasSmoothGroundUp_ = false;
     float smoothShadowSpan_ = 0.0f;
+    float smoothTunnelBlend_ = 0.0f;
     Nds3DEnhanceUniforms enhUniforms_{};
     bool hasSunShadowThisFrame_ = false;
     size_t texStageOffset_[2] = {0, 0};

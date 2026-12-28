@@ -1083,7 +1083,7 @@ static inline half3 sh_theme_deep_shadow(half3 rgb, uint shadowModePacked) {
     const bool sunMapActive = (shadowModePacked & 4u) != 0u;
     if (sunMapActive) {
         switch (themeId) {
-            case 1u: return rgb * half3(0.64h, 0.68h, 0.78h); // Racing & Arcade
+            case 1u: return rgb * half3(0.46h, 0.50h, 0.62h); // Racing & Arcade
             case 2u: return rgb * half3(0.52h, 0.56h, 0.66h); // Cozy & Pastel
             case 4u: return rgb * half3(0.42h, 0.45h, 0.58h); // RPG & Dark Worlds
             default: return rgb * half3(0.54h, 0.58h, 0.68h); // 3D Adventure & Action
@@ -1091,7 +1091,7 @@ static inline half3 sh_theme_deep_shadow(half3 rgb, uint shadowModePacked) {
     }
     half3 base;
     switch (themeId) {
-        case 1u: base = half3(0.26h, 0.29h, 0.38h); break;
+        case 1u: base = half3(0.20h, 0.23h, 0.33h); break;
         case 2u: base = half3(0.14h, 0.17h, 0.28h); break;
         case 4u: base = half3(0.18h, 0.20h, 0.30h); break;
         default: base = half3(0.18h, 0.21h, 0.32h); break;
@@ -1128,10 +1128,10 @@ kernel void nds3d_shadow_depth_down(
     const float zC = min(sh_linear_depth(dC, p.useWBuffer), 65000.0f);
     const uint themeId = (p.shadowMode >> 3u) & 7u;
     const float farFade = (p.useWBuffer != 0u)
-        ? ((themeId == 1u) ? (1.0f - smoothstep(0.42f, 0.76f, dC))
+        ? ((themeId == 1u) ? (1.0f - smoothstep(0.56f, 0.86f, dC))
                            : ((themeId == 4u) ? (1.0f - smoothstep(0.72f, 0.93f, dC))
                                               : (1.0f - smoothstep(0.58f, 0.90f, dC))))
-        : ((themeId == 1u) ? (1.0f - smoothstep(0.955f, 0.990f, dC))
+        : ((themeId == 1u) ? (1.0f - smoothstep(0.972f, 0.994f, dC))
                            : ((themeId == 4u) ? (1.0f - smoothstep(0.985f, 0.997f, dC))
                                               : (1.0f - smoothstep(0.975f, 0.995f, dC))));
     const float nearFade = smoothstep(0.0015f, 0.015f, dC) * farFade;
@@ -1209,8 +1209,8 @@ kernel void nds3d_shadow_map(
         float mxaoBase = 0.32f;
         float mxaoMinVis = 0.68f;
         if (themeId == 1u) {
-            mxaoBase = 0.30f;
-            mxaoMinVis = 0.74f;
+            mxaoBase = 0.42f;
+            mxaoMinVis = 0.58f;
         } else if (themeId == 2u) {
             mxaoBase = 0.36f;
             mxaoMinVis = 0.64f;
@@ -1218,9 +1218,9 @@ kernel void nds3d_shadow_map(
             mxaoBase = 0.46f;
             mxaoMinVis = 0.54f;
         }
-        const float tightMul = (themeId == 1u) ? 4.2f : ((themeId == 4u) ? 5.8f : ((shMode >= 2u) ? 5.5f : 4.5f));
-        const float wideMul  = (themeId == 1u) ? 10.5f : ((themeId == 4u) ? 16.0f : ((shMode >= 2u) ? 15.5f : 12.5f));
-        const float ndBias   = (themeId == 1u) ? 0.16f : ((themeId == 4u) ? 0.10f : 0.12f);
+        const float tightMul = (themeId == 1u) ? 5.2f : ((themeId == 4u) ? 5.8f : ((shMode >= 2u) ? 5.5f : 4.5f));
+        const float wideMul  = (themeId == 1u) ? 13.5f : ((themeId == 4u) ? 16.0f : ((shMode >= 2u) ? 15.5f : 12.5f));
+        const float ndBias   = (themeId == 1u) ? 0.11f : ((themeId == 4u) ? 0.10f : 0.12f);
         const float rTightWorld = dsPxWorld * tightMul;
         const float rWideWorld  = dsPxWorld * wideMul;
         const float rTightSh = clamp(pxPerDsSh * tightMul, 1.5f, 16.0f);
@@ -1261,8 +1261,22 @@ kernel void nds3d_shadow_map(
                 }
             }
         }
-        const float mxao = saturate((tightOcc * 0.60f + wideOcc * 0.40f) * (1.0f / 2.133f)) *
-                           (mxaoBase * shModeMul);
+        float mxao = saturate((tightOcc * 0.60f + wideOcc * 0.40f) * (1.0f / 2.133f)) *
+                     (mxaoBase * shModeMul);
+        if (themeId == 1u) {
+            const float ndcX = uvC.x * 2.0f - 1.0f;
+            const float ndcY = 1.0f - uvC.y * 2.0f;
+            const float absX = abs(ndcX);
+            const float roadHalf = mix(0.24f, 0.74f, saturate((0.35f - ndcY) / 1.35f));
+            const float isGround = smoothstep(0.45f, 0.72f, N.y);
+            const float isCeil = smoothstep(-0.20f, -0.55f, N.y);
+            const float sideGround = isGround * smoothstep(roadHalf * 0.72f, roadHalf * 1.02f, absX);
+            const float sideBarrier = (1.0f - isGround) * (1.0f - smoothstep(0.16f, 0.34f, ndcY)) *
+                                      smoothstep(roadHalf * 0.88f, roadHalf * 1.08f, absX);
+            const float enclosed = saturate(wideOcc * 0.55f + isCeil);
+            const float mxaoKeep = mix(saturate(1.0f - max(sideGround, sideBarrier)), 1.0f, enclosed);
+            mxao *= mxaoKeep;
+        }
         const float minVis = min(mxaoMinVis + minVisBoost, 0.92f);
         const float vis = max(1.0f - mxao * nearFade, minVis);
         outShadow.write(half4(half(vis), half(zC), 0.0h, 1.0h), gid);
@@ -1275,9 +1289,9 @@ kernel void nds3d_shadow_map(
     float sscsAoBase = 0.32f;
     float sscsMinVis = 0.52f;
     if (themeId == 1u) {
-        sscsCastBase = 0.36f;
-        sscsAoBase = 0.24f;
-        sscsMinVis = 0.62f;
+        sscsCastBase = 0.48f;
+        sscsAoBase = 0.34f;
+        sscsMinVis = 0.52f;
     } else if (themeId == 2u) {
         sscsCastBase = 0.54f;
         sscsAoBase = 0.36f;
@@ -1344,8 +1358,23 @@ kernel void nds3d_shadow_map(
         }
     }
     const float contactAo = saturate(aoOcc * 0.25f) * (sscsAoBase * shModeMul);
+    float sideMask = 1.0f;
+    if (themeId == 1u) {
+        const float ndcX = uvC.x * 2.0f - 1.0f;
+        const float ndcY = 1.0f - uvC.y * 2.0f;
+        const float absX = abs(ndcX);
+        const float roadHalf = mix(0.24f, 0.74f, saturate((0.35f - ndcY) / 1.35f));
+        const float isGround = smoothstep(0.45f, 0.72f, N.y);
+        const float isCeil = smoothstep(-0.20f, -0.55f, N.y);
+        const float sideGround = isGround * smoothstep(roadHalf * 0.72f, roadHalf * 1.02f, absX);
+        const float sideBarrier = (1.0f - isGround) * (1.0f - smoothstep(0.16f, 0.34f, ndcY)) *
+                                  smoothstep(roadHalf * 0.88f, roadHalf * 1.08f, absX);
+        sideMask = mix(saturate(1.0f - max(sideGround, sideBarrier)), 1.0f, isCeil);
+    }
 
-    const float totalOcc = saturate(max(castShadow, contactAo) + 0.30f * min(castShadow, contactAo));
+    const float maskedCast = castShadow * sideMask;
+    const float maskedAo = contactAo * sideMask;
+    const float totalOcc = saturate(max(maskedCast, maskedAo) + 0.30f * min(maskedCast, maskedAo));
     const float minVis = min(sscsMinVis + minVisBoost, 0.92f);
     const float vis = max(1.0f - totalOcc * nearFade, minVis);
     outShadow.write(half4(half(vis), half(zC), 0.0h, 1.0h), gid);
@@ -1794,10 +1823,10 @@ struct Nds3DEnhanceUniforms {
     float4   params;     // offset  80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
     float4   groundUp;   // offset  96 (16 B): xyz = unit scene ground-up vector W_up in E space, w = sunLiftStrength
     float4   shadowTint; // offset 112 (16 B): xyz = directional shadow multiplier, w = backFloor
-    uint     flags;      // offset 128 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals
-    float    farStartW;  // offset 132 ( 4 B): clipW where shadow/lighting falloff starts
-    float    farEndW;    // offset 136 ( 4 B): clipW where shadow/lighting fades completely to 0
-    uint     pad2;
+    uint     flags;       // offset 128 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals, bit3=isRacingTheme
+    float    farStartW;   // offset 132 ( 4 B): clipW where shadow/lighting falloff starts
+    float    farEndW;     // offset 136 ( 4 B): clipW where shadow/lighting fades completely to 0
+    float    tunnelBlend; // offset 140 ( 4 B): smoothed overhead tunnel/overpass blend (Theme 1)
 };
 
 static inline float3 nds3d_eye_pos(float4 clipPos) {
@@ -1849,9 +1878,9 @@ struct Nds3DVOutEnh {
     float2 texCoord;
     half4  color;
     float  clipW;
-    float3 sunUvZ;       // xy = sun shadow UV [0..1], z = biased refZ
-    half3  litTintDelta; // (litTint - 1.0h) * params.y when smooth-normal shading enabled, else 0
-    half4  sunRim;       // x = ndl, y = backTerm, z = sunLiftK, w = rimBase (0 on ground or rim disabled)
+    float3 sunUvZ;    // xy = sun shadow UV [0..1], z = biased refZ
+    half4  litTintUp; // xyz = (litTint - 1.0h) * params.y when smooth-normal shading enabled (else 0), w = dot(N, W_up)
+    half4  sunRim;    // x = ndl, y = backTerm, z = sunLiftK, w = rimBase (0 on ground or rim disabled)
     uint   polyFlags [[flat]];
 };
 
@@ -1886,19 +1915,20 @@ vertex Nds3DVOutEnh nds3d_geometry_vertex_enh(uint vid [[vertex_id]],
     const half3 L = half3(enh.sunDir.xyz);
     const half3 W_up = half3(enh.groundUp.xyz);
     const half ndl = dot(N, L);
+    const half upDot = dot(N, W_up);
     const float2 suv = float2(sp.x * 0.5f + 0.5f, 0.5f - sp.y * 0.5f);
     const float refZ = sp.z - (0.00055f + float(1.0h - saturate(ndl)) * 0.0012f);
     o.sunUvZ = float3(suv, refZ);
 
+    half3 litTintDelta = half3(0.0h);
     if ((enh.flags & 4u) != 0u) {
         const half wrap = saturate((ndl + 0.65h) * (1.0h / 1.65h));
-        const half hemi = dot(N, W_up) * 0.5h + 0.5h;
+        const half hemi = upDot * 0.5h + 0.5h;
         const half3 litTint = mix(half3(0.86h, 0.90h, 1.00h), half3(1.08h, 1.05h, 0.98h), wrap) *
                               mix(half3(0.93h, 0.94h, 0.97h), half3(1.04h, 1.04h, 1.03h), hemi);
-        o.litTintDelta = (litTint - half3(1.0h)) * half(enh.params.y);
-    } else {
-        o.litTintDelta = half3(0.0h);
+        litTintDelta = (litTint - half3(1.0h)) * half(enh.params.y);
     }
+    o.litTintUp = half4(litTintDelta, upDot);
 
     const half backFloor = clamp(half(enh.shadowTint.w), 0.55h, 0.98h);
     const half backTerm = smoothstep(-0.48h, -0.08h, ndl) * (1.0h - backFloor) + backFloor;
@@ -1907,7 +1937,7 @@ vertex Nds3DVOutEnh nds3d_geometry_vertex_enh(uint vid [[vertex_id]],
     if ((enh.flags & 2u) != 0u) {
         const half ndv = saturate(dot(N, Vh));
         const half f = 1.0h - ndv;
-        const half groundSuppress = 1.0h - smoothstep(0.62h, 0.88h, dot(N, W_up));
+        const half groundSuppress = 1.0h - smoothstep(0.62h, 0.88h, upDot);
         rimBase = (f * f * f) * groundSuppress * half(enh.params.x) * mix(0.30h, 1.0h, saturate(ndl * 0.65h + 0.55h));
     }
     o.sunRim = half4(ndl, backTerm, sunLiftK, rimBase);
@@ -1928,6 +1958,7 @@ static inline Nds3DVOut to_base_vout(Nds3DVOutEnh in) {
 static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
                                                   Nds3DVOutEnh in,
                                                   depth2d<float, access::sample> sunShadowMap,
+                                                  constant Nds3DFrameUniforms& u,
                                                   constant Nds3DEnhanceUniforms& enh) {
     const uint polyMode = (in.polyFlags >> 6u) & 0x03u;
     const bool isReceiver = ((in.polyFlags >> 20u) & 1u) != 0u;
@@ -1949,8 +1980,29 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
                               smoothstep(0.22h, 0.46h, warmMax - rgb.b);
     const half shadeScale = (1.0h - emissiveKeep * 0.85h) * distFade;
 
+    const bool isRacing = (enh.flags & 8u) != 0u;
+    const half upDot = in.litTintUp.w;
+    float absX = 0.0f;
+    float roadHalf = 1.0f;
+    half offTrackGrass = 0.0h;
+    half trackKeep = 1.0h;
+    if (isRacing) {
+        const float ndcX = (in.position.x / max(float(u.fbWidth), 1.0f)) * 2.0f - 1.0f;
+        const float ndcY = 1.0f - (in.position.y / max(float(u.fbHeight), 1.0f)) * 2.0f;
+        absX = abs(ndcX);
+        roadHalf = mix(0.24f, 0.74f, saturate((0.35f - ndcY) / 1.35f));
+        const half isFlatGround = smoothstep(0.74h, 0.90h, upDot);
+        offTrackGrass = isFlatGround * smoothstep(0.08h, 0.20h, rgb.g - max(rgb.r, rgb.b));
+        const half sideGroundFade = isFlatGround * half(smoothstep(roadHalf * 0.72f, roadHalf * 1.02f, absX));
+        const half sideBarrierFade = (1.0h - isFlatGround) *
+                                     (1.0h - smoothstep(0.16h, 0.34h, half(ndcY))) *
+                                     half(smoothstep(roadHalf * 0.88f, roadHalf * 1.08f, absX));
+        trackKeep = clamp(1.0h - max(offTrackGrass, max(sideGroundFade, sideBarrierFade)), 0.0h, 1.0h);
+    }
+
     // A. True 3D Sun Shadow Map (1536x1536 Depth16Unorm, VS-hoisted UV/bias, simd_min/max quad-staggered 1-to-4 PCF)
     half sunVis = 1.0h;
+    half roofTunnel = 0.0h;
     if ((enh.flags & 1u) != 0u) {
         const half ndl = in.sunRim.x;
         if (ndl <= -0.45h) {
@@ -1979,26 +2031,56 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
                 const half2 sunNdcAbs = abs(half2(suv) * 2.0h - 1.0h);
                 const half edgeFade = 1.0h - smoothstep(0.84h, 0.995h, max(sunNdcAbs.x, sunNdcAbs.y));
                 sunVis = mix(1.0h, pcfVis, edgeFade);
+                if (isRacing && sunVis < 0.45h && absX < roadHalf * 1.30f) {
+                    const float wideStep = 36.0f * invSz;
+                    const half w0 = half(sunShadowMap.sample_compare(sShadow, suv + float2( wideStep, 0.0f), refZ));
+                    const half w1 = half(sunShadowMap.sample_compare(sShadow, suv + float2(-wideStep, 0.0f), refZ));
+                    const half w2 = half(sunShadowMap.sample_compare(sShadow, suv + float2(0.0f,  wideStep), refZ));
+                    const half w3 = half(sunShadowMap.sample_compare(sShadow, suv + float2(0.0f, -wideStep), refZ));
+                    const half wideOcc = 1.0h - (w0 + w1 + w2 + w3) * 0.25h;
+                    roofTunnel = smoothstep(0.68h, 0.96h, wideOcc) * (1.0h - smoothstep(0.08h, 0.42h, sunVis)) * edgeFade;
+                }
             }
             // Gentle back-face terminator so fronts/faces stay bright while trunks/heads round smoothly
             sunVis = min(sunVis, mix(1.0h, in.sunRim.y, distFade));
         }
     }
 
+    half tunnelBoost = 0.0h;
+    half finalKeep = 1.0h;
+    if (isRacing) {
+        const half ceilTunnel = smoothstep(-0.22h, -0.58h, upDot);
+        const half nearInside = half(1.0f - smoothstep(enh.farStartW * 0.45f, enh.farStartW * 0.95f, in.clipW));
+        const half insideTunnel = half(enh.tunnelBlend) * nearInside * (1.0h - offTrackGrass);
+        tunnelBoost = clamp(max(roofTunnel, max(ceilTunnel * 0.72h, insideTunnel)), 0.0h, 1.0h);
+        finalKeep = mix(trackKeep, 1.0h, tunnelBoost);
+        if (insideTunnel > 0.002h) {
+            sunVis = min(sunVis, mix(1.0h, 0.22h, insideTunnel));
+        }
+    }
+
+    const half normalScale = isRacing ? (shadeScale * mix(0.35h, 1.0h, finalKeep)) : shadeScale;
+    const half shadowScale = isRacing ? (shadeScale * finalKeep) : shadeScale;
+
     // B. Crease-aware Smooth Vertex Normal Shading (VS-hoisted wrap diffuse + hemisphere bounce)
-    rgb = clamp(rgb * (half3(1.0h) + in.litTintDelta * shadeScale), half3(0.0h), half3(1.0h));
+    rgb = clamp(rgb * (half3(1.0h) + in.litTintUp.xyz * normalScale), half3(0.0h), half3(1.0h));
 
     // C. Directional Sun Shadow (theme-calibrated cool bounce + subtle sunlit key lift)
     if ((enh.flags & 1u) != 0u) {
-        const half shFactor = mix(1.0h, sunVis, half(enh.sunDir.w) * shadeScale);
-        const half3 shadowedRgb = rgb * half3(enh.shadowTint.xyz);
-        const half sunLift = sunVis * in.sunRim.z * shadeScale;
+        const half effShadowStr = isRacing ? mix(half(enh.sunDir.w), min(half(enh.sunDir.w) + 0.16h, 0.90h), tunnelBoost)
+                                           : half(enh.sunDir.w);
+        const half3 effShadowTint = isRacing ? mix(half3(enh.shadowTint.xyz), half3(0.26h, 0.30h, 0.42h), tunnelBoost * 0.85h)
+                                             : half3(enh.shadowTint.xyz);
+        const half shFactor = mix(1.0h, sunVis, effShadowStr * shadowScale);
+        const half3 shadowedRgb = rgb * effShadowTint;
+        const half sunLift = sunVis * in.sunRim.z * shadowScale * (isRacing ? (1.0h - tunnelBoost * 0.88h) : 1.0h);
         rgb = clamp(mix(shadowedRgb, rgb, shFactor) * (1.0h + sunLift), half3(0.0h), half3(1.0h));
     }
 
     // D. Subtle Rim Light (VS-hoisted ground suppression and Fresnel base)
     if (in.sunRim.w > 0.001h) {
-        const half rimAmt = in.sunRim.w * mix(0.35h, 1.0h, sunVis) * shadeScale;
+        const half rimAmt = in.sunRim.w * mix(0.35h, 1.0h, sunVis) * shadowScale *
+                            (isRacing ? (1.0h - tunnelBoost * 0.55h) : 1.0h);
         const half3 rimCol = mix(half3(0.08h, 0.10h, 0.14h), rgb * 0.48h + half3(0.11h, 0.12h, 0.15h), 0.72h);
         rgb = clamp(rgb + rimCol * rimAmt, half3(0.0h), half3(1.0h));
     }
@@ -2019,7 +2101,7 @@ fragment Nds3DFragOut nds3d_geometry_fragment_enh(
     if (u.enableAlphaTest != 0u && (float(outCol.a) + 1e-3f) < u.alphaTestRef) discard_fragment();
 
     Nds3DFragOut out;
-    out.color = apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
+    out.color = apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, u, enh);
     out.polyInfo = make_poly_info(in.polyFlags, outCol.a);
     out.depthOut = compute_nds3d_depth(base, u);
     return out;
@@ -2037,7 +2119,7 @@ fragment Nds3DFragOutZBuf nds3d_geometry_fragment_zbuf_enh(
     if (u.enableAlphaTest != 0u && (float(outCol.a) + 1e-3f) < u.alphaTestRef) discard_fragment();
 
     Nds3DFragOutZBuf out;
-    out.color = apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
+    out.color = apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, u, enh);
     out.polyInfo = make_poly_info(in.polyFlags, outCol.a);
     return out;
 }
@@ -2051,7 +2133,7 @@ fragment Nds3DFragOutZBuf nds3d_geometry_fragment_zbuf_opaque_enh(
     const Nds3DVOut base = to_base_vout(in);
     const half4 outCol = shade_nds3d_opaque_color(base, tex, u);
     Nds3DFragOutZBuf out;
-    out.color = apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
+    out.color = apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, u, enh);
     out.polyInfo = make_poly_info(in.polyFlags, 1.0h);
     return out;
 }
@@ -2069,7 +2151,7 @@ fragment Nds3DFragOut1Mrt nds3d_geometry_fragment_1mrt_enh(
     if (u.enableAlphaTest != 0u && (float(outCol.a) + 1e-3f) < u.alphaTestRef) discard_fragment();
 
     Nds3DFragOut1Mrt out;
-    out.color = apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
+    out.color = apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, u, enh);
     out.depthOut = compute_nds3d_depth(base, u);
     return out;
 }
@@ -2084,7 +2166,7 @@ fragment half4 nds3d_geometry_fragment_zbuf_1mrt_enh(
     const half4 outCol = shade_nds3d_color(base, tex, u);
     if (outCol.a < 0.001h) discard_fragment();
     if (u.enableAlphaTest != 0u && (float(outCol.a) + 1e-3f) < u.alphaTestRef) discard_fragment();
-    return apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
+    return apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, u, enh);
 }
 
 fragment half4 nds3d_geometry_fragment_zbuf_opaque_1mrt_enh(
@@ -2095,5 +2177,5 @@ fragment half4 nds3d_geometry_fragment_zbuf_opaque_1mrt_enh(
     constant Nds3DEnhanceUniforms& enh [[buffer(1)]]) {
     const Nds3DVOut base = to_base_vout(in);
     const half4 outCol = shade_nds3d_opaque_color(base, tex, u);
-    return apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
+    return apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, u, enh);
 }
