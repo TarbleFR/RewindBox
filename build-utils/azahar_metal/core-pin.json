@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52368225916,
-  "job": 161977329856,
+  "run": 52390150325,
+  "job": 162052343827,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 18082105018,
-  "name": "AzaharMetalCore-778a7ee4a6b753385700503b99edc61dc03c6eb7",
-  "bytes": 7573941,
-  "sha256": "fcc7105a292bcd4e1dd877de66e6fffe7cd1b739e782de9037d593e596635c9d",
-  "expiresAt": "2027-01-11T19:29:42Z",
+  "artifact": 18090002875,
+  "name": "AzaharMetalCore-e51b05cd8ff20163aee4c2c44792bd231b0f308d",
+  "bytes": 7573772,
+  "sha256": "9b157ac96f89faae331223c90b118fc5152e5755f57c3e9c4c7a068f01db43f7",
+  "expiresAt": "2027-01-11T21:40:54Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "253afb2f3d2a003d806f5a4f7d4c58dd2da5673a49806383edaad0eda5a4599b",
-      "bytes": 26867064
+      "sha256": "0cd869050428e30aa14b2984282f9006ab8954cab5c655c31c38e19037f23f7c",
+      "bytes": 26867144
     }
   },
   "metallib": {
     "sha256": "473f2ab0a7a521e5614a7c3559c0d9c06d375d62c117d0753a32c930c40c06a4",
     "bytes": 188017
   },
-  "packagedFingerprint": "4475d43597a62d54383a8fe3bfcfcc420d0431130655f2b0ec03e0993787ddef",
+  "packagedFingerprint": "c0a5958f821bc9ddf910ff6d548a4983ae02d74c3df4350123e2340a71edea00",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52276617637,
-    "artifact": 18042477926,
-    "packagedFingerprint": "24222797ff386725c3df815b8d0c73cd3ae9831d75b633fcb26f56e187d9f501",
-    "reason": "rc94: size recycle pool for 64.5 MiB 2560x5120 10x targets (3/4, 72/144 MiB) + ram_pressure>=2400 MiB (Seg 2/3 658-670MB churn), double upload_buffer 8->16 MiB (Seg 3 sb_up p99=158ms), fix [rb-metal-gpuprof] ops=0 on 60Hz FI half-swaps"
+    "run": 52368225916,
+    "artifact": 18082105018,
+    "packagedFingerprint": "4475d43597a62d54383a8fe3bfcfcc420d0431130655f2b0ec03e0993787ddef",
+    "reason": "rc95: intersect draw scissor with MTLViewport + track depth outer-pad clears to unlock 2400x4000 TBDR trim on main 2560x5120 passes (Seg 4 gpuprof #03+#05 = 10.4+11.9 ms), bump upload_buffer 16->24 MiB (Seg 4 L164 sb_up p99=215.5 ms)"
   }
 }
