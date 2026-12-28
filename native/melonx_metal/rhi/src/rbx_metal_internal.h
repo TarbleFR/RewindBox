@@ -1032,8 +1032,6 @@ struct DeviceContext {
     bool m4ActivePreloadBarrierSafe = true;
     std::vector<const void *> m4DirtyRenderTexKeys;
     bool m4DirtyRenderTexOverflow = false;
-    std::vector<const void *> m4PendingPassTexKeys;
-    bool m4PendingPassTexOverflow = false;
     uint64_t m4ActiveWaitTickBeforeCommit = 0ull;
     std::vector<M4BlitRange> m4ComputeBlitWrittenRanges;
     std::vector<M4BlitRange> m4ComputeBlitReadRanges;
@@ -1089,13 +1087,6 @@ struct DeviceContext {
     std::atomic<uint64_t> m4RqC{0};
     std::atomic<uint64_t> m4RqB{0};
     std::atomic<uint64_t> m4RqP{0};
-    std::atomic<uint64_t> m4BqBufUp{0};
-    std::atomic<uint64_t> m4BqBufCpy{0};
-    std::atomic<uint64_t> m4BqB2T{0};
-    std::atomic<uint64_t> m4BqT2X{0};
-    std::atomic<uint64_t> m4BqDisp{0};
-    std::atomic<uint64_t> m4SyncCommitCount{0};
-    std::atomic<uint64_t> m4SyncCommitUs{0};
     std::atomic<uint64_t> m4SlotWaits{0};
     std::atomic<uint64_t> m4SlotWaitUs{0};
     uint32_t featureFlags = 0u;

@@ -1688,8 +1688,6 @@ static void ResetMetal4BarrierTrackingLocked(DeviceContext *ctx, bool clearCommi
     ctx->m4ActivePreloadBarrierSafe = true;
     ctx->m4DirtyRenderTexKeys.clear();
     ctx->m4DirtyRenderTexOverflow = false;
-    ctx->m4PendingPassTexKeys.clear();
-    ctx->m4PendingPassTexOverflow = false;
     ctx->m4ActiveWaitTickBeforeCommit = 0ull;
     ctx->m4ComputeBlitWrittenRanges.clear();
     ctx->m4ComputeBlitReadRanges.clear();
@@ -2302,8 +2300,6 @@ bool EnsureActiveCommandBufferLocked(DeviceContext *ctx) {
         ctx->m4ActivePreloadBarrierSafe = true;
         ctx->m4DirtyRenderTexKeys.clear();
         ctx->m4DirtyRenderTexOverflow = false;
-        ctx->m4PendingPassTexKeys.clear();
-        ctx->m4PendingPassTexOverflow = false;
         ctx->activeCmdTag++;
         if (ctx->activeCmdTag == 0u) ctx->activeCmdTag = 1u;
         return true;
@@ -2325,24 +2321,7 @@ static inline const void *TextureRootKeyLocked(id<MTLTexture> tex) {
 }
 
 static inline void PushM4DirtyRenderTexKeyLocked(DeviceContext *ctx, const void *rootKey) {
-    if (!ctx || !rootKey) return;
-    if (ctx->m4RenderEncPendingQueueBarrier && !ctx->m4PendingPassTexOverflow) {
-        bool existsPending = false;
-        for (const void *existing : ctx->m4PendingPassTexKeys) {
-            if (existing == rootKey) {
-                existsPending = true;
-                break;
-            }
-        }
-        if (!existsPending) {
-            if (ctx->m4PendingPassTexKeys.size() >= 64u) {
-                ctx->m4PendingPassTexOverflow = true;
-            } else {
-                ctx->m4PendingPassTexKeys.push_back(rootKey);
-            }
-        }
-    }
-    if (ctx->m4DirtyRenderTexOverflow) return;
+    if (!ctx || !rootKey || ctx->m4DirtyRenderTexOverflow) return;
     for (const void *existing : ctx->m4DirtyRenderTexKeys) {
         if (existing == rootKey) return;
     }
@@ -2633,16 +2612,6 @@ id<MTL4ComputeCommandEncoder> EnsureM4ComputeEncoderLocked(DeviceContext *ctx) A
     return enc4;
 }
 
-static inline void RecordM4BqCallerLocked(DeviceContext *ctx, uint8_t callerKind) {
-    switch (callerKind) {
-        case 0u: ctx->m4BqBufUp.fetch_add(1u, std::memory_order_relaxed); break;
-        case 1u: ctx->m4BqBufCpy.fetch_add(1u, std::memory_order_relaxed); break;
-        case 2u: ctx->m4BqB2T.fetch_add(1u, std::memory_order_relaxed); break;
-        case 3u: ctx->m4BqT2X.fetch_add(1u, std::memory_order_relaxed); break;
-        default: ctx->m4BqDisp.fetch_add(1u, std::memory_order_relaxed); break;
-    }
-}
-
 static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
     DeviceContext *ctx,
     bool preload,
@@ -2651,8 +2620,7 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
     bool dstMayAliasTexture = false,
     bool dstNoQueueHazard = false,
     bool dstPureWarQueueHazard = false,
-    bool dstInBindless = true,
-    uint8_t callerKind = 0u) API_AVAILABLE(ios(26.0), macos(26.0)) {
+    bool dstInBindless = true) API_AVAILABLE(ios(26.0), macos(26.0)) {
     if (!ctx || !ctx->useMetal4Commands) return nil;
     if (preload) {
         if (ctx->uploadRingActive) {
@@ -2692,7 +2660,6 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                             visibilityOptions:MTL4VisibilityOptionDevice];
                 ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
                 ctx->m4BarCompQ.fetch_add(1u, std::memory_order_relaxed);
-                RecordM4BqCallerLocked(ctx, callerKind);
             }
             ctx->m4PreloadQueueBarrierEmitted = true;
         }
@@ -2786,7 +2753,6 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                             visibilityOptions:MTL4VisibilityOptionNone];
                 ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
                 ctx->m4BarCompQ.fetch_add(1u, std::memory_order_relaxed);
-                RecordM4BqCallerLocked(ctx, callerKind);
                 ctx->m4BlitWarCoveredStages |= needWar;
             }
         } else {
@@ -2798,7 +2764,6 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                         visibilityOptions:MTL4VisibilityOptionDevice];
             ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
             ctx->m4BarCompQ.fetch_add(1u, std::memory_order_relaxed);
-            RecordM4BqCallerLocked(ctx, callerKind);
             ctx->m4ActiveCoveredPreloadStages |= (kM4StageBlit | kM4StageDispatch);
             ctx->m4CommittedDirtyStages &= ~waited;
             ctx->m4ActiveDirtyStages &= ~waited;
@@ -2938,7 +2903,6 @@ void PrepareM4ComputeDispatchBarrierLocked(
                     visibilityOptions:MTL4VisibilityOptionDevice];
         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
         ctx->m4BarCompQ.fetch_add(1u, std::memory_order_relaxed);
-        RecordM4BqCallerLocked(ctx, 4u);
         ctx->m4ActiveCoveredPreloadStages |= (kM4StageBlit | kM4StageDispatch);
         ctx->m4CommittedDirtyStages &= ~waited;
         ctx->m4ActiveDirtyStages &= ~waited;
@@ -3177,20 +3141,11 @@ static void FlushDeferredM4RenderQueueBarrierLocked(
         if (needV) {
             ctx->m4QueueDirtyStagesForVertex = 0u;
             ctx->m4DirtyBufferWriteStagesForVertex = 0u;
-            if (((ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages) &
-                 (kM4StageVertex | kM4StageFragment)) == 0u) {
-                // Swap so the current pass's own attachments and first-draw sampled textures stay tracked
-                // while clearing prior passes' keys (even if the prior set had overflowed).
-                ctx->m4DirtyRenderTexKeys.swap(ctx->m4PendingPassTexKeys);
-                ctx->m4DirtyRenderTexOverflow = ctx->m4PendingPassTexOverflow;
-            }
         }
     } else if ((ctx->m4ActiveCoveredPreloadStages & (kM4StageVertex | kM4StageFragment)) !=
                (kM4StageVertex | kM4StageFragment)) {
         ctx->m4ActivePreloadBarrierSafe = false;
     }
-    ctx->m4PendingPassTexKeys.clear();
-    ctx->m4PendingPassTexOverflow = false;
 }
 
 static inline void PrepareM4RenderDrawLocked(
@@ -3341,8 +3296,6 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             ctx->m4ActivePreloadBarrierSafe = true;
             ctx->m4DirtyRenderTexKeys.clear();
             ctx->m4DirtyRenderTexOverflow = false;
-            ctx->m4PendingPassTexKeys.clear();
-            ctx->m4PendingPassTexOverflow = false;
 
             uint64_t cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
             uint64_t signalVal = ctx->pendingSignalSync;
@@ -3846,14 +3799,8 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
     }
     if (emitQueueBarrier && deferQueueBarrier && !isDedicated && !clearOnlyPass) {
         ctx->m4RenderEncPendingQueueBarrier = true;
-        ctx->m4PendingPassTexKeys.clear();
-        ctx->m4PendingPassTexOverflow = false;
     } else if (emitQueueBarrier) {
-        if (!isDedicated) {
-            ctx->m4RenderEncPendingQueueBarrier = false;
-            ctx->m4PendingPassTexKeys.clear();
-            ctx->m4PendingPassTexOverflow = false;
-        }
+        if (!isDedicated) ctx->m4RenderEncPendingQueueBarrier = false;
         RefreshM4CommittedDirtyStagesLocked(ctx);
         uint32_t dirty = isDedicated
             ? ctx->m4QueueDirtyStages
@@ -3918,8 +3865,6 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
         }
     } else if (!isDedicated) {
         ctx->m4RenderEncPendingQueueBarrier = false;
-        ctx->m4PendingPassTexKeys.clear();
-        ctx->m4PendingPassTexOverflow = false;
         ctx->m4ActivePreloadBarrierSafe = false;
     }
     if (!isDedicated) {
@@ -4046,8 +3991,6 @@ rbx_metal_status_t CommitMetal4PresentLocked(
         ctx->m4ActivePreloadBarrierSafe = true;
         ctx->m4DirtyRenderTexKeys.clear();
         ctx->m4DirtyRenderTexOverflow = false;
-        ctx->m4PendingPassTexKeys.clear();
-        ctx->m4PendingPassTexOverflow = false;
 
         if (pso && srcTex && uniforms && uniformsSize > 0ull) {
             uint64_t uAddr = 0ull;
@@ -4176,8 +4119,7 @@ bool EncodeCopyBufferLocked(
             M4BlitRange srcRange = srcIsImmutableStaging ? M4BlitRange{} : MakeM4BufferRange(src, srcOffset, size);
             id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
                 ctx, preload, srcRange, MakeM4BufferRange(dst, dstOffset, size),
-                dstMayAliasTexture, dstNoQueueHazard, dstPureWarQueueHazard, /*dstInBindless=*/false,
-                srcIsImmutableStaging ? 0u : 1u);
+                dstMayAliasTexture, dstNoQueueHazard, dstPureWarQueueHazard, /*dstInBindless=*/false);
             if (!enc4) return false;
             [enc4 copyFromBuffer:src
                     sourceOffset:static_cast<NSUInteger>(srcOffset)
@@ -4214,8 +4156,7 @@ bool EncodeFillBufferLocked(
     if (ctx->useMetal4Commands) {
         if (@available(iOS 26.0, macOS 26.0, *)) {
             id<MTL4ComputeCommandEncoder> enc4 = PrepareM4BlitEncoderLocked(
-                ctx, /*preload=*/false, M4BlitRange{}, MakeM4BufferRange(dst, offset, size), dstMayAliasTexture,
-                /*dstNoQueueHazard=*/false, /*dstPureWarQueueHazard=*/false, /*dstInBindless=*/true, 1u);
+                ctx, /*preload=*/false, M4BlitRange{}, MakeM4BufferRange(dst, offset, size), dstMayAliasTexture);
             if (!enc4) return false;
             [enc4 fillBuffer:dst
                        range:NSMakeRange(static_cast<NSUInteger>(offset), static_cast<NSUInteger>(size))
@@ -4317,8 +4258,7 @@ bool EncodeCopyBufferToTextureLocked(
                 /*dstMayAliasTexture=*/false,
                 dstNoQueueHazard,
                 dstPureWarQueueHazard,
-                dstInBindless,
-                2u);
+                dstInBindless);
             if (!enc4) return false;
             [enc4 copyFromBuffer:src
                     sourceOffset:static_cast<NSUInteger>(srcOffset)
@@ -4379,9 +4319,7 @@ bool EncodeCopyTextureToBufferLocked(
                 ctx,
                 /*preload=*/false,
                 MakeM4TextureRangeLocked(src, srcLevel, srcSlice),
-                MakeM4BufferRange(dst, dstOffset, copyBytes),
-                /*dstMayAliasTexture=*/false, /*dstNoQueueHazard=*/false, /*dstPureWarQueueHazard=*/false,
-                /*dstInBindless=*/true, 3u);
+                MakeM4BufferRange(dst, dstOffset, copyBytes));
             if (!enc4) return false;
             [enc4 copyFromTexture:src
                       sourceSlice:srcSlice
@@ -4439,8 +4377,7 @@ bool EncodeCopyTextureToTextureLocked(
                 /*dstMayAliasTexture=*/false,
                 /*dstNoQueueHazard=*/false,
                 /*dstPureWarQueueHazard=*/false,
-                dstInBindless,
-                3u);
+                dstInBindless);
             if (!enc4) return false;
             [enc4 copyFromTexture:src
                       sourceSlice:srcSlice
@@ -4567,7 +4504,6 @@ bool EncodeInternalComputeDispatchLocked(
                                     visibilityOptions:MTL4VisibilityOptionDevice];
                         ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
                         ctx->m4BarCompQ.fetch_add(1u, std::memory_order_relaxed);
-                        RecordM4BqCallerLocked(ctx, 4u);
                     }
                     ctx->m4PreloadQueueBarrierEmitted = true;
                 }
@@ -4681,7 +4617,6 @@ bool EncodeInternalComputeDispatchLocked(
                                 visibilityOptions:MTL4VisibilityOptionDevice];
                     ctx->m4Barriers.fetch_add(1u, std::memory_order_relaxed);
                     ctx->m4BarCompQ.fetch_add(1u, std::memory_order_relaxed);
-                    RecordM4BqCallerLocked(ctx, 4u);
                     ctx->m4ActiveCoveredPreloadStages |= (kM4StageBlit | kM4StageDispatch);
                     ctx->m4CommittedDirtyStages &= ~waited;
                     ctx->m4ActiveDirtyStages &= ~waited;
@@ -10630,13 +10565,7 @@ rbx_metal_status_t rbx_metal_sync_signal(
             if (!rbx_metal::HasActiveCmdLocked(ctx)) {
                 if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
             }
-            const auto t0 = std::chrono::steady_clock::now();
-            rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
-            const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - t0).count();
-            ctx->m4SyncCommitCount.fetch_add(1u, std::memory_order_relaxed);
-            if (us > 0) ctx->m4SyncCommitUs.fetch_add(static_cast<uint64_t>(us), std::memory_order_relaxed);
-            return st;
+            return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
         }
     }
     if (waiterNeedFlush) {
@@ -10651,13 +10580,7 @@ rbx_metal_status_t rbx_metal_sync_signal(
             if (!rbx_metal::HasActiveCmdLocked(ctx)) {
                 if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
             }
-            const auto t0 = std::chrono::steady_clock::now();
-            rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
-            const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - t0).count();
-            ctx->m4SyncCommitCount.fetch_add(1u, std::memory_order_relaxed);
-            if (us > 0) ctx->m4SyncCommitUs.fetch_add(static_cast<uint64_t>(us), std::memory_order_relaxed);
-            return st;
+            return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
         }
     }
     (void)TryFastSignalSyncWithoutCmdLocked(ctx);

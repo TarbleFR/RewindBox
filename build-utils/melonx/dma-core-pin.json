@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "49aa04915e01186c78f93cffb641c6a0daad8dcb",
-  "run": 52389630023,
-  "job": 162050618582,
+  "source": "c205068f39c2ce034f1023520e3de25197f01ac5",
+  "run": 52367667391,
+  "job": 161975421156,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18089742934,
-  "name": "MeloNX-engine-49aa04915e01186c78f93cffb641c6a0daad8dcb",
-  "bytes": 105810939,
-  "sha256": "cc3faedba68f62e4472e6a7cad9fce31422e2370488bdf3336cddd4477dc21cb",
-  "expiresAt": "2027-03-28T21:30:15Z",
+  "artifact": 18080672890,
+  "name": "MeloNX-engine-c205068f39c2ce034f1023520e3de25197f01ac5",
+  "bytes": 105811409,
+  "sha256": "685f8b01162428fea7f67eaa71cca2bebf8c735e6dc0cf3a2d4b3d286570b2f0",
+  "expiresAt": "2027-03-28T19:22:01Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "b4bfd0bf59bc46f6543190249ffaf6a220f077dc5c12f85646f541255c17a628",
+      "sha256": "c9e4432059c6a0f05e5041e81bbc07e5e98f530ff4ebf6b07223c4768fef642f",
       "bytes": 43188888
     },
     "iossimulator-arm64": {
-      "sha256": "b715e8dcda1a24bed549d347850047ec3fe8a131a08905b088efd84b5a1cdff9",
+      "sha256": "67937112b9d61818bfdc6b7b1a9701f441d4213cbb3feecd6f109b0d20b529bf",
       "bytes": 43425688
     }
   },
   "identities": {
-    "ios-arm64": "bc298eef2942498b899397c021f85db8e49c11adff25e49d8b979c0652592f9f",
-    "iossimulator-arm64": "38a7054e107f02fa9d62f47efa8727ecb5a017e786f9557cc3efcabcdfa146e2"
+    "ios-arm64": "b1d57758d206edca015b634dea6652b6bdb97c74179630a43a7dfa7daf898a42",
+    "iossimulator-arm64": "da6c1d5a81690222978c5880cccf20ee541700defa90089a510d1d2f6b657bb4"
   },
   "contractSha256": "9c462b12095ae4468e853947c545a7e2fe1e1b39938ce46bed872f77a1c12d0c",
-  "resultSha256": "6c476ddb26706e709288b39f8c525da38d06722e64654f1e6f1f3a51ee8c7e2c",
-  "packagedFingerprint": "f3497585d2d4488f29274e43802b7ac4de71fae4905a7b0e70b6bb93a4c16223",
+  "resultSha256": "0e748a7400c3a848c6d1e4ef378550ea96921851c854d0f44e390695bd69d9ee",
+  "packagedFingerprint": "72c25feda8cf2d59054274095b44f504259d74acd32c93b81180e1cd4459692b",
   "replaces": {
-    "source": "c205068f39c2ce034f1023520e3de25197f01ac5",
-    "run": 52367667391,
-    "artifact": 18080672890,
-    "packagedFingerprint": "72c25feda8cf2d59054274095b44f504259d74acd32c93b81180e1cd4459692b",
-    "reason": "Segment 94 lot on Hogwarts Legacy 0100F7E00C70E000 (IPA 992 c205068f39c2 vs Seg 88 545dfe8c688e: active median 18.3->30.0 FPS, p10 7.3->17.2, >50 ms 43.5%->17.9%, >100 ms 2.6%, Hall 29.6-30.0 FPS, Stairs 21.2-26.6, Cour du Viaduc 3.3-8.9, th=0 P-core 1.46 GHz / E-core 2.30 GHz / pc=70%, 0 crash, 0 visual defect on 3 MP4s, archiveHit/Miss 1799/24 = 98.7%, rq.p eliminated 0-7 = 0.01% confirming 42149e54d, .NET GC heap clean 251-313 MiB / LOH 64-68 MiB / lohFree 0.0 MiB, CPU undersaturated max <MainThread> 52%). Remaining Cour du Viaduc walls: 380.4 barriers/f (compQ 110.0, compI 98.0 [86% RAW], renQ 172.4 [r=171.2, b=89.9, c=9.0]), m4c/f=15.40, CreateSync 585-928 us/call (379-560 ms/5s), NoteGuestFlushWaits 1119-1475 ms/5s, 2 memoryWarning fp 4178 MiB / comp 4538 MiB / dev 1142.6 MiB / av=6% / heaps 100 (197.8/266.0 MiB, 68.2 MiB slack) / freeze #15 3392 ms (51745 decomps, 1.21 GiB compressedKiB). 4 isolated reversible C++ commits: (1) 6cdd51e2d clears stale m4DirtyRenderTexKeys/Overflow on FlushDeferredM4RenderQueueBarrierLocked (preserving current pass attachments + first-draw sampled textures via m4PendingPassTexKeys swap so skipDisjointClear is no longer disabled after 64 RT keys); (2) 09b8edc78 computes exact src/dst queue-hazard flags (copyNoQueueHazard/copyPureWarQueueHazard) on non-preload rbx_metal_buffer_copy_ex mirroring BufferSetData; (3) ed79ed819 halves new MTLHeap bucket capacity under memoryWarning or dev>=900 MiB (floor 1 MiB) and drains completed deferred retirements before heap/pool trim scan; (4) 49aa04915 extends existing [temp-probe] mb=/ci=/rq= with bq=bUp/bCpy/b2t/t2x/disp and sc=n/us to attribute the exact compQ caller and sync commit wall time on the next capture. Keeps MTLMathModeSafe, MoltenVK vulkan default/fallback, and 94 C-ABI exports intact. Verified CI runs 52389629599 (MeloNX Metal RHI checks, 7m28s, incl. macOS GPU probe Phases 0-4) and 52389630023 (MeloNX embedded engine, 15m12s, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone. Note: com.apple.developer.sustained-execution=True in build-utils/configure_rpcs3_ios_v2.py:53 remains untouched (non-MeloNX file)."
+    "source": "f72dca967a464460cbaccb776b5f410bc5ec3fa2",
+    "run": 52343232453,
+    "artifact": 18071641757,
+    "packagedFingerprint": "040eb06c50582d33b1e3b716ee90af54590b526407b7d0895fc1a68d620e322d",
+    "reason": "Segment 92 lot on SSBU 01006A800016E000 (IPA 991 f72dca967a46 reached new record: active median 56.8 FPS, p10 45.9, p90 60.1, >50 ms 1.2%, >100 ms 0.2%, ending 59.3-60.3 FPS locked at thermal=0; mb/f 66.2-92.4 -> 44.8-55.1, compQ 4.8-8.4/f, compI 13.7-17.3/f, renQ 25.5-32.4/f, NoteGuestFlushWaits 0-297 ms/5s, AotPreload disappeared from freeze #2 1408.5 ms, skip[2] 169234->77415, held 378->218, 0 crash, 0 visual defect on 3 MP4s). Probe ci=/rq= proved compI is 99.5% genuine buffer RAW overlap (exp=0, opq=0, war<1%), while rq showed r=95-97% (25-32/f) and p=16030 (92% of passes at 19:15:40). 2 isolated reversible commits: (1) 42149e54d checks m4ActiveCoveredPreloadStages + new m4ActiveCoveredPreloadDispatch in FlushDeferredM4RenderQueueBarrierLocked and OpenRenderEncoderOnCb4Locked (stops re-adding pendingPreloadCmd4 queue barrier stages on covered passes; clears coverage if m4PreloadHadDispatch flips false->true); (2) c205068f3 tracks m4DirtyRenderTexKeys (<=64 + overflow, incl. sampled RenderTarget textures & bindless RTs) to skip barrierAfterQueueStages(vis:Device) on disjoint clearOnlyPass (guarded for cross-CB committed dirty stages, compute/blit, and preload). Keeps [temp-probe] mb=/ci=/rq= for 1 IPA to confirm rq.p & renQ drop. Keeps MTLMathModeSafe, MoltenVK vulkan default/fallback, and 94 C-ABI exports intact. Verified CI runs 52367667371 (MeloNX Metal RHI checks, 7m56s, incl. macOS GPU probe Phases 0-4) and 52367667391 (MeloNX embedded engine, 13m40s, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone. Note: com.apple.developer.sustained-execution=True in build-utils/configure_rpcs3_ios_v2.py:53 remains untouched (non-MeloNX file)."
   }
 }
