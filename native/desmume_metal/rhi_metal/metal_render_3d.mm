@@ -806,8 +806,22 @@ public:
         gLastPolyCount.store(uint32_t(_clippedPolyCount), std::memory_order_relaxed);
 
         ApplyRenderingSettings(engine.renderState);
-        if (activeTexScale_ == 1u && (texStageBuf_[0] || texStageBuf_[1])) {
-            ReclaimIdleTexStageBuffers();
+        if (didStageTexThisFrame_) {
+            texStageIdleFrames_ = 0u;
+            didStageTexThisFrame_ = false;
+        } else if (texStageBuf_[0] || texStageBuf_[1]) {
+            if (texStageIdleFrames_ < 120u) {
+                texStageIdleFrames_++;
+            }
+            const bool anyOversizedStage =
+                (texStageBuf_[0] && texStageBuf_[0].length > (8u * 1024u * 1024u)) ||
+                (texStageBuf_[1] && texStageBuf_[1].length > (8u * 1024u * 1024u));
+            if (activeTexScale_ == 1u || (texStageIdleFrames_ >= 120u && anyOversizedStage)) {
+                ReclaimIdleTexStageBuffers();
+                texStageIdleFrames_ = 0u;
+            }
+        } else {
+            texStageIdleFrames_ = 0u;
         }
         if (activeMsaaSamples_ == 1u && msaaColorTex_) {
             ReleaseMsaaTargetsIfIdle();
@@ -4513,6 +4527,8 @@ private:
         outParamsOffset = alignOff;
         outPixelsOffset = alignOff + paramsBytes;
         texStageOffset_[slot] = alignOff + paramsBytes + pixelsBytes;
+        didStageTexThisFrame_ = true;
+        texStageIdleFrames_ = 0u;
         return true;
     }
 
@@ -4768,6 +4784,42 @@ private:
                 ++it;
             }
         }
+        if (aggressiveBudget && scaledTexBytes_ > (64u * 1024u * 1024u)) {
+            struct LruCand {
+                TextureCacheKey key;
+                uint64_t lastUsed;
+            };
+            std::vector<LruCand> cands;
+            cands.reserve(texMap_.size());
+            for (const auto& kv : texMap_) {
+                const uint64_t age = (frameCounter_ >= kv.second.lastUsedFrame)
+                                         ? (frameCounter_ - kv.second.lastUsedFrame)
+                                         : 0u;
+                // Never evict textures bound on the current or previous in-flight 3D frame.
+                if (age >= 2u) {
+                    cands.push_back({kv.first, kv.second.lastUsedFrame});
+                }
+            }
+            std::sort(cands.begin(), cands.end(), [](const LruCand& a, const LruCand& b) {
+                return a.lastUsed < b.lastUsed;
+            });
+            constexpr uint64_t kLruTargetBytes = 48u * 1024u * 1024u;
+            for (const LruCand& c : cands) {
+                if (scaledTexBytes_ <= kLruTargetBytes) break;
+                auto it = texMap_.find(c.key);
+                if (it == texMap_.end()) continue;
+                if (scaledTexBytes_ >= it->second.gpuBytes) {
+                    scaledTexBytes_ -= it->second.gpuBytes;
+                } else {
+                    scaledTexBytes_ = 0;
+                }
+                if (gRuntime) {
+                    if (it->second.texture) gRuntime->UntrackAndDeferRelease(it->second.texture);
+                    if (it->second.altTexture) gRuntime->UntrackAndDeferRelease(it->second.altTexture);
+                }
+                texMap_.erase(it);
+            }
+        }
     }
 
     void ReleaseInFlightTexScratch(uint32_t slot) {
@@ -4948,6 +5000,8 @@ private:
     bool hasSunShadowThisFrame_ = false;
     bool hasEnhVertsThisFrame_ = false;
     size_t texStageOffset_[2] = {0, 0};
+    uint32_t texStageIdleFrames_ = 0;
+    bool didStageTexThisFrame_ = false;
     uint32_t activeTexScale_ = 1;
     uint32_t activeTexFilterMode_ = 1;
     uint64_t scaledTexBytes_ = 0;

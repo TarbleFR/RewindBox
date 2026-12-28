@@ -31,6 +31,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <initializer_list>
+#include <malloc/malloc.h>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -2363,6 +2364,7 @@ static void CoreDestroyUnlocked(void) {
             // subsequent launches in the same iOS process never crash in slot1/slot2.
             if (GPU) {
                 GPU->Change3DRendererByID(GPU3D_NULL);
+                GPU->RbPurgeIdleCustomCpuBuffers(true);
                 GPU->SetCustomFramebufferSize(GPU_FRAMEBUFFER_NATIVE_WIDTH, GPU_FRAMEBUFFER_NATIVE_HEIGHT);
             }
             SPU_DeInit();
@@ -2387,6 +2389,7 @@ static void CoreDestroyUnlocked(void) {
     inst->runtime.Shutdown();
     inst->binaryArchive = nil;
     inst->shaderLibrary = nil;
+    malloc_zone_pressure_relief(NULL, 0);
 
     {
         std::lock_guard<std::mutex> llk(inst->logMutex);
