@@ -91,6 +91,7 @@ struct CachedMetalTex {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t scale = 1;
+    uint32_t filterMode = 1;
     uint64_t gpuBytes = 0;
     uint64_t lastUsedFrame = 0;
     bool isOpaque = false;
@@ -101,7 +102,7 @@ struct alignas(16) Nds3DXbrzParams {
     uint32_t srcW = 0;
     uint32_t srcH = 0;
     uint32_t singleBitAlpha = 0;
-    uint32_t pad0 = 0;
+    uint32_t filterMode = 1; // 0 = xBRZ, 1 = Kuwahara + Directional Cubic
 };
 static_assert(sizeof(Nds3DXbrzParams) == 16, "Nds3DXbrzParams must match MSL layout");
 
@@ -193,6 +194,7 @@ struct PendingTexUpscale {
     uint32_t dstW = 0;
     uint32_t dstH = 0;
     uint32_t scale = 2;
+    uint32_t filterMode = 1;
     bool mipmapped = false;
 };
 
@@ -701,9 +703,10 @@ public:
         CommonSettings.GFX3D_EdgeMark = s.edgeMarking;
         CommonSettings.GFX3D_Fog = s.fogEnabled;
         CommonSettings.GFX3D_Renderer_TextureSmoothing = s.textureSmoothing;
-        // MetalRender3D upscales textures directly on GPU via compute xBRZ when textureScaling > 1;
+        // MetalRender3D upscales textures directly on GPU via compute xBRZ / Kuwahara+DirCubic when textureScaling > 1;
         // keep CPU xBRZ scaling at 1 so Render3D never allocates/leaks a dead 16-64 MiB _textureUpscaleBuffer.
         activeTexScale_ = (s.textureScaling == 2u || s.textureScaling == 4u) ? s.textureScaling : 1u;
+        activeTexFilterMode_ = (s.textureFilterMode <= 1u) ? s.textureFilterMode : 1u;
         uint32_t reqMsaa = (s.msaaSamples == 4u) ? 4u : ((s.msaaSamples == 2u) ? 2u : 1u);
         if (reqMsaa > 1u && gRuntime && gRuntime->Device() &&
             ![gRuntime->Device() supportsTextureSampleCount:reqMsaa]) {
@@ -1525,7 +1528,10 @@ public:
                             id<MTLComputePipelineState> lastUpscalePso = nil;
                             const uint64_t stageBase = texStageBuf_[slot].gpuAddress;
                             for (const PendingTexUpscale& job : pendingTexUpscales_) {
-                                id<MTLComputePipelineState> pso = (job.scale == 4u) ? xbrz4xPso_ : xbrz2xPso_;
+                                id<MTLComputePipelineState> pso = (job.filterMode == 1u)
+                                    ? ((job.scale == 4u) ? (kuwaharaDirCubic4xPso_ ?: xbrz4xPso_)
+                                                         : (kuwaharaDirCubic2xPso_ ?: xbrz2xPso_))
+                                    : ((job.scale == 4u) ? xbrz4xPso_ : xbrz2xPso_);
                                 if (!pso || !job.scratchTex || !job.dstTex) continue;
                                 if (pso != lastUpscalePso) {
                                     [uenc setComputePipelineState:pso];
@@ -2149,7 +2155,10 @@ public:
                         id<MTLComputePipelineState> lastUpscalePso = nil;
                         id<MTLBuffer> stageBuf = texStageBuf_[slot];
                         for (const PendingTexUpscale& job : pendingTexUpscales_) {
-                            id<MTLComputePipelineState> pso = (job.scale == 4u) ? xbrz4xPso_ : xbrz2xPso_;
+                            id<MTLComputePipelineState> pso = (job.filterMode == 1u)
+                                ? ((job.scale == 4u) ? (kuwaharaDirCubic4xPso_ ?: xbrz4xPso_)
+                                                     : (kuwaharaDirCubic2xPso_ ?: xbrz2xPso_))
+                                : ((job.scale == 4u) ? xbrz4xPso_ : xbrz2xPso_);
                             if (!pso || !job.scratchTex || !job.dstTex) continue;
                             if (pso != lastUpscalePso) {
                                 [uenc setComputePipelineState:pso];
@@ -2761,6 +2770,8 @@ private:
         id<MTLFunction> cFast = [gLibrary newFunctionWithName:@"nds3d_post_copy_fast"];
         id<MTLFunction> cXbrz2x = [gLibrary newFunctionWithName:@"nds3d_xbrz_2x"];
         id<MTLFunction> cXbrz4x = [gLibrary newFunctionWithName:@"nds3d_xbrz_4x"];
+        id<MTLFunction> cKuwDc2x = [gLibrary newFunctionWithName:@"nds3d_kuwahara_dircubic_2x"];
+        id<MTLFunction> cKuwDc4x = [gLibrary newFunctionWithName:@"nds3d_kuwahara_dircubic_4x"];
         id<MTLFunction> cShadowDepthDown = [gLibrary newFunctionWithName:@"nds3d_shadow_depth_down"];
         id<MTLFunction> cShadowMap = [gLibrary newFunctionWithName:@"nds3d_shadow_map"];
         id<MTLFunction> cShadowBlurH = [gLibrary newFunctionWithName:@"nds3d_shadow_blur_h"];
@@ -2872,6 +2883,8 @@ private:
         postCopyFastPso_ = cFast ? gRuntime->NewComputePSO(cFast, gArchive, &err) : nil;
         xbrz2xPso_ = cXbrz2x ? gRuntime->NewComputePSO(cXbrz2x, gArchive, &err) : nil;
         xbrz4xPso_ = cXbrz4x ? gRuntime->NewComputePSO(cXbrz4x, gArchive, &err) : nil;
+        kuwaharaDirCubic2xPso_ = cKuwDc2x ? gRuntime->NewComputePSO(cKuwDc2x, gArchive, &err) : nil;
+        kuwaharaDirCubic4xPso_ = cKuwDc4x ? gRuntime->NewComputePSO(cKuwDc4x, gArchive, &err) : nil;
         shadowDepthDownPso_ = cShadowDepthDown ? gRuntime->NewComputePSO(cShadowDepthDown, gArchive, &err) : nil;
         shadowMapPso_ = cShadowMap ? gRuntime->NewComputePSO(cShadowMap, gArchive, &err) : nil;
         shadowBlurHPso_ = cShadowBlurH ? gRuntime->NewComputePSO(cShadowBlurH, gArchive, &err) : nil;
@@ -4305,6 +4318,7 @@ private:
                                uint32_t srcW,
                                uint32_t srcH,
                                bool singleBitAlpha,
+                               uint32_t filterMode,
                                size_t& outParamsOffset,
                                size_t& outPixelsOffset) {
         if (!gRuntime || !gRuntime->Device() || !rgba || srcW == 0 || srcH == 0) return false;
@@ -4335,6 +4349,7 @@ private:
         params.srcW = srcW;
         params.srcH = srcH;
         params.singleBitAlpha = singleBitAlpha ? 1u : 0u;
+        params.filterMode = filterMode;
         std::memcpy(dst + alignOff, &params, paramsBytes);
         std::memcpy(dst + alignOff + paramsBytes, rgba, pixelsBytes);
 
@@ -4375,11 +4390,27 @@ private:
         }
 
         uint32_t effScale = activeTexScale_;
-        if (effScale == 4u && (!xbrz4xPso_ || w * 4u > 2048u || h * 4u > 2048u)) {
-            effScale = 2u;
+        uint32_t effFilter = activeTexFilterMode_;
+        if (effScale == 4u) {
+            id<MTLComputePipelineState> p4 = (effFilter == 1u)
+                ? (kuwaharaDirCubic4xPso_ ?: xbrz4xPso_)
+                : xbrz4xPso_;
+            if (!p4 || w * 4u > 2048u || h * 4u > 2048u) {
+                effScale = 2u;
+            }
         }
-        if (effScale == 2u && (!xbrz2xPso_ || w * 2u > 2048u || h * 2u > 2048u)) {
-            effScale = 1u;
+        if (effScale == 2u) {
+            id<MTLComputePipelineState> p2 = (effFilter == 1u)
+                ? (kuwaharaDirCubic2xPso_ ?: xbrz2xPso_)
+                : xbrz2xPso_;
+            if (!p2 || w * 2u > 2048u || h * 2u > 2048u) {
+                effScale = 1u;
+            }
+        }
+        if (effFilter == 1u &&
+            ((effScale == 4u && !kuwaharaDirCubic4xPso_) ||
+             (effScale == 2u && !kuwaharaDirCubic2xPso_))) {
+            effFilter = 0u;
         }
 
         const uint32_t dstW = w * effScale;
@@ -4393,6 +4424,7 @@ private:
         const bool needReload = (it == texMap_.end()) || item->IsLoadNeeded() ||
                                 it->second.width != w || it->second.height != h ||
                                 it->second.scale != effScale ||
+                                (useGpuXbrz && it->second.filterMode != effFilter) ||
                                 it->second.mipmapped != cachedWantMip;
 
         if (!needReload) {
@@ -4423,7 +4455,7 @@ private:
         size_t stagedParamsOff = 0;
         size_t stagedPixelsOff = 0;
         if (useGpuXbrz &&
-            !StageTexUpscalePixels(drawSlot_, unpackScratch_.data(), w, h, singleBitAlpha,
+            !StageTexUpscalePixels(drawSlot_, unpackScratch_.data(), w, h, singleBitAlpha, effFilter,
                                    stagedParamsOff, stagedPixelsOff)) {
             effScale = 1u;
         }
@@ -4522,6 +4554,7 @@ private:
             job.dstW = finalDstW;
             job.dstH = finalDstH;
             job.scale = effScale;
+            job.filterMode = effFilter;
             job.mipmapped = wantMip;
             pendingTexUpscales_.push_back(job);
         } else {
@@ -4543,6 +4576,7 @@ private:
         entry.width = w;
         entry.height = h;
         entry.scale = effScale;
+        entry.filterMode = effFilter;
         entry.gpuBytes = totalEntryBytes;
         entry.lastUsedFrame = frameCounter_;
         entry.isOpaque = isOpaque;
@@ -4637,6 +4671,8 @@ private:
     id<MTLComputePipelineState> postCopyFastPso_ = nil;
     id<MTLComputePipelineState> xbrz2xPso_ = nil;
     id<MTLComputePipelineState> xbrz4xPso_ = nil;
+    id<MTLComputePipelineState> kuwaharaDirCubic2xPso_ = nil;
+    id<MTLComputePipelineState> kuwaharaDirCubic4xPso_ = nil;
     id<MTLComputePipelineState> shadowDepthDownPso_ = nil;
     id<MTLComputePipelineState> shadowMapPso_ = nil;
     id<MTLComputePipelineState> shadowBlurHPso_ = nil;
@@ -4747,6 +4783,7 @@ private:
     bool hasSunShadowThisFrame_ = false;
     size_t texStageOffset_[2] = {0, 0};
     uint32_t activeTexScale_ = 1;
+    uint32_t activeTexFilterMode_ = 1;
     uint64_t scaledTexBytes_ = 0;
     std::vector<PendingTexUpscale> pendingTexUpscales_;
     std::vector<id<MTLTexture>> inFlightTexScratch_[2];

@@ -750,7 +750,7 @@ struct Nds3DXbrzParams {
     uint srcW;
     uint srcH;
     uint singleBitAlpha;
-    uint pad0;
+    uint filterMode; // 0 = xBRZ, 1 = Kuwahara + Directional Cubic
 };
 
 static inline half4 xbrz_load_px(const device uchar4* src, int x, int y, int w, int h) {
@@ -1040,6 +1040,238 @@ kernel void nds3d_xbrz_4x(
             outTex.write(out[r][c], base + uint2(c, r));
         }
     }
+}
+
+// ============================================================================
+// GPU Compute Kuwahara + Structure-Tensor Directional Cubic 2x / 4x Upscaler
+// Runs once per cached 3D texture via 12x12 threadgroup SRAM tiling.
+// Alpha-cutout safe premultiplied pipeline with anti-ringing clamp.
+// ============================================================================
+
+static inline half4 kuwahara_filter_px(const device uchar4* src, int x, int y, int w, int h) {
+    const half4 center = xbrz_load_px(src, x, y, w, h);
+    if (center.a < 0.004h) {
+        return half4(0.0h);
+    }
+
+    const bool smallTex = (min(w, h) < 32);
+    const int rad = smallTex ? 1 : 2;
+    const half kuwMix = smallTex ? 0.55h : 0.85h;
+
+    // 4 overlapping quadrants: TL(-rad..0,-rad..0), TR(0..rad,-rad..0), BL(-rad..0,0..rad), BR(0..rad,0..rad)
+    float3 accRgb = float3(0.0f);
+    float accQw = 0.0f;
+    for (uint q = 0u; q < 4u; ++q) {
+        const int x0 = ((q & 1u) != 0u) ? 0 : -rad;
+        const int x1 = ((q & 1u) != 0u) ? rad : 0;
+        const int y0 = ((q & 2u) != 0u) ? 0 : -rad;
+        const int y1 = ((q & 2u) != 0u) ? rad : 0;
+
+        float3 sumRgb = float3(0.0f);
+        float sumL = 0.0f;
+        float sumL2 = 0.0f;
+        float wSum = 0.0f;
+        for (int dy = y0; dy <= y1; ++dy) {
+            for (int dx = x0; dx <= x1; ++dx) {
+                const half4 s = xbrz_load_px(src, x + dx, y + dy, w, h);
+                if (s.a < 0.25h) continue;
+                const int cheb = max(abs(dx), abs(dy));
+                const float rw = smallTex ? 1.0f : ((cheb == 0) ? 1.0f : ((cheb == 1) ? 0.75f : 0.30f));
+                const float3 rgb = float3(s.rgb);
+                const float l = 0.2627f * rgb.r + 0.6780f * rgb.g + 0.0593f * rgb.b;
+                sumRgb += rgb * rw;
+                sumL += l * rw;
+                sumL2 += (l * l) * rw;
+                wSum += rw;
+            }
+        }
+        if (wSum <= 1e-4f) continue;
+        const float invW = 1.0f / wSum;
+        const float3 meanRgb = sumRgb * invW;
+        const float meanL = sumL * invW;
+        const float var = max(0.0f, sumL2 * invW - meanL * meanL);
+        const float v2 = var * 180.0f;
+        const float qw = 1.0f / (1.0f + v2 * v2);
+        accRgb += meanRgb * qw;
+        accQw += qw;
+    }
+
+    if (accQw <= 1e-5f) {
+        return center;
+    }
+    const half3 kuwRgb = half3(clamp(accRgb / accQw, 0.0f, 1.0f));
+    return half4(mix(center.rgb, kuwRgb, kuwMix), center.a);
+}
+
+static inline float dircubic_alpha_luma(half4 c) {
+    return (c.a >= 0.25h) ? float(dot(c.rgb, half3(0.2627h, 0.6780h, 0.0593h))) : -0.5f;
+}
+
+static inline float dircubic_w(float x) {
+    x = abs(x);
+    if (x < 1.0f) return (1.5f * x - 2.5f) * x * x + 1.0f;
+    if (x < 2.0f) return ((-0.5f * x + 2.5f) * x - 4.0f) * x + 2.0f;
+    return 0.0f;
+}
+
+template <uint S>
+static inline void kuwahara_dircubic_upscale(
+    const device uchar4*           srcBuf,
+    constant Nds3DXbrzParams&      p,
+    texture2d<half, access::write> outTex,
+    threadgroup half4              sKuw[12][12],
+    uint2 gid,
+    uint2 lid,
+    uint2 tgid) {
+    const int w = int(p.srcW);
+    const int h = int(p.srcH);
+    const bool sba = (p.singleBitAlpha != 0u);
+
+    // Phase 1: Collaborative Kuwahara fill of 12x12 SRAM tile (2-texel apron for 8x8 block)
+    const uint flatLid = lid.y * 8u + lid.x;
+    for (uint idx = flatLid; idx < 144u; idx += 64u) {
+        const uint tx = idx % 12u;
+        const uint ty = idx / 12u;
+        const int gx = int(tgid.x * 8u) + int(tx) - 2;
+        const int gy = int(tgid.y * 8u) + int(ty) - 2;
+        sKuw[ty][tx] = kuwahara_filter_px(srcBuf, gx, gy, w, h);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (gid.x >= p.srcW || gid.y >= p.srcH) return;
+
+    // Phase 2: Structure-tensor Directional Cubic (reads ONLY sKuw[12][12])
+    const int cx = int(lid.x) + 2;
+    const int cy = int(lid.y) + 2;
+
+    float jxx = 0.0f;
+    float jxy = 0.0f;
+    float jyy = 0.0f;
+    constexpr int2 kTensorOff[5] = { int2(0, 0), int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    for (uint ti = 0u; ti < 5u; ++ti) {
+        const int px = cx + kTensorOff[ti].x;
+        const int py = cy + kTensorOff[ti].y;
+        const float lTL = dircubic_alpha_luma(sKuw[py - 1][px - 1]);
+        const float lTC = dircubic_alpha_luma(sKuw[py - 1][px]);
+        const float lTR = dircubic_alpha_luma(sKuw[py - 1][px + 1]);
+        const float lML = dircubic_alpha_luma(sKuw[py][px - 1]);
+        const float lMR = dircubic_alpha_luma(sKuw[py][px + 1]);
+        const float lBL = dircubic_alpha_luma(sKuw[py + 1][px - 1]);
+        const float lBC = dircubic_alpha_luma(sKuw[py + 1][px]);
+        const float lBR = dircubic_alpha_luma(sKuw[py + 1][px + 1]);
+        const float gx = (3.0f * (lTR - lTL) + 10.0f * (lMR - lML) + 3.0f * (lBR - lBL)) * (1.0f / 32.0f);
+        const float gy = (3.0f * (lBL - lTL) + 10.0f * (lBC - lTC) + 3.0f * (lBR - lTR)) * (1.0f / 32.0f);
+        const float tw = (ti == 0u) ? 2.0f : 1.0f;
+        jxx += (gx * gx) * tw;
+        jxy += (gx * gy) * tw;
+        jyy += (gy * gy) * tw;
+    }
+
+    const float trace = jxx + jyy;
+    float2 edgeN = float2(1.0f, 0.0f);
+    float2 edgeT = float2(0.0f, 1.0f);
+    float coh = 0.0f;
+    if (trace > 1e-5f) {
+        const float diff = jxx - jyy;
+        const float angle = 0.5f * atan2(2.0f * jxy, diff);
+        float cA;
+        const float sA = sincos(angle, cA);
+        edgeN = float2(cA, sA);
+        edgeT = float2(-sA, cA);
+        coh = clamp(sqrt(diff * diff + 4.0f * jxy * jxy) / (trace + 1e-4f), 0.0f, 1.0f);
+    }
+
+    const float scaleT = mix(1.0f, 0.72f, coh);
+    const float scaleN = mix(1.0f, 1.48f, coh);
+    const float invS = 1.0f / float(S);
+    const uint2 base = gid * S;
+
+    for (uint r = 0u; r < S; ++r) {
+        for (uint c = 0u; c < S; ++c) {
+            const float2 off = float2((float(c) + 0.5f) * invS - 0.5f,
+                                      (float(r) + 0.5f) * invS - 0.5f);
+            const int ox0 = (off.x < 0.0f) ? -2 : -1;
+            const int oy0 = (off.y < 0.0f) ? -2 : -1;
+
+            const int bx0 = (off.x < 0.0f) ? -1 : 0;
+            const int by0 = (off.y < 0.0f) ? -1 : 0;
+            float3 minRgb = float3(1.0f);
+            float3 maxRgb = float3(0.0f);
+            bool anyOpaque = false;
+            for (int by = 0; by < 2; ++by) {
+                for (int bx = 0; bx < 2; ++bx) {
+                    const half4 bs = sKuw[cy + by0 + by][cx + bx0 + bx];
+                    if (bs.a >= 0.004h) {
+                        const float3 br = float3(bs.rgb);
+                        if (!anyOpaque) {
+                            minRgb = br;
+                            maxRgb = br;
+                            anyOpaque = true;
+                        } else {
+                            minRgb = min(minRgb, br);
+                            maxRgb = max(maxRgb, br);
+                        }
+                    }
+                }
+            }
+
+            float3 accPremul = float3(0.0f);
+            float accA = 0.0f;
+            float wSum = 0.0f;
+            for (int oy = 0; oy < 4; ++oy) {
+                for (int ox = 0; ox < 4; ++ox) {
+                    const int dx = ox0 + ox;
+                    const int dy = oy0 + oy;
+                    const float2 d = float2(float(dx), float(dy)) - off;
+                    const float kw = dircubic_w(dot(d, edgeT) * scaleT) * dircubic_w(dot(d, edgeN) * scaleN);
+                    const half4 s = sKuw[cy + dy][cx + dx];
+                    const float sa = float(s.a);
+                    accPremul += float3(s.rgb) * (sa * kw);
+                    accA += sa * kw;
+                    wSum += kw;
+                }
+            }
+
+            float outA = clamp(accA / max(wSum, 1e-5f), 0.0f, 1.0f);
+            half4 outPx = half4(0.0h);
+            if (outA >= 0.004f) {
+                float3 rgb = accPremul / max(accA, 1e-5f);
+                if (anyOpaque) {
+                    rgb = clamp(rgb, minRgb, maxRgb);
+                }
+                rgb = clamp(rgb, 0.0f, 1.0f);
+                if (sba) {
+                    outA = (outA >= 0.5f) ? 1.0f : 0.0f;
+                    outPx = (outA > 0.5f) ? half4(half3(rgb), 1.0h) : half4(0.0h);
+                } else {
+                    outPx = half4(half3(rgb), half(outA));
+                }
+            }
+            outTex.write(outPx, base + uint2(c, r));
+        }
+    }
+}
+
+kernel void nds3d_kuwahara_dircubic_2x(
+    const device uchar4*           srcBuf [[buffer(0)]],
+    constant Nds3DXbrzParams&      p      [[buffer(1)]],
+    texture2d<half, access::write> outTex [[texture(0)]],
+    uint2 gid  [[thread_position_in_grid]],
+    uint2 lid  [[thread_position_in_threadgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]]) {
+    threadgroup half4 sKuw[12][12];
+    kuwahara_dircubic_upscale<2u>(srcBuf, p, outTex, sKuw, gid, lid, tgid);
+}
+
+kernel void nds3d_kuwahara_dircubic_4x(
+    const device uchar4*           srcBuf [[buffer(0)]],
+    constant Nds3DXbrzParams&      p      [[buffer(1)]],
+    texture2d<half, access::write> outTex [[texture(0)]],
+    uint2 gid  [[thread_position_in_grid]],
+    uint2 lid  [[thread_position_in_threadgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]]) {
+    threadgroup half4 sKuw[12][12];
+    kuwahara_dircubic_upscale<4u>(srcBuf, p, outTex, sKuw, gid, lid, tgid);
 }
 
 // ============================================================================
