@@ -139,6 +139,8 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private readonly ConcurrentQueue<Action> _urgentComputeQueue = new();
     private readonly ConcurrentQueue<Action> _normalDemandQueue = new();
     private readonly SemaphoreSlim _demandSignal = new(0);
+    private readonly ConcurrentQueue<Action> _fastHitDemandQueue = new();
+    private readonly SemaphoreSlim _fastHitSignal = new(0);
     private readonly BlockingCollection<Action> _backgroundQueue = new();
     private readonly object _aotManifestLock = new();
     private readonly List<(uint Order, uint Seq, Func<bool> Work)> _aotManifestQueue = new();
@@ -147,6 +149,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private readonly ConcurrentQueue<Func<bool>> _aotStageQueue = new();
     private readonly SemaphoreSlim _aotSignal = new(0);
     private readonly Thread[] _demandThreads;
+    private readonly Thread _fastHitThread;
     private readonly Thread[] _backgroundThreads;
     private readonly Thread[] _aotThreads;
     private readonly CancellationTokenSource _shutdownCts = new();
@@ -199,6 +202,16 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             };
             _demandThreads[i].Start();
         }
+
+        // Dedicated zero-XPC lane so SSD-cached deferred shaders hydrate immediately without
+        // waiting behind cold XPC compiles on Metal.DemandCompile.0/1.
+        _fastHitThread = new Thread(RunFastHitLane, CompileWorkerStackBytes)
+        {
+            Name = "Metal.FastHitCompile.0",
+            IsBackground = true,
+            Priority = ThreadPriority.AboveNormal,
+        };
+        _fastHitThread.Start();
 
         // Keep speculative background and AOT preload to 1 yielding lane each so they never
         // saturate Apple's MTLCompilerService XPC daemon ahead of RenderThread / DemandCompile.
@@ -257,6 +270,60 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             }
         }
         catch (InvalidOperationException)
+        {
+        }
+    }
+
+    public void EnqueueFastHit(Action work)
+    {
+        if (_disposed || work == null) return;
+        try
+        {
+            Interlocked.Increment(ref _activeDemandWork);
+            _fastHitDemandQueue.Enqueue(work);
+            _fastHitSignal.Release();
+        }
+        catch (InvalidOperationException)
+        {
+            Interlocked.Decrement(ref _activeDemandWork);
+        }
+        catch (ObjectDisposedException)
+        {
+            Interlocked.Decrement(ref _activeDemandWork);
+        }
+    }
+
+    private void RunFastHitLane()
+    {
+        TrySetDarwinThreadQos(QosClassUserInitiated);
+        try
+        {
+            while (!_disposed && !_shutdownCts.IsCancellationRequested)
+            {
+                _fastHitSignal.Wait(_shutdownCts.Token);
+                if (_disposed || _shutdownCts.IsCancellationRequested) break;
+                if (_fastHitDemandQueue.TryDequeue(out Action work) && work != null)
+                {
+                    try
+                    {
+                        work();
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Warning?.Print(LogClass.Gpu, $"[MetalCompileFastHit] Metal compile task error: {ex.Message}");
+                    }
+                    finally
+                    {
+                        Volatile.Write(ref _lastForegroundCompileTicks, Stopwatch.GetTimestamp());
+                        Interlocked.Decrement(ref _activeDemandWork);
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
         {
         }
     }
@@ -660,17 +727,20 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         while (_urgentComputeQueue.TryDequeue(out _)) { }
         while (_urgentDemandQueue.TryDequeue(out _)) { }
         while (_normalDemandQueue.TryDequeue(out _)) { }
+        while (_fastHitDemandQueue.TryDequeue(out _)) { }
         ClearAotManifestQueue();
         while (_aotQueue.TryDequeue(out _)) { }
         while (_aotStageQueue.TryDequeue(out _)) { }
         while (_backgroundQueue.TryTake(out _)) { }
         bool allJoined = true;
         for (int i = 0; i < _demandThreads.Length; i++) allJoined &= _demandThreads[i].Join(millisecondsTimeout: 3000);
+        if (_fastHitThread != null) allJoined &= _fastHitThread.Join(millisecondsTimeout: 3000);
         for (int i = 0; i < _backgroundThreads.Length; i++) allJoined &= _backgroundThreads[i].Join(millisecondsTimeout: 3000);
         for (int i = 0; i < _aotThreads.Length; i++) allJoined &= _aotThreads[i].Join(millisecondsTimeout: 3000);
         if (allJoined)
         {
             _demandSignal.Dispose();
+            _fastHitSignal.Dispose();
             _backgroundQueue.Dispose();
             _aotSignal.Dispose();
         }
@@ -3453,6 +3523,58 @@ internal sealed class MetalProgram : IProgram
         }
     }
 
+    private bool AreDeferredStagesDiskCached(bool flipVertY)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || _shaderCache == null) return false;
+        DeferredStageRef[] stages = _deferredStages;
+        if (stages == null || stages.Length == 0) return false;
+        for (int i = 0; i < stages.Length; i++)
+        {
+            DeferredStageRef stRef = stages[i];
+            if (!_shaderCache.StagePool.TryRentStageBytes(stRef.Entry, out StageBytesLease lease))
+            {
+                return false;
+            }
+            try
+            {
+                bool cached = stRef.Stage switch
+                {
+                    ShaderStage.Vertex => TryProbeVertexStageCached(lease.Span, flipVertY, out _),
+                    ShaderStage.Fragment => TryProbeFragmentStageCached(lease.Span),
+                    _ => false,
+                };
+                if (!cached)
+                {
+                    return false;
+                }
+            }
+            finally
+            {
+                lease.Dispose();
+            }
+        }
+        return true;
+    }
+
+    private void RunFastHitOrForwardDeferredCompile()
+    {
+        if (Volatile.Read(ref _disposed) != 0 ||
+            Volatile.Read(ref _nativeReady) != 0 ||
+            Volatile.Read(ref _compileClaimed) != 0)
+        {
+            return;
+        }
+        bool flipVertY = Volatile.Read(ref _preferredFlipVertY) != 0;
+        if (AreDeferredStagesDiskCached(flipVertY))
+        {
+            RunDeferredClaimedCompile();
+        }
+        else
+        {
+            _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: true);
+        }
+    }
+
     private void RunDeferredClaimedCompile()
     {
         if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
@@ -3485,7 +3607,14 @@ internal sealed class MetalProgram : IProgram
                 Interlocked.CompareExchange(ref _demandEscalated, 1, 0) == 0)
             {
                 Volatile.Write(ref _deferredQueued, 1);
-                _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: _isCompute, isUrgentCompute: _isCompute);
+                if (!_isCompute && _shaderCache != null && _shaderCache.StagePool.IsDiskBacked)
+                {
+                    _scheduler.EnqueueFastHit(RunFastHitOrForwardDeferredCompile);
+                }
+                else
+                {
+                    _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: _isCompute, isUrgentCompute: _isCompute);
+                }
             }
             return false;
         }
@@ -3540,7 +3669,14 @@ internal sealed class MetalProgram : IProgram
                 Interlocked.CompareExchange(ref _demandEscalated, 1, 0) == 0)
             {
                 Volatile.Write(ref _deferredQueued, 1);
-                _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: true);
+                if (!_isCompute && _shaderCache != null && _shaderCache.StagePool.IsDiskBacked)
+                {
+                    _scheduler.EnqueueFastHit(RunFastHitOrForwardDeferredCompile);
+                }
+                else
+                {
+                    _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: true);
+                }
             }
         }
         else if (Volatile.Read(ref _compileClaimed) == 0 &&
