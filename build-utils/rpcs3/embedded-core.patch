@@ -91000,10 +91000,10 @@ index 2533f93..e5481f0 100644
  		u32 count = 0;
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPI.h b/rpcs3/Emu/RSX/Metal/MTLAPI.h
 new file mode 100644
-index 0000000..1f301b1
+index 0000000..139e1ae
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPI.h
-@@ -0,0 +1,765 @@
+@@ -0,0 +1,770 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -91725,9 +91725,14 @@ index 0000000..1f301b1
 +	void set_pipeline_lookup_archives(const std::vector<object>& archives);
 +	// The end of a session's capture (after its last archive write): the capturing compiler and its twin are released.
 +	void end_pipeline_capture();
-+	// Core 1003: during boot precompile (no archive writer running), block on the serializer mutex instead of
++	// Core 1003: during boot precompile (no archive writer running), block on the serializer pool instead of
 +	// dropping misses to the uncaptured twin compiler so 100% of boot pipelines persist in MTL4Archive.
 +	void set_pipeline_capture_blocking(bool blocking) noexcept;
++	// Core 1004: parallel per-worker boot capture shard pool (eliminates Seg 41 2.7x boot serialization regression
++	// from single g_serializer_capture_lock while keeping archive_uncaptured=0).
++	object new_boot_compiler(const object& device, const object& serializer);
++	void set_boot_capture_pool(const std::vector<object>& extra_compilers);
++	void clear_boot_capture_pool(std::vector<bool>& out_used);
 +	// Every pipeline created through new_render_pipeline / new_compute_pipeline is a hit (the lookup archive held its
 +	// binary) or a miss (compiled: no archive, or not in it). A creation while the archive is being written never waits:
 +	// it uses a twin of the capturing compiler without the serializer (uncaptured: missing from that archive only).
@@ -91771,10 +91776,10 @@ index 0000000..1f301b1
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
 new file mode 100644
-index 0000000..8612ca1
+index 0000000..5d99ba6
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
-@@ -0,0 +1,3095 @@
+@@ -0,0 +1,3206 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: MTLAPI.h on the Metal 4 and QuartzCore frameworks (iOS 26). Compiled with ARC.
 +//
@@ -91797,9 +91802,11 @@ index 0000000..8612ca1
 +#endif
 +
 +#include <algorithm>
++#include <array>
 +#include <atomic>
 +#include <bit>
 +#include <cmath>
++#include <condition_variable>
 +#include <cstring>
 +#include <dlfcn.h>
 +#include <memory>
@@ -92932,20 +92939,29 @@ index 0000000..8612ca1
 +		object g_capturing_compiler;  // guarded by g_lookup_lock
 +		object g_twin_compiler;       // guarded by g_lookup_lock
 +
++		// Core 1004: parallel per-worker boot capture shard pool (slot 0 = g_capturing_compiler, slots 1..N = extra boot compilers).
++		constexpr usz max_boot_capture_slots = 8;
++		std::mutex g_boot_slot_mutex;
++		std::condition_variable g_boot_slot_cv;
++		u32 g_boot_slot_busy = 0;
++		u32 g_boot_slot_count = 1;
++		std::vector<object> g_boot_compilers;  // guarded by g_capture exclusive
++		std::array<std::atomic<bool>, max_boot_capture_slots> g_boot_slot_used{};
++
 +		std::vector<object> lookup_archives()
 +		{
 +			std::lock_guard lock(g_lookup_lock);
 +			return g_lookup_archives;
 +		}
 +
-+		// The compiler a pipeline creation uses: shared g_capture against flush, plus g_serializer_capture_lock
-+		// when hitting the capturing compiler because MTL4PipelineDataSetSerializer is not thread-safe under concurrent
-+		// captures across worker threads (Apple Metal 4 best practice).
++		// The compiler a pipeline creation uses: shared g_capture against flush, plus either a free slot from the
++		// parallel boot shard pool (zero lock held during Metal compile) or g_serializer_capture_lock (runtime).
 +		struct capture_guard
 +		{
 +			std::shared_lock<std::shared_mutex> lock{ g_capture, std::try_to_lock };
 +			std::unique_lock<std::mutex> serializer_lock;
 +			object compiler;
++			int boot_slot = -1;
 +
 +			explicit capture_guard(const object& requested)
 +				: compiler(requested)
@@ -92961,12 +92977,19 @@ index 0000000..8612ca1
 +
 +				if (lock.owns_lock())
 +				{
-+					// Core 1003: during boot precompile (when write_pipeline_archive cannot run), block on the
-+					// serializer mutex so zero boot misses are dropped to the uncaptured twin compiler.
-+					// Archive hits, glslang/SPIR-V cache, SPIRV-Cross, and compile_library stay lock-free.
++					// Core 1004: during boot precompile (when write_pipeline_archive cannot run), claim a dedicated
++					// capturing {compiler, serializer} shard slot so all RSX_Worker threads compile in parallel with
++					// zero mutex held during Metal compilation and zero uncaptured misses.
 +					if (g_capture_blocking.load(std::memory_order_acquire))
 +					{
-+						serializer_lock = std::unique_lock<std::mutex>(g_serializer_capture_lock);
++						std::unique_lock<std::mutex> slot_lk(g_boot_slot_mutex);
++						const u32 full_mask = (g_boot_slot_count >= 32u) ? ~0u : ((1u << g_boot_slot_count) - 1u);
++						g_boot_slot_cv.wait(slot_lk, [&]() { return (g_boot_slot_busy & full_mask) != full_mask; });
++						const u32 free_mask = (~g_boot_slot_busy) & full_mask;
++						const u32 idx = static_cast<u32>(std::countr_zero(free_mask));
++						g_boot_slot_busy |= (1u << idx);
++						boot_slot = static_cast<int>(idx);
++						compiler = (idx == 0u) ? requested : g_boot_compilers[idx - 1u];
 +						return;
 +					}
 +					std::unique_lock<std::mutex> try_ser(g_serializer_capture_lock, std::try_to_lock);
@@ -92997,6 +93020,26 @@ index 0000000..8612ca1
 +				twins.unlock();
 +				lock.lock();
 +				serializer_lock = std::unique_lock<std::mutex>(g_serializer_capture_lock);
++			}
++
++			void mark_used() const noexcept
++			{
++				if (boot_slot >= 0 && static_cast<usz>(boot_slot) < max_boot_capture_slots)
++				{
++					g_boot_slot_used[static_cast<usz>(boot_slot)].store(true, std::memory_order_relaxed);
++				}
++			}
++
++			~capture_guard()
++			{
++				if (boot_slot >= 0)
++				{
++					{
++						std::lock_guard<std::mutex> slot_lk(g_boot_slot_mutex);
++						g_boot_slot_busy &= ~(1u << static_cast<u32>(boot_slot));
++					}
++					g_boot_slot_cv.notify_one();
++				}
 +			}
 +		};
 +
@@ -93142,6 +93185,17 @@ index 0000000..8612ca1
 +
 +	void end_pipeline_capture()
 +	{
++		{
++			std::unique_lock capture(g_capture);
++			std::lock_guard<std::mutex> slot_lk(g_boot_slot_mutex);
++			g_boot_compilers.clear();
++			g_boot_slot_count = 1;
++			g_boot_slot_busy = 0;
++			for (auto& flag : g_boot_slot_used)
++			{
++				flag.store(false, std::memory_order_relaxed);
++			}
++		}
 +		std::lock_guard lock(g_lookup_lock);
 +		g_capture_blocking.store(false, std::memory_order_release);
 +		g_capturing_compiler_ptr.store(nullptr, std::memory_order_release);
@@ -93152,6 +93206,66 @@ index 0000000..8612ca1
 +	void set_pipeline_capture_blocking(bool blocking) noexcept
 +	{
 +		g_capture_blocking.store(blocking, std::memory_order_release);
++	}
++
++	RBX_METAL4 object new_boot_compiler(const object& device, const object& serializer)
++	{
++		@autoreleasepool
++		{
++			if (!device || !serializer)
++			{
++				return {};
++			}
++			@try
++			{
++				MTL4CompilerDescriptor* desc = [[MTL4CompilerDescriptor alloc] init];
++				desc.pipelineDataSetSerializer = as<id<MTL4PipelineDataSetSerializer>>(serializer);
++				NSError* failure = nil;
++				return keep([as<id<MTLDevice>>(device) newCompilerWithDescriptor:desc error:&failure]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
++		}
++	}
++
++	void set_boot_capture_pool(const std::vector<object>& extra_compilers)
++	{
++		std::unique_lock capture(g_capture);
++		std::lock_guard<std::mutex> slot_lk(g_boot_slot_mutex);
++		g_boot_compilers.clear();
++		for (const auto& c : extra_compilers)
++		{
++			if (c && g_boot_compilers.size() + 1 < max_boot_capture_slots)
++			{
++				g_boot_compilers.push_back(c);
++			}
++		}
++		g_boot_slot_count = static_cast<u32>(1 + g_boot_compilers.size());
++		g_boot_slot_busy = 0;
++		for (auto& flag : g_boot_slot_used)
++		{
++			flag.store(false, std::memory_order_relaxed);
++		}
++	}
++
++	void clear_boot_capture_pool(std::vector<bool>& out_used)
++	{
++		std::unique_lock capture(g_capture);
++		std::lock_guard<std::mutex> slot_lk(g_boot_slot_mutex);
++		out_used.resize(g_boot_compilers.size());
++		for (usz i = 0; i < g_boot_compilers.size(); ++i)
++		{
++			out_used[i] = g_boot_slot_used[i + 1].load(std::memory_order_relaxed);
++		}
++		g_boot_compilers.clear();
++		g_boot_slot_count = 1;
++		g_boot_slot_busy = 0;
++		for (auto& flag : g_boot_slot_used)
++		{
++			flag.store(false, std::memory_order_relaxed);
++		}
 +	}
 +
 +	pipeline_archive_counters& get_pipeline_archive_counters()
@@ -93306,6 +93420,7 @@ index 0000000..8612ca1
 +				}
 +				else
 +				{
++					capture.mark_used();
 +					g_archive_counters.misses.fetch_add(1, std::memory_order_relaxed);
 +				}
 +				return keep(pipeline);
@@ -93851,6 +93966,7 @@ index 0000000..8612ca1
 +				}
 +				else
 +				{
++					capture.mark_used();
 +					g_archive_counters.misses.fetch_add(1, std::memory_order_relaxed);
 +				}
 +				return keep(pipeline);
@@ -102812,10 +102928,10 @@ index 0000000..a44594c
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
 new file mode 100644
-index 0000000..6667000
+index 0000000..6a1e0de
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-@@ -0,0 +1,1592 @@
+@@ -0,0 +1,1595 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer (see MTLGSRender.h): device, frames, rings, presentation.
 +// The draw path is in MTLDraw.cpp, vertex and index uploads in MTLVertexBuffers.cpp.
@@ -102849,6 +102965,7 @@ index 0000000..6667000
 +#include "ios/IOSTexturePrehash.h"
 +#include "ios/IOSTextureResidency.h"
 +#include "ios/IOSThermalPolicy931.h"
++#include "ios/IOSZcullPolicy953.h"
 +#include "ios/RPCS3IOSExperimentalPolicy.h"
 +#include "util/tsc.hpp"
 +#endif
@@ -103012,6 +103129,7 @@ index 0000000..6667000
 +	});
 +	mtl::set_active_command_context_for_ios(&m_commands);
 +	rpcs3::ios::gpu_gate::gate::instance().set_settle(&mtl::ios_settle_queues);
++	rpcs3::ios::zcull_policy_953::metal4_pacing.store(true, std::memory_order_relaxed);
 +#endif
 +	mtl::set_active_pipeline_archive(&m_pipeline_archive);
 +
@@ -103251,6 +103369,7 @@ index 0000000..6667000
 +	m_frame_gen_handoff_event.reset();
 +	m_frame_gen_enabled = false;
 +#ifdef RPCS3_IOS
++	rpcs3::ios::zcull_policy_953::metal4_pacing.store(false, std::memory_order_relaxed);
 +	rpcs3::ios::gpu_gate::gate::instance().set_settle(nullptr);
 +	mtl::set_active_command_context_for_ios(nullptr);
 +#endif
@@ -107377,10 +107496,10 @@ index 0000000..499f9af
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineArchive.cpp b/rpcs3/Emu/RSX/Metal/MTLPipelineArchive.cpp
 new file mode 100644
-index 0000000..9f2a622
+index 0000000..22043b7
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLPipelineArchive.cpp
-@@ -0,0 +1,533 @@
+@@ -0,0 +1,612 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M5): the title's Metal 4 pipeline binaries (see MTLPipelineArchive.h, MTLPipelineCache.h).
 +
@@ -107538,7 +107657,11 @@ index 0000000..9f2a622
 +	{
 +		ensure(!m_worker_started);
 +		m_state = state::off;
++		m_device = device;
 +		m_lookup_archives.clear();
++		m_free_shard_indices.clear();
++		m_boot_serializers.clear();
++		m_boot_shard_indices.clear();
 +		if (directory.empty())
 +		{
 +			rsx_log.notice("Metal 4 pipeline archive: off (the on-disk shader cache is disabled or the title has no cache directory)");
@@ -107645,6 +107768,8 @@ index 0000000..9f2a622
 +			}
 +		}
 +
++		m_shards_dir = shards_dir;
++		m_base_name = base;
 +		u32 free_shard = 0;
 +		u32 smallest_shard = 1;
 +		u64 smallest_bytes = umax;
@@ -107690,6 +107815,7 @@ index 0000000..9f2a622
 +			{
 +				free_shard = idx;
 +			}
++			m_free_shard_indices.push_back(idx);
 +		}
 +
 +		if (!m_lookup_archives.empty())
@@ -107698,6 +107824,7 @@ index 0000000..9f2a622
 +			if (fs::create_path(shards_dir))
 +			{
 +				m_write_paths = make_shard_paths(shards_dir, base, write_idx);
++				std::erase(m_free_shard_indices, write_idx);
 +			}
 +		}
 +
@@ -107756,10 +107883,71 @@ index 0000000..9f2a622
 +	void pipeline_archive::begin_boot()
 +	{
 +		m_boot = true;
++		// Core 1004: allocate up to 5 extra capturing {serializer, compiler} shard pairs during boot precompile
++		// (slot 0 = m_serializer/g_capturing_compiler -> 6 parallel workers on A18 Pro, 0 lock contention, 0 uncaptured).
++		if (!m_serializer || !m_device || m_free_shard_indices.empty() || !fs::create_path(m_shards_dir))
++		{
++			return;
++		}
++		constexpr usz max_extra_boot_shards = 5;
++		const usz target = std::min(max_extra_boot_shards, m_free_shard_indices.size());
++		std::vector<object> extra_compilers;
++		extra_compilers.reserve(target);
++		m_boot_serializers.clear();
++		m_boot_shard_indices.clear();
++		for (usz i = 0; i < target; ++i)
++		{
++			object ser = new_pipeline_serializer(m_device);
++			if (!ser)
++			{
++				break;
++			}
++			object comp = new_boot_compiler(m_device, ser);
++			if (!comp)
++			{
++				break;
++			}
++			m_boot_serializers.push_back(std::move(ser));
++			m_boot_shard_indices.push_back(m_free_shard_indices[i]);
++			extra_compilers.push_back(std::move(comp));
++		}
++		if (!extra_compilers.empty())
++		{
++			set_boot_capture_pool(extra_compilers);
++		}
 +	}
 +
-+	void pipeline_archive::end_boot(bool /*completed*/)
++	void pipeline_archive::end_boot(bool completed)
 +	{
++		std::vector<bool> used;
++		clear_boot_capture_pool(used);
++		if (completed && !m_boot_serializers.empty())
++		{
++			std::lock_guard write_lock(m_write_mutex);
++			for (usz i = 0; i < m_boot_serializers.size(); ++i)
++			{
++				if (i >= used.size() || !used[i])
++				{
++					continue;
++				}
++				disk_ops ops(m_boot_serializers[i]);
++				const auto shard_paths = make_shard_paths(m_shards_dir, m_base_name, m_boot_shard_indices[i]);
++				const auto result = pipeline_cache::write_checkpoint(ops, shard_paths, m_identity_text);
++				if (result.ok())
++				{
++					g_cache_counters.checkpoints++;
++					g_cache_counters.checkpoint_bytes += result.bytes;
++				}
++				else
++				{
++					g_cache_counters.checkpoint_failures++;
++					log_once("archive-boot-shard", fmt::format("Metal 4 boot shard %u checkpoint failed at %s",
++						m_boot_shard_indices[i], pipeline_cache::checkpoint_step_name(result.failed)));
++				}
++			}
++		}
++		m_boot_serializers.clear();
++		m_boot_shard_indices.clear();
 +		m_boot = false;
 +		m_forced_pending = true;
 +		tick();
@@ -107879,10 +108067,15 @@ index 0000000..9f2a622
 +	{
 +		if (!m_worker_started)
 +		{
++			std::vector<bool> boot_used;
++			clear_boot_capture_pool(boot_used);
++			m_boot_serializers.clear();
++			m_boot_shard_indices.clear();
 +			end_pipeline_capture();
 +			set_pipeline_lookup_archives({});
 +			m_lookup_archives.clear();
 +			m_serializer.reset();
++			m_device.reset();
 +			return;
 +		}
 +
@@ -107907,19 +108100,24 @@ index 0000000..9f2a622
 +		pthread_join(m_worker, nullptr);
 +		m_worker_started = false;
 +
++		std::vector<bool> boot_used;
++		clear_boot_capture_pool(boot_used);
++		m_boot_serializers.clear();
++		m_boot_shard_indices.clear();
 +		end_pipeline_capture();
 +		set_pipeline_lookup_archives({});
 +		m_lookup_archives.clear();
 +		m_serializer.reset();
++		m_device.reset();
 +		m_state = state::off;
 +	}
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineArchive.h b/rpcs3/Emu/RSX/Metal/MTLPipelineArchive.h
 new file mode 100644
-index 0000000..3e9e1c4
+index 0000000..8deb10a
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLPipelineArchive.h
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,107 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -107993,7 +108191,13 @@ index 0000000..3e9e1c4
 +		bool write();
 +
 +		state m_state = state::off;
++		object m_device;
 +		object m_serializer;
++		std::string m_shards_dir;
++		std::string m_base_name;
++		std::vector<u32> m_free_shard_indices;
++		std::vector<object> m_boot_serializers;
++		std::vector<u32> m_boot_shard_indices;
 +		std::vector<object> m_lookup_archives;
 +		pipeline_cache::archive_paths m_paths;
 +		pipeline_cache::archive_paths m_write_paths;
@@ -125039,7 +125243,7 @@ index fefbfb9..166ddf5 100644
  
  	inline thread* get_current_renderer()
 diff --git a/rpcs3/Emu/RSX/RSXZCULL.cpp b/rpcs3/Emu/RSX/RSXZCULL.cpp
-index 4db3766..cb8d83e 100644
+index 4db3766..f765f07 100644
 --- a/rpcs3/Emu/RSX/RSXZCULL.cpp
 +++ b/rpcs3/Emu/RSX/RSXZCULL.cpp
 @@ -3,6 +3,15 @@
@@ -125348,8 +125552,8 @@ index 4db3766..cb8d83e 100644
 +						if (oldest_open)
 +						{
 +							const u64 elapsed = (m_tsc > oldest_open->timestamp) ? (m_tsc - oldest_open->timestamp) : 0ull;
-+							// REWINDBOX_ZCULL_CRITICAL_AGE_953: pass-aware EDGE-safe pacing (200 us closed, 2000 us open).
-+							if (rpcs3::ios::zcull_policy_953::should_critical_age_hint(elapsed, ios_is_renderpass_open()))
++							// REWINDBOX_ZCULL_CRITICAL_AGE_953: pass-aware EDGE-safe pacing (200/2000 us Vulkan, 8000/12000 us Metal 4).
++							if (rpcs3::ios::zcull_policy_953::should_critical_age_hint_active(elapsed, ios_is_renderpass_open()))
 +							{
 +								auto* target_query = newest_open ? newest_open : oldest_open;
 +								rpcs3::ios::rsx_sync::zcull_hint_site = rpcs3::ios::rsx_sync::hint_critical_age; // REWINDBOX_ZCULL_HINT_SITES_659
@@ -164619,32 +164823,48 @@ index 0000000..17e617c
 +}
 diff --git a/rpcs3/ios/IOSZcullPolicy953.h b/rpcs3/ios/IOSZcullPolicy953.h
 new file mode 100644
-index 0000000..c4ba135
+index 0000000..0eb1331
 --- /dev/null
 +++ b/rpcs3/ios/IOSZcullPolicy953.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,40 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
++#include <atomic>
 +#include <cstdint>
 +
 +// REWINDBOX_ZCULL_CRITICAL_AGE_953 & REWINDBOX_ZCULL_BATCH_HINT_953 (re-tuned Core 965 from GTA V IPA 910):
 +// Strictly EDGE-safe ZCULL pacing policy (zero modification to lpar_reports guest address or
 +// 4 KiB alignment, preserving Sony EDGE Geometry on GTA V BLES01807 and all EDGE titles).
 +// Pass-aware critical_age threshold:
-+// - When no TBDR render pass is open, submit after 200 us (zero pass split, 0.8 ms earlier GPU dispatch).
++// - When no TBDR render pass is open, submit after 200 us (Vulkan/MoltenVK).
 +// - When a TBDR render pass IS open, wait up to upstream's 2000 us so IOSZcullEdgeFlush954 catches the
 +//   natural pass boundary instead of splitting an open TBDR pass mid-recording.
++// - Core 1004 (native Metal 4, Segment 42 proof): hint_flushes=3507 (2.3/f) split frames into 6.2 submits/f
++//   with 12.4 writeTimestampIntoHeap blits/f and queue_delay_avg=12-17.6 ms while gpu_waits=1/9606 queries.
++//   Keep Vulkan untouched (200/2000 us); raise native Metal 4 critical-age hint threshold to 8000/12000 us.
 +namespace rpcs3::ios::zcull_policy_953
 +{
 +	inline constexpr std::uint64_t critical_age_delay_us = 1000ull;
 +	inline constexpr std::uint64_t critical_age_delay_closed_us = 200ull;
 +	inline constexpr std::uint64_t critical_age_delay_open_us = 2000ull;
++	inline constexpr std::uint64_t critical_age_delay_metal4_closed_us = 8000ull;
++	inline constexpr std::uint64_t critical_age_delay_metal4_open_us = 12000ull;
 +	inline constexpr std::uint64_t poll_tick_us = 100ull;
++	inline std::atomic<bool> metal4_pacing{false};
 +
 +	constexpr bool should_critical_age_hint(std::uint64_t elapsed_us, bool pass_open = false) noexcept
 +	{
 +		return elapsed_us > (pass_open ? critical_age_delay_open_us : critical_age_delay_closed_us);
++	}
++
++	inline bool should_critical_age_hint_active(std::uint64_t elapsed_us, bool pass_open = false) noexcept
++	{
++		if (metal4_pacing.load(std::memory_order_relaxed))
++		{
++			return elapsed_us > (pass_open ? critical_age_delay_metal4_open_us : critical_age_delay_metal4_closed_us);
++		}
++		return should_critical_age_hint(elapsed_us, pass_open);
 +	}
 +} // namespace rpcs3::ios::zcull_policy_953
 diff --git a/rpcs3/ios/IOSZcullWatched.h b/rpcs3/ios/IOSZcullWatched.h
