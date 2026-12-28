@@ -718,7 +718,26 @@ public:
         // MetalRender3D upscales textures directly on GPU via compute xBRZ / Kuwahara+DirCubic when textureScaling > 1;
         // keep CPU xBRZ scaling at 1 so Render3D never allocates/leaks a dead 16-64 MiB _textureUpscaleBuffer.
         activeTexScale_ = (s.textureScaling == 2u || s.textureScaling == 4u) ? s.textureScaling : 1u;
-        activeTexFilterMode_ = (s.textureFilterMode <= 1u) ? s.textureFilterMode : 1u;
+        activeTexFilterMode_ = (s.textureFilterMode <= 3u) ? s.textureFilterMode : 0u;
+        // Native (3) strictly bypasses GPU texture upscaling & bilinear smoothing.
+        if (activeTexFilterMode_ == 3u) {
+            activeTexScale_ = 1u;
+            CommonSettings.GFX3D_Renderer_TextureSmoothing = false;
+        }
+        // Hot-switching filter mode or upscale factor safely evicts mismatched cached textures.
+        if (texFilterTrackingInit_ &&
+            (prevTexFilterMode_ != activeTexFilterMode_ || prevTexScale_ != activeTexScale_)) {
+            for (int i = 0; i < 2; ++i) {
+                if (slotSeq_[i] > 0 && gRuntime) {
+                    gRuntime->Wait3D(slotSeq_[i], 250u);
+                }
+            }
+            ReleaseTextureCache();
+            texCache.Reset();
+        }
+        prevTexFilterMode_ = activeTexFilterMode_;
+        prevTexScale_ = activeTexScale_;
+        texFilterTrackingInit_ = true;
         uint32_t reqMsaa = (s.msaaSamples == 4u) ? 4u : ((s.msaaSamples == 2u) ? 2u : 1u);
         if (reqMsaa > 1u && gRuntime && gRuntime->Device() &&
             ![gRuntime->Device() supportsTextureSampleCount:reqMsaa]) {
@@ -1577,10 +1596,18 @@ public:
                             id<MTLComputePipelineState> lastUpscalePso = nil;
                             const uint64_t stageBase = texStageBuf_[slot].gpuAddress;
                             for (const PendingTexUpscale& job : pendingTexUpscales_) {
-                                id<MTLComputePipelineState> pso = (job.filterMode == 1u)
-                                    ? ((job.scale == 4u) ? (kuwaharaDirCubic4xPso_ ?: xbrz4xPso_)
-                                                         : (kuwaharaDirCubic2xPso_ ?: xbrz2xPso_))
-                                    : ((job.scale == 4u) ? xbrz4xPso_ : xbrz2xPso_);
+                                id<MTLComputePipelineState> pso = nil;
+                                if (job.filterMode == 2u) {
+                                    pso = (job.scale == 4u)
+                                              ? (anime4k4xPso_ ?: (kuwaharaDirCubic4xPso_ ?: xbrz4xPso_))
+                                              : (anime4k2xPso_ ?: (kuwaharaDirCubic2xPso_ ?: xbrz2xPso_));
+                                } else if (job.filterMode == 1u) {
+                                    pso = (job.scale == 4u)
+                                              ? (kuwaharaDirCubic4xPso_ ?: xbrz4xPso_)
+                                              : (kuwaharaDirCubic2xPso_ ?: xbrz2xPso_);
+                                } else {
+                                    pso = (job.scale == 4u) ? xbrz4xPso_ : xbrz2xPso_;
+                                }
                                 if (!pso || !job.scratchTex || !job.dstTex) continue;
                                 if (pso != lastUpscalePso) {
                                     [uenc setComputePipelineState:pso];
@@ -2204,10 +2231,18 @@ public:
                         id<MTLComputePipelineState> lastUpscalePso = nil;
                         id<MTLBuffer> stageBuf = texStageBuf_[slot];
                         for (const PendingTexUpscale& job : pendingTexUpscales_) {
-                            id<MTLComputePipelineState> pso = (job.filterMode == 1u)
-                                ? ((job.scale == 4u) ? (kuwaharaDirCubic4xPso_ ?: xbrz4xPso_)
-                                                     : (kuwaharaDirCubic2xPso_ ?: xbrz2xPso_))
-                                : ((job.scale == 4u) ? xbrz4xPso_ : xbrz2xPso_);
+                            id<MTLComputePipelineState> pso = nil;
+                            if (job.filterMode == 2u) {
+                                pso = (job.scale == 4u)
+                                          ? (anime4k4xPso_ ?: (kuwaharaDirCubic4xPso_ ?: xbrz4xPso_))
+                                          : (anime4k2xPso_ ?: (kuwaharaDirCubic2xPso_ ?: xbrz2xPso_));
+                            } else if (job.filterMode == 1u) {
+                                pso = (job.scale == 4u)
+                                          ? (kuwaharaDirCubic4xPso_ ?: xbrz4xPso_)
+                                          : (kuwaharaDirCubic2xPso_ ?: xbrz2xPso_);
+                            } else {
+                                pso = (job.scale == 4u) ? xbrz4xPso_ : xbrz2xPso_;
+                            }
                             if (!pso || !job.scratchTex || !job.dstTex) continue;
                             if (pso != lastUpscalePso) {
                                 [uenc setComputePipelineState:pso];
@@ -2821,6 +2856,8 @@ private:
         id<MTLFunction> cXbrz4x = [gLibrary newFunctionWithName:@"nds3d_xbrz_4x"];
         id<MTLFunction> cKuwDc2x = [gLibrary newFunctionWithName:@"nds3d_kuwahara_dircubic_2x"];
         id<MTLFunction> cKuwDc4x = [gLibrary newFunctionWithName:@"nds3d_kuwahara_dircubic_4x"];
+        id<MTLFunction> cAnime4k2x = [gLibrary newFunctionWithName:@"nds3d_anime4k_2x"];
+        id<MTLFunction> cAnime4k4x = [gLibrary newFunctionWithName:@"nds3d_anime4k_4x"];
         id<MTLFunction> cShadowDepthDown = [gLibrary newFunctionWithName:@"nds3d_shadow_depth_down"];
         id<MTLFunction> cShadowMap = [gLibrary newFunctionWithName:@"nds3d_shadow_map"];
         id<MTLFunction> cShadowBlurH = [gLibrary newFunctionWithName:@"nds3d_shadow_blur_h"];
@@ -2934,6 +2971,8 @@ private:
         xbrz4xPso_ = cXbrz4x ? gRuntime->NewComputePSO(cXbrz4x, gArchive, &err) : nil;
         kuwaharaDirCubic2xPso_ = cKuwDc2x ? gRuntime->NewComputePSO(cKuwDc2x, gArchive, &err) : nil;
         kuwaharaDirCubic4xPso_ = cKuwDc4x ? gRuntime->NewComputePSO(cKuwDc4x, gArchive, &err) : nil;
+        anime4k2xPso_ = cAnime4k2x ? gRuntime->NewComputePSO(cAnime4k2x, gArchive, &err) : nil;
+        anime4k4xPso_ = cAnime4k4x ? gRuntime->NewComputePSO(cAnime4k4x, gArchive, &err) : nil;
         shadowDepthDownPso_ = cShadowDepthDown ? gRuntime->NewComputePSO(cShadowDepthDown, gArchive, &err) : nil;
         shadowMapPso_ = cShadowMap ? gRuntime->NewComputePSO(cShadowMap, gArchive, &err) : nil;
         shadowBlurHPso_ = cShadowBlurH ? gRuntime->NewComputePSO(cShadowBlurH, gArchive, &err) : nil;
@@ -4562,27 +4601,43 @@ private:
             return whiteTex_;
         }
 
-        uint32_t effScale = activeTexScale_;
+        const bool isAutoMode = (activeTexFilterMode_ == 0u);
+        uint32_t effScale = (activeTexFilterMode_ == 3u) ? 1u : activeTexScale_;
         uint32_t effFilter = activeTexFilterMode_;
+        if (effFilter == 3u) {
+            effScale = 1u;
+        }
+        auto pickUpscalePso = [&](uint32_t scaleVal, uint32_t fMode) -> id<MTLComputePipelineState> {
+            if (fMode == 2u) {
+                return (scaleVal == 4u)
+                           ? (anime4k4xPso_ ?: (kuwaharaDirCubic4xPso_ ?: xbrz4xPso_))
+                           : (anime4k2xPso_ ?: (kuwaharaDirCubic2xPso_ ?: xbrz2xPso_));
+            }
+            if (fMode == 1u) {
+                return (scaleVal == 4u)
+                           ? (kuwaharaDirCubic4xPso_ ?: xbrz4xPso_)
+                           : (kuwaharaDirCubic2xPso_ ?: xbrz2xPso_);
+            }
+            return (scaleVal == 4u) ? xbrz4xPso_ : xbrz2xPso_;
+        };
         if (effScale == 4u) {
-            id<MTLComputePipelineState> p4 = (effFilter == 1u)
-                ? (kuwaharaDirCubic4xPso_ ?: xbrz4xPso_)
-                : xbrz4xPso_;
-            if (!p4 || w * 4u > 2048u || h * 4u > 2048u) {
+            const uint32_t probeF = isAutoMode ? 1u : effFilter;
+            if (!pickUpscalePso(4u, probeF) || w * 4u > 2048u || h * 4u > 2048u) {
                 effScale = 2u;
             }
         }
         if (effScale == 2u) {
-            id<MTLComputePipelineState> p2 = (effFilter == 1u)
-                ? (kuwaharaDirCubic2xPso_ ?: xbrz2xPso_)
-                : xbrz2xPso_;
-            if (!p2 || w * 2u > 2048u || h * 2u > 2048u) {
+            const uint32_t probeF = isAutoMode ? 1u : effFilter;
+            if (!pickUpscalePso(2u, probeF) || w * 2u > 2048u || h * 2u > 2048u) {
                 effScale = 1u;
             }
         }
-        if (effFilter == 1u &&
-            ((effScale == 4u && !kuwaharaDirCubic4xPso_) ||
-             (effScale == 2u && !kuwaharaDirCubic2xPso_))) {
+        if (!isAutoMode && effFilter == 2u &&
+            ((effScale == 4u && !anime4k4xPso_) || (effScale == 2u && !anime4k2xPso_))) {
+            effFilter = 1u;
+        }
+        if (!isAutoMode && effFilter == 1u &&
+            ((effScale == 4u && !kuwaharaDirCubic4xPso_) || (effScale == 2u && !kuwaharaDirCubic2xPso_))) {
             effFilter = 0u;
         }
 
@@ -4597,7 +4652,7 @@ private:
         const bool needReload = (it == texMap_.end()) || item->IsLoadNeeded() ||
                                 it->second.width != w || it->second.height != h ||
                                 it->second.scale != effScale ||
-                                (useGpuXbrz && it->second.filterMode != effFilter) ||
+                                (!isAutoMode && useGpuXbrz && it->second.filterMode != effFilter) ||
                                 it->second.mipmapped != cachedWantMip;
 
         if (!needReload) {
@@ -4611,11 +4666,60 @@ private:
         // TextureStore::Load unpacks TexFormat_32bpp into RGBA8888 (FragmentColor) and clears isLoadNeeded
         item->Load(unpackScratch_.data());
 
-        // Scan unpacked alpha bytes once on upload to classify fully opaque textures for Early-Z/HSR.
+        // Single-pass alpha classification (Early-Z/HSR) + lightweight Auto-mode content classification
+        // (Anime4K HD for inked/cel/character textures vs reDS Remaster for painted/environmental 3D).
         uint32_t alphaAnd = 0xFF000000u;
+        uint32_t opaquePairs = 0u;
+        uint32_t flatPairs = 0u;
+        uint32_t darkInkEdges = 0u;
         const u32* __restrict px = unpackScratch_.data();
-        for (size_t k = 0; k < n; ++k) {
-            alphaAnd &= px[k];
+        if (isAutoMode && useGpuXbrz) {
+            for (uint32_t py = 0; py < h; ++py) {
+                const uint32_t row = py * w;
+                for (uint32_t pxi = 0; pxi < w; ++pxi) {
+                    const uint32_t c0 = px[row + pxi];
+                    alphaAnd &= c0;
+                    if (pxi + 1u < w) {
+                        const uint32_t c1 = px[row + pxi + 1u];
+                        if (((c0 & c1) & 0xFF000000u) != 0u) {
+                            opaquePairs++;
+                            const int dr = std::abs(int(c0 & 0xFFu) - int(c1 & 0xFFu));
+                            const int dg = std::abs(int((c0 >> 8) & 0xFFu) - int((c1 >> 8) & 0xFFu));
+                            const int db = std::abs(int((c0 >> 16) & 0xFFu) - int((c1 >> 16) & 0xFFu));
+                            const int diff = dr + dg + db;
+                            if (diff <= 18) {
+                                flatPairs++;
+                            } else if (diff >= 180) {
+                                const int l0 = int(c0 & 0xFFu) + 2 * int((c0 >> 8) & 0xFFu) + int((c0 >> 16) & 0xFFu);
+                                const int l1 = int(c1 & 0xFFu) + 2 * int((c1 >> 8) & 0xFFu) + int((c1 >> 16) & 0xFFu);
+                                if (std::min(l0, l1) < 280 && std::max(l0, l1) > 460) {
+                                    darkInkEdges++;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            const float invPairs = 1.0f / float(std::max(1u, opaquePairs));
+            const float flatRatio = float(flatPairs) * invPairs;
+            const float darkInkRatio = float(darkInkEdges) * invPairs;
+            const bool pickAnime4k =
+                (activeVisualTheme_ == 5u) ||
+                (darkInkRatio >= 0.035f) ||
+                ((activeVisualTheme_ == 4u || activeVisualTheme_ == 2u) && std::max(w, h) <= 64u && flatRatio >= 0.42f);
+            effFilter = pickAnime4k ? 2u : 1u;
+            if (effFilter == 2u &&
+                ((effScale == 4u && !anime4k4xPso_) || (effScale == 2u && !anime4k2xPso_))) {
+                effFilter = 1u;
+            }
+            if (effFilter == 1u &&
+                ((effScale == 4u && !kuwaharaDirCubic4xPso_) || (effScale == 2u && !kuwaharaDirCubic2xPso_))) {
+                effFilter = 0u;
+            }
+        } else {
+            for (size_t k = 0; k < n; ++k) {
+                alphaAnd &= px[k];
+            }
         }
         const bool isOpaque = (alphaAnd == 0xFF000000u);
         const bool singleBitAlpha =
@@ -4882,6 +4986,8 @@ private:
     id<MTLComputePipelineState> xbrz4xPso_ = nil;
     id<MTLComputePipelineState> kuwaharaDirCubic2xPso_ = nil;
     id<MTLComputePipelineState> kuwaharaDirCubic4xPso_ = nil;
+    id<MTLComputePipelineState> anime4k2xPso_ = nil;
+    id<MTLComputePipelineState> anime4k4xPso_ = nil;
     id<MTLComputePipelineState> shadowDepthDownPso_ = nil;
     id<MTLComputePipelineState> shadowMapPso_ = nil;
     id<MTLComputePipelineState> shadowBlurHPso_ = nil;
@@ -5003,7 +5109,10 @@ private:
     uint32_t texStageIdleFrames_ = 0;
     bool didStageTexThisFrame_ = false;
     uint32_t activeTexScale_ = 1;
-    uint32_t activeTexFilterMode_ = 1;
+    uint32_t activeTexFilterMode_ = 0;
+    uint32_t prevTexScale_ = 1;
+    uint32_t prevTexFilterMode_ = 0;
+    bool texFilterTrackingInit_ = false;
     uint64_t scaledTexBytes_ = 0;
     std::vector<PendingTexUpscale> pendingTexUpscales_;
     std::vector<id<MTLTexture>> inFlightTexScratch_[2];

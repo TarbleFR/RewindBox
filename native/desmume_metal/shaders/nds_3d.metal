@@ -1043,68 +1043,19 @@ kernel void nds3d_xbrz_4x(
 }
 
 // ============================================================================
-// GPU Compute Kuwahara + Structure-Tensor Directional Cubic 2x / 4x Upscaler
-// Runs once per cached 3D texture via 12x12 threadgroup SRAM tiling.
-// Alpha-cutout safe premultiplied pipeline with anti-ringing clamp.
+// GPU Compute 3D Texture Remaster Pipelines (2x / 4x, 12x12 SRAM Tiled)
+//   - reDS Remaster: Directional Cubic -> Edge-Preserving Kuwahara -> FCB
+//   - Anime4K HD:    Directional Cubic -> Lineart Thinning + Ink Darkening
+//                    -> Cel-Shaded FCB + 1-px Eye/Pupil Micro-Detail Protection
+// Runs once per cached 3D texture. Alpha-cutout safe, zero ringing/halo.
 // ============================================================================
-
-static inline half4 kuwahara_filter_px(const device uchar4* src, int x, int y, int w, int h) {
-    const half4 center = xbrz_load_px(src, x, y, w, h);
-    if (center.a < 0.004h) {
-        return half4(0.0h);
-    }
-
-    const bool smallTex = (min(w, h) < 32);
-    const int rad = smallTex ? 1 : 2;
-    const half kuwMix = smallTex ? 0.55h : 0.85h;
-
-    // 4 overlapping quadrants: TL(-rad..0,-rad..0), TR(0..rad,-rad..0), BL(-rad..0,0..rad), BR(0..rad,0..rad)
-    float3 accRgb = float3(0.0f);
-    float accQw = 0.0f;
-    for (uint q = 0u; q < 4u; ++q) {
-        const int x0 = ((q & 1u) != 0u) ? 0 : -rad;
-        const int x1 = ((q & 1u) != 0u) ? rad : 0;
-        const int y0 = ((q & 2u) != 0u) ? 0 : -rad;
-        const int y1 = ((q & 2u) != 0u) ? rad : 0;
-
-        float3 sumRgb = float3(0.0f);
-        float sumL = 0.0f;
-        float sumL2 = 0.0f;
-        float wSum = 0.0f;
-        for (int dy = y0; dy <= y1; ++dy) {
-            for (int dx = x0; dx <= x1; ++dx) {
-                const half4 s = xbrz_load_px(src, x + dx, y + dy, w, h);
-                if (s.a < 0.25h) continue;
-                const int cheb = max(abs(dx), abs(dy));
-                const float rw = smallTex ? 1.0f : ((cheb == 0) ? 1.0f : ((cheb == 1) ? 0.75f : 0.30f));
-                const float3 rgb = float3(s.rgb);
-                const float l = 0.2627f * rgb.r + 0.6780f * rgb.g + 0.0593f * rgb.b;
-                sumRgb += rgb * rw;
-                sumL += l * rw;
-                sumL2 += (l * l) * rw;
-                wSum += rw;
-            }
-        }
-        if (wSum <= 1e-4f) continue;
-        const float invW = 1.0f / wSum;
-        const float3 meanRgb = sumRgb * invW;
-        const float meanL = sumL * invW;
-        const float var = max(0.0f, sumL2 * invW - meanL * meanL);
-        const float v2 = var * 180.0f;
-        const float qw = 1.0f / (1.0f + v2 * v2);
-        accRgb += meanRgb * qw;
-        accQw += qw;
-    }
-
-    if (accQw <= 1e-5f) {
-        return center;
-    }
-    const half3 kuwRgb = half3(clamp(accRgb / accQw, 0.0f, 1.0f));
-    return half4(mix(center.rgb, kuwRgb, kuwMix), center.a);
-}
 
 static inline float dircubic_alpha_luma(half4 c) {
     return (c.a >= 0.25h) ? float(dot(c.rgb, half3(0.2627h, 0.6780h, 0.0593h))) : -0.5f;
+}
+
+static inline float dircubic_luma3(float3 rgb) {
+    return 0.2627f * rgb.r + 0.6780f * rgb.g + 0.0593f * rgb.b;
 }
 
 static inline float dircubic_w(float x) {
@@ -1114,36 +1065,54 @@ static inline float dircubic_w(float x) {
     return 0.0f;
 }
 
-template <uint S>
-static inline void kuwahara_dircubic_upscale(
-    const device uchar4*           srcBuf,
-    constant Nds3DXbrzParams&      p,
-    texture2d<half, access::write> outTex,
-    threadgroup half4              sKuw[12][12],
-    uint2 gid,
-    uint2 lid,
-    uint2 tgid) {
-    const int w = int(p.srcW);
-    const int h = int(p.srcH);
-    const bool sba = (p.singleBitAlpha != 0u);
+static inline bool sram_kuwahara_3x3(threadgroup half4 sRaw[12][12],
+                                     int cx, int cy,
+                                     thread float3& outRgb) {
+    // Fast 4-quadrant rad=1 edge-preserving Kuwahara computed strictly from 12x12 SRAM.
+    float3 accRgb = float3(0.0f);
+    float accQw = 0.0f;
+    for (uint q = 0u; q < 4u; ++q) {
+        const int x0 = ((q & 1u) != 0u) ? 0 : -1;
+        const int x1 = ((q & 1u) != 0u) ? 1 : 0;
+        const int y0 = ((q & 2u) != 0u) ? 0 : -1;
+        const int y1 = ((q & 2u) != 0u) ? 1 : 0;
 
-    // Phase 1: Collaborative Kuwahara fill of 12x12 SRAM tile (2-texel apron for 8x8 block)
-    const uint flatLid = lid.y * 8u + lid.x;
-    for (uint idx = flatLid; idx < 144u; idx += 64u) {
-        const uint tx = idx % 12u;
-        const uint ty = idx / 12u;
-        const int gx = int(tgid.x * 8u) + int(tx) - 2;
-        const int gy = int(tgid.y * 8u) + int(ty) - 2;
-        sKuw[ty][tx] = kuwahara_filter_px(srcBuf, gx, gy, w, h);
+        float3 sumRgb = float3(0.0f);
+        float sumL = 0.0f;
+        float sumL2 = 0.0f;
+        float wSum = 0.0f;
+        for (int dy = y0; dy <= y1; ++dy) {
+            for (int dx = x0; dx <= x1; ++dx) {
+                const half4 s = sRaw[cy + dy][cx + dx];
+                if (s.a < 0.25h) continue;
+                const float3 rgb = float3(s.rgb);
+                const float l = dircubic_luma3(rgb);
+                sumRgb += rgb;
+                sumL += l;
+                sumL2 += l * l;
+                wSum += 1.0f;
+            }
+        }
+        if (wSum <= 1e-4f) continue;
+        const float invW = 1.0f / wSum;
+        const float3 meanRgb = sumRgb * invW;
+        const float meanL = sumL * invW;
+        const float var = max(0.0f, sumL2 * invW - meanL * meanL);
+        const float v2 = var * 210.0f;
+        const float qw = 1.0f / (1.0f + v2 * v2);
+        accRgb += meanRgb * qw;
+        accQw += qw;
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (accQw <= 1e-5f) return false;
+    outRgb = clamp(accRgb / accQw, 0.0f, 1.0f);
+    return true;
+}
 
-    if (gid.x >= p.srcW || gid.y >= p.srcH) return;
-
-    // Phase 2: Structure-tensor Directional Cubic (reads ONLY sKuw[12][12])
-    const int cx = int(lid.x) + 2;
-    const int cy = int(lid.y) + 2;
-
+static inline void compute_structure_tensor_sram(threadgroup half4 sRaw[12][12],
+                                                 int cx, int cy,
+                                                 thread float2& edgeT,
+                                                 thread float2& edgeN,
+                                                 thread float& coh) {
     float jxx = 0.0f;
     float jxy = 0.0f;
     float jyy = 0.0f;
@@ -1151,14 +1120,14 @@ static inline void kuwahara_dircubic_upscale(
     for (uint ti = 0u; ti < 5u; ++ti) {
         const int px = cx + kTensorOff[ti].x;
         const int py = cy + kTensorOff[ti].y;
-        const float lTL = dircubic_alpha_luma(sKuw[py - 1][px - 1]);
-        const float lTC = dircubic_alpha_luma(sKuw[py - 1][px]);
-        const float lTR = dircubic_alpha_luma(sKuw[py - 1][px + 1]);
-        const float lML = dircubic_alpha_luma(sKuw[py][px - 1]);
-        const float lMR = dircubic_alpha_luma(sKuw[py][px + 1]);
-        const float lBL = dircubic_alpha_luma(sKuw[py + 1][px - 1]);
-        const float lBC = dircubic_alpha_luma(sKuw[py + 1][px]);
-        const float lBR = dircubic_alpha_luma(sKuw[py + 1][px + 1]);
+        const float lTL = dircubic_alpha_luma(sRaw[py - 1][px - 1]);
+        const float lTC = dircubic_alpha_luma(sRaw[py - 1][px]);
+        const float lTR = dircubic_alpha_luma(sRaw[py - 1][px + 1]);
+        const float lML = dircubic_alpha_luma(sRaw[py][px - 1]);
+        const float lMR = dircubic_alpha_luma(sRaw[py][px + 1]);
+        const float lBL = dircubic_alpha_luma(sRaw[py + 1][px - 1]);
+        const float lBC = dircubic_alpha_luma(sRaw[py + 1][px]);
+        const float lBR = dircubic_alpha_luma(sRaw[py + 1][px + 1]);
         const float gx = (3.0f * (lTR - lTL) + 10.0f * (lMR - lML) + 3.0f * (lBR - lBL)) * (1.0f / 32.0f);
         const float gy = (3.0f * (lBL - lTL) + 10.0f * (lBC - lTC) + 3.0f * (lBR - lTR)) * (1.0f / 32.0f);
         const float tw = (ti == 0u) ? 2.0f : 1.0f;
@@ -1166,11 +1135,10 @@ static inline void kuwahara_dircubic_upscale(
         jxy += (gx * gy) * tw;
         jyy += (gy * gy) * tw;
     }
-
     const float trace = jxx + jyy;
-    float2 edgeN = float2(1.0f, 0.0f);
-    float2 edgeT = float2(0.0f, 1.0f);
-    float coh = 0.0f;
+    edgeN = float2(1.0f, 0.0f);
+    edgeT = float2(0.0f, 1.0f);
+    coh = 0.0f;
     if (trace > 1e-5f) {
         const float diff = jxx - jyy;
         const float angle = 0.5f * atan2(2.0f * jxy, diff);
@@ -1180,6 +1148,72 @@ static inline void kuwahara_dircubic_upscale(
         edgeT = float2(-sA, cA);
         coh = clamp(sqrt(diff * diff + 4.0f * jxy * jxy) / (trace + 1e-4f), 0.0f, 1.0f);
     }
+}
+
+static inline float3 sram_bilerp_opaque(threadgroup half4 sRaw[12][12],
+                                        int cx, int cy,
+                                        float2 off,
+                                        float3 fallbackRgb) {
+    const float fx = float(cx) + clamp(off.x, -1.9f, 1.9f);
+    const float fy = float(cy) + clamp(off.y, -1.9f, 1.9f);
+    const int x0 = clamp(int(floor(fx)), 0, 10);
+    const int y0 = clamp(int(floor(fy)), 0, 10);
+    const float tx = fx - float(x0);
+    const float ty = fy - float(y0);
+    const float w00 = (1.0f - tx) * (1.0f - ty);
+    const float w10 = tx * (1.0f - ty);
+    const float w01 = (1.0f - tx) * ty;
+    const float w11 = tx * ty;
+    float3 acc = float3(0.0f);
+    float wSum = 0.0f;
+    const half4 c00 = sRaw[y0][x0];
+    const half4 c10 = sRaw[y0][x0 + 1];
+    const half4 c01 = sRaw[y0 + 1][x0];
+    const half4 c11 = sRaw[y0 + 1][x0 + 1];
+    if (c00.a >= 0.25h) { acc += float3(c00.rgb) * w00; wSum += w00; }
+    if (c10.a >= 0.25h) { acc += float3(c10.rgb) * w10; wSum += w10; }
+    if (c01.a >= 0.25h) { acc += float3(c01.rgb) * w01; wSum += w01; }
+    if (c11.a >= 0.25h) { acc += float3(c11.rgb) * w11; wSum += w11; }
+    return (wSum > 1e-4f) ? (acc / wSum) : fallbackRgb;
+}
+
+template <uint S>
+static inline void kuwahara_dircubic_upscale(
+    const device uchar4*           srcBuf,
+    constant Nds3DXbrzParams&      p,
+    texture2d<half, access::write> outTex,
+    threadgroup half4              sRaw[12][12],
+    uint2 gid,
+    uint2 lid,
+    uint2 tgid) {
+    const int w = int(p.srcW);
+    const int h = int(p.srcH);
+    const bool sba = (p.singleBitAlpha != 0u);
+
+    // Phase 1: Collaborative raw load into 12x12 SRAM tile (2-texel apron for 8x8 block)
+    const uint flatLid = lid.y * 8u + lid.x;
+    for (uint idx = flatLid; idx < 144u; idx += 64u) {
+        const uint tx = idx % 12u;
+        const uint ty = idx / 12u;
+        const int gx = int(tgid.x * 8u) + int(tx) - 2;
+        const int gy = int(tgid.y * 8u) + int(ty) - 2;
+        sRaw[ty][tx] = xbrz_load_px(srcBuf, gx, gy, w, h);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (gid.x >= p.srcW || gid.y >= p.srcH) return;
+
+    const int cx = int(lid.x) + 2;
+    const int cy = int(lid.y) + 2;
+
+    float2 edgeT, edgeN;
+    float coh = 0.0f;
+    compute_structure_tensor_sram(sRaw, cx, cy, edgeT, edgeN, coh);
+
+    // Phase 3 (precomputed once per texel from SRAM): gentle edge-preserving Kuwahara
+    float3 kuwMean = float3(sRaw[cy][cx].rgb);
+    const bool applyKuw = (min(w, h) >= 32) && (coh < 0.72f) && sram_kuwahara_3x3(sRaw, cx, cy, kuwMean);
+    const float kuwW = applyKuw ? mix(0.42f, 0.08f, coh) : 0.0f;
 
     const float scaleT = mix(1.0f, 0.72f, coh);
     const float scaleN = mix(1.0f, 1.48f, coh);
@@ -1197,19 +1231,169 @@ static inline void kuwahara_dircubic_upscale(
             const int by0 = (off.y < 0.0f) ? -1 : 0;
             float3 minRgb = float3(1.0f);
             float3 maxRgb = float3(0.0f);
+            float3 cDark = float3(1.0f);
+            float3 cLight = float3(0.0f);
+            float lDark = 2.0f;
+            float lLight = -1.0f;
             bool anyOpaque = false;
             for (int by = 0; by < 2; ++by) {
                 for (int bx = 0; bx < 2; ++bx) {
-                    const half4 bs = sKuw[cy + by0 + by][cx + bx0 + bx];
+                    const half4 bs = sRaw[cy + by0 + by][cx + bx0 + bx];
                     if (bs.a >= 0.004h) {
                         const float3 br = float3(bs.rgb);
+                        const float bl = dircubic_luma3(br);
                         if (!anyOpaque) {
-                            minRgb = br;
-                            maxRgb = br;
+                            minRgb = br; maxRgb = br;
+                            cDark = br;  cLight = br;
+                            lDark = bl;  lLight = bl;
                             anyOpaque = true;
                         } else {
                             minRgb = min(minRgb, br);
                             maxRgb = max(maxRgb, br);
+                            if (bl < lDark)  { lDark = bl;  cDark = br; }
+                            if (bl > lLight) { lLight = bl; cLight = br; }
+                        }
+                    }
+                }
+            }
+
+            // Phase 2: Anisotropic Directional Cubic (premultiplied alpha)
+            float3 accPremul = float3(0.0f);
+            float accA = 0.0f;
+            float wSum = 0.0f;
+            for (int oy = 0; oy < 4; ++oy) {
+                for (int ox = 0; ox < 4; ++ox) {
+                    const int dx = ox0 + ox;
+                    const int dy = oy0 + oy;
+                    const float2 d = float2(float(dx), float(dy)) - off;
+                    const float kw = dircubic_w(dot(d, edgeT) * scaleT) * dircubic_w(dot(d, edgeN) * scaleN);
+                    const half4 s = sRaw[cy + dy][cx + dx];
+                    const float sa = float(s.a);
+                    accPremul += float3(s.rgb) * (sa * kw);
+                    accA += sa * kw;
+                    wSum += kw;
+                }
+            }
+
+            float outA = clamp(accA / max(wSum, 1e-5f), 0.0f, 1.0f);
+            half4 outPx = half4(0.0h);
+            if (outA >= 0.004f) {
+                float3 rgb = accPremul / max(accA, 1e-5f);
+                if (anyOpaque) {
+                    rgb = clamp(rgb, minRgb, maxRgb);
+                }
+                // Blend gentle SRAM Kuwahara denoising inside low-coherence painted areas
+                if (kuwW > 0.01f) {
+                    rgb = mix(rgb, kuwMean, kuwW);
+                    if (anyOpaque) {
+                        rgb = clamp(rgb, minRgb, maxRgb);
+                    }
+                }
+                // Phase 4: Fitted Colour Boundaries (anti-aliased edge steepening along luminance)
+                const float lSpan = lLight - lDark;
+                if (anyOpaque && lSpan > 0.08f && coh > 0.12f) {
+                    const float t = clamp((dircubic_luma3(rgb) - lDark) / max(lSpan, 1e-4f), 0.0f, 1.0f);
+                    const float sCurve = t * t * (3.0f - 2.0f * t);
+                    const float3 fcbRgb = mix(cDark, cLight, sCurve);
+                    rgb = clamp(mix(rgb, fcbRgb, 0.38f * coh), minRgb, maxRgb);
+                }
+                rgb = clamp(rgb, 0.0f, 1.0f);
+                if (sba) {
+                    outA = (outA >= 0.5f) ? 1.0f : 0.0f;
+                    outPx = (outA > 0.5f) ? half4(half3(rgb), 1.0h) : half4(0.0h);
+                } else {
+                    outPx = half4(half3(rgb), half(outA));
+                }
+            }
+            outTex.write(outPx, base + uint2(c, r));
+        }
+    }
+}
+
+template <uint S>
+static inline void anime4k_upscale(
+    const device uchar4*           srcBuf,
+    constant Nds3DXbrzParams&      p,
+    texture2d<half, access::write> outTex,
+    threadgroup half4              sRaw[12][12],
+    uint2 gid,
+    uint2 lid,
+    uint2 tgid) {
+    const int w = int(p.srcW);
+    const int h = int(p.srcH);
+    const bool sba = (p.singleBitAlpha != 0u);
+
+    const uint flatLid = lid.y * 8u + lid.x;
+    for (uint idx = flatLid; idx < 144u; idx += 64u) {
+        const uint tx = idx % 12u;
+        const uint ty = idx / 12u;
+        const int gx = int(tgid.x * 8u) + int(tx) - 2;
+        const int gy = int(tgid.y * 8u) + int(ty) - 2;
+        sRaw[ty][tx] = xbrz_load_px(srcBuf, gx, gy, w, h);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (gid.x >= p.srcW || gid.y >= p.srcH) return;
+
+    const int cx = int(lid.x) + 2;
+    const int cy = int(lid.y) + 2;
+
+    float2 edgeT, edgeN;
+    float coh = 0.0f;
+    compute_structure_tensor_sram(sRaw, cx, cy, edgeT, edgeN, coh);
+
+    // Protect 1-texel bright eye catchlights & tiny dark pupils inside the 3x3 SRAM neighborhood
+    const half4 cTex = sRaw[cy][cx];
+    const float lC0 = dircubic_luma3(float3(cTex.rgb));
+    const float lN0 = (sRaw[cy - 1][cx].a >= 0.25h) ? dircubic_luma3(float3(sRaw[cy - 1][cx].rgb)) : lC0;
+    const float lS0 = (sRaw[cy + 1][cx].a >= 0.25h) ? dircubic_luma3(float3(sRaw[cy + 1][cx].rgb)) : lC0;
+    const float lW0 = (sRaw[cy][cx - 1].a >= 0.25h) ? dircubic_luma3(float3(sRaw[cy][cx - 1].rgb)) : lC0;
+    const float lE0 = (sRaw[cy][cx + 1].a >= 0.25h) ? dircubic_luma3(float3(sRaw[cy][cx + 1].rgb)) : lC0;
+    const float maxCard = max(max(lN0, lS0), max(lW0, lE0));
+    const float minCard = min(min(lN0, lS0), min(lW0, lE0));
+    const float catchlight = smoothstep(0.12f, 0.22f, lC0 - maxCard) * smoothstep(0.58f, 0.72f, lC0);
+    const float pupil = smoothstep(0.18f, 0.34f, minCard - lC0) *
+                        (1.0f - smoothstep(0.16f, 0.30f, lC0)) *
+                        smoothstep(0.50f, 0.68f, maxCard);
+    const float detailProtect = clamp(max(catchlight, pupil), 0.0f, 1.0f);
+
+    const float scaleT = mix(1.0f, 0.70f, coh);
+    const float scaleN = mix(1.0f, 1.56f, coh);
+    const float invS = 1.0f / float(S);
+    const uint2 base = gid * S;
+
+    for (uint r = 0u; r < S; ++r) {
+        for (uint c = 0u; c < S; ++c) {
+            const float2 off = float2((float(c) + 0.5f) * invS - 0.5f,
+                                      (float(r) + 0.5f) * invS - 0.5f);
+            const int ox0 = (off.x < 0.0f) ? -2 : -1;
+            const int oy0 = (off.y < 0.0f) ? -2 : -1;
+
+            const int bx0 = (off.x < 0.0f) ? -1 : 0;
+            const int by0 = (off.y < 0.0f) ? -1 : 0;
+            float3 minRgb = float3(1.0f);
+            float3 maxRgb = float3(0.0f);
+            float3 cDark = float3(1.0f);
+            float3 cLight = float3(0.0f);
+            float lDark = 2.0f;
+            float lLight = -1.0f;
+            bool anyOpaque = false;
+            for (int by = 0; by < 2; ++by) {
+                for (int bx = 0; bx < 2; ++bx) {
+                    const half4 bs = sRaw[cy + by0 + by][cx + bx0 + bx];
+                    if (bs.a >= 0.004h) {
+                        const float3 br = float3(bs.rgb);
+                        const float bl = dircubic_luma3(br);
+                        if (!anyOpaque) {
+                            minRgb = br; maxRgb = br;
+                            cDark = br;  cLight = br;
+                            lDark = bl;  lLight = bl;
+                            anyOpaque = true;
+                        } else {
+                            minRgb = min(minRgb, br);
+                            maxRgb = max(maxRgb, br);
+                            if (bl < lDark)  { lDark = bl;  cDark = br; }
+                            if (bl > lLight) { lLight = bl; cLight = br; }
                         }
                     }
                 }
@@ -1224,7 +1408,7 @@ static inline void kuwahara_dircubic_upscale(
                     const int dy = oy0 + oy;
                     const float2 d = float2(float(dx), float(dy)) - off;
                     const float kw = dircubic_w(dot(d, edgeT) * scaleT) * dircubic_w(dot(d, edgeN) * scaleN);
-                    const half4 s = sKuw[cy + dy][cx + dx];
+                    const half4 s = sRaw[cy + dy][cx + dx];
                     const float sa = float(s.a);
                     accPremul += float3(s.rgb) * (sa * kw);
                     accA += sa * kw;
@@ -1238,6 +1422,35 @@ static inline void kuwahara_dircubic_upscale(
                 float3 rgb = accPremul / max(accA, 1e-5f);
                 if (anyOpaque) {
                     rgb = clamp(rgb, minRgb, maxRgb);
+                }
+                const float lSpan = lLight - lDark;
+                if (anyOpaque && lSpan > 0.06f) {
+                    // Phase 3: Anime4K lineart thinning (Push-Grad) + ink core darkening
+                    const float3 rgbPos = sram_bilerp_opaque(sRaw, cx, cy, off + edgeN * 0.65f, rgb);
+                    const float3 rgbNeg = sram_bilerp_opaque(sRaw, cx, cy, off - edgeN * 0.65f, rgb);
+                    const float lC = dircubic_luma3(rgb);
+                    const float lPos = dircubic_luma3(rgbPos);
+                    const float lNeg = dircubic_luma3(rgbNeg);
+                    const float lBright = max(lPos, lNeg);
+                    const float lDarkSide = min(lPos, lNeg);
+                    const float3 fillRgb = (lPos >= lNeg) ? rgbPos : rgbNeg;
+
+                    const float shoulder = smoothstep(0.14f, 0.30f, lSpan) *
+                                           (1.0f - smoothstep(0.28f, 0.44f, lDarkSide)) *
+                                           smoothstep(0.06f, 0.16f, lBright - lC);
+                    rgb = mix(rgb, fillRgb, shoulder * 0.34f * (1.0f - detailProtect));
+
+                    const float inkCore = smoothstep(0.05f, 0.15f, min(lPos, lNeg) - lC + 0.03f) *
+                                          (1.0f - smoothstep(0.24f, 0.40f, lC));
+                    rgb *= mix(1.0f, 0.74f, inkCore * (1.0f - catchlight));
+
+                    // Phase 4: Cel-shaded Fitted Colour Boundaries
+                    const float t = clamp((dircubic_luma3(rgb) - lDark) / max(lSpan, 1e-4f), 0.0f, 1.0f);
+                    const float sCurve = t * t * (3.0f - 2.0f * t);
+                    const float3 fcbRgb = mix(cDark, cLight, sCurve);
+                    rgb = mix(rgb, fcbRgb, 0.46f * coh * (1.0f - detailProtect));
+                    // Strict highlight clamping (zero white ringing/halo)
+                    rgb = clamp(rgb, max(minRgb * 0.80f, float3(0.0f)), maxRgb);
                 }
                 rgb = clamp(rgb, 0.0f, 1.0f);
                 if (sba) {
@@ -1259,8 +1472,8 @@ kernel void nds3d_kuwahara_dircubic_2x(
     uint2 gid  [[thread_position_in_grid]],
     uint2 lid  [[thread_position_in_threadgroup]],
     uint2 tgid [[threadgroup_position_in_grid]]) {
-    threadgroup half4 sKuw[12][12];
-    kuwahara_dircubic_upscale<2u>(srcBuf, p, outTex, sKuw, gid, lid, tgid);
+    threadgroup half4 sRaw[12][12];
+    kuwahara_dircubic_upscale<2u>(srcBuf, p, outTex, sRaw, gid, lid, tgid);
 }
 
 kernel void nds3d_kuwahara_dircubic_4x(
@@ -1270,8 +1483,30 @@ kernel void nds3d_kuwahara_dircubic_4x(
     uint2 gid  [[thread_position_in_grid]],
     uint2 lid  [[thread_position_in_threadgroup]],
     uint2 tgid [[threadgroup_position_in_grid]]) {
-    threadgroup half4 sKuw[12][12];
-    kuwahara_dircubic_upscale<4u>(srcBuf, p, outTex, sKuw, gid, lid, tgid);
+    threadgroup half4 sRaw[12][12];
+    kuwahara_dircubic_upscale<4u>(srcBuf, p, outTex, sRaw, gid, lid, tgid);
+}
+
+kernel void nds3d_anime4k_2x(
+    const device uchar4*           srcBuf [[buffer(0)]],
+    constant Nds3DXbrzParams&      p      [[buffer(1)]],
+    texture2d<half, access::write> outTex [[texture(0)]],
+    uint2 gid  [[thread_position_in_grid]],
+    uint2 lid  [[thread_position_in_threadgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]]) {
+    threadgroup half4 sRaw[12][12];
+    anime4k_upscale<2u>(srcBuf, p, outTex, sRaw, gid, lid, tgid);
+}
+
+kernel void nds3d_anime4k_4x(
+    const device uchar4*           srcBuf [[buffer(0)]],
+    constant Nds3DXbrzParams&      p      [[buffer(1)]],
+    texture2d<half, access::write> outTex [[texture(0)]],
+    uint2 gid  [[thread_position_in_grid]],
+    uint2 lid  [[thread_position_in_threadgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]]) {
+    threadgroup half4 sRaw[12][12];
+    anime4k_upscale<4u>(srcBuf, p, outTex, sRaw, gid, lid, tgid);
 }
 
 // ============================================================================
