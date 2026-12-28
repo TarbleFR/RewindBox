@@ -2,7 +2,7 @@
   "schema": 1,
   "build": 989,
   "status": "draft",
-  "note": "Private IPA 989 (from verified IPA 988 / 7f31844b4): updates all 6 pinned engines (RPCS3 Core 1003 / a1839200e, run 52195451905, fp 1bb70c8d; MeloNX b32ebf226d39, run 52197601992, fp a6f8345d; Dolphin be41fabfe, run 52192590832, fp f7c5c5b6; S2Arm 0555-0558 / ee5aa7122, run 52193964069, fp d9713169, NS2Pro retained; AzaharMetal rc92 / 6f293a24d, run 52194823522, fp 592d28d8; DesmumeMetal 95cc81083, run 52190545159, fp 5287781a) plus RewindBox updates (DeSmuME Metal unified RewindBox Presets toggle UI/bridge cdcc26db4; hardware HEVC + E-core video writer queue in rewind_translation a80f9f8b9). Retains XeniaCore 2.4.7, NS2Pro, BeetleMetalCore fed3be0c6, ARMSX2Core ABI 11, 35 libretro cores, MeloNX native dependencies, StikJIT and donor 527. Flutter and native test groups not-run; mandatory checks active. Not measured on device. Concurrent RA UI commit 9efe4b941 deferred (CI run 52201742653 failed).",
+  "note": "Private IPA 989 (from verified IPA 988 / 7f31844b4): updates all 6 pinned engines (RPCS3 Core 1003 / a1839200e, run 52195451905, fp 1bb70c8d; MeloNX b32ebf226d39, run 52197601992, fp a6f8345d; Dolphin be41fabfe, run 52192590832, fp f7c5c5b6; S2Arm 0555-0558 / ee5aa7122, run 52193964069, fp d9713169, NS2Pro retained; AzaharMetal rc92 / 6f293a24d, run 52194823522, fp 592d28d8; DesmumeMetal 95cc81083, run 52190545159, fp 5287781a) plus RewindBox updates (DeSmuME Metal unified RewindBox Presets toggle UI/bridge cdcc26db4; hardware HEVC + E-core video writer queue in rewind_translation a80f9f8b9). Retains XeniaCore 2.4.7, NS2Pro, BeetleMetalCore fed3be0c6, ARMSX2Core ABI 11, 35 libretro cores, MeloNX native dependencies, StikJIT and donor 527. Flutter and native test groups not-run; mandatory checks active. Not measured on device. Concurrent RA UI commits 9efe4b941/a47ccb692 deferred to 990.",
   "base": {
     "build": 988,
     "source": "7f31844b4b0fb89ae4233946d25ae1e36468b399",
@@ -350,7 +350,13 @@
     "sourceOnly": [
       {
         "commit": "9efe4b9413fce08fce636c2798a25e859476310f",
-        "reason": "Concurrent RA UI commit; CI run 52201742653 did not pass, deferred from IPA 989"
+        "targetBuild": 990,
+        "note": "Concurrent RetroAchievements UI commit on Claude (CI run 52201742653 failed); deferred to IPA 990."
+      },
+      {
+        "commit": "a47ccb692dc60921c7d85a0b09be6170df5a625b",
+        "targetBuild": 990,
+        "note": "Concurrent RetroAchievements UI follow-up on 9efe4b941 (CI run 52202143634 in progress); deferred to IPA 990."
       }
     ],
     "reviewedCommits": [
