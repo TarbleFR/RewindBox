@@ -595,6 +595,16 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
             fallback_fs_opaque_fn = [lib newFunctionWithName:@"guest_fs_fallback_opaque_main"];
             fallback_fs_notex_opaque_fn =
                 [lib newFunctionWithName:@"guest_fs_fallback_notex_opaque_main"];
+            fallback_fs_lit_fn = [lib newFunctionWithName:@"guest_fs_fallback_lit_main"];
+            fallback_fs_lit_opaque_fn =
+                [lib newFunctionWithName:@"guest_fs_fallback_lit_opaque_main"];
+            fallback_fs_lit_tex1_fn = [lib newFunctionWithName:@"guest_fs_fallback_lit_tex1_main"];
+            fallback_fs_lit_tex1_opaque_fn =
+                [lib newFunctionWithName:@"guest_fs_fallback_lit_tex1_opaque_main"];
+            fallback_fs_lit_notex_fn =
+                [lib newFunctionWithName:@"guest_fs_fallback_lit_notex_main"];
+            fallback_fs_lit_notex_opaque_fn =
+                [lib newFunctionWithName:@"guest_fs_fallback_lit_notex_opaque_main"];
         }
     }
 }
@@ -627,6 +637,12 @@ PipelineCache::~PipelineCache() {
         fallback_fs_notex_fn = nil;
         fallback_fs_opaque_fn = nil;
         fallback_fs_notex_opaque_fn = nil;
+        fallback_fs_lit_fn = nil;
+        fallback_fs_lit_opaque_fn = nil;
+        fallback_fs_lit_tex1_fn = nil;
+        fallback_fs_lit_tex1_opaque_fn = nil;
+        fallback_fs_lit_notex_fn = nil;
+        fallback_fs_lit_notex_opaque_fn = nil;
     }
 }
 
@@ -1765,6 +1781,7 @@ void PipelineCache::SaveBinaryArchiveAsync() {
 
 void PipelineCache::TickFrame() {
     fallback_builds_this_frame = 0;
+    sync_effect_builds_this_frame = 0;
     if (!archive_dirty.load(std::memory_order_acquire) &&
         !manifest_dirty.load(std::memory_order_acquire)) {
         frames_since_archive_add = 0;
@@ -1854,6 +1871,7 @@ void PipelineCache::ClearMemoryCaches() {
         current_fs_uses_fb_fetch = false;
         current_fs_used_tex_mask = 0x0Fu;
         current_fs_alpha_test_never = false;
+        current_fs_uses_lighting = false;
         current_fs_diag_bits = 0;
         ResetBoundState();
     }
@@ -2559,6 +2577,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             current_fs_uses_fb_fetch = current_fs->uses_fb_fetch;
             current_fs_used_tex_mask = current_fs->used_tex_mask;
             current_fs_alpha_test_never = current_fs->alpha_test_never;
+            current_fs_uses_lighting = current_fs->uses_lighting;
             return;
         }
     }
@@ -2634,6 +2653,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     current_fs_uses_fb_fetch = entry->uses_fb_fetch;
     current_fs_used_tex_mask = entry->used_tex_mask;
     current_fs_alpha_test_never = entry->alpha_test_never;
+    current_fs_uses_lighting = entry->uses_lighting;
 }
 
 void PipelineCache::QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
@@ -3518,12 +3538,12 @@ id<MTLRenderPipelineState> PipelineCache::BuildFallbackPipeline4(
 
 id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     const StaticPipelineInfo& st, MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt,
-    MTLPixelFormat stencil_fmt, bool uses_tex0, bool alpha_test, bool allow_sync_compile) {
+    MTLPixelFormat stencil_fmt, FallbackMode mode, bool alpha_test, bool allow_sync_compile) {
     if (st.is_shadow_rendering || color_fmt == MTLPixelFormatInvalid) {
         return nil;
     }
     StaticPipelineInfo fb_st = st;
-    const u64 tag = 0xFA11BAC4ULL + (uses_tex0 ? 1ULL : 0ULL) + (alpha_test ? 2ULL : 0ULL);
+    const u64 tag = 0xFA11BAC4ULL + (static_cast<u64>(mode) << 2u) + (alpha_test ? 1ULL : 0ULL);
     const MTLPixelFormat key_depth =
         instance.IsMetal4Active() ? MTLPixelFormatInvalid : depth_fmt;
     const MTLPixelFormat key_stencil =
@@ -3552,17 +3572,35 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
             }
         }
         id<MTLLibrary> def_lib = instance.GetDefaultLibrary();
-        NSString* fb_name =
-            uses_tex0 ? (alpha_test ? @"guest_fs_fallback_main" : @"guest_fs_fallback_opaque_main")
-                      : (alpha_test ? @"guest_fs_fallback_notex_main"
-                                    : @"guest_fs_fallback_notex_opaque_main");
-        if (!vs_lib || !def_lib) {
+        NSString* fb_name = nil;
+        switch (mode) {
+        case FallbackMode::UnlitTex0:
+            fb_name = alpha_test ? @"guest_fs_fallback_main" : @"guest_fs_fallback_opaque_main";
+            break;
+        case FallbackMode::UnlitNotex:
+            fb_name = alpha_test ? @"guest_fs_fallback_notex_main"
+                                 : @"guest_fs_fallback_notex_opaque_main";
+            break;
+        case FallbackMode::LitTex0:
+            fb_name =
+                alpha_test ? @"guest_fs_fallback_lit_main" : @"guest_fs_fallback_lit_opaque_main";
+            break;
+        case FallbackMode::LitTex1:
+            fb_name = alpha_test ? @"guest_fs_fallback_lit_tex1_main"
+                                 : @"guest_fs_fallback_lit_tex1_opaque_main";
+            break;
+        case FallbackMode::LitNotex:
+            fb_name = alpha_test ? @"guest_fs_fallback_lit_notex_main"
+                                 : @"guest_fs_fallback_lit_notex_opaque_main";
+            break;
+        }
+        if (!vs_lib || !def_lib || !fb_name) {
             return nil;
         }
         id<MTLRenderPipelineState> pso = nil;
         if (allow_sync_compile) {
             pso = BuildFallbackPipeline4(fb_st, vs_lib, vs_name, def_lib, fb_name, color_fmt, true);
-        } else if (fallback_builds_this_frame < 6u) {
+        } else if (fallback_builds_this_frame < 12u) {
             pso =
                 BuildFallbackPipeline4(fb_st, vs_lib, vs_name, def_lib, fb_name, color_fmt, false);
             if (pso) {
@@ -3595,15 +3633,34 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     }
 
     id<MTLFunction> fb_fs = nil;
-    if (uses_tex0) {
+    switch (mode) {
+    case FallbackMode::UnlitTex0:
         fb_fs = alpha_test ? fallback_fs_fn
                            : (fallback_fs_opaque_fn ? fallback_fs_opaque_fn : fallback_fs_fn);
-    } else {
+        break;
+    case FallbackMode::UnlitNotex:
         fb_fs = alpha_test
                     ? (fallback_fs_notex_fn ? fallback_fs_notex_fn : fallback_fs_fn)
                     : (fallback_fs_notex_opaque_fn
                            ? fallback_fs_notex_opaque_fn
                            : (fallback_fs_notex_fn ? fallback_fs_notex_fn : fallback_fs_fn));
+        break;
+    case FallbackMode::LitTex0:
+        fb_fs = alpha_test ? (fallback_fs_lit_fn ? fallback_fs_lit_fn : fallback_fs_fn)
+                           : (fallback_fs_lit_opaque_fn ? fallback_fs_lit_opaque_fn
+                                                        : fallback_fs_opaque_fn);
+        break;
+    case FallbackMode::LitTex1:
+        fb_fs = alpha_test ? (fallback_fs_lit_tex1_fn ? fallback_fs_lit_tex1_fn : fallback_fs_lit_fn)
+                           : (fallback_fs_lit_tex1_opaque_fn ? fallback_fs_lit_tex1_opaque_fn
+                                                             : fallback_fs_lit_opaque_fn);
+        break;
+    case FallbackMode::LitNotex:
+        fb_fs = alpha_test ? (fallback_fs_lit_notex_fn ? fallback_fs_lit_notex_fn
+                                                       : fallback_fs_notex_fn)
+                           : (fallback_fs_lit_notex_opaque_fn ? fallback_fs_lit_notex_opaque_fn
+                                                              : fallback_fs_notex_opaque_fn);
+        break;
     }
     if (!fb_fs) {
         return nil;
@@ -3612,7 +3669,7 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     // Keep disposable fallback PSOs (backed by offline default.metallib fragment shaders) in memory
     // only so they never enter or poison MTLBinaryArchive serialization on iOS.
     id<MTLRenderPipelineState> pso = nil;
-    if (allow_sync_compile || fallback_builds_this_frame < 6u) {
+    if (allow_sync_compile || fallback_builds_this_frame < 12u) {
         pso = BuildRenderPipelineSync(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt, stencil_fmt, false,
                                       false);
         if (!allow_sync_compile && pso) {
@@ -3630,7 +3687,7 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
 }
 
 bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool fallback_tex0_is_2d,
-                                 bool fallback_alpha_test) {
+                                 bool fallback_alpha_test, bool allow_budgeted_sync) {
     const bool is_m4 = instance.IsMetal4Active();
     id<MTLRenderCommandEncoder> enc = is_m4 ? nil : renderpass_cache.ActiveEncoder();
     id enc4_obj = is_m4 ? renderpass_cache.ActiveEncoder4() : nil;
@@ -3692,7 +3749,14 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
         auto vs_ref = current_vs;
         auto fs_ref = current_fs;
         const bool is_trivial = current_is_trivial_vs;
-        const bool must_wait = wait_built || (!async_shaders && st.is_shadow_rendering);
+        const bool budgeted_sync = allow_budgeted_sync &&
+                                   !pso_entry->ready.load(std::memory_order_acquire) &&
+                                   sync_effect_builds_this_frame < 2u;
+        const bool must_wait =
+            wait_built || budgeted_sync || (!async_shaders && st.is_shadow_rendering);
+        if (budgeted_sync) {
+            ++sync_effect_builds_this_frame;
+        }
 
         const bool uses_fb_fetch = fs_ref ? fs_ref->uses_fb_fetch : false;
         const bool archivable = CanArchivePipeline(st, color_fmt, fs_ref.get());
@@ -3815,6 +3879,15 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
 
         const bool fallback_uses_tex0 =
             fallback_tex0_is_2d && ((current_fs_used_tex_mask & 0x01u) != 0);
+        const bool fallback_uses_tex1 =
+            !fallback_uses_tex0 && ((current_fs_used_tex_mask & 0x02u) != 0);
+        const bool uses_lighting = fs_ref ? fs_ref->uses_lighting : false;
+        const FallbackMode fb_mode =
+            uses_lighting
+                ? (fallback_uses_tex0
+                       ? FallbackMode::LitTex0
+                       : (fallback_uses_tex1 ? FallbackMode::LitTex1 : FallbackMode::LitNotex))
+                : (fallback_uses_tex0 ? FallbackMode::UnlitTex0 : FallbackMode::UnlitNotex);
 
         if (pso_entry->ready.load(std::memory_order_acquire)) {
             active_pso = pso_entry->pipeline;
@@ -3861,20 +3934,20 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
                 }
             }
             const bool is_single_or_notex = ((current_fs_used_tex_mask & ~0x01u) == 0);
-            const bool uses_lighting = fs_ref ? fs_ref->uses_lighting : false;
-            // Never render unlit fallback when the shader samples non-tex0 textures OR applies
-            // dynamic PICA lighting (e.g. RE:R indoor ventilation fans / room walls): full-bright
-            // unlit albedo in a dark room with HDR bloom blows out into blinding white/purple
-            // lamps while the real PSO compiles. Unlit 2D UI/HUD/sprites keep instant fallback.
-            const bool fallback_visual_safe =
-                !uses_lighting && (fallback_uses_tex0 || (current_fs_used_tex_mask == 0));
+            const bool fallback_has_albedo =
+                fallback_uses_tex0 || (uses_lighting && fallback_uses_tex1) ||
+                (current_fs_used_tex_mask == 0);
+            // Never render unlit fallback on blended particles/effects (e.g. gunshots, muzzle
+            // flashes, additive glows): fallback ignores TEV const_color/alpha attenuation and
+            // produces bright flashes. Opaque lit 3D geometry uses the AOT bloom-safe lit fallback
+            // (supporting tex0, tex1 when tex0=Shadow2D, or untextured) so characters, rooms, and
+            // door transitions never go pitch black while the exact PSO compiles.
             const bool allow_async_fallback =
-                !st.is_shadow_rendering && !uses_fb_fetch && fallback_visual_safe &&
-                ((!st.blending.blend_enable && !fallback_alpha_test) || is_single_or_notex);
+                !st.is_shadow_rendering && !uses_fb_fetch && !st.blending.blend_enable &&
+                fallback_has_albedo && (uses_lighting || !fallback_alpha_test || is_single_or_notex);
             if (!active_pso && allow_async_fallback) {
                 active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
-                                                         fallback_uses_tex0, fallback_alpha_test,
-                                                         false);
+                                                         fb_mode, fallback_alpha_test, false);
                 if (active_pso) {
                     instance.Metrics().pso_fallback_draws.fetch_add(1, std::memory_order_relaxed);
                 }
@@ -3883,8 +3956,8 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
 
         if (!active_pso && pso_entry->ready.load(std::memory_order_acquire) &&
             pso_entry->failed.load(std::memory_order_acquire) && !st.is_shadow_rendering) {
-            active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
-                                                     fallback_uses_tex0, fallback_alpha_test, true);
+            active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt, fb_mode,
+                                                     fallback_alpha_test, true);
         }
     }
 

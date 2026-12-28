@@ -288,12 +288,13 @@ public:
     bool CurrentFSUsesFramebufferFetch() const noexcept { return current_fs_uses_fb_fetch; }
     u8 CurrentFSUsedTexMask() const noexcept { return current_fs_used_tex_mask; }
     bool CurrentFSAlphaTestNever() const noexcept { return current_fs_alpha_test_never; }
+    bool CurrentFSUsesLighting() const noexcept { return current_fs_uses_lighting; }
     u16 CurrentFSDiagBits() const noexcept { return current_fs_diag_bits; }
 
     /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.
     /// Returns true if a valid pipeline (specialized or fallback) was bound.
     bool BindPipeline(const PipelineInfo& info, bool wait_built, bool fallback_tex0_is_2d = true,
-                      bool fallback_alpha_test = false);
+                      bool fallback_alpha_test = false, bool allow_budgeted_sync = false);
 
     /// Resets per-render-pass state tracking cache when starting a new encoder.
     void ResetBoundState() noexcept;
@@ -377,11 +378,19 @@ private:
                                                       id<MTLLibrary> vs_lib, NSString* vs_name,
                                                       id<MTLLibrary> def_lib, NSString* fs_name,
                                                       MTLPixelFormat color_fmt, bool blocking);
+    enum class FallbackMode : u8 {
+        UnlitNotex = 0,
+        UnlitTex0,
+        LitNotex,
+        LitTex0,
+        LitTex1,
+    };
+
     id<MTLRenderPipelineState> GetOrCreateFallbackPipeline(const StaticPipelineInfo& st,
                                                            MTLPixelFormat color_fmt,
                                                            MTLPixelFormat depth_fmt,
                                                            MTLPixelFormat stencil_fmt,
-                                                           bool uses_tex0, bool alpha_test,
+                                                           FallbackMode mode, bool alpha_test,
                                                            bool allow_sync_compile);
     id<MTLLibrary> CompileLibrary4(NSString* source, bool safe_math, NSError** error_out,
                                    bool is_async = false, bool preserve_invariance = false);
@@ -423,6 +432,7 @@ private:
     u32 burst_frames_since_save{0};
     u32 idle_trim_frames{0};
     u32 fallback_builds_this_frame{0};
+    u32 sync_effect_builds_this_frame{0};
     std::string active_write_shard_path;
     std::unordered_set<u64> archived_pso_keys;
     std::unordered_set<u64> session_captured_pso_keys4;
@@ -465,6 +475,7 @@ private:
     bool current_fs_uses_fb_fetch{false};
     u8 current_fs_used_tex_mask{0x0Fu};
     bool current_fs_alpha_test_never{false};
+    bool current_fs_uses_lighting{false};
     u16 current_fs_diag_bits{0};
 
 #ifdef __OBJC__
@@ -482,6 +493,12 @@ private:
     id<MTLFunction> fallback_fs_notex_fn{nil};
     id<MTLFunction> fallback_fs_opaque_fn{nil};
     id<MTLFunction> fallback_fs_notex_opaque_fn{nil};
+    id<MTLFunction> fallback_fs_lit_fn{nil};
+    id<MTLFunction> fallback_fs_lit_opaque_fn{nil};
+    id<MTLFunction> fallback_fs_lit_tex1_fn{nil};
+    id<MTLFunction> fallback_fs_lit_tex1_opaque_fn{nil};
+    id<MTLFunction> fallback_fs_lit_notex_fn{nil};
+    id<MTLFunction> fallback_fs_lit_notex_opaque_fn{nil};
     bool trivial_vs_archivable{false};
     id serializer4{nil};
     id compiler4_capturing{nil};

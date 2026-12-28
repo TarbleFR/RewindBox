@@ -462,6 +462,15 @@ struct GuestFallbackStageIn {
     float2 texcoord0 [[user(locn1)]];
 };
 
+struct GuestLitFallbackStageIn {
+    float4 position [[position]];
+    half4 primary_color [[user(locn0)]];
+    float2 texcoord0 [[user(locn1)]];
+    float2 texcoord1 [[user(locn2)]];
+    float4 normquat [[user(locn5)]];
+    float3 view [[user(locn6)]];
+};
+
 static inline float4 SanitizePicaVertex(float4 vtx_pos) {
     float ndc_z = vtx_pos.z / vtx_pos.w;
     if (ndc_z > 0.0f && ndc_z < 0.000001f) {
@@ -534,76 +543,171 @@ struct MetalFSUniformData {
     int proctex_diff_lut_offset;
     float proctex_bias;
     int shadow_texture_bias;
+    float tev_combiner_buffer_color_a_f;
+    float _pad0;
     int4 lighting_lut_offset[6];
-    float3 fog_color;
     float2 proctex_noise_f;
     float2 proctex_noise_a;
     float2 proctex_noise_p;
-    float3 lighting_global_ambient;
+    half4 fog_color;
+    half4 lighting_global_ambient;
+    half4 tev_combiner_buffer_color;
+    half4 blend_color;
+    half4 const_color[6];
+    half4 tex_border_color[3];
+    float4 tex_lod_bias;
     struct LightSrc {
-        float3 specular_0;
-        float3 specular_1;
-        float3 diffuse;
-        float3 ambient;
-        float3 position;
-        packed_float3 spot_direction;
+        half4 specular_0;
+        half4 specular_1;
+        half4 diffuse;
+        half4 ambient;
+        half4 spot_direction;
         float dist_atten_bias;
         float dist_atten_scale;
-        float _pad0;
-        float _pad1;
-        float _pad2;
+        float4 position;
     } light_src[8];
-    float4 const_color[6];
-    float4 tev_combiner_buffer_color;
-    float3 tex_lod_bias;
-    float4 tex_border_color[3];
-    float4 blend_color;
-    float2 tex_lod_scale0;
-    float2 tex_lod_scale1;
-    float2 tex_lod_scale2;
-    float2 tex_lod_scale_pad;
 };
 
-// Lightweight precompiled fallback shaders used only during the few milliseconds
+static inline half3 ComputeFallbackLighting(
+    float4 normquat,
+    float3 view_pos,
+    constant MetalFSUniformData& fs) {
+    float q_len_sq = dot(normquat, normquat);
+    half3 n = half3(0.0h, 0.0h, 1.0h);
+    if (q_len_sq > 1e-8f) {
+        half4 q = half4(normquat * rsqrt(q_len_sq));
+        half3 t = 2.0h * cross(q.xyz, half3(0.0h, 0.0h, 1.0h));
+        n = half3(0.0h, 0.0h, 1.0h) + q.w * t + cross(q.xyz, t);
+    }
+    half3 lit = fs.lighting_global_ambient.rgb + fs.light_src[0].ambient.rgb;
+    float3 l0 = fs.light_src[0].position.xyz;
+    float l0_len_sq = dot(l0, l0);
+    if (l0_len_sq > 1e-6f) {
+        float3 lv = (l0_len_sq > 1.5f) ? (l0 + view_pos) : l0;
+        half3 ld = half3(lv * rsqrt(max(dot(lv, lv), 1e-8f)));
+        half ndl = max(dot(n, ld), 0.0h);
+        lit += fs.light_src[0].diffuse.rgb * (0.25h + 0.75h * ndl);
+    } else {
+        lit += half3(0.20h);
+    }
+    // Bloom-safe clamp: prevents dark indoor rooms from blowing out HDR bloom while keeping
+    // characters, doors, and scenery immediately visible instead of a pitch-black screen.
+    return clamp(lit, half3(0.10h), half3(0.95h));
+}
+
+// Lightweight precompiled fallback shaders used only during the brief window
 // while a specialized MSL fragment shader compiles asynchronously on a worker thread.
 // Textured variant (when tex0 is actually referenced by the target FS):
-fragment float4 guest_fs_fallback_main(
+fragment half4 guest_fs_fallback_main(
     GuestFallbackStageIn in [[stage_in]],
     constant MetalFSUniformData& fs [[buffer(2)]],
-    texture2d<float> tex0 [[texture(0)]],
+    texture2d<half> tex0 [[texture(0)]],
     sampler smp0 [[sampler(0)]]) {
-    float4 t0 = tex0.sample(smp0, in.texcoord0);
-    float4 col = saturate(float4(in.primary_color) * t0);
-    if (col.a <= (float(fs.alphatest_ref) / 255.0f) - 0.002f && fs.alphatest_ref > 0) {
+    half4 t0 = tex0.sample(smp0, in.texcoord0);
+    half4 col = saturate(in.primary_color * t0);
+    if (col.a <= (half(fs.alphatest_ref) / 255.0h) - 0.002h && fs.alphatest_ref > 0) {
         discard_fragment();
     }
     return col;
 }
 
 // Untextured variant (when tex0 is NOT used): avoids multiplying by unbound zero-texture!
-fragment float4 guest_fs_fallback_notex_main(
+fragment half4 guest_fs_fallback_notex_main(
     GuestFallbackStageIn in [[stage_in]],
     constant MetalFSUniformData& fs [[buffer(2)]]) {
-    float4 col = saturate(float4(in.primary_color));
-    if (col.a <= (float(fs.alphatest_ref) / 255.0f) - 0.002f && fs.alphatest_ref > 0) {
+    half4 col = saturate(in.primary_color);
+    if (col.a <= (half(fs.alphatest_ref) / 255.0h) - 0.002h && fs.alphatest_ref > 0) {
         discard_fragment();
     }
     return col;
 }
 
 // Opaque textured variant (no alpha test active): never runs discard_fragment() on stale alphatest_ref.
-fragment float4 guest_fs_fallback_opaque_main(
+fragment half4 guest_fs_fallback_opaque_main(
     GuestFallbackStageIn in [[stage_in]],
-    texture2d<float> tex0 [[texture(0)]],
+    texture2d<half> tex0 [[texture(0)]],
     sampler smp0 [[sampler(0)]]) {
-    float4 t0 = tex0.sample(smp0, in.texcoord0);
-    return saturate(float4(in.primary_color) * t0);
+    half4 t0 = tex0.sample(smp0, in.texcoord0);
+    return saturate(in.primary_color * t0);
 }
 
 // Opaque untextured variant (no alpha test active, tex0 unused).
-fragment float4 guest_fs_fallback_notex_opaque_main(
+fragment half4 guest_fs_fallback_notex_opaque_main(
     GuestFallbackStageIn in [[stage_in]]) {
-    return saturate(float4(in.primary_color));
+    return saturate(in.primary_color);
+}
+
+// AOT lit 3D fallbacks: keep lit characters, rooms, and doors visible with real PICA ambient +
+// diffuse shading during cold compilation or area transitions (never black, never bloom-blown).
+fragment half4 guest_fs_fallback_lit_main(
+    GuestLitFallbackStageIn in [[stage_in]],
+    constant MetalFSUniformData& fs [[buffer(2)]],
+    texture2d<half> tex0 [[texture(0)]],
+    sampler smp0 [[sampler(0)]]) {
+    half4 t0 = tex0.sample(smp0, in.texcoord0);
+    half4 albedo = saturate(in.primary_color * t0);
+    if (albedo.a <= (half(fs.alphatest_ref) / 255.0h) - 0.002h && fs.alphatest_ref > 0) {
+        discard_fragment();
+    }
+    half3 lit = ComputeFallbackLighting(in.normquat, in.view, fs);
+    return half4(saturate(albedo.rgb * lit), albedo.a);
+}
+
+fragment half4 guest_fs_fallback_lit_opaque_main(
+    GuestLitFallbackStageIn in [[stage_in]],
+    constant MetalFSUniformData& fs [[buffer(2)]],
+    texture2d<half> tex0 [[texture(0)]],
+    sampler smp0 [[sampler(0)]]) {
+    half4 t0 = tex0.sample(smp0, in.texcoord0);
+    half4 albedo = saturate(in.primary_color * t0);
+    half3 lit = ComputeFallbackLighting(in.normquat, in.view, fs);
+    return half4(saturate(albedo.rgb * lit), albedo.a);
+}
+
+// Lit fallback when tex0 is Shadow2D/ShadowCube/CubeMap and tex1 carries the 2D albedo texture
+// (e.g. Resident Evil: Revelations characters, deck, doors, and corridor walls).
+fragment half4 guest_fs_fallback_lit_tex1_main(
+    GuestLitFallbackStageIn in [[stage_in]],
+    constant MetalFSUniformData& fs [[buffer(2)]],
+    texture2d<half> tex1 [[texture(1)]],
+    sampler smp1 [[sampler(1)]]) {
+    half4 t1 = tex1.sample(smp1, in.texcoord1);
+    half4 albedo = saturate(in.primary_color * t1);
+    if (albedo.a <= (half(fs.alphatest_ref) / 255.0h) - 0.002h && fs.alphatest_ref > 0) {
+        discard_fragment();
+    }
+    half3 lit = ComputeFallbackLighting(in.normquat, in.view, fs);
+    return half4(saturate(albedo.rgb * lit), albedo.a);
+}
+
+fragment half4 guest_fs_fallback_lit_tex1_opaque_main(
+    GuestLitFallbackStageIn in [[stage_in]],
+    constant MetalFSUniformData& fs [[buffer(2)]],
+    texture2d<half> tex1 [[texture(1)]],
+    sampler smp1 [[sampler(1)]]) {
+    half4 t1 = tex1.sample(smp1, in.texcoord1);
+    half4 albedo = saturate(in.primary_color * t1);
+    half3 lit = ComputeFallbackLighting(in.normquat, in.view, fs);
+    return half4(saturate(albedo.rgb * lit), albedo.a);
+}
+
+fragment half4 guest_fs_fallback_lit_notex_main(
+    GuestLitFallbackStageIn in [[stage_in]],
+    constant MetalFSUniformData& fs [[buffer(2)]]) {
+    half4 albedo = saturate(in.primary_color);
+    if (albedo.a <= (half(fs.alphatest_ref) / 255.0h) - 0.002h && fs.alphatest_ref > 0) {
+        discard_fragment();
+    }
+    half3 lit = ComputeFallbackLighting(in.normquat, in.view, fs);
+    return half4(saturate(albedo.rgb * lit), albedo.a);
+}
+
+fragment half4 guest_fs_fallback_lit_notex_opaque_main(
+    GuestLitFallbackStageIn in [[stage_in]],
+    constant MetalFSUniformData& fs [[buffer(2)]]) {
+    half4 albedo = saturate(in.primary_color);
+    half3 lit = ComputeFallbackLighting(in.normquat, in.view, fs);
+    return half4(saturate(albedo.rgb * lit), albedo.a);
 }
 
 // ============================================================================
