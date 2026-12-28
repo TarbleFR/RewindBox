@@ -2362,7 +2362,7 @@ static inline M4BlitRange MakeM4TextureRangeLocked(id<MTLTexture> tex, NSUIntege
     }
     r.resource = (__bridge const void *)root;
     r.start = (static_cast<uint64_t>(absLevel) << 32) | static_cast<uint64_t>(absSlice & 0xFFFFFFFFull);
-    r.end = r.start + 1ull;
+    r.end = (static_cast<uint64_t>(absLevel + 1u) << 32) | static_cast<uint64_t>((absSlice + 1u) & 0xFFFFFFFFull);
     r.isTexture = true;
     r.isFullResource = false;
     return r;
@@ -2372,7 +2372,15 @@ static inline bool M4BlitRangeOverlaps(const M4BlitRange &a, const M4BlitRange &
     if (!a.resource || !b.resource || a.resource != b.resource) return false;
     if (a.isFullResource || b.isFullResource || a.isTexture != b.isTexture) return true;
     if (a.isTexture) {
-        return a.start == b.start;
+        uint32_t aL0 = static_cast<uint32_t>(a.start >> 32);
+        uint32_t aL1 = static_cast<uint32_t>(a.end >> 32);
+        uint32_t aS0 = static_cast<uint32_t>(a.start & 0xFFFFFFFFull);
+        uint32_t aS1 = static_cast<uint32_t>(a.end & 0xFFFFFFFFull);
+        uint32_t bL0 = static_cast<uint32_t>(b.start >> 32);
+        uint32_t bL1 = static_cast<uint32_t>(b.end >> 32);
+        uint32_t bS0 = static_cast<uint32_t>(b.start & 0xFFFFFFFFull);
+        uint32_t bS1 = static_cast<uint32_t>(b.end & 0xFFFFFFFFull);
+        return (aL0 < bL1 && bL0 < aL1) && (aS0 < bS1 && bS0 < aS1);
     }
     return a.start < b.end && b.start < a.end;
 }
@@ -2436,10 +2444,21 @@ static inline void M4PushBlitRange(
             }
         }
     } else {
+        uint32_t rL0 = static_cast<uint32_t>(r.start >> 32);
+        uint32_t rL1 = static_cast<uint32_t>(r.end >> 32);
+        uint32_t rS0 = static_cast<uint32_t>(r.start & 0xFFFFFFFFull);
+        uint32_t rS1 = static_cast<uint32_t>(r.end & 0xFFFFFFFFull);
         for (const auto &e : list) {
-            if (e.resource == r.resource && e.isTexture &&
-                (e.isFullResource || (!r.isFullResource && e.start == r.start))) {
-                return;
+            if (e.resource != r.resource || !e.isTexture) continue;
+            if (e.isFullResource) return;
+            if (!r.isFullResource) {
+                uint32_t eL0 = static_cast<uint32_t>(e.start >> 32);
+                uint32_t eL1 = static_cast<uint32_t>(e.end >> 32);
+                uint32_t eS0 = static_cast<uint32_t>(e.start & 0xFFFFFFFFull);
+                uint32_t eS1 = static_cast<uint32_t>(e.end & 0xFFFFFFFFull);
+                if (eL0 <= rL0 && rL1 <= eL1 && eS0 <= rS0 && rS1 <= eS1) {
+                    return;
+                }
             }
         }
     }
@@ -2694,7 +2713,7 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                            !ctx->m4ComputeBlitOverflow &&
                            !ctx->inPassComputeHasUntrackedBinds &&
                            (dstRange.resource != nullptr) &&
-                           !ctx->m4ComputeDispatchReadTexOpaque &&
+                           !(ctx->m4ComputeDispatchReadTexOpaque && blitWritesBindlessTex) &&
                            !ctx->m4ComputeDispatchWriteTexOpaque;
     uint32_t rawStages = canDropExplicit ? 0u : ctx->m4ComputeEncExplicitBarrierAfter;
     uint32_t warStages = 0u;
@@ -2837,13 +2856,16 @@ void PrepareM4ComputeDispatchBarrierLocked(
             curWriteTexOpaque = true;
         }
     }
+    bool opaqueReadConflict = (curReadTexOpaque &&
+                               (ctx->m4ComputeBlitWroteBindlessTex || ctx->m4ComputeDispatchWroteBindlessTex)) ||
+                              (ctx->m4ComputeDispatchReadTexOpaque &&
+                               (curWritesBindlessTex || curWriteTexOpaque));
     bool canDropExplicit = !curOpaque &&
                            !ctx->m4ComputeDispatchOpaque &&
                            !ctx->m4ComputeBlitOverflow &&
                            !ctx->inPassComputeHasUntrackedBinds &&
-                           !curReadTexOpaque &&
+                           !opaqueReadConflict &&
                            !curWriteTexOpaque &&
-                           !ctx->m4ComputeDispatchReadTexOpaque &&
                            !ctx->m4ComputeDispatchWriteTexOpaque;
     uint32_t rawStages = canDropExplicit ? 0u : ctx->m4ComputeEncExplicitBarrierAfter;
     uint32_t warStages = 0u;
@@ -9426,7 +9448,17 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                 tr.isFullResource = false;
                             } else {
                                 tr.isTexture = true;
-                                tr.isFullResource = true;
+                                if (tit->second.levelCount > 0u && tit->second.sliceCount > 0u) {
+                                    tr.isFullResource = false;
+                                    uint64_t l0 = static_cast<uint64_t>(tit->second.absBaseLevel);
+                                    uint64_t l1 = l0 + static_cast<uint64_t>(tit->second.levelCount);
+                                    uint64_t s0 = static_cast<uint64_t>(tit->second.absBaseSlice);
+                                    uint64_t s1 = s0 + static_cast<uint64_t>(tit->second.sliceCount);
+                                    tr.start = (l0 << 32) | (s0 & 0xFFFFFFFFull);
+                                    tr.end = (l1 << 32) | (s1 & 0xFFFFFFFFull);
+                                } else {
+                                    tr.isFullResource = true;
+                                }
                             }
                             rbx_metal::TrackM4ComputeSetRangeLocked(
                                 ctx, it.set, tr, canWrite, /*isTexture=*/true);

@@ -759,16 +759,28 @@ void PopulateTextureRecordMetaLocked(rbx_metal::TextureRecord &rec) {
         rec.texKey = (__bridge const void *)rec.texture;
         id<MTLTexture> directParent = [rec.texture parentTexture];
         rec.parentTexKey = directParent ? (__bridge const void *)directParent : nullptr;
+        NSUInteger absLevel = 0u;
+        NSUInteger absSlice = 0u;
         id<MTLTexture> root = rec.texture;
         while (id<MTLTexture> p = [root parentTexture]) {
+            absLevel += [root parentRelativeLevel];
+            absSlice += [root parentRelativeSlice];
             root = p;
         }
+        rec.absBaseLevel = static_cast<uint32_t>(absLevel);
+        rec.levelCount = static_cast<uint32_t>([rec.texture mipmapLevelCount]);
+        rec.absBaseSlice = static_cast<uint32_t>(absSlice);
+        rec.sliceCount = static_cast<uint32_t>(MaxSlicesForTexture(rec.texture));
         id<MTLBuffer> backing = [root buffer];
         rec.rootKey = backing ? (__bridge const void *)backing : (__bridge const void *)root;
     } else {
         rec.texKey = nullptr;
         rec.parentTexKey = nullptr;
         rec.rootKey = nullptr;
+        rec.absBaseLevel = 0u;
+        rec.levelCount = 0u;
+        rec.absBaseSlice = 0u;
+        rec.sliceCount = 0u;
     }
     id<MTLTexture> st = rec.sampledTexture ? rec.sampledTexture : rec.texture;
     if (st) {

@@ -341,8 +341,8 @@ struct StageDiskCache {
 
 struct M4BlitRange {
     const void *resource = nullptr;
-    uint64_t start = 0ull; // buffer: byte offset; texture: (absLevel << 32) | absSlice
-    uint64_t end = 0ull;   // buffer: byte end (exclusive)
+    uint64_t start = 0ull; // buffer: byte offset; texture: (absLevelStart << 32) | absSliceStart
+    uint64_t end = 0ull;   // buffer: byte end (excl.); texture: (absLevelEnd << 32) | absSliceEnd
     bool isTexture = false;
     bool isFullResource = false;
 };
@@ -517,6 +517,10 @@ struct TextureRecord {
     uint32_t effectiveStorage = RBX_METAL_STORAGE_PRIVATE;
     uint32_t width = 0;
     uint32_t height = 0;
+    uint32_t absBaseLevel = 0u;
+    uint32_t levelCount = 0u;
+    uint32_t absBaseSlice = 0u;
+    uint32_t sliceCount = 0u;
     uint32_t pixelFormat = RBX_METAL_FMT_RGBA8_UNORM;
     uint64_t heapId = 0; // 0 = dedicated allocation / view
     uint64_t parentTexHandle = 0;
