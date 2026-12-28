@@ -397,7 +397,8 @@ private:
     id<MTLRenderPipelineState> TryLookupArchive4(const StaticPipelineInfo& st,
                                                  id<MTLLibrary> vs_lib, NSString* vs_name,
                                                  id<MTLLibrary> fs_lib, NSString* fs_name,
-                                                 MTLPixelFormat color_fmt);
+                                                 MTLPixelFormat color_fmt, u64 pipeline_key,
+                                                 bool uses_fb_fetch);
     id<MTLRenderPipelineState> BuildRenderPipeline4(const StaticPipelineInfo& st,
                                                     id<MTLLibrary> vs_lib, NSString* vs_name,
                                                     id<MTLLibrary> fs_lib, NSString* fs_name,
@@ -437,15 +438,18 @@ private:
     std::unordered_set<u64> archived_pso_keys;
     std::unordered_set<u64> session_captured_pso_keys4;
 
-    // Strict lock hierarchy: compile4_mutex / sync_compile4_mutex / archive_lookup4_mutex ->
-    // compile_lib4_mutexes[0..3] -> serializer4_mutex; never nested with mutex/archive_mutex.
+    // Strict lock hierarchy: compile4_mutex -> sync_compile4_mutex ->
+    // archive_lookup4_mutexes[0..2] -> compile_lib4_mutexes[0..3] -> serializer4_mutex ->
+    // archive_mutex; never nested with mutex.
     static constexpr std::size_t kAsyncCompileLib4Slots = 3;
     static constexpr std::size_t kCompileLib4Slots = kAsyncCompileLib4Slots + 1;
+    static constexpr std::size_t kTwinCompile4Slots = 3;
     mutable std::mutex mutex;
     mutable std::shared_mutex archive_mutex;
     mutable std::mutex compile4_mutex;
     mutable std::mutex sync_compile4_mutex;
-    mutable std::mutex archive_lookup4_mutex;
+    mutable std::array<std::mutex, kTwinCompile4Slots> archive_lookup4_mutexes;
+    std::atomic<u32> twin_compile4_rr{0};
     mutable std::array<std::mutex, kCompileLib4Slots> compile_lib4_mutexes;
     std::atomic<u32> compile_lib4_rr{0};
     mutable std::shared_mutex serializer4_mutex;
@@ -502,7 +506,7 @@ private:
     bool trivial_vs_archivable{false};
     id serializer4{nil};
     id compiler4_capturing{nil};
-    id compiler4_twin{nil};
+    std::array<id, kTwinCompile4Slots> compiler4_twins{};
     id compiler4_sync{nil};
     std::array<id, kCompileLib4Slots> compiler4_libs{};
     struct ReadArchive4Entry {
