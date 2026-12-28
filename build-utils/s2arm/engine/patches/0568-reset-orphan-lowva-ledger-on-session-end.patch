@@ -1,0 +1,19 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 00000000..11111111 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -199,6 +199,14 @@
+     fit_cache_drop_all();
+     nvn_hm_clear(&g_by_serial, session_resource_release);
+     nvn_hm_clear(&g_alias, session_resource_release);
++    {   // RewindBox (patch 0568): g_alias is now empty; clear the low-region ledger note so a parked/resumed
++        // session does not report stale "unreferenced shared textures" (Seg 90: 157 MB, Seg 95: 155 MB).
++        pthread_mutex_lock(&g_smu);
++        int64_t rb_stale_orph = g_orph_noted;
++        g_orph_noted = 0;
++        pthread_mutex_unlock(&g_smu);
++        if (rb_stale_orph && g_orph_lv) g_orph_lv->note(g_orph_lv_me, -rb_stale_orph);
++    }
+     rb_alias_idx_clear();
+     atomic_store(&g_rb_alias_fast_opt, 0);
+     nvn_hm_clear(&g_alias_usage, NULL); atomic_store_explicit(&g_alias_usage_n, 0, memory_order_relaxed);
