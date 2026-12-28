@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52390150325,
-  "job": 162052343827,
+  "run": 52406646632,
+  "job": 162108173023,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 18090002875,
-  "name": "AzaharMetalCore-e51b05cd8ff20163aee4c2c44792bd231b0f308d",
-  "bytes": 7573772,
-  "sha256": "9b157ac96f89faae331223c90b118fc5152e5755f57c3e9c4c7a068f01db43f7",
-  "expiresAt": "2027-01-11T21:40:54Z",
+  "artifact": 18095064499,
+  "name": "AzaharMetalCore-4e6e6a6189dd4ae76bc8cefacadf6c004233600a",
+  "bytes": 7575070,
+  "sha256": "73424e584053c5d020979a94909910918a8f3fca095ab6bfa7e0cbd17ae552ff",
+  "expiresAt": "2027-01-11T23:24:26Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "0cd869050428e30aa14b2984282f9006ab8954cab5c655c31c38e19037f23f7c",
-      "bytes": 26867144
+      "sha256": "19ea8bdfd4b14cbcc4fe4d8bcce9fb50134541d35bb673e27b17501c5e1dd390",
+      "bytes": 26867112
     }
   },
   "metallib": {
-    "sha256": "473f2ab0a7a521e5614a7c3559c0d9c06d375d62c117d0753a32c930c40c06a4",
-    "bytes": 188017
+    "sha256": "fdce1b8f7bc8f7ced1966c16c0428d555007ca82ab0dbe152c8438abadfeaaaf",
+    "bytes": 188193
   },
-  "packagedFingerprint": "c0a5958f821bc9ddf910ff6d548a4983ae02d74c3df4350123e2340a71edea00",
+  "packagedFingerprint": "83657d33446bb1c7cd2aac25c8bb715904143b0b002630cd477c079dbc7f4929",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52368225916,
-    "artifact": 18082105018,
-    "packagedFingerprint": "4475d43597a62d54383a8fe3bfcfcc420d0431130655f2b0ec03e0993787ddef",
-    "reason": "rc95: intersect draw scissor with MTLViewport + track depth outer-pad clears to unlock 2400x4000 TBDR trim on main 2560x5120 passes (Seg 4 gpuprof #03+#05 = 10.4+11.9 ms), bump upload_buffer 16->24 MiB (Seg 4 L164 sb_up p99=215.5 ms)"
+    "run": 52390150325,
+    "artifact": 18090002875,
+    "packagedFingerprint": "c0a5958f821bc9ddf910ff6d548a4983ae02d74c3df4350123e2340a71edea00",
+    "reason": "rc96: remove allow_budgeted_sync blocking PSO compiles (100-618ms MK7 Seg 96 / 138-919ms Seg 5 freezes), support 256x416 (240x400/240x320) TBDR clear fusion/memoryless/CopyImageView clamp (memless=0 on 100% MK7), and cap MetalFX FI mid-frame pixel budget <=480k px with normalized luma pyramid (Seg 60 FiInterp 7.3-9.9ms)"
   }
 }
