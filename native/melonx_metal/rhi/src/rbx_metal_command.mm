@@ -10537,7 +10537,7 @@ rbx_metal_status_t rbx_metal_sync_wait(
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
             uint64_t sliceMs = (pendingRenderPassGrace || !syncSubmitted)
                 ? 1ull
-                : std::clamp<uint64_t>(remMs, 1ull, 10ull);
+                : std::clamp<uint64_t>(remMs, 1ull, 50ull);
             if (!state || !state->backgrounded.load(std::memory_order_acquire)) {
                 [ev waitUntilSignaledValue:sync_id timeoutMS:sliceMs];
             }

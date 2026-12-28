@@ -196,21 +196,23 @@ void UpgradeLegacyStageBufferBindings(StageBlobPayload &payload) {
             isBufferTexSlot(b.set, b.msl_slot)) {
             b.kind = RBX_METAL_BIND_BUFFER_TEXTURE;
             b.msl_secondary_slot = 0u;
-        } else if (b.set < 4u && (b.kind == RBX_METAL_BIND_SSBO || b.kind == RBX_METAL_BIND_IMAGE)) {
+        } else if (b.set < 4u &&
+                   b.msl_secondary_slot == 0u &&
+                   (b.kind == RBX_METAL_BIND_SSBO || b.kind == RBX_METAL_BIND_IMAGE)) {
             uint8_t matchKind = (b.kind == RBX_METAL_BIND_SSBO) ? 0u : 1u;
             bool found = false;
             bool writable = false;
-            for (const auto &a : payload.setArgDescs[b.set]) {
-                if (a.kind == matchKind && b.msl_slot >= a.baseId && b.msl_slot < a.baseId + a.count) {
+            for (const auto &d : payload.setDefaults[b.set]) {
+                if (d.argId == b.msl_slot && d.kind == matchKind) {
                     found = true;
-                    writable = writable || (a.isWritable != 0u);
+                    writable = writable || (d.isWritable != 0u);
                 }
             }
             if (!found) {
-                for (const auto &d : payload.setDefaults[b.set]) {
-                    if (d.argId == b.msl_slot && d.kind == matchKind) {
+                for (const auto &a : payload.setArgDescs[b.set]) {
+                    if (a.kind == matchKind && b.msl_slot >= a.baseId && b.msl_slot < a.baseId + a.count) {
                         found = true;
-                        writable = writable || (d.isWritable != 0u);
+                        writable = writable || (a.isWritable != 0u);
                     }
                 }
             }

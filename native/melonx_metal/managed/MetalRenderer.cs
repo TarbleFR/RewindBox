@@ -44,6 +44,7 @@ internal sealed class MetalRenderer : IRenderer
     private long _lastColdEvictTick;
     private long _lastMemSummaryTick;
     private long _lastArchiveCheckpointTick;
+    private long _lastBufferCopyCommitTicks;
     private long _lastCounterPollTicks;
     private int _mathModeLogged;
     private int _hasEnteredGameplay;
@@ -630,9 +631,9 @@ internal sealed class MetalRenderer : IRenderer
         else if (!strict && !_pipeline.IsRenderPassActive)
         {
             // Commit true DMA texture-to-buffer readback copies immediately before the next 3D
-            // pass queues behind them. For true runtime-writable Compute+StorageWrite, pace at
-            // 1 ms (down from 8 ms) so guest CPU waits don't merge behind the next 3D render pass;
-            // keep non-strict CopyBuffer pacing at 8 ms to prevent commit storms.
+            // pass queues behind them. Pace runtime-writable Compute+StorageWrite at 6 ms to avoid
+            // 14-16 commits/frame storms; decouple non-strict CopyBuffer pacing at 2 ms using its
+            // own timestamp so frequent 3D commits don't reset LastCommitTicks and starve copies.
             if (_pipeline.HasPendingReadbackCopy)
             {
                 flushNow = true;
@@ -640,7 +641,7 @@ internal sealed class MetalRenderer : IRenderer
             else if (_pipeline.HasPendingComputeWrite)
             {
                 long lastCommit = _pipeline.LastCommitTicks;
-                long minComputeWriteInterval = Stopwatch.Frequency / 1000L; // 1 ms pacing
+                long minComputeWriteInterval = Stopwatch.Frequency / 166L; // 6 ms pacing
                 if (lastCommit == 0 || (Stopwatch.GetTimestamp() - lastCommit) >= minComputeWriteInterval)
                 {
                     flushNow = true;
@@ -648,11 +649,13 @@ internal sealed class MetalRenderer : IRenderer
             }
             else if (_pipeline.HasPendingBufferCopy)
             {
-                long lastCommit = _pipeline.LastCommitTicks;
-                long minAsyncWriteInterval = Stopwatch.Frequency / 125L; // 8 ms pacing
-                if (lastCommit == 0 || (Stopwatch.GetTimestamp() - lastCommit) >= minAsyncWriteInterval)
+                long nowCopy = Stopwatch.GetTimestamp();
+                long lastCopyCommit = Volatile.Read(ref _lastBufferCopyCommitTicks);
+                long minAsyncWriteInterval = Stopwatch.Frequency / 500L; // 2 ms decoupled pacing
+                if (lastCopyCommit == 0 || (nowCopy - lastCopyCommit) >= minAsyncWriteInterval)
                 {
                     flushNow = true;
+                    Volatile.Write(ref _lastBufferCopyCommitTicks, nowCopy);
                 }
             }
         }
@@ -669,7 +672,7 @@ internal sealed class MetalRenderer : IRenderer
         {
             long pollNow = Stopwatch.GetTimestamp();
             long prevPoll = Volatile.Read(ref _lastCounterPollTicks);
-            if (pollNow - prevPoll >= Stopwatch.Frequency / 1000L)
+            if (pollNow - prevPoll >= Stopwatch.Frequency / 250L)
             {
                 Volatile.Write(ref _lastCounterPollTicks, pollNow);
                 _counterPool.Update();
