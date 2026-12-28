@@ -1778,7 +1778,6 @@ void PipelineCache::SaveBinaryArchiveAsync() {
 
 void PipelineCache::TickFrame() {
     fallback_builds_this_frame = 0;
-    sync_effect_builds_this_frame = 0;
     if (!archive_dirty.load(std::memory_order_acquire) &&
         !manifest_dirty.load(std::memory_order_acquire)) {
         frames_since_archive_add = 0;
@@ -3852,7 +3851,7 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
 }
 
 bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool fallback_tex0_is_2d,
-                                 bool fallback_alpha_test, bool allow_budgeted_sync) {
+                                 bool fallback_alpha_test) {
     const bool is_m4 = instance.IsMetal4Active();
     id<MTLRenderCommandEncoder> enc = is_m4 ? nil : renderpass_cache.ActiveEncoder();
     id enc4_obj = is_m4 ? renderpass_cache.ActiveEncoder4() : nil;
@@ -3914,14 +3913,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
         auto vs_ref = current_vs;
         auto fs_ref = current_fs;
         const bool is_trivial = current_is_trivial_vs;
-        const bool budgeted_sync = allow_budgeted_sync &&
-                                   !pso_entry->ready.load(std::memory_order_acquire) &&
-                                   sync_effect_builds_this_frame < 2u;
-        const bool must_wait =
-            wait_built || budgeted_sync || (!async_shaders && st.is_shadow_rendering);
-        if (budgeted_sync) {
-            ++sync_effect_builds_this_frame;
-        }
+        const bool must_wait = wait_built || (!async_shaders && st.is_shadow_rendering);
 
         const bool uses_fb_fetch = fs_ref ? fs_ref->uses_fb_fetch : false;
         const bool archivable = CanArchivePipeline(st, color_fmt, fs_ref.get());

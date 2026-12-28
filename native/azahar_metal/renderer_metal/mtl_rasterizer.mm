@@ -4919,11 +4919,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         const bool wait_built =
             !async_shaders || tex0_fb_fetch ||
             (num_vertices <= 6u && ((!is_display_fb && !recurring_rt) || is_depth_only_clear));
-        const bool allow_budgeted_sync =
-            !shadow_rendering && bl.blend_enable != 0 && num_vertices <= 64u &&
-            !pipeline_cache.CurrentFSUsesLighting();
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built, tex0_is_2d,
-                                        fallback_alpha_test, allow_budgeted_sync)) {
+                                        fallback_alpha_test)) {
             BindDrawResources(true);
             const u32 binding_count = pipeline_info.state.vertex_layout.binding_count;
             const MTLPrimitiveType mtl_topo =
@@ -4980,11 +4977,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         const bool wait_built =
             !async_shaders ||
             (sw_vertex_count <= 6u && ((!is_display_fb && !recurring_rt) || is_depth_only_clear));
-        const bool allow_budgeted_sync =
-            !shadow_rendering && bl.blend_enable != 0 && sw_vertex_count <= 64u &&
-            !pipeline_cache.CurrentFSUsesLighting();
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built, tex0_is_2d,
-                                        fallback_alpha_test, allow_budgeted_sync)) {
+                                        fallback_alpha_test)) {
             BindDrawResources(false);
             id<MTLBuffer> sbuf = stream_buffer.Handle();
             if (is_m4) {

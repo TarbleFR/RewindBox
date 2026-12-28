@@ -295,7 +295,7 @@ public:
     /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.
     /// Returns true if a valid pipeline (specialized or fallback) was bound.
     bool BindPipeline(const PipelineInfo& info, bool wait_built, bool fallback_tex0_is_2d = true,
-                      bool fallback_alpha_test = false, bool allow_budgeted_sync = false);
+                      bool fallback_alpha_test = false);
 
     /// Resets per-render-pass state tracking cache when starting a new encoder.
     void ResetBoundState() noexcept;
@@ -434,7 +434,6 @@ private:
     u32 burst_frames_since_save{0};
     u32 idle_trim_frames{0};
     u32 fallback_builds_this_frame{0};
-    u32 sync_effect_builds_this_frame{0};
     std::string active_write_shard_path;
     std::unordered_set<u64> archived_pso_keys;
     std::unordered_set<u64> session_captured_pso_keys4;
