@@ -9,6 +9,7 @@
 #import <Foundation/Foundation.h>
 
 #import "LibretroFrontendStore.h"
+#import "LibretroVideoConfig.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -280,6 +281,58 @@ static void TestFileContent(LibretroFrontendStore *store) {
   CHECK(all, @"concurrent writers all reach the file");
 }
 
+static void TestVideoSettingsConsoleSanitization(void) {
+  CHECK(LibretroVideoIsGbaConsole(@"gba"), @"gba console matches GBA video gate");
+  NSArray<NSString *> *nonGba = @[ @"snes", @"nes", @"gb", @"gbc", @"n64", @"psp", @"psx", @"nds", @"3ds", @"arcade", @"" ];
+  for (NSString *console in nonGba) {
+    CHECK(!LibretroVideoIsGbaConsole(console), @"non-GBA console %@ excluded from GBA video gate", console);
+  }
+  CHECK(!LibretroVideoIsGbaConsole(nil), @"nil console excluded from GBA video gate");
+
+  LibretroVideoSettings raw = LibretroVideoSettingsDefault();
+  raw.hdrEnabled = YES;
+  raw.hdrPaperWhiteNits = 260.0f;
+  raw.hdrPeakNits = 1200.0f;
+  raw.colorProfile = LibretroVideoColorProfileGBALcd;
+  raw.gamma = 1.25f;
+  raw.contrast = 1.15f;
+  raw.saturation = 1.20f;
+  raw.upscaleMode = LibretroVideoUpscaleModeHD2D;
+  raw.frameInterpMode = LibretroVideoFrameInterpModeAuto;
+  raw.frameInterpTargetHz = 120;
+  raw.frameInterpFlickerGuard = NO;
+  raw.gbaRenderScale = 4;
+
+  LibretroVideoSettings gba = LibretroVideoSettingsSanitizeForConsole(raw, @"gba");
+  CHECK(LibretroVideoSettingsEqual(gba, raw), @"GBA keeps every color, grading, HD 2D and render scale setting");
+
+  NSArray<NSString *> *checkedNonGba = @[ @"snes", @"n64" ];
+  for (NSString *console in checkedNonGba) {
+    LibretroVideoSettings clean = LibretroVideoSettingsSanitizeForConsole(raw, console);
+    CHECK(clean.hdrEnabled && fabsf(clean.hdrPaperWhiteNits - 260.0f) < 1e-2f &&
+              fabsf(clean.hdrPeakNits - 1200.0f) < 1e-2f,
+          @"%@ preserves HDR/EDR settings", console);
+    CHECK(clean.frameInterpMode == LibretroVideoFrameInterpModeAuto && clean.frameInterpTargetHz == 120 &&
+              !clean.frameInterpFlickerGuard,
+          @"%@ preserves Frame Interpolation settings", console);
+    CHECK(clean.colorProfile == LibretroVideoColorProfileOff && fabsf(clean.gamma - 1.0f) < 1e-4f &&
+              fabsf(clean.contrast - 1.0f) < 1e-4f && fabsf(clean.saturation - 1.0f) < 1e-4f &&
+              clean.gbaRenderScale == 0,
+          @"%@ strips GBA color profile, grading sliders and GBA render scale", console);
+    CHECK(clean.upscaleMode == LibretroVideoUpscaleModeStandard, @"%@ strips HD 2D to Standard", console);
+
+    LibretroVideoSettings sharp = raw;
+    sharp.upscaleMode = LibretroVideoUpscaleModeSharp2D;
+    CHECK(LibretroVideoSettingsSanitizeForConsole(sharp, console).upscaleMode == LibretroVideoUpscaleModeStandard,
+          @"%@ strips Sharp 2D to Standard", console);
+
+    LibretroVideoSettings mfx = raw;
+    mfx.upscaleMode = LibretroVideoUpscaleModeMetalFX;
+    CHECK(LibretroVideoSettingsSanitizeForConsole(mfx, console).upscaleMode == LibretroVideoUpscaleModeMetalFX,
+          @"%@ preserves MetalFX Spatial", console);
+  }
+}
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     NSString *base = argc > 1 ? @(argv[1]) : NSTemporaryDirectory();
@@ -292,6 +345,7 @@ int main(int argc, const char *argv[]) {
                                                     error:nil];
     LibretroFrontendStore *store = [LibretroFrontendStore storeWithDirectory:gDirectory];
     TestKeys();
+    TestVideoSettingsConsoleSanitization();
     TestPressurePreference(store);
   TestResolution(store);
     TestPersistence(store);

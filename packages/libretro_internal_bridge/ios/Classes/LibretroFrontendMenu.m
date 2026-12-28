@@ -2829,8 +2829,42 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
 
 #pragma mark - Metal 4 & Picture (HDR/EDR, GBA colors, 2D smoothing, MetalFX, Frame Interpolation)
 
+- (BOOL)gameHasVideoOverrideForHost:(id<LibretroFrontendMenuHost>)host {
+  if (LibretroVideoIsGbaConsole(host.console)) {
+    return [self gameHasValueForPrefixes:@[ @"video." ]];
+  }
+  NSString *game = [self currentGameKey];
+  if (host == nil || game == nil) return NO;
+  id games = [host.frontendStore snapshotForConsole:host.console][@"games"];
+  id values = [games isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)games)[game] : nil;
+  if (![values isKindOfClass:[NSDictionary class]]) return NO;
+  NSDictionary *gameValues = (NSDictionary *)values;
+  NSSet<NSString *> *sharedKeys = [NSSet setWithArray:@[
+    LibretroSettingVideoHDR,
+    LibretroSettingVideoHdrPaperWhite,
+    LibretroSettingVideoHdrPeakNits,
+    LibretroSettingVideoFrameInterp,
+    LibretroSettingVideoFrameInterpTargetHz,
+    LibretroSettingVideoFrameInterpFlickerGuard,
+  ]];
+  for (id key in gameValues) {
+    if (![key isKindOfClass:[NSString class]]) continue;
+    NSString *keyString = (NSString *)key;
+    if ([sharedKeys containsObject:keyString]) return YES;
+    if ([keyString isEqualToString:LibretroSettingVideoUpscaleMode]) {
+      id upscale = gameValues[keyString];
+      if ([upscale isKindOfClass:[NSString class]] &&
+          ([upscale isEqualToString:@"metalfx"] || [upscale isEqualToString:@"standard"])) {
+        return YES;
+      }
+    }
+  }
+  return NO;
+}
+
 - (LibretroVideoSettings)resolvedVideoSettingsForHost:(id<LibretroFrontendMenuHost>)host
                                                 scope:(nullable LibretroSettingScope *)outScope {
+  const BOOL isGba = LibretroVideoIsGbaConsole(host.console);
   LibretroVideoSettings s = LibretroVideoSettingsDefault();
   LibretroSettingScope highest = LibretroSettingScopeDefault;
   LibretroSettingScope sc = LibretroSettingScopeDefault;
@@ -2838,20 +2872,22 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
   NSNumber *hdr = [self settingForKey:LibretroSettingVideoHDR ofClass:NSNumber.class scope:&sc];
   if (hdr != nil) { s.hdrEnabled = hdr.boolValue; highest = MaxScope(highest, sc); }
 
-  NSString *profile = [self settingForKey:LibretroSettingVideoColorProfile ofClass:NSString.class scope:&sc];
-  if (profile != nil) {
-    s.colorProfile = LibretroVideoColorProfileFromIdentifier(profile);
-    highest = MaxScope(highest, sc);
+  if (isGba) {
+    NSString *profile = [self settingForKey:LibretroSettingVideoColorProfile ofClass:NSString.class scope:&sc];
+    if (profile != nil) {
+      s.colorProfile = LibretroVideoColorProfileFromIdentifier(profile);
+      highest = MaxScope(highest, sc);
+    }
+
+    NSNumber *gamma = [self settingForKey:LibretroSettingVideoGamma ofClass:NSNumber.class scope:&sc];
+    if (gamma != nil) { s.gamma = gamma.floatValue; highest = MaxScope(highest, sc); }
+
+    NSNumber *contrast = [self settingForKey:LibretroSettingVideoContrast ofClass:NSNumber.class scope:&sc];
+    if (contrast != nil) { s.contrast = contrast.floatValue; highest = MaxScope(highest, sc); }
+
+    NSNumber *saturation = [self settingForKey:LibretroSettingVideoSaturation ofClass:NSNumber.class scope:&sc];
+    if (saturation != nil) { s.saturation = saturation.floatValue; highest = MaxScope(highest, sc); }
   }
-
-  NSNumber *gamma = [self settingForKey:LibretroSettingVideoGamma ofClass:NSNumber.class scope:&sc];
-  if (gamma != nil) { s.gamma = gamma.floatValue; highest = MaxScope(highest, sc); }
-
-  NSNumber *contrast = [self settingForKey:LibretroSettingVideoContrast ofClass:NSNumber.class scope:&sc];
-  if (contrast != nil) { s.contrast = contrast.floatValue; highest = MaxScope(highest, sc); }
-
-  NSNumber *saturation = [self settingForKey:LibretroSettingVideoSaturation ofClass:NSNumber.class scope:&sc];
-  if (saturation != nil) { s.saturation = saturation.floatValue; highest = MaxScope(highest, sc); }
 
   NSNumber *paperWhite = [self settingForKey:LibretroSettingVideoHdrPaperWhite ofClass:NSNumber.class scope:&sc];
   if (paperWhite != nil) { s.hdrPaperWhiteNits = paperWhite.floatValue; highest = MaxScope(highest, sc); }
@@ -2860,10 +2896,16 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
   if (peakNits != nil) { s.hdrPeakNits = peakNits.floatValue; highest = MaxScope(highest, sc); }
 
   NSString *upscale = [self settingForKey:LibretroSettingVideoUpscaleMode ofClass:NSString.class scope:&sc];
+  BOOL upscaleApplied = NO;
   if (upscale != nil) {
-    s.upscaleMode = LibretroVideoUpscaleModeFromIdentifier(upscale);
-    highest = MaxScope(highest, sc);
-  } else if ([host respondsToSelector:@selector(legacyMetalFXDefault)] && host.legacyMetalFXDefault) {
+    LibretroVideoUpscaleMode parsed = LibretroVideoUpscaleModeFromIdentifier(upscale);
+    if (isGba || parsed == LibretroVideoUpscaleModeMetalFX || parsed == LibretroVideoUpscaleModeStandard) {
+      s.upscaleMode = parsed;
+      highest = MaxScope(highest, sc);
+      upscaleApplied = YES;
+    }
+  }
+  if (!upscaleApplied && [host respondsToSelector:@selector(legacyMetalFXDefault)] && host.legacyMetalFXDefault) {
     s.upscaleMode = LibretroVideoUpscaleModeMetalFX;
   }
 
@@ -2879,41 +2921,48 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
   NSNumber *fiGuard = [self settingForKey:LibretroSettingVideoFrameInterpFlickerGuard ofClass:NSNumber.class scope:&sc];
   if (fiGuard != nil) { s.frameInterpFlickerGuard = fiGuard.boolValue; highest = MaxScope(highest, sc); }
 
-  NSString *gbaScale = [self settingForKey:LibretroSettingVideoGbaRenderScale ofClass:NSString.class scope:&sc];
-  if (gbaScale != nil) {
-    s.gbaRenderScale = LibretroVideoGbaRenderScaleFromIdentifier(gbaScale);
-    highest = MaxScope(highest, sc);
+  if (isGba) {
+    NSString *gbaScale = [self settingForKey:LibretroSettingVideoGbaRenderScale ofClass:NSString.class scope:&sc];
+    if (gbaScale != nil) {
+      s.gbaRenderScale = LibretroVideoGbaRenderScaleFromIdentifier(gbaScale);
+      highest = MaxScope(highest, sc);
+    }
   }
 
   if (outScope != NULL) *outScope = highest;
-  return LibretroVideoSettingsClamp(s);
+  return LibretroVideoSettingsSanitizeForConsole(s, host.console);
 }
 
 - (NSString *)videoSettingsSummaryForHost:(id<LibretroFrontendMenuHost>)host {
+  const BOOL isGba = LibretroVideoIsGbaConsole(host.console);
   LibretroVideoSettings s = [self resolvedVideoSettingsForHost:host scope:NULL];
   NSMutableArray<NSString *> *parts = [NSMutableArray array];
   if ([host respondsToSelector:@selector(metal4Active)] && host.metal4Active) {
     [parts addObject:@"Metal 4"];
   }
   if (s.hdrEnabled) [parts addObject:@"HDR"];
-  if (s.colorProfile == LibretroVideoColorProfileGBALcd || s.colorProfile == LibretroVideoColorProfileGBAOled) {
+  if (isGba &&
+      (s.colorProfile == LibretroVideoColorProfileGBALcd || s.colorProfile == LibretroVideoColorProfileGBAOled)) {
     [parts addObject:@"GBA"];
   }
   if (s.upscaleMode == LibretroVideoUpscaleModeMetalFX) {
     [parts addObject:@"MetalFX"];
-  } else if (s.upscaleMode == LibretroVideoUpscaleModeHD2D) {
+  } else if (isGba && s.upscaleMode == LibretroVideoUpscaleModeHD2D) {
     [parts addObject:@"HD 2D"];
-  } else if (s.upscaleMode == LibretroVideoUpscaleModeSharp2D) {
+  } else if (isGba && s.upscaleMode == LibretroVideoUpscaleModeSharp2D) {
     [parts addObject:@"2D"];
   }
   if (s.frameInterpMode != LibretroVideoFrameInterpModeOff) {
     [parts addObject:[NSString stringWithFormat:@"%ld Hz", (long)s.frameInterpTargetHz]];
   }
-  return parts.count > 0 ? [parts componentsJoinedByString:@" · "] : [self text:@"videoMetalSummary"];
+  return parts.count > 0 ? [parts componentsJoinedByString:@" · "]
+                         : [self text:isGba ? @"videoMetalSummary" : @"videoMetalSummaryGeneral"];
 }
 
 - (LibretroMenuPage *)videoSettingsPage {
-  LibretroFrontendPageState *state = [self stateForPrefixes:@[ @"video." ]];
+  LibretroFrontendPageState *state = [LibretroFrontendPageState new];
+  state.gameScope = [self gameHasVideoOverrideForHost:_host];
+  state.writtenOpacity = -1;
   return [self pageWithTitle:[self text:@"videoMetalPage"]
                     previews:YES
                     sections:^(LibretroFrontendMenu *menu, id<LibretroFrontendMenuHost> host) {
@@ -2924,6 +2973,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
 - (NSArray<LibretroMenuSection *> *)videoSectionsWithHost:(id<LibretroFrontendMenuHost>)host
                                                     state:(LibretroFrontendPageState *)state {
   __weak LibretroFrontendMenu *weakSelf = self;
+  const BOOL isGba = LibretroVideoIsGbaConsole(host.console);
   LibretroSettingScope scope = LibretroSettingScopeDefault;
   LibretroVideoSettings s = [self resolvedVideoSettingsForHost:host scope:&scope];
 
@@ -3002,127 +3052,154 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
   hdrSection.footer = [self text:@"videoHdrFooter"];
   [sections addObject:hdrSection];
 
-  // 3. Color profile (GBA LCD / GBA OLED / Handheld) & grading sliders.
-  NSMutableArray<LibretroMenuRow *> *colorRows = [NSMutableArray array];
-  NSArray<NSArray<NSString *> *> *profiles = @[
-    @[ @"off", @"videoColorProfileOff" ],
-    @[ @"gba_lcd", @"videoColorProfileGbaLcd" ],
-    @[ @"gba_oled", @"videoColorProfileGbaOled" ],
-    @[ @"handheld_warm", @"videoColorProfileHandheldWarm" ],
-  ];
-  NSString *currentProfile = LibretroVideoColorProfileIdentifier(s.colorProfile);
-  for (NSArray<NSString *> *entry in profiles) {
-    NSString *ident = entry[0];
-    LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:entry[1]]
-                                                  action:^(LibretroMenuPage *page) {
-                                                    [weakSelf applyVideoValue:ident
-                                                                       forKey:LibretroSettingVideoColorProfile
-                                                                        state:state];
-                                                    [page rebuild];
-                                                  }];
-    row.checked = [currentProfile isEqualToString:ident];
-    row.identifier = [@"libretro-video-color-" stringByAppendingString:ident];
-    [colorRows addObject:row];
-  }
-  NSNumberFormatter *decFmt = [self formatterWithStyle:NSNumberFormatterDecimalStyle
-                                 minimumFractionDigits:2
-                                 maximumFractionDigits:2];
-  LibretroMenuRow *gammaRow = [LibretroMenuRow
-      sliderWithTitle:[self text:@"videoGamma"]
-                value:s.gamma
-              minimum:0.70f
-              maximum:1.50f
-                 step:0.05f
-            formatter:^NSString *(float value) {
-              return [decFmt stringFromNumber:@(round(value * 100.0) / 100.0)] ?: @"1.00";
-            }
-              changed:^(LibretroMenuPage *page, float value, BOOL finished) {
-                state.dragging = !finished;
-                [weakSelf applyVideoValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoGamma state:state];
-                if (finished) [weakSelf rebuildSoon:page];
-              }];
-  gammaRow.identifier = @"libretro-video-gamma";
-  [colorRows addObject:gammaRow];
-
-  LibretroMenuRow *contrastRow = [LibretroMenuRow
-      sliderWithTitle:[self text:@"videoContrast"]
-                value:s.contrast
-              minimum:0.75f
-              maximum:1.35f
-                 step:0.05f
-            formatter:^NSString *(float value) {
-              return [decFmt stringFromNumber:@(round(value * 100.0) / 100.0)] ?: @"1.00";
-            }
-              changed:^(LibretroMenuPage *page, float value, BOOL finished) {
-                state.dragging = !finished;
-                [weakSelf applyVideoValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoContrast state:state];
-                if (finished) [weakSelf rebuildSoon:page];
-              }];
-  contrastRow.identifier = @"libretro-video-contrast";
-  [colorRows addObject:contrastRow];
-
-  LibretroMenuRow *satRow = [LibretroMenuRow
-      sliderWithTitle:[self text:@"videoSaturation"]
-                value:s.saturation
-              minimum:0.50f
-              maximum:1.50f
-                 step:0.05f
-            formatter:^NSString *(float value) {
-              return [decFmt stringFromNumber:@(round(value * 100.0) / 100.0)] ?: @"1.00";
-            }
-              changed:^(LibretroMenuPage *page, float value, BOOL finished) {
-                state.dragging = !finished;
-                [weakSelf applyVideoValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoSaturation state:state];
-                if (finished) [weakSelf rebuildSoon:page];
-              }];
-  satRow.identifier = @"libretro-video-saturation";
-  [colorRows addObject:satRow];
-
-  LibretroMenuSection *colorSection =
-      [LibretroMenuSection sectionWithTitle:[self text:@"videoColorSection"] rows:colorRows];
-  colorSection.footer = [self text:@"videoColorFooter"];
-  [sections addObject:colorSection];
-
-  // 4. Upscaling & 2D sharp smoothing / HD 2D (xBRZ) / MetalFX Spatial.
-  NSMutableArray<LibretroMenuRow *> *upRows = [NSMutableArray array];
-  NSArray<NSArray<NSString *> *> *upscalers = @[
-    @[ @"standard", @"videoUpscaleStandard" ],
-    @[ @"sharp_2d", @"videoUpscaleSharp2d" ],
-    @[ @"hd_2d", @"videoUpscaleHd2d" ],
-    @[ @"metalfx", @"videoUpscaleMetalFx" ],
-  ];
-  NSString *currentUp = LibretroVideoUpscaleModeIdentifier(s.upscaleMode);
-  for (NSArray<NSString *> *entry in upscalers) {
-    NSString *ident = entry[0];
-    const BOOL isMfx = [ident isEqualToString:@"metalfx"];
-    const BOOL isHd2d = [ident isEqualToString:@"hd_2d"];
-    LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:entry[1]]
-                                                  action:^(LibretroMenuPage *page) {
-                                                    [weakSelf applyVideoValue:ident
-                                                                       forKey:LibretroSettingVideoUpscaleMode
-                                                                        state:state];
-                                                    [page rebuild];
-                                                  }];
-    row.checked = [currentUp isEqualToString:ident];
-    row.identifier = [@"libretro-video-upscale-" stringByAppendingString:ident];
-    if (isMfx) {
-      row.enabled = mfxSupported;
-      if (!mfxSupported) {
-        row.detail = [self text:@"metalFXUnavailable"];
-      } else if (activeShader != nil) {
-        row.detail = [self text:@"metalFXShaderActive"];
-      } else if (mfxSuspended) {
-        row.detail = [self text:@"metalFXPaused"];
-      }
-    } else if (isHd2d && activeShader != nil) {
-      row.detail = [self text:@"metalFXShaderActive"];
+  // 3. Color profile (GBA LCD / GBA OLED / Handheld) & grading sliders (GBA only).
+  if (isGba) {
+    NSMutableArray<LibretroMenuRow *> *colorRows = [NSMutableArray array];
+    NSArray<NSArray<NSString *> *> *profiles = @[
+      @[ @"off", @"videoColorProfileOff" ],
+      @[ @"gba_lcd", @"videoColorProfileGbaLcd" ],
+      @[ @"gba_oled", @"videoColorProfileGbaOled" ],
+      @[ @"handheld_warm", @"videoColorProfileHandheldWarm" ],
+    ];
+    NSString *currentProfile = LibretroVideoColorProfileIdentifier(s.colorProfile);
+    for (NSArray<NSString *> *entry in profiles) {
+      NSString *ident = entry[0];
+      LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:entry[1]]
+                                                    action:^(LibretroMenuPage *page) {
+                                                      [weakSelf applyVideoValue:ident
+                                                                         forKey:LibretroSettingVideoColorProfile
+                                                                          state:state];
+                                                      [page rebuild];
+                                                    }];
+      row.checked = [currentProfile isEqualToString:ident];
+      row.identifier = [@"libretro-video-color-" stringByAppendingString:ident];
+      [colorRows addObject:row];
     }
-    [upRows addObject:row];
+    NSNumberFormatter *decFmt = [self formatterWithStyle:NSNumberFormatterDecimalStyle
+                                   minimumFractionDigits:2
+                                   maximumFractionDigits:2];
+    LibretroMenuRow *gammaRow = [LibretroMenuRow
+        sliderWithTitle:[self text:@"videoGamma"]
+                  value:s.gamma
+                minimum:0.70f
+                maximum:1.50f
+                   step:0.05f
+              formatter:^NSString *(float value) {
+                return [decFmt stringFromNumber:@(round(value * 100.0) / 100.0)] ?: @"1.00";
+              }
+                changed:^(LibretroMenuPage *page, float value, BOOL finished) {
+                  state.dragging = !finished;
+                  [weakSelf applyVideoValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoGamma state:state];
+                  if (finished) [weakSelf rebuildSoon:page];
+                }];
+    gammaRow.identifier = @"libretro-video-gamma";
+    [colorRows addObject:gammaRow];
+
+    LibretroMenuRow *contrastRow = [LibretroMenuRow
+        sliderWithTitle:[self text:@"videoContrast"]
+                  value:s.contrast
+                minimum:0.75f
+                maximum:1.35f
+                   step:0.05f
+              formatter:^NSString *(float value) {
+                return [decFmt stringFromNumber:@(round(value * 100.0) / 100.0)] ?: @"1.00";
+              }
+                changed:^(LibretroMenuPage *page, float value, BOOL finished) {
+                  state.dragging = !finished;
+                  [weakSelf applyVideoValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoContrast state:state];
+                  if (finished) [weakSelf rebuildSoon:page];
+                }];
+    contrastRow.identifier = @"libretro-video-contrast";
+    [colorRows addObject:contrastRow];
+
+    LibretroMenuRow *satRow = [LibretroMenuRow
+        sliderWithTitle:[self text:@"videoSaturation"]
+                  value:s.saturation
+                minimum:0.50f
+                maximum:1.50f
+                   step:0.05f
+              formatter:^NSString *(float value) {
+                return [decFmt stringFromNumber:@(round(value * 100.0) / 100.0)] ?: @"1.00";
+              }
+                changed:^(LibretroMenuPage *page, float value, BOOL finished) {
+                  state.dragging = !finished;
+                  [weakSelf applyVideoValue:@(round(value * 100.0) / 100.0) forKey:LibretroSettingVideoSaturation state:state];
+                  if (finished) [weakSelf rebuildSoon:page];
+                }];
+    satRow.identifier = @"libretro-video-saturation";
+    [colorRows addObject:satRow];
+
+    LibretroMenuSection *colorSection =
+        [LibretroMenuSection sectionWithTitle:[self text:@"videoColorSection"] rows:colorRows];
+    colorSection.footer = [self text:@"videoColorFooter"];
+    [sections addObject:colorSection];
   }
-  LibretroMenuSection *upSection =
-      [LibretroMenuSection sectionWithTitle:[self text:@"videoUpscaleSection"] rows:upRows];
-  upSection.footer = [self text:@"videoUpscaleFooter"];
-  [sections addObject:upSection];
+
+  // 4. Upscaling: full 2D/HD 2D/MetalFX picker on GBA; MetalFX Spatial toggle only on other consoles.
+  if (isGba) {
+    NSMutableArray<LibretroMenuRow *> *upRows = [NSMutableArray array];
+    NSArray<NSArray<NSString *> *> *upscalers = @[
+      @[ @"standard", @"videoUpscaleStandard" ],
+      @[ @"sharp_2d", @"videoUpscaleSharp2d" ],
+      @[ @"hd_2d", @"videoUpscaleHd2d" ],
+      @[ @"metalfx", @"videoUpscaleMetalFx" ],
+    ];
+    NSString *currentUp = LibretroVideoUpscaleModeIdentifier(s.upscaleMode);
+    for (NSArray<NSString *> *entry in upscalers) {
+      NSString *ident = entry[0];
+      const BOOL isMfx = [ident isEqualToString:@"metalfx"];
+      const BOOL isHd2d = [ident isEqualToString:@"hd_2d"];
+      LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:entry[1]]
+                                                    action:^(LibretroMenuPage *page) {
+                                                      [weakSelf applyVideoValue:ident
+                                                                         forKey:LibretroSettingVideoUpscaleMode
+                                                                          state:state];
+                                                      [page rebuild];
+                                                    }];
+      row.checked = [currentUp isEqualToString:ident];
+      row.identifier = [@"libretro-video-upscale-" stringByAppendingString:ident];
+      if (isMfx) {
+        row.enabled = mfxSupported;
+        if (!mfxSupported) {
+          row.detail = [self text:@"metalFXUnavailable"];
+        } else if (activeShader != nil) {
+          row.detail = [self text:@"metalFXShaderActive"];
+        } else if (mfxSuspended) {
+          row.detail = [self text:@"metalFXPaused"];
+        }
+      } else if (isHd2d && activeShader != nil) {
+        row.detail = [self text:@"metalFXShaderActive"];
+      }
+      [upRows addObject:row];
+    }
+    LibretroMenuSection *upSection =
+        [LibretroMenuSection sectionWithTitle:[self text:@"videoUpscaleSection"] rows:upRows];
+    upSection.footer = [self text:@"videoUpscaleFooter"];
+    [sections addObject:upSection];
+  } else {
+    LibretroMenuRow *mfxToggle =
+        [LibretroMenuRow toggleWithTitle:[self text:@"videoUpscaleMetalFx"]
+                                      on:(s.upscaleMode == LibretroVideoUpscaleModeMetalFX)
+                                  toggle:^(LibretroMenuPage *page, BOOL on) {
+                                    [weakSelf applyVideoValue:(on ? @"metalfx" : @"standard")
+                                                       forKey:LibretroSettingVideoUpscaleMode
+                                                        state:state];
+                                    [weakSelf rebuildSoon:page];
+                                  }];
+    mfxToggle.identifier = @"libretro-video-upscale-metalfx";
+    mfxToggle.enabled = mfxSupported;
+    if (!mfxSupported) {
+      mfxToggle.detail = [self text:@"metalFXUnavailable"];
+    } else if (activeShader != nil) {
+      mfxToggle.detail = [self text:@"metalFXShaderActive"];
+    } else if (mfxSuspended) {
+      mfxToggle.detail = [self text:@"metalFXPaused"];
+    }
+    LibretroMenuSection *mfxSection =
+        [LibretroMenuSection sectionWithTitle:[self text:@"metalFXUpscaling"] rows:@[ mfxToggle ]];
+    mfxSection.footer = [self text:@"videoMetalFxFooter"];
+    [sections addObject:mfxSection];
+  }
 
   // 5. Frame Interpolation (ProMotion 60 -> 120 Hz, OFF by default).
   NSMutableArray<LibretroMenuRow *> *fiRows = [NSMutableArray array];

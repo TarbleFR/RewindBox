@@ -48,6 +48,8 @@ class _LibretroVideoMetalSettingsScreenState
   String _f(String key, Map<String, Object?> values) =>
       LibretroLocale.formatContext(context, key, values);
 
+  bool get _isGba => LibretroVideoSettings.isGbaConsole(widget.console);
+
   String get _consoleName =>
       LibretroCoreCatalog.consoles[widget.console]?.name ?? widget.console;
 
@@ -400,133 +402,135 @@ class _LibretroVideoMetalSettingsScreenState
                             footer: _t('videoHdrFooter'),
                           ),
 
-                          // 3. Color profile (GBA LCD / OLED) & grading
-                          _sectionCard(
-                            theme,
-                            _t('videoColorSection'),
-                            [
-                              DropdownButtonFormField<String>(
-                                key: ValueKey(
-                                    'color_${_settings.colorProfile}'),
-                                initialValue: _settings.colorProfile,
-                                items: [
-                                  DropdownMenuItem(
-                                    value: 'off',
-                                    child: Text(_t('videoColorProfileOff')),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'gba_lcd',
-                                    child: Text(_t('videoColorProfileGbaLcd')),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'gba_oled',
-                                    child: Text(_t('videoColorProfileGbaOled')),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'handheld_warm',
-                                    child: Text(
-                                        _t('videoColorProfileHandheldWarm')),
-                                  ),
-                                ],
-                                onChanged: _saving
-                                    ? null
-                                    : (v) {
-                                        if (v == null) return;
-                                        unawaited(_save(
-                                          LibretroVideoSettings.keyColorProfile,
-                                          v,
-                                          _settings.copyWith(colorProfile: v),
-                                        ));
-                                      },
-                              ),
-                              const SizedBox(height: 10),
-                              _sliderRow(
-                                theme,
-                                sliderKey: const ValueKey(
-                                    'libretro-video-gamma-slider'),
-                                label: _t('videoGamma'),
-                                formattedValue:
-                                    _settings.gamma.toStringAsFixed(2),
-                                value: _settings.gamma,
-                                min: 0.70,
-                                max: 1.50,
-                                divisions: 16,
-                                onChanged: (v) => setState(() =>
-                                    _settings = _settings.copyWith(gamma: v)),
-                                onChangeEnd: (v) => unawaited(_save(
-                                  LibretroVideoSettings.keyGamma,
-                                  double.parse(v.toStringAsFixed(2)),
-                                  _settings.copyWith(gamma: v),
-                                )),
-                              ),
-                              _sliderRow(
-                                theme,
-                                sliderKey: const ValueKey(
-                                    'libretro-video-contrast-slider'),
-                                label: _t('videoContrast'),
-                                formattedValue:
-                                    _settings.contrast.toStringAsFixed(2),
-                                value: _settings.contrast,
-                                min: 0.75,
-                                max: 1.35,
-                                divisions: 12,
-                                onChanged: (v) => setState(() => _settings =
-                                    _settings.copyWith(contrast: v)),
-                                onChangeEnd: (v) => unawaited(_save(
-                                  LibretroVideoSettings.keyContrast,
-                                  double.parse(v.toStringAsFixed(2)),
-                                  _settings.copyWith(contrast: v),
-                                )),
-                              ),
-                              _sliderRow(
-                                theme,
-                                sliderKey: const ValueKey(
-                                    'libretro-video-saturation-slider'),
-                                label: _t('videoSaturation'),
-                                formattedValue:
-                                    _settings.saturation.toStringAsFixed(2),
-                                value: _settings.saturation,
-                                min: 0.50,
-                                max: 1.50,
-                                divisions: 20,
-                                onChanged: (v) => setState(() => _settings =
-                                    _settings.copyWith(saturation: v)),
-                                onChangeEnd: (v) => unawaited(_save(
-                                  LibretroVideoSettings.keySaturation,
-                                  double.parse(v.toStringAsFixed(2)),
-                                  _settings.copyWith(saturation: v),
-                                )),
-                              ),
-                            ],
-                            footer: _t('videoColorFooter'),
-                          ),
+                          // 3. Color profile (GBA LCD / OLED) & grading (GBA only)
+                          if (_isGba)
+                            _sectionCard(
+                              theme,
+                              _t('videoColorSection'),
+                              [
+                                DropdownButtonFormField<String>(
+                                  key: ValueKey(
+                                      'color_${_settings.colorProfile}'),
+                                  initialValue: _settings.colorProfile,
+                                  items: [
+                                    DropdownMenuItem(
+                                      value: 'off',
+                                      child: Text(_t('videoColorProfileOff')),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'gba_lcd',
+                                      child: Text(_t('videoColorProfileGbaLcd')),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'gba_oled',
+                                      child: Text(_t('videoColorProfileGbaOled')),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'handheld_warm',
+                                      child: Text(
+                                          _t('videoColorProfileHandheldWarm')),
+                                    ),
+                                  ],
+                                  onChanged: _saving
+                                      ? null
+                                      : (v) {
+                                          if (v == null) return;
+                                          unawaited(_save(
+                                            LibretroVideoSettings.keyColorProfile,
+                                            v,
+                                            _settings.copyWith(colorProfile: v),
+                                          ));
+                                        },
+                                ),
+                                const SizedBox(height: 10),
+                                _sliderRow(
+                                  theme,
+                                  sliderKey: const ValueKey(
+                                      'libretro-video-gamma-slider'),
+                                  label: _t('videoGamma'),
+                                  formattedValue:
+                                      _settings.gamma.toStringAsFixed(2),
+                                  value: _settings.gamma,
+                                  min: 0.70,
+                                  max: 1.50,
+                                  divisions: 16,
+                                  onChanged: (v) => setState(() =>
+                                      _settings = _settings.copyWith(gamma: v)),
+                                  onChangeEnd: (v) => unawaited(_save(
+                                    LibretroVideoSettings.keyGamma,
+                                    double.parse(v.toStringAsFixed(2)),
+                                    _settings.copyWith(gamma: v),
+                                  )),
+                                ),
+                                _sliderRow(
+                                  theme,
+                                  sliderKey: const ValueKey(
+                                      'libretro-video-contrast-slider'),
+                                  label: _t('videoContrast'),
+                                  formattedValue:
+                                      _settings.contrast.toStringAsFixed(2),
+                                  value: _settings.contrast,
+                                  min: 0.75,
+                                  max: 1.35,
+                                  divisions: 12,
+                                  onChanged: (v) => setState(() => _settings =
+                                      _settings.copyWith(contrast: v)),
+                                  onChangeEnd: (v) => unawaited(_save(
+                                    LibretroVideoSettings.keyContrast,
+                                    double.parse(v.toStringAsFixed(2)),
+                                    _settings.copyWith(contrast: v),
+                                  )),
+                                ),
+                                _sliderRow(
+                                  theme,
+                                  sliderKey: const ValueKey(
+                                      'libretro-video-saturation-slider'),
+                                  label: _t('videoSaturation'),
+                                  formattedValue:
+                                      _settings.saturation.toStringAsFixed(2),
+                                  value: _settings.saturation,
+                                  min: 0.50,
+                                  max: 1.50,
+                                  divisions: 20,
+                                  onChanged: (v) => setState(() => _settings =
+                                      _settings.copyWith(saturation: v)),
+                                  onChangeEnd: (v) => unawaited(_save(
+                                    LibretroVideoSettings.keySaturation,
+                                    double.parse(v.toStringAsFixed(2)),
+                                    _settings.copyWith(saturation: v),
+                                  )),
+                                ),
+                              ],
+                              footer: _t('videoColorFooter'),
+                            ),
 
-                          // 4. Upscaling & 2D sharp smoothing / MetalFX Spatial
-                          _sectionCard(
-                            theme,
-                            _t('videoUpscaleSection'),
-                            [
-                              DropdownButtonFormField<String>(
-                                key: ValueKey('up_${_settings.upscaleMode}'),
-                                initialValue: _settings.upscaleMode,
-                                items: [
-                                  DropdownMenuItem(
-                                    value: 'standard',
-                                    child: Text(_t('videoUpscaleStandard')),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'sharp_2d',
-                                    child: Text(_t('videoUpscaleSharp2d')),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'hd_2d',
-                                    child: Text(_t('videoUpscaleHd2d')),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'metalfx',
-                                    child: Text(_t('videoUpscaleMetalFx')),
-                                  ),
-                                ],
+                          // 4. Upscaling: full 2D/HD 2D/MetalFX on GBA; MetalFX Spatial switch only elsewhere
+                          if (_isGba)
+                            _sectionCard(
+                              theme,
+                              _t('videoUpscaleSection'),
+                              [
+                                DropdownButtonFormField<String>(
+                                  key: ValueKey('up_${_settings.upscaleMode}'),
+                                  initialValue: _settings.upscaleMode,
+                                  items: [
+                                    DropdownMenuItem(
+                                      value: 'standard',
+                                      child: Text(_t('videoUpscaleStandard')),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'sharp_2d',
+                                      child: Text(_t('videoUpscaleSharp2d')),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'hd_2d',
+                                      child: Text(_t('videoUpscaleHd2d')),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'metalfx',
+                                      child: Text(_t('videoUpscaleMetalFx')),
+                                    ),
+                                  ],
                                   onChanged: _saving
                                       ? null
                                       : (v) {
@@ -544,6 +548,33 @@ class _LibretroVideoMetalSettingsScreenState
                                   ),
                               ],
                               footer: _t('videoUpscaleFooter'),
+                            )
+                          else
+                            _sectionCard(
+                              theme,
+                              _t('metalFXUpscaling'),
+                              [
+                                SwitchListTile(
+                                  key: const ValueKey(
+                                      'libretro-video-metalfx-switch'),
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text(_t('videoUpscaleMetalFx')),
+                                  value: _settings.upscaleMode == 'metalfx',
+                                  onChanged: (_saving || !_caps.metalFXSupported)
+                                      ? null
+                                      : (on) => unawaited(_selectUpscaleMode(
+                                          on ? 'metalfx' : 'standard')),
+                                ),
+                                if (!_caps.metalFXSupported)
+                                  _statusNotice(
+                                    theme,
+                                    Icons.info_outline_rounded,
+                                    _t('metalFXUnavailable'),
+                                    key: const ValueKey(
+                                        'libretro-video-metalfx-unavailable'),
+                                  ),
+                              ],
+                              footer: _t('videoMetalFxFooter'),
                             ),
 
                           // 5. Frame Interpolation (ProMotion 60 -> 120 Hz, OFF by default)

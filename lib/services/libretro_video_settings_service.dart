@@ -54,6 +54,21 @@ class LibretroVideoSettings {
     keyGbaRenderScale,
   ];
 
+  /// Video keys exposed to every Libretro console (HDR/EDR, MetalFX Spatial
+  /// and ProMotion Frame Interpolation). Color profiles, grading sliders, 2D
+  /// pixel-art filters and render scale belong exclusively to GBA.
+  static const Set<String> sharedKeys = <String>{
+    keyHdrEnabled,
+    keyHdrPaperWhite,
+    keyHdrPeakNits,
+    keyUpscaleMode,
+    keyFrameInterp,
+    keyFrameInterpTargetHz,
+    keyFrameInterpFlickerGuard,
+  };
+
+  static bool isGbaConsole(String console) => console == 'gba';
+
   static const Set<String> validColorProfiles = <String>{
     'off',
     'gba_lcd',
@@ -141,6 +156,18 @@ class LibretroVideoSettings {
       frameInterpFlickerGuard:
           map[keyFrameInterpFlickerGuard] is bool ? map[keyFrameInterpFlickerGuard]! as bool : true,
       gbaRenderScale: readEnum(keyGbaRenderScale, validGbaRenderScales, 'screen'),
+    );
+  }
+
+  LibretroVideoSettings sanitizeForConsole(String console) {
+    if (isGbaConsole(console)) return this;
+    return copyWith(
+      colorProfile: 'off',
+      gamma: 1.0,
+      contrast: 1.0,
+      saturation: 1.0,
+      upscaleMode: upscaleMode == 'metalfx' ? 'metalfx' : 'standard',
+      gbaRenderScale: 'screen',
     );
   }
 
@@ -285,17 +312,29 @@ class LibretroVideoSettingsService {
       caps = LibretroVideoCapabilities.fallback;
     }
     final consoleMap = snapshot['console'] is Map ? snapshot['console'] as Map<Object?, Object?> : null;
+    final isGba = LibretroVideoSettings.isGbaConsole(console);
     var gamesWithVideo = 0;
     final games = snapshot['games'];
     if (games is Map) {
       for (final entry in games.values) {
-        if (entry is Map && entry.keys.any((k) => k is String && k.startsWith('video.'))) {
+        if (entry is! Map) continue;
+        final hasRelevantVideoKey = entry.entries.any((kv) {
+          final key = kv.key;
+          if (key is! String || !key.startsWith('video.')) return false;
+          if (isGba) return true;
+          if (!LibretroVideoSettings.sharedKeys.contains(key)) return false;
+          if (key == LibretroVideoSettings.keyUpscaleMode) {
+            return kv.value == 'metalfx' || kv.value == 'standard';
+          }
+          return true;
+        });
+        if (hasRelevantVideoKey) {
           gamesWithVideo++;
         }
       }
     }
     return LibretroVideoSettingsSnapshot(
-      settings: LibretroVideoSettings.fromMap(consoleMap),
+      settings: LibretroVideoSettings.fromMap(consoleMap).sanitizeForConsole(console),
       capabilities: caps,
       gamesWithOverrides: gamesWithVideo,
     );

@@ -3428,7 +3428,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
   NSString *gbaScale = SettingString([self settingValue:LibretroSettingVideoGbaRenderScale]);
   if (gbaScale != nil) s.gbaRenderScale = LibretroVideoGbaRenderScaleFromIdentifier(gbaScale);
 
-  return LibretroVideoSettingsClamp(s);
+  return LibretroVideoSettingsSanitizeForConsole(s, _console);
 }
 
 - (void)displayMetricsDidChange:(NSNotification *)notification {

@@ -127,6 +127,29 @@ static inline LibretroVideoSettings LibretroVideoSettingsClamp(LibretroVideoSett
   return s;
 }
 
+static inline BOOL LibretroVideoIsGbaConsole(NSString *_Nullable console) {
+  return [console isKindOfClass:[NSString class]] && [console isEqualToString:@"gba"];
+}
+
+/// Drops GBA-only color profiles, grading sliders, 2D pixel-art filters and
+/// GBA render scale on every other Libretro console so only shared Metal 4
+/// settings (HDR/EDR, MetalFX Spatial and Frame Interpolation) stay active.
+static inline LibretroVideoSettings LibretroVideoSettingsSanitizeForConsole(LibretroVideoSettings s,
+                                                                           NSString *_Nullable console) {
+  s = LibretroVideoSettingsClamp(s);
+  if (!LibretroVideoIsGbaConsole(console)) {
+    s.colorProfile = LibretroVideoColorProfileOff;
+    s.gamma = 1.0f;
+    s.contrast = 1.0f;
+    s.saturation = 1.0f;
+    if (s.upscaleMode != LibretroVideoUpscaleModeMetalFX) {
+      s.upscaleMode = LibretroVideoUpscaleModeStandard;
+    }
+    s.gbaRenderScale = 0;
+  }
+  return s;
+}
+
 static inline BOOL LibretroVideoSettingsEqual(LibretroVideoSettings a, LibretroVideoSettings b) {
   return a.hdrEnabled == b.hdrEnabled &&
          a.colorProfile == b.colorProfile &&

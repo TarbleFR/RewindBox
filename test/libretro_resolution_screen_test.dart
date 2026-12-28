@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:neostation/l10n/libretro_locale.dart';
 import 'package:neostation/screens/libretro/libretro_resolution_screen.dart';
+import 'package:neostation/screens/libretro/libretro_video_metal_settings_screen.dart';
 import 'package:neostation/services/libretro_core_option_store.dart';
 import 'package:neostation/services/libretro_resolution_service.dart';
 import 'package:neostation/services/libretro_video_settings_service.dart';
@@ -248,5 +249,138 @@ void main() {
     await tester.tap(chip('mgba', '2'));
     await settle(tester, () => find.text(t('fr', 'resolutionSessionActive')).evaluate().isNotEmpty);
     expect(stored[LibretroVideoSettings.keyGbaRenderScale], 'screen');
+  });
+
+  testWidgets('resolution screen card subtitle hides GBA mention on non-GBA consoles', (tester) async {
+    await pumpPage(tester, 'gba', locale: const Locale('fr'));
+    expect(find.text(t('fr', 'videoMetalCardSubtitle')), findsOneWidget);
+    expect(find.text(t('fr', 'videoMetalCardSubtitleGeneral')), findsNothing);
+
+    for (final console in <String>['snes', 'n64']) {
+      await pumpPage(tester, console, locale: const Locale('fr'));
+      expect(find.text(t('fr', 'videoMetalCardSubtitleGeneral')), findsOneWidget, reason: console);
+      expect(find.text(t('fr', 'videoMetalCardSubtitle')), findsNothing, reason: console);
+      expect(t('fr', 'videoMetalCardSubtitleGeneral'), isNot(contains('GBA')));
+    }
+  });
+
+  testWidgets('Metal 4 settings screen keeps GBA color/2D options on GBA only and simplifies other consoles',
+      (tester) async {
+    Future<void> pumpVideoScreen(
+      String console,
+      LibretroVideoSettingsService videoSvc, {
+      Locale locale = const Locale('fr'),
+    }) async {
+      tester.view.physicalSize = const Size(1200, 3000);
+      tester.view.devicePixelRatio = 2;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        locale: locale,
+        supportedLocales: <Locale>[locale],
+        localizationsDelegates: const <LocalizationsDelegate<Object?>>[_materialTexts, _cupertinoTexts],
+        home: LibretroVideoMetalSettingsScreen(console: console, service: videoSvc),
+      ));
+      await settle(tester, () => find.byType(CircularProgressIndicator).evaluate().isEmpty);
+    }
+
+    LibretroVideoSettingsService makeVideoService(
+      Map<String, Object?> stored, {
+      Map<String, Object?> games = const <String, Object?>{},
+    }) =>
+        LibretroVideoSettingsService(
+          frontendDirectory: () async => root,
+          readSnapshot: ({required String directory, required String console}) async => <String, dynamic>{
+            'console': Map<String, Object?>.from(stored),
+            'games': games,
+          },
+          writeSetting: ({
+            required String directory,
+            required String console,
+            String? game,
+            required String key,
+            Object? value,
+          }) async {
+            stored[key] = value;
+            return true;
+          },
+          readDiagnostics: () async => <String, dynamic>{
+            'metal4Supported': true,
+            'metalFXSupported': true,
+            'metalFXFrameInterpSupported': true,
+            'hdrSupported': true,
+            'maxRefreshRate': 120,
+          },
+          isSessionActive: () async => active,
+        );
+
+    final gbaStored = <String, Object?>{};
+    await pumpVideoScreen('gba', makeVideoService(gbaStored));
+    expect(find.text(t('fr', 'videoColorSection')), findsOneWidget);
+    expect(find.text(t('fr', 'videoColorProfileGbaLcd')), findsOneWidget);
+    expect(find.byKey(const ValueKey('libretro-video-gamma-slider')), findsOneWidget);
+    expect(find.text(t('fr', 'videoUpscaleHd2d')), findsOneWidget);
+    expect(find.byKey(const ValueKey('libretro-video-hdr-switch')), findsOneWidget);
+    expect(find.byKey(const ValueKey('fi_off')), findsOneWidget);
+
+    final snesStored = <String, Object?>{
+      LibretroVideoSettings.keyHdrEnabled: true,
+      LibretroVideoSettings.keyColorProfile: 'gba_lcd',
+      LibretroVideoSettings.keyGamma: 1.3,
+      LibretroVideoSettings.keyContrast: 1.2,
+      LibretroVideoSettings.keySaturation: 1.2,
+      LibretroVideoSettings.keyUpscaleMode: 'hd_2d',
+      LibretroVideoSettings.keyFrameInterp: 'auto',
+    };
+    final snesSvc = makeVideoService(
+      snesStored,
+      games: <String, Object?>{
+        'snes/gba_only.sfc': <String, Object?>{LibretroVideoSettings.keyColorProfile: 'gba_lcd'},
+      },
+    );
+    final snesSnap = await snesSvc.loadForConsole('snes');
+    expect(snesSnap.settings.colorProfile, 'off');
+    expect(snesSnap.settings.gamma, 1.0);
+    expect(snesSnap.settings.contrast, 1.0);
+    expect(snesSnap.settings.saturation, 1.0);
+    expect(snesSnap.settings.upscaleMode, 'standard');
+    expect(snesSnap.settings.hdrEnabled, isTrue);
+    expect(snesSnap.settings.frameInterp, 'auto');
+    expect(snesSnap.gamesWithOverrides, 0);
+
+    final snesMfxSvc = makeVideoService(<String, Object?>{
+      LibretroVideoSettings.keyHdrEnabled: true,
+      LibretroVideoSettings.keyUpscaleMode: 'metalfx',
+      LibretroVideoSettings.keyFrameInterp: 'auto',
+    });
+    final snesMfxSnap = await snesMfxSvc.loadForConsole('snes');
+    expect(snesMfxSnap.settings.upscaleMode, 'metalfx');
+    expect(snesMfxSnap.settings.hdrEnabled, isTrue);
+    expect(snesMfxSnap.settings.frameInterp, 'auto');
+
+    await pumpVideoScreen('snes', snesSvc);
+    expect(find.text(t('fr', 'videoMetalBackend')), findsOneWidget);
+    expect(find.byKey(const ValueKey('libretro-video-hdr-switch')), findsOneWidget);
+    expect(find.byKey(const ValueKey('libretro-video-metalfx-switch')), findsOneWidget);
+    expect(find.byKey(const ValueKey('fi_auto')), findsOneWidget);
+    expect(find.byKey(const ValueKey('libretro-video-games-own')), findsNothing);
+
+    expect(find.text(t('fr', 'videoColorSection')), findsNothing);
+    expect(find.text(t('fr', 'videoColorProfileOff')), findsNothing);
+    expect(find.text(t('fr', 'videoColorProfileGbaLcd')), findsNothing);
+    expect(find.text(t('fr', 'videoColorProfileGbaOled')), findsNothing);
+    expect(find.text(t('fr', 'videoColorProfileHandheldWarm')), findsNothing);
+    expect(find.byKey(const ValueKey('libretro-video-gamma-slider')), findsNothing);
+    expect(find.byKey(const ValueKey('libretro-video-contrast-slider')), findsNothing);
+    expect(find.byKey(const ValueKey('libretro-video-saturation-slider')), findsNothing);
+    expect(find.text(t('fr', 'videoUpscaleSharp2d')), findsNothing);
+    expect(find.text(t('fr', 'videoUpscaleHd2d')), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('libretro-video-metalfx-switch')));
+    await settle(tester, () => snesStored[LibretroVideoSettings.keyUpscaleMode] == 'metalfx');
+    expect(snesStored.containsKey(LibretroVideoSettings.keyGbaRenderScale), isFalse);
+
+    await tester.tap(find.byKey(const ValueKey('libretro-video-metalfx-switch')));
+    await settle(tester, () => snesStored[LibretroVideoSettings.keyUpscaleMode] == 'standard');
+    expect(snesStored.containsKey(LibretroVideoSettings.keyGbaRenderScale), isFalse);
   });
 }

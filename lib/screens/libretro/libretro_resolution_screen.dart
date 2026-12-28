@@ -350,7 +350,13 @@ class _LibretroResolutionScreenState extends State<LibretroResolutionScreen>
                       child: ListTile(
                         leading: Icon(Icons.display_settings_rounded, color: theme.colorScheme.primary),
                         title: Text(_t('videoMetalPage')),
-                        subtitle: Text(_t('videoMetalCardSubtitle')),
+                        subtitle: Text(
+                          _t(
+                            LibretroVideoSettings.isGbaConsole(widget.console)
+                                ? 'videoMetalCardSubtitle'
+                                : 'videoMetalCardSubtitleGeneral',
+                          ),
+                        ),
                         trailing: const Icon(Icons.chevron_right_rounded),
                         onTap: () => Navigator.of(context).push<void>(
                           MaterialPageRoute<void>(
