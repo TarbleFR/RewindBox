@@ -4150,7 +4150,7 @@ internal sealed class MetalProgram : IProgram
         ProgramPipelineState st = _info.State.Value;
         var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);
         prewarmDesc.ArchiveOnlyFastLookup = 0;
-        var key = BuildKeyFromDesc(in prewarmDesc, st.Topology, flipVertY: initFlipVertY);
+        var key = BuildKeyFromDesc(in prewarmDesc, st.Topology, flipVertY: initFlipVertY, isMetal4: _shaderCache?.IsMetal4 ?? false);
         if (Volatile.Read(ref _failedGraphicsPipelines)?.ContainsKey(key) == true ||
             (curPsos != null && curPsos.ContainsKey(key)))
         {

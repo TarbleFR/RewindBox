@@ -382,6 +382,7 @@ void FlushInPassShadowsForBufferIntoActiveComputeLocked(DeviceContext *ctx, uint
             : 0ull;
         bool dstHasPendingGpuWrite =
             DoesBufferRangeHaveActiveWriteLocked(ctx, bit->second, sh.start, sz) ||
+            IsBufferRangePreloadActiveLocked(ctx, bit->second, sh.start, sz) ||
             (bit->second.lastGpuMutateSeq > completedSeq) ||
             (bit->second.lastGpuWriteM4Tick > Metal4CompletedTickLocked(ctx)) ||
             dstMayAliasTex ||
@@ -431,16 +432,7 @@ static void CloseM4ComputeEncoderLocked(DeviceContext *ctx) API_AVAILABLE(ios(26
     if (ctx->m4ComputeEncHadBlit) {
         ctx->m4ActiveDirtyStages |= kM4StageBlit;
         ctx->m4QueueDirtyStagesForVertex |= kM4StageBlit;
-        bool blitWroteNonTexture = ctx->m4ComputeBlitOverflow || ctx->m4ComputeBlitWrittenRanges.empty();
-        if (!blitWroteNonTexture) {
-            for (const auto &r : ctx->m4ComputeBlitWrittenRanges) {
-                if (!r.isTexture) {
-                    blitWroteNonTexture = true;
-                    break;
-                }
-            }
-        }
-        if (blitWroteNonTexture) {
+        if (ctx->m4ComputeEncWroteNonTexture || ctx->m4ComputeBlitOverflow) {
             ctx->m4DirtyBufferWriteStagesForVertex |= kM4StageBlit;
         }
     }
@@ -458,6 +450,7 @@ static void CloseM4ComputeEncoderLocked(DeviceContext *ctx) API_AVAILABLE(ios(26
     ctx->m4ComputeEncExplicitBarrierAfter = 0u;
     ctx->m4ComputeEncHadDispatch = false;
     ctx->m4ComputeEncHadBlit = false;
+    ctx->m4ComputeEncWroteNonTexture = false;
     ctx->m4ComputeBlitWrittenRanges.clear();
     ctx->m4ComputeBlitReadRanges.clear();
     ctx->m4ComputeBlitOverflow = false;
@@ -655,6 +648,7 @@ void EndActiveEncodersLocked(
                     bool dstMayAliasTex = (bit->second.textureAliasCount > 0u);
                     bool dstHasPendingGpuWrite =
                         DoesBufferRangeHaveActiveWriteLocked(ctx, bit->second, sh.start, sz) ||
+                        IsBufferRangePreloadActiveLocked(ctx, bit->second, sh.start, sz) ||
                         (bit->second.lastGpuMutateSeq > completedSeq) ||
                         (bit->second.lastGpuWriteM4Tick > Metal4CompletedTickLocked(ctx)) ||
                         dstMayAliasTex ||
@@ -1740,6 +1734,7 @@ static void ResetMetal4BarrierTrackingLocked(DeviceContext *ctx, bool clearCommi
     ctx->m4ComputeEncExplicitBarrierAfter = 0u;
     ctx->m4ComputeEncHadDispatch = false;
     ctx->m4ComputeEncHadBlit = false;
+    ctx->m4ComputeEncWroteNonTexture = false;
     ctx->m4RenderEncHadDraw = false;
     ctx->m4RenderEncPendingVertexBarrier = false;
     ctx->m4RenderEncPendingQueueBarrier = false;
@@ -2561,6 +2556,7 @@ id<MTL4ComputeCommandEncoder> EnsureM4ComputeEncoderLocked(DeviceContext *ctx) A
     ctx->m4ComputeEncExplicitBarrierAfter = 0u;
     ctx->m4ComputeEncHadDispatch = false;
     ctx->m4ComputeEncHadBlit = false;
+    ctx->m4ComputeEncWroteNonTexture = false;
     ctx->m4ComputeBlitWrittenRanges.clear();
     ctx->m4ComputeBlitReadRanges.clear();
     ctx->m4ComputeBlitOverflow = false;
@@ -2829,6 +2825,9 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
     }
     if (blitReadsTex) {
         ctx->m4ComputeBlitReadTexture = true;
+    }
+    if (!dstRange.isTexture) {
+        ctx->m4ComputeEncWroteNonTexture = true;
     }
     ctx->m4ComputeEncDirtyStages |= kM4StageBlit;
     ctx->m4ComputeEncHadBlit = true;
@@ -8702,8 +8701,53 @@ static void SyncInPassShadowsForComputeLocked(rbx_metal::DeviceContext *ctx) {
     if (!ctx || ctx->inPassShadowGen == ctx->inPassSyncedComputeShadowGen) {
         return;
     }
+    auto restoreBoundShadows = [&]() {
+        for (int rs = 0; rs < 2; ++rs) {
+            auto &rSet = ctx->inPassBoundComputeSets[rs];
+            if (!rSet.valid || rSet.argBufSlot > 30u || !rSet.directOk || rSet.bufEntriesOverflow || !rSet.srcBytes) continue;
+            uint32_t patchOffs[rbx_metal::InPassBoundStageSetRecord::kMaxInPassBoundStageBufs]{};
+            uint64_t patchWords[rbx_metal::InPassBoundStageSetRecord::kMaxInPassBoundStageBufs]{};
+            uint8_t patchCount = 0u;
+            for (uint8_t ei = 0u; ei < rSet.bufEntryCount; ++ei) {
+                auto &e = rSet.bufEntries[ei];
+                if (e.bufHandle == 0u || e.boundShadow == 0u) continue;
+                auto bit = ctx->buffers.find(e.bufHandle);
+                if (bit == ctx->buffers.end() || !bit->second.buffer) {
+                    e.boundShadow = 0u;
+                    continue;
+                }
+                if (static_cast<size_t>(e.byteOffset) + sizeof(uint64_t) > rSet.alignedBytes) continue;
+                uint64_t baseAddr = (bit->second.gpuAddress != 0ull)
+                    ? bit->second.gpuAddress
+                    : static_cast<uint64_t>([bit->second.buffer gpuAddress]);
+                patchOffs[patchCount] = e.byteOffset;
+                patchWords[patchCount] = baseAddr + e.offset;
+                ++patchCount;
+                e.boundShadow = 0u;
+            }
+            if (patchCount > 0u) {
+                __unsafe_unretained id<MTLBuffer> newBuf = nil;
+                uint64_t newOff = 0ull;
+                if (rbx_metal::AllocateArgSpaceLocked(
+                        ctx, rSet.alignedBytes, rSet.alignBytes, &newBuf, &newOff) &&
+                    newBuf) {
+                    uint8_t *dstBase = (newBuf == ctx->argRingActive && ctx->argRingActivePtr)
+                        ? ctx->argRingActivePtr
+                        : static_cast<uint8_t *>([newBuf contents]);
+                    std::memcpy(dstBase + newOff, rSet.srcBytes, static_cast<size_t>(rSet.alignedBytes));
+                    for (uint8_t p = 0u; p < patchCount; ++p) {
+                        std::memcpy(dstBase + newOff + patchOffs[p], &patchWords[p], sizeof(uint64_t));
+                    }
+                    rSet.srcBytes = dstBase + newOff;
+                    uint64_t argBaseAddr = (newBuf == ctx->argRingActive) ? ctx->argRingActiveGpuAddr : 0ull;
+                    BindStageBufferActiveLocked(ctx, RBX_METAL_STAGE_COMPUTE, newBuf, argBaseAddr, newOff, rSet.argBufSlot);
+                }
+            }
+        }
+    };
     if (ctx->inPassComputeHasUntrackedBinds) {
         rbx_metal::FlushAllInPassShadowsIntoActiveComputeLocked(ctx);
+        restoreBoundShadows();
         ctx->inPassSyncedComputeShadowGen = ctx->inPassShadowGen;
         return;
     }
@@ -8714,6 +8758,7 @@ static void SyncInPassShadowsForComputeLocked(rbx_metal::DeviceContext *ctx) {
             if (!ctx->inPassShadowBufHandles.empty()) {
                 rbx_metal::FlushAllInPassShadowsIntoActiveComputeLocked(ctx);
             }
+            restoreBoundShadows();
             ctx->inPassSyncedComputeShadowGen = ctx->inPassShadowGen;
             return;
         }

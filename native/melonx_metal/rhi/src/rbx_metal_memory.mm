@@ -804,7 +804,7 @@ void PopulateTextureRecordMetaLocked(rbx_metal::TextureRecord &rec) {
                     NSUInteger relLvl = [sw parentRelativeLevel];
                     NSUInteger lvlCnt = [sw mipmapLevelCount];
                     NSUInteger relSlc = [sw parentRelativeSlice];
-                    NSUInteger slcCnt = [sw arrayLength];
+                    NSUInteger slcCnt = MaxSlicesForTexture(sw);
                     if (relLvl + lvlCnt <= [parent mipmapLevelCount] &&
                         relSlc + slcCnt <= MaxSlicesForTexture(parent)) {
                         @try {
@@ -2268,6 +2268,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                     std::memcpy(dstBase + stagingOff, src, static_cast<size_t>(size));
                     bool dstHasPendingGpuWrite =
                         rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size) ||
+                        rbx_metal::IsBufferRangePreloadActiveLocked(ctx, it->second, offset, size) ||
                         (it->second.lastGpuMutateSeq > completedSeq) ||
                         (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
                         dstMayAliasTex ||
@@ -2420,6 +2421,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             }
             bool dstHasPendingGpuWrite =
                 rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size) ||
+                rbx_metal::IsBufferRangePreloadActiveLocked(ctx, it->second, offset, size) ||
                 (it->second.lastGpuMutateSeq > completedSeq) ||
                 (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
                 dstMayAliasTex ||

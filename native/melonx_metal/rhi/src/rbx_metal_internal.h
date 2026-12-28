@@ -1017,6 +1017,7 @@ struct DeviceContext {
     uint32_t m4ComputeEncExplicitBarrierAfter = 0u;
     bool m4ComputeEncHadDispatch = false;
     bool m4ComputeEncHadBlit = false;
+    bool m4ComputeEncWroteNonTexture = false;
     bool m4RenderEncHadDraw = false;
     bool m4RenderEncWroteBuffer = false;
     bool m4RenderEncPendingVertexBarrier = false;
@@ -1496,7 +1497,8 @@ inline void TouchBufferInActiveCmdLocked(
         rec.lastActiveWriteTag = ctx->activeCmdTag;
         rec.lastGpuMutateSeq = std::max(rec.lastGpuMutateSeq, nextSeq);
         rec.lastGpuMutateTag = ctx->activeCmdTag;
-        rec.lastGpuWriteM4Tick = ctx->m4TimelineSeq.load(std::memory_order_acquire) + 1ull;
+        uint64_t tickAdvance = (ctx->pendingPreloadCmd4 != nil) ? 2ull : 1ull;
+        rec.lastGpuWriteM4Tick = ctx->m4TimelineSeq.load(std::memory_order_acquire) + tickAdvance;
     }
     if (forceAllDirty || size == 0ull || rec.activeCmdAllDirty != 0u) {
         rec.activeCmdAllDirty = 1u;

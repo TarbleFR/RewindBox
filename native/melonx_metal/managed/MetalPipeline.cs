@@ -2234,6 +2234,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         fixed (uint* vsSsboSizes = vsNeedsSizes ? _vsSsboSizesScratch : null)
         fixed (uint* fsSsboSizes = fsNeedsSizes ? _fsSsboSizesScratch : null)
+        {
+        ulong exactPsoOverride = 0;
+        MetalProgram.GraphicsPipelineKey exactKeyOverride = default;
         for (int attempt = 0; attempt < 4; attempt++)
         {
             if (_renderPassActive)
@@ -2274,44 +2277,53 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
             if (_stateDirty)
             {
-                psoKey = BuildCurrentPipelineKeyFast(firstVbSlot, flipVertY);
-                if (!_program.TryGetCachedGraphicsPipeline(in psoKey, out pso))
+                if (exactPsoOverride != 0)
                 {
-                    EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-                    if (canSkipAsync && _program.ShouldSkipPendingGraphicsPipeline(in psoKey))
+                    psoKey = exactKeyOverride;
+                    pso = exactPsoOverride;
+                    exactPsoOverride = 0;
+                }
+                else
+                {
+                    psoKey = BuildCurrentPipelineKeyFast(firstVbSlot, flipVertY);
+                    if (!_program.TryGetCachedGraphicsPipeline(in psoKey, out pso))
                     {
-                        _currentPassHadSkippedDraw = true;
-                        _skipDrawNoPso++;
-                        return;
-                    }
-                    var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
-                    if (canSkipAsync)
-                    {
-                        // Synchronous archive_only_fast_lookup (<0.1 ms) runs inside TryGetOrEnqueueGraphicsPipeline
-                        // even with timeoutMs=0; on miss, enqueue urgently without sleeping the render thread.
-                        pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, 0);
-                    }
-                    else if (useBoundedHold && _program.IsAsyncCompileEnabled)
-                    {
-                        int remMs = _frameCriticalHoldBudgetMs > 0.5
-                            ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
-                            : 0;
-                        _asyncHeldDraws++;
-                        long pt0 = Stopwatch.GetTimestamp();
-                        pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, remMs);
-                        double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
-                        if (pElapsedMs > 0.1)
+                        EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
+                        if (canSkipAsync && _program.ShouldSkipPendingGraphicsPipeline(in psoKey))
                         {
-                            _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
+                            _currentPassHadSkippedDraw = true;
+                            _skipDrawNoPso++;
+                            return;
                         }
-                    }
-                    else
-                    {
-                        if (_program.IsAsyncCompileEnabled)
+                        var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
+                        if (canSkipAsync)
                         {
+                            // Synchronous archive_only_fast_lookup (<0.1 ms) runs inside TryGetOrEnqueueGraphicsPipeline
+                            // even with timeoutMs=0; on miss, enqueue urgently without sleeping the render thread.
+                            pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, 0);
+                        }
+                        else if (useBoundedHold && _program.IsAsyncCompileEnabled)
+                        {
+                            int remMs = _frameCriticalHoldBudgetMs > 0.5
+                                ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
+                                : 0;
                             _asyncHeldDraws++;
+                            long pt0 = Stopwatch.GetTimestamp();
+                            pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, remMs);
+                            double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
+                            if (pElapsedMs > 0.1)
+                            {
+                                _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
+                            }
                         }
-                        pso = _program.GetOrCreateGraphicsPipeline(in desc, in psoKey);
+                        else
+                        {
+                            if (_program.IsAsyncCompileEnabled)
+                            {
+                                _asyncHeldDraws++;
+                            }
+                            pso = _program.GetOrCreateGraphicsPipeline(in desc, in psoKey);
+                        }
                     }
                 }
                 if (pso == 0)
@@ -2505,7 +2517,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     _skipDrawSetPso++;
                     return;
                 }
-                if (status == (int)RbxMetalStatus.ErrInvalidArg && attempt < 3)
+                if ((status == (int)RbxMetalStatus.ErrInvalidArg || status == (int)RbxMetalStatus.ErrPipeline) && attempt < 3)
                 {
                     if (!rpActiveAfter)
                     {
@@ -2513,6 +2525,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         continue;
                     }
                     _program.InvalidatePipelineHandle(in psoKey, pso);
+                    if (status == (int)RbxMetalStatus.ErrPipeline)
+                    {
+                        var exactDesc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
+                        exactKeyOverride = MetalProgram.BuildKeyFromDesc(in exactDesc, _topology, flipVertY, isMetal4: false);
+                        exactPsoOverride = _program.GetOrCreateGraphicsPipeline(in exactDesc, in exactKeyOverride);
+                    }
                     _stateDirty = true;
                     continue;
                 }
@@ -2532,6 +2550,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 continue;
             }
             return;
+        }
         }
         _currentPassHadSkippedDraw = true;
         _skipDrawRpRetry++;
@@ -2676,6 +2695,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
         }
 
+        ulong exactPsoOverride = 0;
+        MetalProgram.GraphicsPipelineKey exactKeyOverride = default;
         for (int attempt = 0; attempt < 4; attempt++)
         {
             if (_renderPassActive)
@@ -2703,42 +2724,53 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
             if (_stateDirty)
             {
-                var key = BuildCurrentPipelineKeyFast(firstVbSlot, flipVertY);
-                if (!_program.TryGetCachedGraphicsPipeline(in key, out ulong pso))
+                MetalProgram.GraphicsPipelineKey key;
+                ulong pso;
+                if (exactPsoOverride != 0)
                 {
-                    EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-                    if (canSkipAsync && _program.ShouldSkipPendingGraphicsPipeline(in key))
+                    key = exactKeyOverride;
+                    pso = exactPsoOverride;
+                    exactPsoOverride = 0;
+                }
+                else
+                {
+                    key = BuildCurrentPipelineKeyFast(firstVbSlot, flipVertY);
+                    if (!_program.TryGetCachedGraphicsPipeline(in key, out pso))
                     {
-                        _currentPassHadSkippedDraw = true;
-                        _skipDrawNoPso++;
-                        return false;
-                    }
-                    var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
-                    if (canSkipAsync)
-                    {
-                        pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, 0);
-                    }
-                    else if (useBoundedHold && _program.IsAsyncCompileEnabled)
-                    {
-                        int remMs = _frameCriticalHoldBudgetMs > 0.5
-                            ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
-                            : 0;
-                        _asyncHeldDraws++;
-                        long pt0 = Stopwatch.GetTimestamp();
-                        pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, remMs);
-                        double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
-                        if (pElapsedMs > 0.1)
+                        EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
+                        if (canSkipAsync && _program.ShouldSkipPendingGraphicsPipeline(in key))
                         {
-                            _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
+                            _currentPassHadSkippedDraw = true;
+                            _skipDrawNoPso++;
+                            return false;
                         }
-                    }
-                    else
-                    {
-                        if (_program.IsAsyncCompileEnabled)
+                        var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
+                        if (canSkipAsync)
                         {
+                            pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, 0);
+                        }
+                        else if (useBoundedHold && _program.IsAsyncCompileEnabled)
+                        {
+                            int remMs = _frameCriticalHoldBudgetMs > 0.5
+                                ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
+                                : 0;
                             _asyncHeldDraws++;
+                            long pt0 = Stopwatch.GetTimestamp();
+                            pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, remMs);
+                            double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
+                            if (pElapsedMs > 0.1)
+                            {
+                                _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
+                            }
                         }
-                        pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
+                        else
+                        {
+                            if (_program.IsAsyncCompileEnabled)
+                            {
+                                _asyncHeldDraws++;
+                            }
+                            pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
+                        }
                     }
                 }
                 if (pso == 0)
@@ -2756,7 +2788,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         _skipDrawSetPso++;
                         return false;
                     }
-                    if (setSt == (int)RbxMetalStatus.ErrInvalidArg && attempt < 3)
+                    if ((setSt == (int)RbxMetalStatus.ErrInvalidArg || setSt == (int)RbxMetalStatus.ErrPipeline) && attempt < 3)
                     {
                         if (MetalRhiNative.CmdIsRenderPassActive(_device) == 0u)
                         {
@@ -2765,6 +2797,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         }
 
                         _program.InvalidatePipelineHandle(in key, pso);
+                        if (setSt == (int)RbxMetalStatus.ErrPipeline)
+                        {
+                            var exactDesc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
+                            exactKeyOverride = MetalProgram.BuildKeyFromDesc(in exactDesc, _topology, flipVertY, isMetal4: false);
+                            exactPsoOverride = _program.GetOrCreateGraphicsPipeline(in exactDesc, in exactKeyOverride);
+                        }
                         _stateDirty = true;
                         continue;
                     }
@@ -4777,12 +4815,26 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         static bool UsesConstantBlendFactor(BlendFactor f) =>
             f is BlendFactor.ConstantColor or BlendFactor.OneMinusConstantColor
               or BlendFactor.ConstantAlpha or BlendFactor.OneMinusConstantAlpha;
-        bool updateBlendColor = index == 0 ||
-            (blend.Enable &&
-             (UsesConstantBlendFactor(blend.ColorSrcFactor) ||
-              UsesConstantBlendFactor(blend.ColorDstFactor) ||
-              UsesConstantBlendFactor(blend.AlphaSrcFactor) ||
-              UsesConstantBlendFactor(blend.AlphaDstFactor)));
+        static bool UsesConstantBlend(in BlendDescriptor b) =>
+            b.Enable &&
+            (UsesConstantBlendFactor(b.ColorSrcFactor) ||
+             UsesConstantBlendFactor(b.ColorDstFactor) ||
+             UsesConstantBlendFactor(b.AlphaSrcFactor) ||
+             UsesConstantBlendFactor(b.AlphaDstFactor));
+        bool updateBlendColor = UsesConstantBlend(in blend);
+        if (!updateBlendColor && index == 0)
+        {
+            bool otherUsesConst = false;
+            for (int i = 1; i < MaxColorTargets; i++)
+            {
+                if (UsesConstantBlend(in _blends[i]))
+                {
+                    otherUsesConst = true;
+                    break;
+                }
+            }
+            updateBlendColor = !otherUsesConst;
+        }
         if (updateBlendColor)
         {
             ColorF c = blend.BlendConstant;
