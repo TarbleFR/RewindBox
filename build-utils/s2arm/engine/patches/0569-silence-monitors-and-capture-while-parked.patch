@@ -1,0 +1,115 @@
+diff --git a/ios/app.m b/ios/app.m
+index 00000000..11111111 100644
+--- a/ios/app.m
++++ b/ios/app.m
+@@ -39,7 +39,7 @@
+ void s2a_boot_rebase(const char *why);   // boot.c：起局计时起点改为此刻（多款容器点 Play；不进 native.h——它在抽取阶段键里，改它冷全库）
+ const char *s2a_host_pre_ui_checks(void);   // host_main.c：起 UIKit 前读游戏相关值的检查（多款容器在选游戏之后调）
+ // RewindBox guest (runtime/src/rb_guest.c, engine loaded by another app); in S2Arm.app never a guest: these do nothing / answer 0
+-void s2a_rb_guest_ended(int code, const char *why); int s2a_rb_guest_session_over(void);
++void s2a_rb_guest_ended(int code, const char *why); int s2a_rb_guest_session_over(void); int s2a_rb_guest_parked(void);
+ #include <stdatomic.h>
+ #include <pthread.h>
+ // UIKit lifecycle events publish on the main thread, independently of the
+@@ -605,6 +605,9 @@
+ static int g_rb_cap = -1;   // main thread only: the screen's captured state last seen (-1 = not watched)
+ static unsigned g_rb_cap_changes; static unsigned long long g_rb_cap_frame;
+ static void rb_screen_capture_seen(int on, const char *how) {   // main thread: the notification (main queue), startMonitoring and the heartbeat timer
++    // RewindBox (patch 0569): do not log or notify the renderer while parked (another emulator may be running).
++    // Leaving g_rb_cap unchanged ensures the first heartbeat after resume sees a still-active recording.
++    if (s2a_rb_guest_session_over() || s2a_rb_guest_parked()) return;
+     if (on == g_rb_cap) return;
+     int first = g_rb_cap < 0; g_rb_cap = on;
+     if (first && !on) return;   // not captured when the watch starts: no event
+@@ -635,6 +638,7 @@
+     { void s2a_diag_boot(void); s2a_diag_boot(); }   // 导出诊断包（diag.m）：订阅 MetricKit、设置页开关回前台时检查
+     UIDevice.currentDevice.batteryMonitoringEnabled = YES;
+     void (^battery)(NSTimer *) = ^(NSTimer *t) { (void)t; if (t && s2a_rb_guest_session_over()) { [t invalidate]; return; }   // RewindBox guest: the session ended, the host's process goes on
++        if (t && s2a_rb_guest_parked()) return;   // RewindBox (patch 0569): stay quiet while parked, keep timer for resume
+         UIDevice *d = UIDevice.currentDevice; UIDeviceBatteryState st = d.batteryState;
+         LOG("[电] 电量 %d%%，%s", (int)lroundf(d.batteryLevel * 100), st == UIDeviceBatteryStateCharging ? "充电中" : st == UIDeviceBatteryStateFull ? "已充满" : "未充电"); };
+     battery(nil); [NSTimer scheduledTimerWithTimeInterval:60 repeats:YES block:battery];
+@@ -660,7 +664,7 @@
+     //   (nvn_mtl.m s2a_rb_capture_request, into Documents/Diagnostics/S2Arm/captures); S2A_RB_CAPTURE=0 (RewindBox's env.txt) turns it off. One observer per process
+     { static dispatch_once_t once; dispatch_once(&once, ^{
+         [nc addObserverForName:UIApplicationUserDidTakeScreenshotNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n;
+-            const char *v = getenv("S2A_RB_CAPTURE"); if ((v && !strcmp(v, "0")) || s2a_rb_guest_session_over()) return;
++            const char *v = getenv("S2A_RB_CAPTURE"); if ((v && !strcmp(v, "0")) || s2a_rb_guest_session_over() || s2a_rb_guest_parked()) return;
+             void s2a_rb_capture_request(void); s2a_rb_capture_request(); }]; }); }
+     // RewindBox (patch 0075): the screen's captured state, watched once per process (rb_screen_capture_seen). The SDK may flag UIScreen.captured and its
+     //   notification as deprecated (the scene trait sceneCaptureState is the newer API); both still work, and the heartbeat reads the state too, so a change
+@@ -677,6 +681,7 @@
+     // 低区余量（10-21 巫师3 玩约 2 分钟低区耗尽、Metal 申请失败崩溃）：每行带上，局中能看到往下掉的过程
+     [NSTimer scheduledTimerWithTimeInterval:10 repeats:YES block:^(NSTimer *t) { (void)t;
+         if (s2a_rb_guest_session_over()) { [t invalidate]; return; }   // RewindBox guest: no heartbeat once the session ended (the host's process goes on)
++        if (s2a_rb_guest_parked()) return;   // RewindBox (patch 0569): pause VM walks, fstat, and energy scans while parked; keep timer for resume
+         g_brightness = UIScreen.mainScreen.brightness;   // 自动亮度 / 手动调过也跟上（主线程）
+         s2a_brightness_hold_log();
+         // 前后台状态只能在主线程读；其余（整窗 mincore 扫描、分区账、能耗、输入延迟）放后台串行队列：11-05 0400486024DEC000客体内存文件后备后，
+@@ -692,6 +697,7 @@
+             rb_cap = g_rb_cap; rb_cap_n = g_rb_cap_changes; rb_cap_f = g_rb_cap_frame; }
+         static dispatch_queue_t hb_q; static dispatch_once_t hb_once; dispatch_once(&hb_once, ^{ hb_q = dispatch_queue_create("s2a.heartbeat", DISPATCH_QUEUE_SERIAL); });
+         dispatch_async(hb_q, ^{
++        if (s2a_rb_guest_session_over() || s2a_rb_guest_parked()) return;   // RewindBox (patch 0569): recheck after queueing
+         uint64_t lt, ll, fs, fh, wr = 0, wo = 0; int fn; s2a_low_holes(&lt, &ll); s2a_fd_usage(&fn, &fs, &fh);
+         // 整窗 mincore（64 GB）只在内存分区诊断（S2A_MEM_SPLIT=1）开时扫（11-06 合入运维 / 性能线 A：Duo 热状态 2 下一次扫到心跳间隔超 30 秒，
+         //   每 10 秒在后台吃秒级 CPU、分段持有进程地址映射锁，执行器还据此误判「出图停」）；缺省只报实占（phys_footprint，系统杀进程按它判），窗口常驻记「未扫」
+@@ -772,6 +778,7 @@
+         });
+     }];   // 能耗与输入延迟同节拍，不逐帧写日志。
+     [NSNotificationCenter.defaultCenter addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n;
++        if (s2a_rb_guest_session_over() || s2a_rb_guest_parked()) return;   // RewindBox (patch 0569)
+         LOG("[热] 热状态变为 %ld（0 正常 1 一般 2 严重 3 危急），帧 %llu", (long)NSProcessInfo.processInfo.thermalState, (unsigned long long)s2a_ap_frames()); }];
+ }
+ - (UIInterfaceOrientationMask)application:(UIApplication *)app supportedInterfaceOrientationsForWindow:(UIWindow *)w { return UIInterfaceOrientationMaskLandscape; }
+diff --git a/runtime/src/vawin.c b/runtime/src/vawin.c
+index 00000000..11111111 100644
+--- a/runtime/src/vawin.c
++++ b/runtime/src/vawin.c
+@@ -1504,11 +1504,17 @@
+     else LOG("窗口探测 [%s]：未占窗口，窗口内别人的映射 %d 段 %llu MB%s", when, n, (unsigned long long)(covered >> 20), buf);
+ }
+ 
++// RewindBox (patch 0569): weak defaults for standalone unit tests; strong definitions live in rb_guest.c.
++__attribute__((weak)) int s2a_rb_guest_session_over(void) { return 0; }
++__attribute__((weak)) int s2a_rb_guest_parked(void) { return 0; }
+ // 地址余量走势（诊断，每 30 秒一行）：低区空洞合计 / 最大块 + 渲染器地址账——看低区是缓涨到顶还是有界
+ static void *va_watch(void *a) { s2a_thread_name("s2a-va-watch");
+     (void)a; void (*gn)(char *, size_t) = (void (*)(char *, size_t))dlsym(RTLD_DEFAULT, "nxgal_va_note");
+     void (*rr)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_direct_res_report");   // direct_host.c；只链 vawin 的单测里取不到就不调
+-    for (int t = 30;; t += 30) { sleep(30); uint64_t ht, hl; s2a_low_holes(&ht, &hl); char g[1400] = ""; if (gn) gn(g, sizeof g);
++    for (int t = 30;; t += 30) { sleep(30);
++        if (s2a_rb_guest_session_over()) break;
++        if (s2a_rb_guest_parked()) continue;
++        uint64_t ht, hl; s2a_low_holes(&ht, &hl); char g[1400] = ""; if (gn) gn(g, sizeof g);
+         LOG("地址余量 第 %d 秒：低区空洞合计 %llu MB、最大一块 %llu MB；%s", t, (unsigned long long)(ht >> 20), (unsigned long long)(hl >> 20), g);
+         if (rr) rr(); }   // 直连模式：资源行（s2a_res_report_register 登记），跟着地址余量每 30 秒一次
+     return NULL;
+diff --git a/runtime/src/lowva.c b/runtime/src/lowva.c
+index 00000000..11111111 100644
+--- a/runtime/src/lowva.c
++++ b/runtime/src/lowva.c
+@@ -234,12 +234,21 @@
+     int next = t < 2 * g_reserve || 2 * capped() > (int64_t)t - (int64_t)g_reserve ? 1 : SLOW_S;
+     pthread_mutex_unlock(&g_mu); return next;
+ }
+-static void *watch(void *a) { s2a_thread_name("s2a-lowva-watch"); (void)a; for (int s = 0;;) { int d = s2a_lowva_tick(); s += d; if (s % 30 < d) { lowva_lock(); ledger("巡检", NULL); pthread_mutex_unlock(&g_mu); } sleep((unsigned)d); } return NULL; }
++// RewindBox (patch 0569): weak defaults for standalone unit tests; strong definitions live in rb_guest.c.
++__attribute__((weak)) int s2a_rb_guest_session_over(void) { return 0; }
++__attribute__((weak)) int s2a_rb_guest_parked(void) { return 0; }
++static void *watch(void *a) { s2a_thread_name("s2a-lowva-watch"); (void)a; for (int s = 0;;) {
++    if (s2a_rb_guest_session_over()) break;
++    if (s2a_rb_guest_parked()) { sleep(SLOW_S); continue; }
++    int d = s2a_lowva_tick(); s += d; if (s % 30 < d) { lowva_lock(); ledger("巡检", NULL); pthread_mutex_unlock(&g_mu); } sleep((unsigned)d); } return NULL; }
+ // 不设限款的峰值一拍：只扫、只记峰值（不学保留量、不打骤降、不腾退、不报红）；返回下一拍间隔秒数
+ int s2a_lowva_peak_tick(void) {
+     lowva_lock(); uint64_t t, b; g_scan(&t, &b); peak_note(t, b, lv_now()); pthread_mutex_unlock(&g_mu); return PEAK_S;
+ }
+-static void *peak_watch(void *a) { s2a_thread_name("s2a-lowva-peak"); (void)a; for (;;) sleep((unsigned)s2a_lowva_peak_tick()); return NULL; }
++static void *peak_watch(void *a) { s2a_thread_name("s2a-lowva-peak"); (void)a; for (;;) {
++    if (s2a_rb_guest_session_over()) break;
++    if (s2a_rb_guest_parked()) { sleep(PEAK_S); continue; }
++    sleep((unsigned)s2a_lowva_peak_tick()); } return NULL; }
+ // 宿主地址峰值一行（收局 / 崩溃）：只 trylock 不等锁、不分配、不扫，按标签只读已存好的快照（信号处理里也调）
+ void s2a_lowva_peak_report(const char *when) {
+     int lk = lowva_trylock();   // 收局时拿得到就拿（峰值巡检不会写到一半）；崩溃时拿不到不等，读到半新不旧也只是诊断
