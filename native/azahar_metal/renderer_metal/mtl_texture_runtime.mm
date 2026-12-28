@@ -1042,7 +1042,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
 
     const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
-    const bool ram_pressure = (avail_mb > 0u && avail_mb < 1600u) || (ram_x10 >= 16000u);
+    const bool ram_pressure = (avail_mb > 0u && avail_mb < 1600u) || (ram_x10 >= 24000u);
     const u64 trim_interval = ram_pressure ? 30u : 60u;
     if ((frame_number % trim_interval) != 0u || live_surfaces.empty()) {
         return;
@@ -1240,14 +1240,15 @@ void TextureRuntime::ReleaseRetired() {
     if (retired_textures.empty()) return;
     const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
-    const bool ram_pressure = (avail_mb > 0u && avail_mb < 1600u) || (ram_x10 >= 16000u);
+    const bool ram_pressure = (avail_mb > 0u && avail_mb < 1600u) || (ram_x10 >= 24000u);
     // Keep a small, fast-expiring recycle pool even under RAM pressure so active 51 MiB
-    // RotateSlot() targets recycle in-place (zero Metal alloc churn, zero residency commits)
-    // while unused textures still purge within 60 frames or immediately on memory warnings.
-    const std::size_t max_recycled_textures = ram_pressure ? 2u : 3u;
+    // RotateSlot() targets and 64.5 MiB 2560x5120 10x scaled targets recycle in-place
+    // (zero Metal alloc churn, zero residency commits) while unused textures still purge
+    // within 60 frames or immediately on memory warnings.
+    const std::size_t max_recycled_textures = ram_pressure ? 3u : 4u;
     constexpr u64 kMinRecycleBytes = 1024ULL * 1024ULL;
     const u64 max_recycled_bytes =
-        ram_pressure ? (64ULL * 1024ULL * 1024ULL) : (112ULL * 1024ULL * 1024ULL);
+        ram_pressure ? (72ULL * 1024ULL * 1024ULL) : (144ULL * 1024ULL * 1024ULL);
     @autoreleasepool {
         auto it = std::remove_if(
             retired_textures.begin(), retired_textures.end(), [&](const RetiredTexture& r) {
@@ -2411,7 +2412,7 @@ void Surface::RotateSlot() {
     MarkCopyViewDirty();
     const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
-    const bool ram_pressure = (avail_mb > 0u && avail_mb < 1600u) || (ram_x10 >= 16000u);
+    const bool ram_pressure = (avail_mb > 0u && avail_mb < 1600u) || (ram_x10 >= 24000u);
     constexpr std::size_t MaxRingSlots = 4;
     const std::size_t MaxPinnedRingSlots = ram_pressure ? 5u : 6u;
     const std::size_t SteadyRingSlots = 2u;
