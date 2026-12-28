@@ -133,13 +133,11 @@ class _RaMatchPickerDialogState extends State<RaMatchPickerDialog> {
   Future<String?> _resolveConsoleId() async {
     final sysId = widget.system.raId;
     if (sysId != null && sysId.isNotEmpty && sysId != '0') return sysId;
-    final fromFolder = await RetroAchievementsHashService.raConsoleId(
-      widget.game.systemFolderName,
-    );
+    final folder = widget.game.systemFolderName;
+    if (folder == null || folder.isEmpty) return null;
+    final fromFolder = await RetroAchievementsHashService.raConsoleId(folder);
     if (fromFolder != null && fromFolder > 0) return fromFolder.toString();
-    final fallback = RetroAchievementsService.getConsoleIdForSystem(
-      widget.game.systemFolderName,
-    );
+    final fallback = RetroAchievementsService.getConsoleIdForSystem(folder);
     return (fallback != null && fallback > 0) ? fallback.toString() : null;
   }
 
