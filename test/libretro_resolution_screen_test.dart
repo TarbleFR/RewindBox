@@ -97,7 +97,12 @@ void main() {
       locale: locale,
       supportedLocales: <Locale>[locale],
       localizationsDelegates: const <LocalizationsDelegate<Object?>>[_materialTexts, _cupertinoTexts],
-      home: LibretroResolutionScreen(console: console, service: service(), videoService: videoService),
+      home: LibretroResolutionScreen(
+        key: ValueKey('resolution-screen-$console'),
+        console: console,
+        service: service(),
+        videoService: videoService,
+      ),
     ));
     await settle(tester, () => find.byType(CircularProgressIndicator).evaluate().isEmpty);
   }
@@ -278,7 +283,11 @@ void main() {
         locale: locale,
         supportedLocales: <Locale>[locale],
         localizationsDelegates: const <LocalizationsDelegate<Object?>>[_materialTexts, _cupertinoTexts],
-        home: LibretroVideoMetalSettingsScreen(console: console, service: videoSvc),
+        home: LibretroVideoMetalSettingsScreen(
+          key: ValueKey('video-screen-$console'),
+          console: console,
+          service: videoSvc,
+        ),
       ));
       await settle(tester, () => find.byType(CircularProgressIndicator).evaluate().isEmpty);
     }
@@ -316,9 +325,9 @@ void main() {
     final gbaStored = <String, Object?>{};
     await pumpVideoScreen('gba', makeVideoService(gbaStored));
     expect(find.text(t('fr', 'videoColorSection')), findsOneWidget);
-    expect(find.text(t('fr', 'videoColorProfileGbaLcd')), findsOneWidget);
+    expect(find.text(t('fr', 'videoColorProfileGbaLcd'), skipOffstage: false), findsOneWidget);
     expect(find.byKey(const ValueKey('libretro-video-gamma-slider')), findsOneWidget);
-    expect(find.text(t('fr', 'videoUpscaleHd2d')), findsOneWidget);
+    expect(find.text(t('fr', 'videoUpscaleHd2d'), skipOffstage: false), findsOneWidget);
     expect(find.byKey(const ValueKey('libretro-video-hdr-switch')), findsOneWidget);
     expect(find.byKey(const ValueKey('fi_off')), findsOneWidget);
 
@@ -364,16 +373,16 @@ void main() {
     expect(find.byKey(const ValueKey('fi_auto')), findsOneWidget);
     expect(find.byKey(const ValueKey('libretro-video-games-own')), findsNothing);
 
-    expect(find.text(t('fr', 'videoColorSection')), findsNothing);
-    expect(find.text(t('fr', 'videoColorProfileOff')), findsNothing);
-    expect(find.text(t('fr', 'videoColorProfileGbaLcd')), findsNothing);
-    expect(find.text(t('fr', 'videoColorProfileGbaOled')), findsNothing);
-    expect(find.text(t('fr', 'videoColorProfileHandheldWarm')), findsNothing);
+    expect(find.text(t('fr', 'videoColorSection'), skipOffstage: false), findsNothing);
+    expect(find.text(t('fr', 'videoColorProfileOff'), skipOffstage: false), findsNothing);
+    expect(find.text(t('fr', 'videoColorProfileGbaLcd'), skipOffstage: false), findsNothing);
+    expect(find.text(t('fr', 'videoColorProfileGbaOled'), skipOffstage: false), findsNothing);
+    expect(find.text(t('fr', 'videoColorProfileHandheldWarm'), skipOffstage: false), findsNothing);
     expect(find.byKey(const ValueKey('libretro-video-gamma-slider')), findsNothing);
     expect(find.byKey(const ValueKey('libretro-video-contrast-slider')), findsNothing);
     expect(find.byKey(const ValueKey('libretro-video-saturation-slider')), findsNothing);
-    expect(find.text(t('fr', 'videoUpscaleSharp2d')), findsNothing);
-    expect(find.text(t('fr', 'videoUpscaleHd2d')), findsNothing);
+    expect(find.text(t('fr', 'videoUpscaleSharp2d'), skipOffstage: false), findsNothing);
+    expect(find.text(t('fr', 'videoUpscaleHd2d'), skipOffstage: false), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey('libretro-video-metalfx-switch')));
     await settle(tester, () => snesStored[LibretroVideoSettings.keyUpscaleMode] == 'metalfx');
