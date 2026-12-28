@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52194823522,
-  "job": 161402717191,
+  "run": 52276617637,
+  "job": 161666345374,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 18009622865,
-  "name": "AzaharMetalCore-70dde49b809718248da87c876d9f1bcd513d0673",
-  "bytes": 7566523,
-  "sha256": "ca84c6228475ecacc0bb962e562ee8af1827bce253a4c62b3af09ecc789bd8bf",
-  "expiresAt": "2027-01-11T00:30:16Z",
+  "artifact": 18042477926,
+  "name": "AzaharMetalCore-a0e594d6452bb66774ebe11218970905ba207dd1",
+  "bytes": 7573838,
+  "sha256": "9c50910c59c87ea2d43ea7e23c5d9ac76753650bb6ab9bcbd087b116e867fc5e",
+  "expiresAt": "2027-01-11T10:39:14Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "59d43a8aded4e9d3c72a6aae90921f9ce7a87d51950b476ef0b313d575cbb087",
-      "bytes": 26828688
+      "sha256": "58f1b9380582bfc10816a434f71f89a5a544db64a41f7e27037b788d1625eee6",
+      "bytes": 26867064
     }
   },
   "metallib": {
     "sha256": "473f2ab0a7a521e5614a7c3559c0d9c06d375d62c117d0753a32c930c40c06a4",
     "bytes": 188017
   },
-  "packagedFingerprint": "592d28d8805a78d9b1e5e2bb73772721f19b5f6885d020dee5674b103ea39c49",
+  "packagedFingerprint": "24222797ff386725c3df815b8d0c73cd3ae9831d75b633fcb26f56e187d9f501",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52177427341,
-    "artifact": 18003776995,
-    "packagedFingerprint": "3509227d1bb29b3b82b02f30ff5d91bbc20e6c88ab54eb7d13a972c8dd5c60a0",
-    "reason": "rc91+rc92: retire pass-dump probe, restore full_clear_dontcare per pass-slot + 300f cooldown, TBDR R32Uint ShadowPass w/ fused clear (msl4_v12), AOT lit 3D fallbacks (tex0/tex1/notex) & FP16 MetalFSUniformData sync, eliminate blended gunshot flashes, hot VS + 3 parallel compile/twin slots + USER_INITIATED QoS, safe Metal 4 AOT fast-lookup & lossless capture"
+    "run": 52194823522,
+    "artifact": 18009622865,
+    "packagedFingerprint": "592d28d8805a78d9b1e5e2bb73772721f19b5f6885d020dee5674b103ea39c49",
+    "reason": "rc93: temporary 3-frame Metal 4 per-pass & top-3 fs_hash gpuprof probe (noshw_slow/noshw_peak/shw_slow) post-rc92 to attribute L124/L141 22.5-23.9ms GPU dips (revert after Seg 96)"
   }
 }
