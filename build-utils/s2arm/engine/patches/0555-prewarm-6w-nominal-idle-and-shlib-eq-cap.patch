@@ -1,0 +1,183 @@
+RewindBox (patch 0555): 6-worker nominal idle prewarm and decoupled shlib depth-EQ skip cap
+
+- Decouple S2A_RB_FIRST_SHLIB_EQ_CAP (default 60 frames, ~2.0 s @ 30 FPS) in rb_first_library_pair
+  from S2A_RB_FIRST_EQ_CAP=12 in pso_get_ so active MTLCompilerService compiles do not expire
+  mid-flight (Seg 86/88: blocked_frame_limit=42..44 causing 310-1221 ms submit_msl_blocked).
+- Add RB_FLOOR_NOMINAL_IDLE_6 in rb_spec_gate.h (preserving limit=4 for RB_FLOOR_NONE contract)
+  and raise non-3D Nominal idle prewarm workers from 4 to 6 (opt-out S2A_RB_WARM_IDLE_WORKERS=4).
+- Raise boot prefix defaults: S2A_RB_WARM_BOOT_STAGES 384->512, S2A_RB_WARM_BOOT_PSOS 256->384.
+
+diff --git a/graphics/nvn/gfx/nvn/rb_spec_gate.h b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+index a96497aec..8a2184a40 100644
+--- a/graphics/nvn/gfx/nvn/rb_spec_gate.h
++++ b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+@@ -45,7 +45,7 @@ static inline int rb_spec_thermal_tier(int reason, int thermal, int strict) {
+ // The synchronous foreground preparation (the first submission waits for it)
+ // uses worker 0 under either startup floor. The optional background hot tier
+ // uses it only under the Fair floor, never to grow memory past the Metal room.
+-enum { RB_FLOOR_NONE, RB_FLOOR_HOT_TIER, RB_FLOOR_NOMINAL, RB_FLOOR_SERIOUS_FG, RB_FLOOR_FAIR_IDLE_3 };
++enum { RB_FLOOR_NONE, RB_FLOOR_HOT_TIER, RB_FLOOR_NOMINAL, RB_FLOOR_SERIOUS_FG, RB_FLOOR_FAIR_IDLE_3, RB_FLOOR_NOMINAL_IDLE_6 };
+ enum { RB_LEASE_OPTIONAL, RB_LEASE_HOT_TIER, RB_LEASE_FOREGROUND };
+ static inline int rb_spec_nominal_startup(int thermal, uint64_t available) {
+     return thermal == 0 && available != UINT64_MAX && available > (UINT64_C(3000) << 20);
+@@ -111,7 +111,8 @@ static inline int rb_spec_admit_startup(rb_spec_gate *gate, int worker, int star
+     int level = atomic_load(&gate->level);
+     unsigned limit = gate->limit;
+     if ((startup == RB_LEASE_HOT_TIER || startup == RB_LEASE_FOREGROUND) &&
+-        level == RB_SPEC_RUN && limit == 2) limit = 4;
++        level == RB_SPEC_RUN && limit == 2)
++        limit = (gate->startup_floor == RB_FLOOR_NOMINAL_IDLE_6) ? 6u : 4u;
+     int eligible = startup == RB_LEASE_FOREGROUND ||
+                    (startup == RB_LEASE_HOT_TIER && gate->startup_floor == RB_FLOOR_HOT_TIER);
+     int fg_fair = startup == RB_LEASE_FOREGROUND &&
+diff --git a/graphics/nvn/tests/t_rb_spec_gate.c b/graphics/nvn/tests/t_rb_spec_gate.c
+index 017a1e44e..fc93f25d6 100644
+--- a/graphics/nvn/tests/t_rb_spec_gate.c
++++ b/graphics/nvn/tests/t_rb_spec_gate.c
+@@ -245,5 +245,27 @@ int main(void) {
+     rb_spec_release(&gate, &f3c);
+     assert(!rb_spec_admit_startup(&gate, 0, RB_LEASE_FOREGROUND));
+     puts("PASS RB_FLOOR_FAIR_IDLE_3 admits workers 0..2 and revokes on RB_FLOOR_NONE");
++    // Patch 0555: RB_FLOOR_NOMINAL_IDLE_6 raises the RUN/limit=2 startup pool from 4 to 6
++    // for FOREGROUND/HOT_TIER while keeping optional admission capped at 2 and reverting to 4
++    // under RB_FLOOR_NOMINAL / RB_FLOOR_NONE.
++    rb_spec_publish_plan(&gate, RB_SPEC_RUN, 2, RB_FLOOR_NOMINAL_IDLE_6);
++    int n6[6];
++    for (int i = 0; i < 6; ++i) {
++        n6[i] = rb_spec_admit_startup(&gate, i, (i & 1) ? RB_LEASE_HOT_TIER : RB_LEASE_FOREGROUND);
++        assert(n6[i]);
++        if (i >= 1) assert(!rb_spec_admit(&gate, 0));
++    }
++    assert(!rb_spec_admit_startup(&gate, 0, RB_LEASE_FOREGROUND));
++    for (int i = 0; i < 6; ++i) rb_spec_release(&gate, &n6[i]);
++    rb_spec_publish_plan(&gate, RB_SPEC_RUN, 2, RB_FLOOR_NOMINAL);
++    int n4[4];
++    for (int i = 0; i < 4; ++i) {
++        n4[i] = rb_spec_admit_startup(&gate, i, RB_LEASE_FOREGROUND);
++        assert(n4[i]);
++    }
++    assert(!rb_spec_admit_startup(&gate, 4, RB_LEASE_FOREGROUND));
++    for (int i = 0; i < 4; ++i) rb_spec_release(&gate, &n4[i]);
++    assert(gate.active == 0);
++    puts("PASS RB_FLOOR_NOMINAL_IDLE_6 admits 6 startup leases and falls back to 4 on RB_FLOOR_NOMINAL");
+     puts("PASS paused producers RUN->ONE and HOLD, thermal levels, unknown headroom, draining RUN, shared ONE lease, exclusive queue claims, all waiters released");
+ }
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index bf8ff8195..46c96dae9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -8704,6 +8704,7 @@ static _Atomic int g_rb_bind_serious_option, g_rb_serious_idle_warm_option;
+ // restores strict serialization). Active 3D at Serious+ (>=2) remains strictly capped/parked.
+ static _Atomic int g_rb_fair_idle_warm_option, g_rb_urgent_fair_par2_option;
+ static int rb_warm_idle_level(void);
++static int rb_warm_idle_workers_for(int thermal);
+ static int rb_fair_idle_warm_on(void) {
+     return rb_pacing_setting(&g_rb_fair_idle_warm_option, "S2A_RB_FAIR_IDLE_WARM");
+ }
+@@ -8934,7 +8935,14 @@ static int rb_spec_level(void) {
+         atomic_store_explicit(&g_spec_why, why, memory_order_relaxed);
+         rb_dev_compile_concurrency(th);
+         int startupFloor = RB_FLOOR_NONE;
+-        if (why != RB_SPEC_LOW_MEMORY && rb_spec_nominal_startup(th, av)) startupFloor = RB_FLOOR_NOMINAL;
++        if (why != RB_SPEC_LOW_MEMORY && rb_spec_nominal_startup(th, av)) {
++            BOOL nomIdle6 = adaptive && !low && rb_warm_idle_workers_for(0) >= 6 &&
++                (!rb_warm_pause_3d_on() ||
++                 atomic_load_explicit(&g_cur_frame, memory_order_relaxed) < 30 ||
++                 (!rb_bulk_busy() && !rb_gpu_active())) &&
++                rb_warm_idle_level() >= 2;
++            startupFloor = nomIdle6 ? RB_FLOOR_NOMINAL_IDLE_6 : RB_FLOOR_NOMINAL;
++        }
+         else if (adaptive && th == 1 && why == RB_SPEC_FAIR && !low &&
+                  (av == UINT64_MAX || av > (1024ull << 20)) &&
+                  (!rb_warm_pause_3d_on() ||
+@@ -8956,7 +8964,10 @@ static int rb_spec_level(void) {
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
+         if (strict) {
+             static unsigned lastStartup; // rb_kart_sample_mu
+-            unsigned startup = level == RB_SPEC_RUN ? 4u : startupFloor == RB_FLOOR_FAIR_IDLE_3 ? 3u : startupFloor == RB_FLOOR_HOT_TIER ? 2u : (startupFloor == RB_FLOOR_NOMINAL || startupFloor == RB_FLOOR_SERIOUS_FG || level == RB_SPEC_ONE ? 1u : 0u);
++            unsigned startup = level == RB_SPEC_RUN ? (startupFloor == RB_FLOOR_NOMINAL_IDLE_6 ? 6u : 4u)
++                : startupFloor == RB_FLOOR_FAIR_IDLE_3 ? 3u
++                : startupFloor == RB_FLOOR_HOT_TIER ? 2u
++                : (startupFloor == RB_FLOOR_NOMINAL || startupFloor == RB_FLOOR_SERIOUS_FG || level == RB_SPEC_ONE ? 1u : 0u);
+             if (!prev || was != level || startup != lastStartup)
+                 MLOG("[RB-PSO-WORKERS] thermal=%d startup_limit=%u speculative_limit=%u qos=utility",
+                      th, startup, level == RB_SPEC_HOLD ? 0u : level == RB_SPEC_ONE ? 1u : 2u);
+@@ -14684,9 +14695,9 @@ static int rb_fu_burst_active(void) {
+     uint64_t now = bp_now();
+     return now >= last && now - last < cd;
+ }
+-// RewindBox (patch 0546): scale strictly non-3D Nominal idle prewarm to 4 workers when
+-// 6+ cores and > 2 GiB headroom are available (Seg 83: 25 s boot loading ran at only 3
+-// workers / 17-39% CPU / 6,014 MiB free, finishing 807/14,867 rows before 3D entry).
++// RewindBox (patch 0546 / 0555): scale strictly non-3D Nominal idle prewarm to 6 workers
++// when 6+ cores and > 2 GiB headroom are available (Seg 86/88: boot loading drained only
++// 383-1053/14869 rows before 3D paused prewarm). Opt-out: S2A_RB_WARM_IDLE_WORKERS=4.
+ // Fair idle (thermal=1) stays at 3 (0539) and active 3D / Serious+ stays strictly capped.
+ static int rb_warm_idle_workers_for(int thermal) {
+     static _Atomic int env_v = -2;
+@@ -14706,9 +14717,9 @@ static int rb_warm_idle_workers_for(int thermal) {
+     if (thermal == 0 && NSProcessInfo.processInfo.processorCount >= 6) {
+ #if TARGET_OS_IPHONE
+         uint64_t room = rb_ios_headroom();
+-        if (room == UINT64_MAX || room > (2048ull << 20)) return 4;
++        if (room == UINT64_MAX || room > (2048ull << 20)) return 6;
+ #else
+-        return 4;
++        return 6;
+ #endif
+     }
+     return 3;
+@@ -20512,6 +20523,26 @@ static unsigned rb_first_cur_eq_cap(void) {
+     return (R.has_rt && R.rt.depth && S.ds.dt && !S.ds.dw && S.ds.df == NVN_DEPTH_FUNC_EQUAL)
+         ? rb_first_eq_cap() : 0u;
+ }
++// RewindBox (patch 0555): decouple the depth-EQUAL skip cap for missing MTLLibrary
++// compiles (500-1500 ms in MTLCompilerService, Seg 86/88 blocked_frame_limit=42..44)
++// from fast PSO-only misses (12 frames in pso_get_). Default 60 frames (~2.0 s @ 30 FPS);
++// S2A_RB_FIRST_SHLIB_EQ_CAP=12 restores 0545, 0 uses full flight cap.
++static _Atomic int g_rb_first_shlib_eq_cap_opt = -1;
++static unsigned rb_first_shlib_eq_cap(void) {
++    int v = atomic_load_explicit(&g_rb_first_shlib_eq_cap_opt, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_FIRST_SHLIB_EQ_CAP");
++        v = (e && *e) ? atoi(e) : 60;
++        if (v < 0) v = 0;
++        if (v > 300) v = 300;
++        atomic_store_explicit(&g_rb_first_shlib_eq_cap_opt, v, memory_order_relaxed);
++    }
++    return (unsigned)v;
++}
++static unsigned rb_first_cur_shlib_eq_cap(void) {
++    return (R.has_rt && R.rt.depth && S.ds.dt && !S.ds.dw && S.ds.df == NVN_DEPTH_FUNC_EQUAL)
++        ? rb_first_shlib_eq_cap() : 0u;
++}
+ static int rb_first_allow_capped(rb_material_pair pair, int record, int in_flight, unsigned cap_override) {
+     uint64_t frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+     uintptr_t v=(uintptr_t)nvn_hm_get(&g_rb_first_windows,&pair);
+@@ -23582,7 +23613,7 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+     int bootLimit = atomic_load_explicit(&g_rb_warm_boot_stages_opt, memory_order_relaxed);
+     if (bootLimit < 0) {
+         const char *e = getenv("S2A_RB_WARM_BOOT_STAGES");
+-        bootLimit = (e && *e) ? atoi(e) : 384;
++        bootLimit = (e && *e) ? atoi(e) : 512;
+         if (bootLimit < 0) bootLimit = 0;
+         if (bootLimit > 1024) bootLimit = 1024;
+         atomic_store_explicit(&g_rb_warm_boot_stages_opt, bootLimit, memory_order_relaxed);
+@@ -23602,7 +23633,7 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+     int bootPsoLimit = atomic_load_explicit(&g_rb_warm_boot_psos_opt, memory_order_relaxed);
+     if (bootPsoLimit < 0) {
+         const char *e = getenv("S2A_RB_WARM_BOOT_PSOS");
+-        bootPsoLimit = (e && *e) ? atoi(e) : 256;
++        bootPsoLimit = (e && *e) ? atoi(e) : 384;
+         if (bootPsoLimit < 0) bootPsoLimit = 0;
+         if (bootPsoLimit > 1024) bootPsoLimit = 1024;
+         atomic_store_explicit(&g_rb_warm_boot_psos_opt, bootPsoLimit, memory_order_relaxed);
+@@ -35042,7 +35073,7 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+     // RewindBox (patch 0521): keep the 90-frame flight window before deferred enqueue
+     // and after enqueue succeeds, unless a missing stage already failed to build.
+     const int handoff_flight = in_flight || (!any_failed && rb_first_handoff_flight_on());
+-    const unsigned eq_cap = rb_first_cur_eq_cap();
++    const unsigned eq_cap = rb_first_cur_shlib_eq_cap();
+     if (!rb_first_allow_capped(pair,0,handoff_flight,eq_cap)) return 0;
+     // RewindBox (patch 0441): check draw eligibility before enqueuing onto g_observed.
+     // Enqueuing stage 0 (VS) for a non-skippable draw races with the submit thread
