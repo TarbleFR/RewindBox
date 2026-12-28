@@ -711,7 +711,12 @@ public:
         smoothGroundUp_[2] = -0.643f;
         hasSmoothGroundUp_ = false;
         smoothShadowSpan_ = 0.0f;
+        shadowSpanBucket_ = 0.0f;
+        shadowSpanShrinkFrames_ = 0u;
         smoothTunnelBlend_ = 0.0f;
+        rawPolyList_ = nullptr;
+        rawVertList_ = nullptr;
+        rawVertCount_ = 0u;
         gRbMetalDirect2D3D.rendererReady = 0;
         // Mirror Render3D::Reset() without faulting 19.66 MiB of unused CPU _3DFramebufferMain.
         _clearColor6665.color = 0;
@@ -845,6 +850,9 @@ public:
         texStageOffset_[drawSlot_] = 0;
 
         frameCounter_++;
+        rawPolyList_ = engine.polylist;
+        rawVertList_ = engine.vertList;
+        rawVertCount_ = engine.vertListCount;
         _clippedPolyList = engine.clippedPolyList;
         _clippedPolyCount = engine.clippedPolyCount;
         _clippedPolyOpaqueCount = engine.clippedPolyOpaqueCount;
@@ -971,6 +979,8 @@ public:
                                  const POLYLIST* /*polyList*/,
                                  const INDEXLIST* /*indexList*/) override {
         batches_.clear();
+        sunOffscreenBatches_.clear();
+        sunOffscreenClipPos_.clear();
         hasSunShadowThisFrame_ = false;
         hasEnhVertsThisFrame_ = false;
         hasShadowVolumeThisFrame_ = false;
@@ -978,6 +988,18 @@ public:
         billboardSpans_.clear();
         if (!_clippedPolyList || _clippedPolyCount == 0 || !gRuntime || !gRuntime->Device()) {
             return RENDER3DERROR_NOERR;
+        }
+
+        const bool wantEnhLighting = (activeSunShadows_ || activeSmoothedModels_ ||
+                                      activeBillboardModels_ || activeRimLight_) &&
+                                     (activeMsaaSamples_ == 1u || activeSmaaPreset_ > 0u);
+        const bool wantOffscreenSunCasters =
+            wantEnhLighting && activeSunShadows_ &&
+            (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u) &&
+            rawPolyList_ && rawVertList_ && rawVertCount_ > 0u &&
+            rawPolyList_->count > 0u && rawPolyList_->count <= POLYLIST_SIZE;
+        if (wantOffscreenSunCasters) {
+            rawPolyClipState_.assign(rawPolyList_->count, 0u);
         }
 
         // Fast prepass for exact vertex count so vertices write straight into WriteCombined GPU
@@ -992,6 +1014,32 @@ public:
             const bool isShadow = (poly.attribute.Mode == POLYGON_MODE_SHADOW);
             const bool isWireframe = poly.isWireframe() && !isShadow;
             totalVerts += isWireframe ? (size_t(vCount) * 2u) : (size_t(vCount - 2) * 3u);
+            if (wantOffscreenSunCasters) {
+                const size_t rIdx = size_t(cpoly.index);
+                if (rIdx < rawPolyList_->count) {
+                    bool wasClipped = (cpoly.type != poly.type);
+                    if (!wasClipped) {
+                        const int rc = (poly.type == POLYGON_TYPE_QUAD) ? 4 : 3;
+                        for (int k = 0; k < rc; ++k) {
+                            const size_t vIdx = size_t(poly.vertIndexes[k]);
+                            if (vIdx >= rawVertCount_) {
+                                wasClipped = true;
+                                break;
+                            }
+                            const VERT& rv = rawVertList_[vIdx];
+                            const float w = rv.coord[3];
+                            if (w <= 1e-4f ||
+                                std::fabs(rv.coord[0]) > w ||
+                                std::fabs(rv.coord[1]) > w ||
+                                std::fabs(rv.coord[2]) > w) {
+                                wasClipped = true;
+                                break;
+                            }
+                        }
+                    }
+                    rawPolyClipState_[rIdx] = wasClipped ? 2u : 1u;
+                }
+            }
         }
         if (totalVerts == 0) {
             if ((frameCounter_ & 31u) == 0u) {
@@ -1000,7 +1048,56 @@ public:
             return RENDER3DERROR_NOERR;
         }
 
-        const size_t neededBytes = totalVerts * sizeof(Nds3DVertex);
+        auto isEligibleOffscreenSunPoly = [&](const POLY& poly, int& outRc) -> bool {
+            if (poly.attribute.SurfaceCullingMode == 0) return false;
+            if (poly.isWireframe()) return false;
+            if (poly.attribute.Mode == POLYGON_MODE_SHADOW) return false;
+            outRc = (poly.type == POLYGON_TYPE_QUAD) ? 4
+                                                     : ((poly.type == POLYGON_TYPE_TRIANGLE) ? 3 : 0);
+            if (outRc == 0) return false;
+            const bool rTrans = poly.isTranslucent();
+            if (rTrans && (poly.attribute.Alpha < 24u || poly.attribute.TranslucentDepthWrite_Enable == 0)) {
+                return false;
+            }
+            float maxAbsNdcX = 0.0f;
+            float maxAbsNdcY = 0.0f;
+            float sumNdcZ = 0.0f;
+            for (int k = 0; k < outRc; ++k) {
+                const size_t vIdx = size_t(poly.vertIndexes[k]);
+                if (vIdx >= rawVertCount_) return false;
+                const VERT& rv = rawVertList_[vIdx];
+                const float x = rv.coord[0], y = rv.coord[1], z = rv.coord[2], w = rv.coord[3];
+                if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(w)) {
+                    return false;
+                }
+                if (w <= 1e-3f) return false;
+                const float invW = 1.0f / w;
+                maxAbsNdcX = std::max(maxAbsNdcX, std::fabs(x * invW));
+                maxAbsNdcY = std::max(maxAbsNdcY, std::fabs(y * invW));
+                sumNdcZ += 0.5f * (z * invW + 1.0f);
+            }
+            const float avgNdcZ = sumNdcZ / float(outRc);
+            if (maxAbsNdcX > 3.0f || maxAbsNdcY > 3.0f) return false;
+            if (avgNdcZ <= 0.0005f || avgNdcZ >= 0.99999f) return false;
+            return true;
+        };
+
+        static constexpr size_t kMaxOffscreenSunVerts = 8192u;
+        size_t offscreenSunVerts = 0u;
+        if (wantOffscreenSunCasters) {
+            const size_t rawCount = rawPolyList_->count;
+            for (size_t r = 0u; r < rawCount; ++r) {
+                if (rawPolyClipState_[r] == 1u) continue;
+                int rc = 0;
+                if (!isEligibleOffscreenSunPoly(rawPolyList_->list[r], rc)) continue;
+                const size_t addV = size_t(rc - 2) * 3u;
+                if (offscreenSunVerts + addV > kMaxOffscreenSunVerts) break;
+                offscreenSunVerts += addV;
+            }
+        }
+
+        const size_t totalBufVerts = totalVerts + offscreenSunVerts;
+        const size_t neededBytes = totalBufVerts * sizeof(Nds3DVertex);
         id<MTLBuffer> __strong& vBuf = vertexBuf_[drawSlot_];
         if (!vBuf || vBuf.length < neededBytes) {
             if (vBuf) gRuntime->UntrackAndDeferRelease(vBuf);
@@ -1021,9 +1118,6 @@ public:
         static constexpr float k31To255 = 255.0f / 31.0f;
 
         const bool alphaBlendGlobal = renderState.enableAlphaBlending != 0;
-        const bool wantEnhLighting = (activeSunShadows_ || activeSmoothedModels_ ||
-                                      activeBillboardModels_ || activeRimLight_) &&
-                                     (activeMsaaSamples_ == 1u || activeSmaaPreset_ > 0u);
         enhClipPos_.clear();
         if (wantEnhLighting) {
             enhClipPos_.reserve(totalVerts);
@@ -1253,9 +1347,109 @@ public:
             }
         }
 
-        if (wantEnhLighting && vtxWrite > 0u && enhClipPos_.size() == vtxWrite && !batches_.empty()) {
+        const size_t mainVerts = vtxWrite;
+        if (wantOffscreenSunCasters && offscreenSunVerts > 0u) {
+            sunOffscreenClipPos_.reserve(offscreenSunVerts);
+            const size_t rawCount = rawPolyList_->count;
+            for (size_t r = 0u; r < rawCount; ++r) {
+                if (rawPolyClipState_[r] == 1u) continue;
+                const POLY& poly = rawPolyList_->list[r];
+                int rc = 0;
+                if (!isEligibleOffscreenSunPoly(poly, rc)) continue;
+                const size_t addV = size_t(rc - 2) * 3u;
+                if (vtxWrite + addV > totalBufVerts) break;
+
+                const bool polyEnableTex = _enableTextureSampling && (poly.texParam.PackedFormat != TEXMODE_NONE);
+                id<MTLTexture> tex = whiteTex_;
+                bool texIsOpaque = true;
+                float invW = 1.0f;
+                float invH = 1.0f;
+                if (polyEnableTex) {
+                    const uint32_t tp = poly.texParam.value;
+                    const uint32_t pal = poly.texPalette;
+                    if (lastTex && tp == lastTexParam && pal == lastTexPal) {
+                        tex = lastTex;
+                        texIsOpaque = lastTexOpaque;
+                        invW = lastInvW;
+                        invH = lastInvH;
+                    } else {
+                        tex = ResolveMetalTexture(poly, &texIsOpaque);
+                        const uint32_t tw = 8u << poly.texParam.SizeShiftS;
+                        const uint32_t th = 8u << poly.texParam.SizeShiftT;
+                        invW = 1.0f / float(std::max(1u, tw));
+                        invH = 1.0f / float(std::max(1u, th));
+                        lastTexParam = tp;
+                        lastTexPal = pal;
+                        lastTex = tex;
+                        lastTexOpaque = texIsOpaque;
+                        lastInvW = invW;
+                        lastInvH = invH;
+                    }
+                }
+
+                const uint32_t wrapS = poly.texParam.RepeatS_Enable
+                                           ? (poly.texParam.MirroredRepeatS_Enable ? 2u : 1u)
+                                           : 0u;
+                const uint32_t wrapT = poly.texParam.RepeatT_Enable
+                                           ? (poly.texParam.MirroredRepeatT_Enable ? 2u : 1u)
+                                           : 0u;
+                const bool singleBitAlpha =
+                    (poly.texParam.PackedFormat == TEXMODE_I2 ||
+                     poly.texParam.PackedFormat == TEXMODE_I4 ||
+                     poly.texParam.PackedFormat == TEXMODE_I8 ||
+                     poly.texParam.PackedFormat == TEXMODE_4X4 ||
+                     poly.texParam.PackedFormat == TEXMODE_16BPP);
+                const uint32_t polyFlags =
+                    (polyEnableTex ? (1u << 8u) : 0u) |
+                    (singleBitAlpha ? (1u << 12u) : 0u) |
+                    (wrapS << 15u) |
+                    (wrapT << 17u);
+                const bool rTrans = poly.isTranslucent();
+                const bool noDiscard = !rTrans && (poly.attribute.Alpha == 31u) && (!polyEnableTex || texIsOpaque);
+
+                const uint32_t firstVtx = uint32_t(vtxWrite);
+                auto emitOffscreenVert = [&](const VERT& v) {
+                    if (vtxWrite >= totalBufVerts) return;
+                    Nds3DVertex& mv = dstVerts[vtxWrite++];
+                    mv.position[0] = v.coord[0];
+                    mv.position[1] = v.coord[1];
+                    mv.position[2] = v.coord[2];
+                    mv.position[3] = v.coord[3];
+                    mv.texCoord[0] = v.texcoord[0] * invW;
+                    mv.texCoord[1] = v.texcoord[1] * invH;
+                    mv.colorRgba8 = 0xFFFFFFFFu;
+                    mv.polyFlags = polyFlags;
+                    sunOffscreenClipPos_.push_back({v.coord[0], v.coord[1], v.coord[3]});
+                };
+
+                for (int k = 1; k + 1 < rc; ++k) {
+                    emitOffscreenVert(rawVertList_[poly.vertIndexes[0]]);
+                    emitOffscreenVert(rawVertList_[poly.vertIndexes[k]]);
+                    emitOffscreenVert(rawVertList_[poly.vertIndexes[k + 1]]);
+                }
+                const uint32_t addedVerts = uint32_t(vtxWrite) - firstVtx;
+                if (addedVerts == 0u) continue;
+
+                if (!sunOffscreenBatches_.empty()) {
+                    DrawBatch& prev = sunOffscreenBatches_.back();
+                    if (prev.noDiscard == noDiscard && (noDiscard || prev.texture == tex)) {
+                        prev.vertexCount += addedVerts;
+                        continue;
+                    }
+                }
+                DrawBatch sb{};
+                sb.firstVertex = firstVtx;
+                sb.vertexCount = addedVerts;
+                sb.texture = tex;
+                sb.noDiscard = noDiscard;
+                sb.isShadowCaster = true;
+                sunOffscreenBatches_.push_back(sb);
+            }
+        }
+
+        if (wantEnhLighting && mainVerts > 0u && enhClipPos_.size() == mainVerts && !batches_.empty()) {
             hasEnhVertsThisFrame_ = true;
-            BuildEnhancedLighting(vtxWrite, enhClipPos_.data(), dstVerts);
+            BuildEnhancedLighting(mainVerts, enhClipPos_.data(), dstVerts);
         }
         {
             uint64_t ndVerts = 0;
@@ -1759,10 +1953,10 @@ public:
                             [tf setAddress:uSlice.gpuAddress atIndex:0];
                             id<MTLRenderPipelineState> lastSunPso = nil;
                             id<MTLTexture> lastSunTex = nil;
-                            for (const DrawBatch& b : batches_) {
-                                if (!b.isShadowCaster) continue;
+                            auto emitSunBatch = [&](const DrawBatch& b) {
+                                if (!b.isShadowCaster) return;
                                 id<MTLRenderPipelineState> spso = b.noDiscard ? sunDepthOpaquePso_ : sunDepthAlphaPso_;
-                                if (!spso) continue;
+                                if (!spso) return;
                                 if (spso != lastSunPso) {
                                     [senc setRenderPipelineState:spso];
                                     lastSunPso = spso;
@@ -1775,7 +1969,9 @@ public:
                                     }
                                 }
                                 [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:b.firstVertex vertexCount:b.vertexCount];
-                            }
+                            };
+                            for (const DrawBatch& b : batches_) emitSunBatch(b);
+                            for (const DrawBatch& b : sunOffscreenBatches_) emitSunBatch(b);
                             [senc endEncoding];
                         }
                         gRuntime->End3DGpuPass(pkt, tsTok);
@@ -2390,10 +2586,10 @@ public:
                         [senc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
                         id<MTLRenderPipelineState> lastSunPso = nil;
                         id<MTLTexture> lastSunTex = nil;
-                        for (const DrawBatch& b : batches_) {
-                            if (!b.isShadowCaster) continue;
+                        auto emitSunBatch = [&](const DrawBatch& b) {
+                            if (!b.isShadowCaster) return;
                             id<MTLRenderPipelineState> spso = b.noDiscard ? sunDepthOpaquePso_ : sunDepthAlphaPso_;
-                            if (!spso) continue;
+                            if (!spso) return;
                             if (spso != lastSunPso) {
                                 [senc setRenderPipelineState:spso];
                                 lastSunPso = spso;
@@ -2406,7 +2602,9 @@ public:
                                 }
                             }
                             [senc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:b.firstVertex vertexCount:b.vertexCount];
-                        }
+                        };
+                        for (const DrawBatch& b : batches_) emitSunBatch(b);
+                        for (const DrawBatch& b : sunOffscreenBatches_) emitSunBatch(b);
                         [senc endEncoding];
                     }
                 }
@@ -3892,6 +4090,8 @@ private:
 
         float gxSum = 0.0f, gySum = 0.0f, gzSum = 0.0f;
         float groundWeightSum = 0.0f;
+        float gyFbSum = 0.0f, gzFbSum = 0.0f;
+        float groundFbWeightSum = 0.0f;
         triNormalsScratch_.clear();
         triNormalsScratch_.reserve(totalVerts / 3u + 1u);
         transBatchNormalScratch_.clear();
@@ -3957,11 +4157,37 @@ private:
                         }
                     }
                 }
-                if (uy > 0.25f && uz < 0.25f && uz > -0.94f) {
-                    gxSum += fnx;
-                    gySum += fny;
-                    gzSum += fnz;
-                    groundWeightSum += triArea;
+                if (isRacingTheme) {
+                    if (uy > 0.25f && uz < 0.25f && uz > -0.94f) {
+                        gxSum += fnx;
+                        gySum += fny;
+                        gzSum += fnz;
+                        groundWeightSum += triArea;
+                    }
+                } else if (std::fabs(ux) < 0.30f && uy > 0.42f && uz < 0.22f && uz > -0.92f) {
+                    if (activeVisualTheme_ == 2u) {
+                        // Theme 2 (ACWW rolling-log cylinder): keep only the flat central playable band
+                        // so horizon curvature and side cliffs/houses never tilt the sun vector while walking.
+                        const float avgW = (clipPos[vi].w + clipPos[vi + 1u].w + clipPos[vi + 2u].w) * (1.0f / 3.0f);
+                        const float iw0 = 1.0f / std::max(clipPos[vi].w, 1e-4f);
+                        const float iw1 = 1.0f / std::max(clipPos[vi + 1u].w, 1e-4f);
+                        const float iw2 = 1.0f / std::max(clipPos[vi + 2u].w, 1e-4f);
+                        const float avgNdcX = (clipPos[vi].x * iw0 + clipPos[vi + 1u].x * iw1 + clipPos[vi + 2u].x * iw2) * (1.0f / 3.0f);
+                        const float avgNdcY = (clipPos[vi].y * iw0 + clipPos[vi + 1u].y * iw1 + clipPos[vi + 2u].y * iw2) * (1.0f / 3.0f);
+                        if (std::fabs(avgNdcX) < 0.60f && avgNdcY >= -0.75f && avgNdcY <= 0.15f && avgW <= wP50 * 1.40f) {
+                            gySum += fny;
+                            gzSum += fnz;
+                            groundWeightSum += triArea;
+                        } else {
+                            gyFbSum += fny;
+                            gzFbSum += fnz;
+                            groundFbWeightSum += triArea;
+                        }
+                    } else {
+                        gySum += fny;
+                        gzSum += fnz;
+                        groundWeightSum += triArea;
+                    }
                 }
                 CachedTriNormal tri{};
                 tri.firstVtx = vi;
@@ -4015,12 +4241,33 @@ private:
         }
 
         float targetUp[3] = {0.0f, 0.766f, -0.643f};
-        const float gLen2 = gxSum * gxSum + gySum * gySum + gzSum * gzSum;
-        if (groundWeightSum >= sceneSpan * sceneSpan * 1e-4f && gLen2 > 1e-12f) {
-            const float invG = 1.0f / std::sqrt(gLen2);
-            targetUp[0] = gxSum * invG;
-            targetUp[1] = gySum * invG;
-            targetUp[2] = gzSum * invG;
+        const float minGroundW = sceneSpan * sceneSpan * 1e-4f;
+        if (isRacingTheme) {
+            const float gLen2 = gxSum * gxSum + gySum * gySum + gzSum * gzSum;
+            if (groundWeightSum >= minGroundW && gLen2 > 1e-12f) {
+                const float invG = 1.0f / std::sqrt(gLen2);
+                targetUp[0] = gxSum * invG;
+                targetUp[1] = gySum * invG;
+                targetUp[2] = gzSum * invG;
+            }
+        } else {
+            // Strictly eliminate lateral roll (X = 0) so roofs/cliffs/houses on screen edges
+            // can never rotate cast-shadow orientation as the player walks.
+            float uY = gySum;
+            float uZ = gzSum;
+            float uW = groundWeightSum;
+            if (uW < minGroundW && groundFbWeightSum >= minGroundW) {
+                uY = gyFbSum;
+                uZ = gzFbSum;
+                uW = groundFbWeightSum;
+            }
+            const float yzLen2 = uY * uY + uZ * uZ;
+            if (uW >= minGroundW && yzLen2 > 1e-12f) {
+                const float invYZ = 1.0f / std::sqrt(yzLen2);
+                targetUp[0] = 0.0f;
+                targetUp[1] = uY * invYZ;
+                targetUp[2] = uZ * invYZ;
+            }
         }
         if (!hasSmoothGroundUp_) {
             smoothGroundUp_[0] = targetUp[0];
@@ -4031,17 +4278,34 @@ private:
             const float dotUp = smoothGroundUp_[0] * targetUp[0] +
                                 smoothGroundUp_[1] * targetUp[1] +
                                 smoothGroundUp_[2] * targetUp[2];
-            if (dotUp < 0.70f) {
+            if (isRacingTheme) {
+                if (dotUp < 0.70f) {
+                    smoothGroundUp_[0] = targetUp[0];
+                    smoothGroundUp_[1] = targetUp[1];
+                    smoothGroundUp_[2] = targetUp[2];
+                } else {
+                    const float ax = smoothGroundUp_[0] + 0.15f * (targetUp[0] - smoothGroundUp_[0]);
+                    const float ay = smoothGroundUp_[1] + 0.15f * (targetUp[1] - smoothGroundUp_[1]);
+                    const float az = smoothGroundUp_[2] + 0.15f * (targetUp[2] - smoothGroundUp_[2]);
+                    const float aLen = std::sqrt(ax * ax + ay * ay + az * az);
+                    if (aLen > 1e-5f) {
+                        smoothGroundUp_[0] = ax / aLen;
+                        smoothGroundUp_[1] = ay / aLen;
+                        smoothGroundUp_[2] = az / aLen;
+                    }
+                }
+            } else if (dotUp < 0.72f) {
+                // Real camera cut (e.g. indoor/outdoor or combat transition): snap cleanly.
                 smoothGroundUp_[0] = targetUp[0];
                 smoothGroundUp_[1] = targetUp[1];
                 smoothGroundUp_[2] = targetUp[2];
-            } else {
-                const float ax = smoothGroundUp_[0] + 0.15f * (targetUp[0] - smoothGroundUp_[0]);
-                const float ay = smoothGroundUp_[1] + 0.15f * (targetUp[1] - smoothGroundUp_[1]);
-                const float az = smoothGroundUp_[2] + 0.15f * (targetUp[2] - smoothGroundUp_[2]);
-                const float aLen = std::sqrt(ax * ax + ay * ay + az * az);
+            } else if (dotUp < 0.9945f) {
+                // Outside ~6 deg deadband: slow zero-roll drift only. Inside deadband: 100% locked!
+                const float ay = smoothGroundUp_[1] + 0.025f * (targetUp[1] - smoothGroundUp_[1]);
+                const float az = smoothGroundUp_[2] + 0.025f * (targetUp[2] - smoothGroundUp_[2]);
+                const float aLen = std::sqrt(ay * ay + az * az);
                 if (aLen > 1e-5f) {
-                    smoothGroundUp_[0] = ax / aLen;
+                    smoothGroundUp_[0] = 0.0f;
                     smoothGroundUp_[1] = ay / aLen;
                     smoothGroundUp_[2] = az / aLen;
                 }
@@ -4256,8 +4520,8 @@ private:
             if (activeVisualTheme_ == 1u) {
                 racingFocusMaxW = focusMaxW;
             }
-            const float ndcLimX = (activeVisualTheme_ == 1u) ? 0.85f : 1.35f;
-            const float ndcLimY = (activeVisualTheme_ == 1u) ? 0.95f : 1.35f;
+            const float ndcLimX = (activeVisualTheme_ == 1u) ? 0.85f : 1.55f;
+            const float ndcLimY = (activeVisualTheme_ == 1u) ? 0.95f : 1.55f;
             float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
             size_t focusedCount = 0u;
             for (const DrawBatch& b : batches_) {
@@ -4295,18 +4559,39 @@ private:
                     }
                 }
             }
-            const float rawSpan = std::max(std::max(maxX - minX, maxY - minY), sceneSpan * 0.10f) * 1.08f;
-            const float shrinkRate = (activeVisualTheme_ == 1u) ? 0.18f : 0.04f;
-            if (smoothShadowSpan_ <= 0.0f || rawSpan < smoothShadowSpan_ * 0.4f || rawSpan > smoothShadowSpan_ * 2.5f) {
-                smoothShadowSpan_ = rawSpan;
-            } else if (rawSpan > smoothShadowSpan_) {
-                smoothShadowSpan_ = rawSpan;
+            const float rawSpan = std::max(std::max(maxX - minX, maxY - minY), sceneSpan * 0.10f) *
+                                  (isRacingTheme ? 1.08f : 1.16f);
+            if (isRacingTheme) {
+                const float shrinkRate = 0.18f;
+                if (smoothShadowSpan_ <= 0.0f || rawSpan < smoothShadowSpan_ * 0.4f || rawSpan > smoothShadowSpan_ * 2.5f) {
+                    smoothShadowSpan_ = rawSpan;
+                } else if (rawSpan > smoothShadowSpan_) {
+                    smoothShadowSpan_ = rawSpan;
+                } else {
+                    smoothShadowSpan_ += shrinkRate * (rawSpan - smoothShadowSpan_);
+                }
+                maxSpan = std::min(std::max(rawSpan, smoothShadowSpan_), rawSpan * 1.25f);
             } else {
-                smoothShadowSpan_ += shrinkRate * (rawSpan - smoothShadowSpan_);
+                // Quantize shadow frustum span to discrete 1.25^k buckets with 60-frame hysteresis
+                // so texelWorld stays bit-identical while walking (zero shadow swimming/waving).
+                static const float kInvLogStep = 1.0f / std::log(1.25f);
+                const float expK = std::ceil(std::log(std::max(rawSpan, 1e-3f)) * kInvLogStep);
+                const float bucket = std::pow(1.25f, expK);
+                if (shadowSpanBucket_ <= 0.0f || rawSpan > shadowSpanBucket_ ||
+                    rawSpan < shadowSpanBucket_ * 0.45f) {
+                    shadowSpanBucket_ = bucket;
+                    shadowSpanShrinkFrames_ = 0u;
+                } else if (rawSpan < shadowSpanBucket_ * 0.72f) {
+                    if (++shadowSpanShrinkFrames_ >= 60u) {
+                        shadowSpanBucket_ = bucket;
+                        shadowSpanShrinkFrames_ = 0u;
+                    }
+                } else {
+                    shadowSpanShrinkFrames_ = 0u;
+                }
+                maxSpan = shadowSpanBucket_;
+                smoothShadowSpan_ = maxSpan;
             }
-            maxSpan = (activeVisualTheme_ == 1u)
-                          ? std::min(std::max(rawSpan, smoothShadowSpan_), rawSpan * 1.25f)
-                          : std::max(rawSpan, smoothShadowSpan_);
             texelWorld = maxSpan / float(kSunShadowMapSize);
             const float halfSpan = 0.5f * maxSpan;
             const float cx = std::floor(0.5f * (minX + maxX) / texelWorld + 0.5f) * texelWorld;
@@ -4331,6 +4616,20 @@ private:
                     maxZ = std::max(maxZ, lz);
                     anyZ = true;
                 }
+            }
+            for (const CachedClipPos& op : sunOffscreenClipPos_) {
+                float e[3];
+                toEye(op, e);
+                const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
+                const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
+                if (lx < cx - halfSpan * 1.25f || lx > cx + halfSpan * 1.25f ||
+                    ly < cy - halfSpan * 1.25f || ly > cy + halfSpan * 1.25f) {
+                    continue;
+                }
+                const float lz = e[0] * F[0] + e[1] * F[1] + e[2] * F[2];
+                minZ = std::min(minZ, lz);
+                maxZ = std::max(maxZ, lz);
+                anyZ = true;
             }
             if (!anyZ) {
                 for (const DrawBatch& b : batches_) {
@@ -4439,6 +4738,13 @@ private:
         if (activeVisualTheme_ == 1u) {
             farStart = racingFocusMaxW * 0.65f;
             farEnd = racingFocusMaxW * 1.10f;
+        } else if (activeVisualTheme_ == 2u) {
+            // Keep shadows of approaching trees/houses visible well before they reach camera center.
+            farStart = wP50 * 2.45f;
+            farEnd = wP50 * 4.45f;
+        } else if (activeVisualTheme_ == 3u) {
+            farStart = wP50 * 2.20f;
+            farEnd = wP50 * 4.00f;
         } else if (activeVisualTheme_ == 4u) {
             // Preserve crisp cast shadows across short & medium distance characters, monsters, and 3D structures.
             farStart = wP50 * 2.15f;
@@ -4641,7 +4947,12 @@ private:
         smoothGroundUp_[2] = -0.643f;
         hasSmoothGroundUp_ = false;
         smoothShadowSpan_ = 0.0f;
+        shadowSpanBucket_ = 0.0f;
+        shadowSpanShrinkFrames_ = 0u;
         smoothTunnelBlend_ = 0.0f;
+        rawPolyList_ = nullptr;
+        rawVertList_ = nullptr;
+        rawVertCount_ = 0u;
         targetW_ = targetH_ = 0;
     }
 
@@ -5235,10 +5546,18 @@ private:
     std::vector<BillboardPolySpan> billboardSpans_;
     std::vector<float> casterWs_;
     std::vector<CachedClipPos> enhClipPos_;
+    std::vector<CachedClipPos> sunOffscreenClipPos_;
+    std::vector<DrawBatch> sunOffscreenBatches_;
+    std::vector<uint8_t> rawPolyClipState_;
+    const POLYLIST* rawPolyList_ = nullptr;
+    const VERT* rawVertList_ = nullptr;
+    size_t rawVertCount_ = 0u;
     std::vector<uint32_t> packedNormalsScratch_;
     float smoothGroundUp_[3] = {0.0f, 0.766f, -0.643f};
     bool hasSmoothGroundUp_ = false;
     float smoothShadowSpan_ = 0.0f;
+    float shadowSpanBucket_ = 0.0f;
+    uint32_t shadowSpanShrinkFrames_ = 0u;
     float smoothTunnelBlend_ = 0.0f;
     Nds3DEnhanceUniforms enhUniforms_{};
     bool hasSunShadowThisFrame_ = false;
