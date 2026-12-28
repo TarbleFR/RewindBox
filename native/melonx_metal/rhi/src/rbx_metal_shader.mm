@@ -4541,7 +4541,7 @@ void rbx_metal_shader_destroy(rbx_metal_device_t device, rbx_metal_shader_t shad
                 ce.extraSetKind[s] = rec.extraSetKind[s];
                 ce.extraSetSamplerOffset[s] = rec.extraSetSamplerOffset[s];
                 ce.setBufferSizesArgId[s] = rec.setBufferSizesArgId[s];
-                ce.setArgEncoders[s] = rec.setDirectArgWriteOk[s] ? nil : rec.setArgEncoders[s];
+                ce.setArgEncoders[s] = std::move(rec.setArgEncoders[s]);
                 ce.setArgEncodedLength[s] = rec.setArgEncodedLength[s];
                 ce.setArgAlignment[s] = rec.setArgAlignment[s];
                 ce.setDefaults[s] = std::move(rec.setDefaults[s]);
