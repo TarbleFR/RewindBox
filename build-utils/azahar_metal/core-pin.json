@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52177427341,
-  "job": 161346686234,
+  "run": 52194823522,
+  "job": 161402717191,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 18003776995,
-  "name": "AzaharMetalCore-65e7ed39d952fecdb588fa1dabbd01a3ce463f09",
-  "bytes": 7554148,
-  "sha256": "b60bfb18a259b40d5a052fe352597c83a0b57d1cf9d6b792b3a9029789ce6048",
-  "expiresAt": "2027-01-10T22:11:51Z",
+  "artifact": 18009622865,
+  "name": "AzaharMetalCore-70dde49b809718248da87c876d9f1bcd513d0673",
+  "bytes": 7566523,
+  "sha256": "ca84c6228475ecacc0bb962e562ee8af1827bce253a4c62b3af09ecc789bd8bf",
+  "expiresAt": "2027-01-11T00:30:16Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "7deea25dd06e912578e7de965a67c4cc37d3b62674ab207828deba8862dfb0ca",
-      "bytes": 26827584
+      "sha256": "59d43a8aded4e9d3c72a6aae90921f9ce7a87d51950b476ef0b313d575cbb087",
+      "bytes": 26828688
     }
   },
   "metallib": {
-    "sha256": "6a7580299dda5b0b88806fcf09c09f7980265eee8d582b1704f4a6075a8e0cf0",
-    "bytes": 146006
+    "sha256": "473f2ab0a7a521e5614a7c3559c0d9c06d375d62c117d0753a32c930c40c06a4",
+    "bytes": 188017
   },
-  "packagedFingerprint": "3509227d1bb29b3b82b02f30ff5d91bbc20e6c88ab54eb7d13a972c8dd5c60a0",
+  "packagedFingerprint": "592d28d8805a78d9b1e5e2bb73772721f19b5f6885d020dee5674b103ea39c49",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52173906226,
-    "artifact": 18001941423,
-    "packagedFingerprint": "3780a6160ceb42989f3b6c0ef8af7143d6b2d2f5435ae2d51462daf62b7b7fb4",
-    "reason": "rc90: fix Tex0FbFetch hw_blend & partial depth_overwrite_only/stencil guards, lazy/reclaimed Metal 4 compiler arenas & MTLLibraries + tighter 8GB texture pools (ever_compiled anti-storm), A18 Pro VS/FS pruning & scalarization (msl4_v11), -mtune=apple-a17 (keeps temporary [rb-metal-pass-dump] probe)"
+    "run": 52177427341,
+    "artifact": 18003776995,
+    "packagedFingerprint": "3509227d1bb29b3b82b02f30ff5d91bbc20e6c88ab54eb7d13a972c8dd5c60a0",
+    "reason": "rc91+rc92: retire pass-dump probe, restore full_clear_dontcare per pass-slot + 300f cooldown, TBDR R32Uint ShadowPass w/ fused clear (msl4_v12), AOT lit 3D fallbacks (tex0/tex1/notex) & FP16 MetalFSUniformData sync, eliminate blended gunshot flashes, hot VS + 3 parallel compile/twin slots + USER_INITIATED QoS, safe Metal 4 AOT fast-lookup & lossless capture"
   }
 }
