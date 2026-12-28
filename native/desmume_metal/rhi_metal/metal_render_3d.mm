@@ -223,6 +223,28 @@ static std::atomic<bool> gPressureFlush{false};
 static std::atomic<uint64_t> gMetalDisplayToken{1};
 static std::atomic<bool> gAllowFusedPostEnhance{false};
 
+struct Metal3DDiagAtomics {
+    std::atomic<uint64_t> frames{0};
+    std::atomic<uint64_t> sumVerts{0};
+    std::atomic<uint64_t> sumNoDiscVerts{0};
+    std::atomic<uint64_t> sumBatches{0};
+    std::atomic<uint64_t> texReloads{0};
+    std::atomic<uint64_t> xbrzJobs{0};
+    std::atomic<uint64_t> kuwJobs{0};
+    std::atomic<uint64_t> a4kJobs{0};
+    std::atomic<uint64_t> mipJobs{0};
+    std::atomic<uint64_t> texEvicts{0};
+    std::atomic<uint64_t> lastScaledTexBytes{0};
+    std::atomic<uint32_t> lastTexScale{1};
+    std::atomic<uint32_t> lastTexFilter{0};
+    std::atomic<uint32_t> lastUseEnh{0};
+    std::atomic<uint32_t> lastUse1Mrt{0};
+    std::atomic<uint32_t> lastShadowMode{0};
+    std::atomic<uint32_t> lastAaPreset{0};
+    std::atomic<uint32_t> lastFusedEnhance{0};
+};
+static Metal3DDiagAtomics gDiag{};
+
 static inline void Unpack555ToFloat4(u16 c, float out[4], float alpha = 1.0f) {
     out[0] = float((c >> 0) & 0x1F) / 31.0f;
     out[1] = float((c >> 5) & 0x1F) / 31.0f;
@@ -1190,6 +1212,19 @@ public:
             hasEnhVertsThisFrame_ = true;
             BuildEnhancedLighting(vtxWrite, enhClipPos_.data(), dstVerts);
         }
+        {
+            uint64_t ndVerts = 0;
+            for (const DrawBatch& b : batches_) {
+                if (b.noDiscard) ndVerts += uint64_t(b.vertexCount);
+            }
+            gDiag.frames.fetch_add(1u, std::memory_order_relaxed);
+            gDiag.sumVerts.fetch_add(uint64_t(vtxWrite), std::memory_order_relaxed);
+            gDiag.sumNoDiscVerts.fetch_add(ndVerts, std::memory_order_relaxed);
+            gDiag.sumBatches.fetch_add(uint64_t(batches_.size()), std::memory_order_relaxed);
+            gDiag.lastScaledTexBytes.store(scaledTexBytes_, std::memory_order_relaxed);
+            gDiag.lastTexScale.store(activeTexScale_, std::memory_order_relaxed);
+            gDiag.lastTexFilter.store(activeTexFilterMode_, std::memory_order_relaxed);
+        }
 
         // Keep DeSmuME's CPU TextureCache bounded (amortized every 32 frames) and evict stale GPU textures
         if ((frameCounter_ & 31u) == 0u) {
@@ -1499,6 +1534,11 @@ public:
                     std::memcpy(enhSlice.cpuPtr, &enhUniforms_, sizeof(enhUniforms_));
                 }
             }
+            gDiag.lastUseEnh.store(useEnhLighting ? 1u : 0u, std::memory_order_relaxed);
+            gDiag.lastUse1Mrt.store(use1Mrt ? 1u : 0u, std::memory_order_relaxed);
+            gDiag.lastShadowMode.store(needShadows ? activeShadowMode_ : 0u, std::memory_order_relaxed);
+            gDiag.lastAaPreset.store(needAa ? activeSmaaPreset_ : 0u, std::memory_order_relaxed);
+            gDiag.lastFusedEnhance.store(fusedEnhanceThisFrame ? 1u : 0u, std::memory_order_relaxed);
             const bool useZBufFast = (uniforms_.useWBuffer == 0u) &&
                                      (useMsaa
                                           ? (msaaOpaqueZBuf1MrtPso_[msaaIdx] && msaaBlendZBuf1MrtPso_[msaaIdx] && msaaShadowZBuf1MrtPso_[msaaIdx])
@@ -1588,6 +1628,7 @@ public:
                 if (@available(iOS 26.0, *)) {
                     id<MTL4CommandBuffer> cb4 = pkt.m4CmdBuf;
                     if (!pendingTexUpscales_.empty() && texStageBuf_[slot]) {
+                        const int tsTok = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::TexXbrz);
                         id<MTL4ComputeCommandEncoder> uenc = [cb4 computeCommandEncoder];
                         if (uenc) {
                             uenc.label = @"DesmumeMetal.3D.TexXbrz4";
@@ -1651,10 +1692,12 @@ public:
                                    visibilityOptions:MTL4VisibilityOptionDevice];
                             [uenc endEncoding];
                         }
+                        gRuntime->End3DGpuPass(pkt, tsTok);
                         pendingTexUpscales_.clear();
                     }
 
                     if (useEnhLighting && runSunShadowPass && sunShadowTex_ && enhSlice.cpuPtr && vBuf && !batches_.empty()) {
+                        const int tsTok = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::SunShadow);
                         MTL4RenderPassDescriptor* srp = [MTL4RenderPassDescriptor new];
                         srp.depthAttachment.texture = sunShadowTex_;
                         srp.depthAttachment.loadAction = MTLLoadActionClear;
@@ -1694,6 +1737,7 @@ public:
                             }
                             [senc endEncoding];
                         }
+                        gRuntime->End3DGpuPass(pkt, tsTok);
                     }
 
                     MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
@@ -1735,6 +1779,7 @@ public:
                     rp.stencilAttachment.storeAction = MTLStoreActionDontCare;
                     rp.stencilAttachment.clearStencil = uniforms_.clearPolyID & 0x3Fu;
 
+                    const int geomTsTok = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::Geom);
                     id<MTL4RenderCommandEncoder> enc = [cb4 renderCommandEncoderWithDescriptor:rp];
                     if (enc) {
                         enc.label = @"DesmumeMetal.3D.Geom4";
@@ -1914,6 +1959,7 @@ public:
                         }
                         [enc endEncoding];
                     }
+                    gRuntime->End3DGpuPass(pkt, geomTsTok);
 
                     // Post-3D chain:
                     //   - GPU-Direct & zero post stages: ZERO compute pass (-39.3 MiB/frame DRAM!)
@@ -1930,6 +1976,7 @@ public:
                         const bool needShadowCompute = needShadows && (activeShadowTexA != nil) && (shadowTexB_ != nil);
 
                         if (needEdgeCompute || needShadowCompute) {
+                            const int tsTok = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::ShadowMxao);
                             id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
                             if (cenc) {
                                 cenc.label = @"DesmumeMetal.3D.PostShadow4";
@@ -1997,9 +2044,11 @@ public:
                                 }
                                 [cenc endEncoding];
                             }
+                            gRuntime->End3DGpuPass(pkt, tsTok);
                         }
 
                         if (!fusedEnhanceThisFrame) {
+                            const int tsTok = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::PostEnhance);
                             MTL4RenderPassDescriptor* prp = [MTL4RenderPassDescriptor new];
                             prp.colorAttachments[0].texture = postTex;
                             prp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
@@ -2024,6 +2073,7 @@ public:
                                 curTex = postTex;
                                 usedPostTexThisFrame = true;
                             }
+                            gRuntime->End3DGpuPass(pkt, tsTok);
                         }
 
                         if (wantCpuCopy && outBuf && postCopyFastPso_) {
@@ -4666,6 +4716,7 @@ private:
         }
 
         const size_t n = size_t(w) * h;
+        gDiag.texReloads.fetch_add(1u, std::memory_order_relaxed);
         unpackScratch_.resize(n);
         // TextureStore::Load unpacks TexFormat_32bpp into RGBA8888 (FragmentColor) and clears isLoadNeeded
         item->Load(unpackScratch_.data());
@@ -4837,6 +4888,16 @@ private:
             job.scale = effScale;
             job.filterMode = effFilter;
             job.mipmapped = wantMip;
+            if (effFilter == 2u) {
+                gDiag.a4kJobs.fetch_add(1u, std::memory_order_relaxed);
+            } else if (effFilter == 1u) {
+                gDiag.kuwJobs.fetch_add(1u, std::memory_order_relaxed);
+            } else {
+                gDiag.xbrzJobs.fetch_add(1u, std::memory_order_relaxed);
+            }
+            if (wantMip) {
+                gDiag.mipJobs.fetch_add(1u, std::memory_order_relaxed);
+            }
             pendingTexUpscales_.push_back(job);
         } else {
             [mtlTex replaceRegion:MTLRegionMake2D(0, 0, w, h)
@@ -4888,6 +4949,7 @@ private:
                     if (it->second.altTexture) gRuntime->UntrackAndDeferRelease(it->second.altTexture);
                 }
                 it = texMap_.erase(it);
+                gDiag.texEvicts.fetch_add(1u, std::memory_order_relaxed);
             } else {
                 ++it;
             }
@@ -4926,6 +4988,7 @@ private:
                     if (it->second.altTexture) gRuntime->UntrackAndDeferRelease(it->second.altTexture);
                 }
                 texMap_.erase(it);
+                gDiag.texEvicts.fetch_add(1u, std::memory_order_relaxed);
             }
         }
     }
@@ -5180,6 +5243,29 @@ void WarmupMetal3DEnhancedPipelines() {
 
 void SetMetal3DFusedPostEnhanceAllowed(bool allowed) {
     gAllowFusedPostEnhance.store(allowed, std::memory_order_release);
+}
+
+Metal3DDiagSnapshot GetMetal3DDiagSnapshot() {
+    Metal3DDiagSnapshot s{};
+    s.frames = gDiag.frames.load(std::memory_order_relaxed);
+    s.sumVerts = gDiag.sumVerts.load(std::memory_order_relaxed);
+    s.sumNoDiscVerts = gDiag.sumNoDiscVerts.load(std::memory_order_relaxed);
+    s.sumBatches = gDiag.sumBatches.load(std::memory_order_relaxed);
+    s.texReloads = gDiag.texReloads.load(std::memory_order_relaxed);
+    s.xbrzJobs = gDiag.xbrzJobs.load(std::memory_order_relaxed);
+    s.kuwJobs = gDiag.kuwJobs.load(std::memory_order_relaxed);
+    s.a4kJobs = gDiag.a4kJobs.load(std::memory_order_relaxed);
+    s.mipJobs = gDiag.mipJobs.load(std::memory_order_relaxed);
+    s.texEvicts = gDiag.texEvicts.load(std::memory_order_relaxed);
+    s.lastScaledTexBytes = gDiag.lastScaledTexBytes.load(std::memory_order_relaxed);
+    s.lastTexScale = gDiag.lastTexScale.load(std::memory_order_relaxed);
+    s.lastTexFilter = gDiag.lastTexFilter.load(std::memory_order_relaxed);
+    s.lastUseEnh = gDiag.lastUseEnh.load(std::memory_order_relaxed);
+    s.lastUse1Mrt = gDiag.lastUse1Mrt.load(std::memory_order_relaxed);
+    s.lastShadowMode = gDiag.lastShadowMode.load(std::memory_order_relaxed);
+    s.lastAaPreset = gDiag.lastAaPreset.load(std::memory_order_relaxed);
+    s.lastFusedEnhance = gDiag.lastFusedEnhance.load(std::memory_order_relaxed);
+    return s;
 }
 
 Metal3DDirectOutput GetMetal3DDirectOutput() {

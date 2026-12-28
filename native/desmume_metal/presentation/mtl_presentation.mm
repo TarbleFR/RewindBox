@@ -1084,6 +1084,7 @@ bool MetalPresenter::EncodeVec2DPlanPass(FramePacket& pkt,
     }
 
     if (jobCount == 0) return false;
+    diagVec2DJobs_.fetch_add(uint32_t(jobCount), std::memory_order_relaxed);
     const MTLSize groups = MTLSizeMake(512u / 16u, 384u / 16u, 1u);
     const MTLSize tg = MTLSizeMake(16u, 16u, 1u);
 
@@ -2940,6 +2941,9 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         }
         ScreenRectPx fiTopRect = topRect;
         ScreenRectPx fiBotRect = botRect;
+        diagFiBoxW_.store(fiBoxW, std::memory_order_relaxed);
+        diagFiBoxH_.store(fiBoxH, std::memory_order_relaxed);
+        diagPostFilter_.store(cfg.postFilter, std::memory_order_relaxed);
         fiTopRect.x -= float(fiBoxX);
         fiTopRect.y -= float(fiBoxY);
         fiBotRect.x -= float(fiBoxX);
@@ -3033,7 +3037,9 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
 #endif
         };
 
+        const int preSpTok = (spatialRanTop || spatialRanBot) ? rt_->BeginPresGpuPass(pkt, GpuPresPassStage::PreSpatial) : -1;
         encodeSpatial();
+        rt_->EndPresGpuPass(pkt, preSpTok);
         const bool anySpatialRan = spatialRanTop || spatialRanBot;
 
         id<MTLTexture> topPlanTex = nil;
@@ -3056,12 +3062,14 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         if (useVec2DPlanMode) {
             const bool wantTopPlan = topRect.visible && !spatialActiveTop;
             const bool wantBotPlan = botRect.visible && !spatialActiveBot;
+            const int v2pTok = rt_->BeginPresGpuPass(pkt, GpuPresPassStage::Vec2DPlan);
             ranVec2DPlan = EncodeVec2DPlanPass(
                 pkt, composeDirect,
                 topSrc, topChanged, wantTopPlan,
                 botSrc, botChanged, wantBotPlan,
                 cfg.postFilter >= NEO_NDS_POST_HD_SMOOTH,
                 topPlanTex, botPlanTex);
+            rt_->EndPresGpuPass(pkt, v2pTok);
         } else {
             bool anyPlanAlloc = false;
             for (int s = 0; s < 2; ++s) {
@@ -3117,8 +3125,10 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             id<MTLBuffer> cutBuf = fgSceneCutFlag_[snapIdx];
 
             // Compose native DS dual-screen frame into tight active-box composedTex (fiBoxW x fiBoxH)
+            const int cmpTok = rt_->BeginPresGpuPass(pkt, GpuPresPassStage::Compose);
             EncodeComposePass(pkt, composedTex, fiBoxW, fiBoxH, fiTopRect, fiBotRect, topSrc, botSrc, cfg,
                               needComposeBarrier, &composeDirect[0], &composeDirect[1], rotMode, topPlanTex, botPlanTex);
+            rt_->EndPresGpuPass(pkt, cmpTok);
             // Run GPU-Direct DISPCAPCNT -> VRAM capture AFTER Compose so same-bank read sees N-1 (DS hardware order)
             if (runDirectCapture) {
                 outMetrics.didRunDirectCapture =
@@ -3304,13 +3314,16 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 }
             };
 
+            const int flowTok = rt_->BeginPresGpuPass(pkt, GpuPresPassStage::Flow);
             if (pkt.useMetal4) {
                 encodeFlow4(doInterp);
             } else {
                 encodeFlow3(doInterp);
             }
+            rt_->EndPresGpuPass(pkt, flowTok);
 
             if (doInterp) {
+                const int fiTok = rt_->BeginPresGpuPass(pkt, GpuPresPassStage::MetalFxFi);
 #if DM_HAS_METALFX_SDK
                 if (@available(iOS 26.0, *)) {
                     const bool reset = fgResetNext_;
@@ -3369,6 +3382,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
                 }
 #endif
                 fgResetNext_ = false;
+                rt_->EndPresGpuPass(pkt, fiTok);
             }
 
             uint64_t asyncReadyVal = 0;
@@ -3519,8 +3533,10 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
             id<CAMetalDrawable> drawable = [layer nextDrawable];
             outMetrics.nextDrawable1Ms = (CACurrentMediaTime() - nd1T0) * 1000.0;
             if (drawable) {
+                const int cmpTok = rt_->BeginPresGpuPass(pkt, GpuPresPassStage::Compose);
                 EncodeComposePass(pkt, drawable.texture, surfW, surfH, topRect, botRect, topSrc, botSrc, cfg,
                                   needComposeBarrier, &composeDirect[0], &composeDirect[1], rotMode, topPlanTex, botPlanTex);
+                rt_->EndPresGpuPass(pkt, cmpTok);
             }
             // Optional AirPlay external display mirror
             id<CAMetalDrawable> extDrawable = extLayer ? [extLayer nextDrawable] : nil;
@@ -3669,6 +3685,15 @@ int MetalPresenter::CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t*
     *outW = outWidth;
     *outH = outHeight;
     return 0;
+}
+
+MetalPresenter::DiagSnapshot MetalPresenter::GetDiagSnapshot() const {
+    DiagSnapshot s{};
+    s.fiBoxW = diagFiBoxW_.load(std::memory_order_relaxed);
+    s.fiBoxH = diagFiBoxH_.load(std::memory_order_relaxed);
+    s.postFilter = diagPostFilter_.load(std::memory_order_relaxed);
+    s.vec2dJobs = diagVec2DJobs_.load(std::memory_order_relaxed);
+    return s;
 }
 
 } // namespace DesmumeMetal

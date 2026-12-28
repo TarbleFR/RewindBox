@@ -147,6 +147,15 @@ public:
     // Captures last composed dual-screen image as RGBA8888 for screenshots & RewindTranslation OCR.
     int CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t* outH);
 
+    // Temporary Seg 44 attribution snapshot (to be reverted after measuring next physical IPA).
+    struct DiagSnapshot {
+        uint32_t fiBoxW = 0;
+        uint32_t fiBoxH = 0;
+        uint32_t postFilter = 0;
+        uint32_t vec2dJobs = 0;
+    };
+    DiagSnapshot GetDiagSnapshot() const;
+
 private:
     void ComputeLayout(uint32_t surfW, uint32_t surfH, bool isPortrait,
                        const NeoDesmumeMetalGraphicsConfig& cfg,
@@ -429,6 +438,10 @@ private:
     std::atomic<uint64_t> fgSnapConsumedVal_[kFiSnapCount]{};
     std::atomic<uint32_t> asyncPresentedDelta_{0};
     std::atomic<uint32_t> asyncInterpolatedDelta_{0};
+    std::atomic<uint32_t> diagFiBoxW_{0};
+    std::atomic<uint32_t> diagFiBoxH_{0};
+    std::atomic<uint32_t> diagPostFilter_{0};
+    std::atomic<uint32_t> diagVec2DJobs_{0};
 };
 
 } // namespace DesmumeMetal
