@@ -146,11 +146,7 @@ internal sealed class MetalWindow : IWindow, IDisposable
             _renderer.PipelineImpl.NotifyCommandBufferCommitted();
             if (presentStatus == (int)RbxMetalStatus.Ok)
             {
-                if (_presentCounter >= 180u ||
-                    (_renderer.PipelineImpl.DrawSubmitSequence >= 2000L && _presentCounter >= 45u))
-                {
-                    _renderer.MarkGameplayEntered();
-                }
+                _renderer.MarkGameplayEntered();
                 if (_displayHz == 0u || (_presentCounter++ & 127u) == 0u)
                 {
                     _displayHz = MetalRhiNative.PresentGetDisplayHz(_device);
