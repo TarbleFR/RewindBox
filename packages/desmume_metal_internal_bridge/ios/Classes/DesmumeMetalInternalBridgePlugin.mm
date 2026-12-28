@@ -182,6 +182,76 @@ static inline uint32_t DesmumeMetalGetResolvedVisualThemeSafe(const NeoDesmumeMe
     return 3u;
 }
 
+static inline void DesmumeMetalSetLightingConfigSafe(const NeoDesmumeMetalAPI* api,
+                                                      const NeoDesmumeMetalLightingConfig* cfg) {
+    if (!api || !cfg) return;
+    const size_t reqSize =
+        offsetof(NeoDesmumeMetalAPI, set_lighting_config) + sizeof(api->set_lighting_config);
+    if (api->size >= reqSize && api->set_lighting_config != nullptr) {
+        api->set_lighting_config(cfg);
+    }
+}
+
+static inline NeoDesmumeMetalLightingConfig DesmumeMetalDefaultLightingForTheme(uint32_t resolvedTheme,
+                                                                                 BOOL enabled) {
+    NeoDesmumeMetalLightingConfig cfg{};
+    cfg.structSize = sizeof(cfg);
+    cfg.aoDistance = 1.2f;
+    cfg.textureFilterMode = NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC;
+    if (!enabled || resolvedTheme == NEO_NDS_THEME_2D_HYBRID) {
+        cfg.aoMode = NEO_NDS_AO_OFF;
+        cfg.smoothedModels = 0u;
+        cfg.billboardModels = 0u;
+        cfg.sunShadows = 0u;
+        cfg.rimLight = 0u;
+        return cfg;
+    }
+    cfg.aoMode = (resolvedTheme == NEO_NDS_THEME_RACING_ARCADE) ? NEO_NDS_AO_OFF : NEO_NDS_AO_MXAO;
+    cfg.smoothedModels = 1u;
+    cfg.billboardModels = 1u;
+    cfg.sunShadows = 1u;
+    cfg.rimLight = 1u;
+    return cfg;
+}
+
+static inline NeoDesmumeMetalLightingConfig DesmumeMetalParseLightingConfig(NSDictionary* dict,
+                                                                            BOOL* outHasExplicit) {
+    NeoDesmumeMetalLightingConfig cfg{};
+    cfg.structSize = sizeof(cfg);
+    cfg.aoDistance = 1.2f;
+    cfg.textureFilterMode = NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC;
+    if (outHasExplicit) *outHasExplicit = NO;
+    if (![dict isKindOfClass:NSDictionary.class]) return cfg;
+    if ([dict[@"aoMode"] respondsToSelector:@selector(unsignedIntValue)]) {
+        cfg.aoMode = std::min<uint32_t>([dict[@"aoMode"] unsignedIntValue], NEO_NDS_AO_MXAO);
+    }
+    if ([dict[@"aoDistance"] respondsToSelector:@selector(floatValue)]) {
+        cfg.aoDistance = std::clamp([dict[@"aoDistance"] floatValue], 0.4f, 3.0f);
+    }
+    if ([dict[@"smoothedModels"] respondsToSelector:@selector(boolValue)]) {
+        cfg.smoothedModels = [dict[@"smoothedModels"] boolValue] ? 1u : 0u;
+    }
+    if ([dict[@"billboardModels"] respondsToSelector:@selector(boolValue)]) {
+        cfg.billboardModels = [dict[@"billboardModels"] boolValue] ? 1u : 0u;
+    }
+    if ([dict[@"sunShadows"] respondsToSelector:@selector(boolValue)]) {
+        cfg.sunShadows = [dict[@"sunShadows"] boolValue] ? 1u : 0u;
+    }
+    if ([dict[@"rimLight"] respondsToSelector:@selector(boolValue)]) {
+        cfg.rimLight = [dict[@"rimLight"] boolValue] ? 1u : 0u;
+    }
+    if ([dict[@"textureFilterMode"] respondsToSelector:@selector(unsignedIntValue)]) {
+        const uint32_t rawF = [dict[@"textureFilterMode"] unsignedIntValue];
+        cfg.textureFilterMode = (rawF <= NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC)
+                                    ? rawF
+                                    : NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC;
+    }
+    if (outHasExplicit && [dict[@"hasPerGameLightingOverride"] respondsToSelector:@selector(boolValue)]) {
+        *outHasExplicit = [dict[@"hasPerGameLightingOverride"] boolValue];
+    }
+    return cfg;
+}
+
 // ============================================================================
 // Chain-Safe iOS Portrait Orientation Hook
 // ============================================================================
@@ -762,6 +832,268 @@ static inline NSString* DMMLoc(NSString* localeTag, NSString* fr, NSString* en) 
 @end
 
 // ============================================================================
+// Per-Game Lighting Settings Panel (matching RewindBox Lighting design)
+// ============================================================================
+
+@interface RBDesmumeMetalLightingViewController : UITableViewController
+@property(nonatomic, copy) NSString* localeTag;
+@property(nonatomic, assign) NeoDesmumeMetalLightingConfig config;
+@property(nonatomic, copy, nullable) void (^onChange)(NeoDesmumeMetalLightingConfig cfg);
+@property(nonatomic, copy, nullable) void (^onReset)(void);
+@property(nonatomic, copy, nullable) void (^onResume)(void);
+@end
+
+@implementation RBDesmumeMetalLightingViewController {
+    UISegmentedControl* _aoControl;
+    UILabel* _distTitleLabel;
+    UILabel* _distValueLabel;
+    UISlider* _distSlider;
+}
+
+- (instancetype)init {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = DMMLoc(self.localeTag, @"Éclairage", @"Lighting");
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:DMMLoc(self.localeTag, @"Reprendre", @"Resume")
+                                         style:UIBarButtonItemStyleDone
+                                        target:self
+                                        action:@selector(resumeTapped)];
+    self.tableView.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.10 alpha:1.0];
+    self.tableView.separatorColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 62.0;
+}
+
+- (void)resumeTapped {
+    if (self.onResume) self.onResume();
+}
+
+- (void)updateDistanceStateAnimated:(BOOL)animated {
+    const BOOL enabled = (_config.aoMode > NEO_NDS_AO_OFF);
+    const CGFloat alpha = enabled ? 1.0 : 0.42;
+    void (^apply)(void) = ^{
+        self->_distTitleLabel.alpha = alpha;
+        self->_distValueLabel.alpha = alpha;
+        self->_distSlider.alpha = alpha;
+        self->_distSlider.enabled = enabled;
+    };
+    if (animated) {
+        [UIView animateWithDuration:0.18 animations:apply];
+    } else {
+        apply();
+    }
+}
+
+- (void)aoSegmentChanged:(UISegmentedControl*)sender {
+    _config.aoMode = std::min<uint32_t>(uint32_t(std::max<NSInteger>(0, sender.selectedSegmentIndex)), NEO_NDS_AO_MXAO);
+    [self updateDistanceStateAnimated:YES];
+    if (self.onChange) self.onChange(_config);
+}
+
+- (void)distanceSliderChanged:(UISlider*)sender {
+    const float snapped = std::roundf(sender.value * 10.0f) / 10.0f;
+    _config.aoDistance = std::clamp(snapped, 0.4f, 3.0f);
+    if (_distValueLabel) {
+        _distValueLabel.text = [NSString stringWithFormat:@"%.1f", _config.aoDistance];
+    }
+    if (self.onChange) self.onChange(_config);
+}
+
+- (void)toggleChanged:(UISwitch*)sender {
+    const uint32_t val = sender.isOn ? 1u : 0u;
+    switch (sender.tag) {
+        case 2: _config.smoothedModels = val; break;
+        case 3: _config.billboardModels = val; break;
+        case 4: _config.sunShadows = val; break;
+        case 5: _config.rimLight = val; break;
+        default: break;
+    }
+    if (self.onChange) self.onChange(_config);
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
+    (void)tableView;
+    return 2;
+}
+
+- (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
+    (void)tableView;
+    return (section == 0) ? 6 : 1;
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+    (void)tableView;
+    if (section == 1) {
+        return DMMLoc(self.localeTag, @"Réglages mémorisés pour ce jeu", @"Settings saved for this game");
+    }
+    return nil;
+}
+
+- (UITableViewCell*)makeToggleCellWithTitle:(NSString*)title
+                                    subtitle:(NSString*)subtitle
+                                          isOn:(BOOL)isOn
+                                           tag:(NSInteger)tag {
+    UITableViewCell* cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    cell.backgroundColor = [UIColor colorWithRed:0.13 green:0.13 blue:0.16 alpha:1.0];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.textLabel.text = title;
+    cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    cell.textLabel.textColor = UIColor.whiteColor;
+    cell.detailTextLabel.text = subtitle;
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+    cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.68 alpha:1.0];
+    cell.detailTextLabel.numberOfLines = 2;
+
+    UISwitch* sw = [[UISwitch alloc] init];
+    sw.on = isOn;
+    sw.tag = tag;
+    sw.onTintColor = UIColor.systemBlueColor;
+    [sw addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
+    cell.accessoryView = sw;
+    return cell;
+}
+
+- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+    (void)tableView;
+    if (indexPath.section == 1) {
+        UITableViewCell* cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.backgroundColor = [UIColor colorWithRed:0.13 green:0.13 blue:0.16 alpha:1.0];
+        cell.textLabel.text = DMMLoc(self.localeTag, @"Réinitialiser pour ce jeu", @"Reset for this game");
+        cell.textLabel.textAlignment = NSTextAlignmentCenter;
+        cell.textLabel.textColor = UIColor.systemBlueColor;
+        cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+        return cell;
+    }
+
+    if (indexPath.row == 0) {
+        UITableViewCell* cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.backgroundColor = [UIColor colorWithRed:0.13 green:0.13 blue:0.16 alpha:1.0];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+
+        UILabel* lbl = [[UILabel alloc] init];
+        lbl.translatesAutoresizingMaskIntoConstraints = NO;
+        lbl.text = DMMLoc(self.localeTag, @"Occlusion ambiante", @"Ambient occlusion");
+        lbl.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+        lbl.textColor = UIColor.whiteColor;
+
+        UISegmentedControl* seg = [[UISegmentedControl alloc] initWithItems:@[
+            DMMLoc(self.localeTag, @"Désactivé", @"Off"),
+            @"SSAO",
+            @"MXAO",
+        ]];
+        seg.translatesAutoresizingMaskIntoConstraints = NO;
+        seg.selectedSegmentIndex = NSInteger(std::min<uint32_t>(_config.aoMode, NEO_NDS_AO_MXAO));
+        seg.selectedSegmentTintColor = UIColor.systemBlueColor;
+        [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: UIColor.whiteColor}
+                           forState:UIControlStateSelected];
+        [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.86 alpha:1.0]}
+                           forState:UIControlStateNormal];
+        [seg addTarget:self action:@selector(aoSegmentChanged:) forControlEvents:UIControlEventValueChanged];
+        _aoControl = seg;
+
+        [cell.contentView addSubview:lbl];
+        [cell.contentView addSubview:seg];
+        [NSLayoutConstraint activateConstraints:@[
+            [lbl.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],
+            [lbl.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+            [lbl.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+            [seg.topAnchor constraintEqualToAnchor:lbl.bottomAnchor constant:10],
+            [seg.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+            [seg.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+            [seg.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-14],
+            [seg.heightAnchor constraintEqualToConstant:34],
+        ]];
+        return cell;
+    }
+
+    if (indexPath.row == 1) {
+        UITableViewCell* cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.backgroundColor = [UIColor colorWithRed:0.13 green:0.13 blue:0.16 alpha:1.0];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+
+        UILabel* titleLbl = [[UILabel alloc] init];
+        titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
+        titleLbl.text = DMMLoc(self.localeTag, @"Distance d’occlusion", @"Occlusion distance");
+        titleLbl.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+        titleLbl.textColor = UIColor.whiteColor;
+        _distTitleLabel = titleLbl;
+
+        UILabel* valLbl = [[UILabel alloc] init];
+        valLbl.translatesAutoresizingMaskIntoConstraints = NO;
+        valLbl.text = [NSString stringWithFormat:@"%.1f", std::clamp(_config.aoDistance, 0.4f, 3.0f)];
+        valLbl.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightMedium];
+        valLbl.textColor = [UIColor colorWithWhite:0.82 alpha:1.0];
+        _distValueLabel = valLbl;
+
+        UISlider* slider = [[UISlider alloc] init];
+        slider.translatesAutoresizingMaskIntoConstraints = NO;
+        slider.minimumValue = 0.4f;
+        slider.maximumValue = 3.0f;
+        slider.value = std::clamp(_config.aoDistance, 0.4f, 3.0f);
+        slider.minimumTrackTintColor = UIColor.systemBlueColor;
+        [slider addTarget:self action:@selector(distanceSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        _distSlider = slider;
+
+        [cell.contentView addSubview:titleLbl];
+        [cell.contentView addSubview:valLbl];
+        [cell.contentView addSubview:slider];
+        [NSLayoutConstraint activateConstraints:@[
+            [titleLbl.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],
+            [titleLbl.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+            [titleLbl.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+            [valLbl.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+            [valLbl.widthAnchor constraintEqualToConstant:34],
+            [valLbl.centerYAnchor constraintEqualToAnchor:slider.centerYAnchor],
+            [slider.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:8],
+            [slider.leadingAnchor constraintEqualToAnchor:valLbl.trailingAnchor constant:10],
+            [slider.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+            [slider.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-12],
+        ]];
+        [self updateDistanceStateAnimated:NO];
+        return cell;
+    }
+
+    switch (indexPath.row) {
+        case 2:
+            return [self makeToggleCellWithTitle:DMMLoc(self.localeTag, @"Modèles lissés", @"Smoothed models")
+                                        subtitle:DMMLoc(self.localeTag, @"Versions plus lisses des modèles du jeu", @"Smoother versions of game models")
+                                            isOn:(_config.smoothedModels != 0u)
+                                             tag:2];
+        case 3:
+            return [self makeToggleCellWithTitle:DMMLoc(self.localeTag, @"Modèles en volume", @"Billboard models")
+                                        subtitle:DMMLoc(self.localeTag, @"Donne du relief aux éléments plats en 3D", @"Replace flat pictures with 3D models")
+                                            isOn:(_config.billboardModels != 0u)
+                                             tag:3];
+        case 4:
+            return [self makeToggleCellWithTitle:DMMLoc(self.localeTag, @"Ombres solaires", @"Sun shadows")
+                                        subtitle:DMMLoc(self.localeTag, @"Ombres projetées par le soleil", @"Shadows cast by the sun")
+                                            isOn:(_config.sunShadows != 0u)
+                                             tag:4];
+        case 5:
+        default:
+            return [self makeToggleCellWithTitle:DMMLoc(self.localeTag, @"Lumière de contour", @"Rim light")
+                                        subtitle:DMMLoc(self.localeTag, @"Éclairage subtil le long des bords des objets", @"Light along the edges of objects")
+                                            isOn:(_config.rimLight != 0u)
+                                             tag:5];
+    }
+}
+
+- (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 1 && self.onReset) {
+        self.onReset();
+    }
+}
+
+@end
+
+// ============================================================================
 // Unified Performance HUD Adapter
 // ============================================================================
 
@@ -820,6 +1152,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 @property(nonatomic, assign) uint32_t shadowMode;
 @property(nonatomic, assign) uint32_t smaaPreset;
 @property(nonatomic, assign) uint32_t visualTheme;
+@property(nonatomic, assign) NeoDesmumeMetalLightingConfig lightingConfig;
+@property(nonatomic, assign) BOOL hasPerGameLightingOverride;
 - (instancetype)initWithCoreAPI:(const NeoDesmumeMetalAPI*)api renderView:(UIView*)renderView;
 - (void)activateSessionInput;
 - (void)prepareCheatsAndStartAchievements;
@@ -864,6 +1198,8 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     uint32_t _selectedSaveSlot;
     BOOL _stateOpInFlight;
     BOOL _pendingPerGameThemePersist;
+    BOOL _pendingPerGameLightingPersist;
+    BOOL _pendingPerGameLightingReset;
 
     UINavigationController* _menuNav;
     RBDesmumeMetalMenuViewController* _menuVC;
@@ -1847,8 +2183,19 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         @"visualTheme": @(self.visualTheme),
         @"gameKey": self.gameKey ?: @"",
         @"visualThemePerGame": @(_pendingPerGameThemePersist),
+        @"aoMode": @(self.lightingConfig.aoMode),
+        @"aoDistance": @(self.lightingConfig.aoDistance),
+        @"smoothedModels": @(self.lightingConfig.smoothedModels != 0u),
+        @"billboardModels": @(self.lightingConfig.billboardModels != 0u),
+        @"sunShadows": @(self.lightingConfig.sunShadows != 0u),
+        @"rimLight": @(self.lightingConfig.rimLight != 0u),
+        @"textureFilterMode": @(self.lightingConfig.textureFilterMode),
+        @"lightingPerGame": @(_pendingPerGameLightingPersist),
+        @"lightingPerGameReset": @(_pendingPerGameLightingReset),
     });
     _pendingPerGameThemePersist = NO;
+    _pendingPerGameLightingPersist = NO;
+    _pendingPerGameLightingReset = NO;
 }
 
 - (NSString*)effectiveContentStem {
@@ -2060,19 +2407,30 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
 - (BOOL)isRewindBoxPresetEnabled {
     const NeoDesmumeMetalGraphicsConfig c = self.graphicsConfig;
+    const NeoDesmumeMetalLightingConfig l = self.lightingConfig;
+    const BOOL anyLight = (l.aoMode > 0u) || (l.smoothedModels != 0u) ||
+                          (l.billboardModels != 0u) || (l.sunShadows != 0u) ||
+                          (l.rimLight != 0u);
     return (self.shadowMode > 0u) || (self.smaaPreset > 0u) ||
-           (c.textureScaling > 1u) || (c.postFilter == NEO_NDS_POST_HD_SMOOTH);
+           (c.textureScaling > 1u) || (c.postFilter == NEO_NDS_POST_HD_SMOOTH) || anyLight;
 }
 
 - (void)setRewindBoxPresetEnabled:(BOOL)enabled {
     NeoDesmumeMetalGraphicsConfig nc = self.graphicsConfig;
+    const uint32_t resolvedTheme = DesmumeMetalGetResolvedVisualThemeSafe(_api);
+    NeoDesmumeMetalLightingConfig nl = self.lightingConfig;
     if (enabled) {
-        self.shadowMode = 2u;      // True 3D Sun Shadow Map + MXAO + Rim Light + Max Smooth Normals
+        self.shadowMode = 2u;      // True 3D Sun Shadow Map + Rim Light + Max Smooth Normals
         self.smaaPreset = 2u;      // High fused 3D anti-aliasing
         self.msaaSamples = 1u;     // Avoid redundant MSAA stacking over post-AA
-        nc.textureScaling = 4u;    // 4× xBRZ GPU 3D textures directly
+        nc.textureScaling = 4u;    // 4x Kuwahara + Directional Cubic GPU 3D textures
         nc.textureSmoothing = 1u;  // Bilinear 3D filtering
         nc.postFilter = NEO_NDS_POST_HD_SMOOTH; // Flex Font curved 2D text + HD softening
+        if (!self.hasPerGameLightingOverride) {
+            nl = DesmumeMetalDefaultLightingForTheme(resolvedTheme, YES);
+        } else {
+            nl.textureFilterMode = NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC;
+        }
     } else {
         self.shadowMode = 0u;
         self.smaaPreset = 0u;
@@ -2080,12 +2438,68 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         nc.textureScaling = 1u;
         nc.textureSmoothing = 0u;
         nc.postFilter = NEO_NDS_POST_BILINEAR;
+        nl = DesmumeMetalDefaultLightingForTheme(resolvedTheme, NO);
     }
+    self.lightingConfig = nl;
     DesmumeMetalSetShadowModeSafe(_api, self.shadowMode);
     DesmumeMetalSetSmaaPresetSafe(_api, self.smaaPreset);
     DesmumeMetalSetMsaaSamplesSafe(_api, self.msaaSamples);
+    DesmumeMetalSetLightingConfigSafe(_api, &nl);
     self.graphicsConfig = nc;
     [self commitGraphicsChange];
+}
+
+- (NSString*)lightingSummaryText {
+    const NeoDesmumeMetalLightingConfig l = self.lightingConfig;
+    if (l.aoMode == NEO_NDS_AO_MXAO) {
+        return [NSString stringWithFormat:@"MXAO · %.1f", std::clamp(l.aoDistance, 0.4f, 3.0f)];
+    }
+    if (l.aoMode == NEO_NDS_AO_SSAO) {
+        return [NSString stringWithFormat:@"SSAO · %.1f", std::clamp(l.aoDistance, 0.4f, 3.0f)];
+    }
+    return DMMLoc(self.localeTag, @"Désactivé", @"Off");
+}
+
+- (void)presentLightingPanel {
+    if (!_menuNav) return;
+    __weak __typeof__(self) weakSelf = self;
+    RBDesmumeMetalLightingViewController* vc = [[RBDesmumeMetalLightingViewController alloc] init];
+    vc.localeTag = self.localeTag;
+    vc.config = self.lightingConfig;
+    vc.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    vc.onChange = ^(NeoDesmumeMetalLightingConfig nextCfg) {
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        nextCfg.structSize = sizeof(nextCfg);
+        s.lightingConfig = nextCfg;
+        s.hasPerGameLightingOverride = YES;
+        const BOOL anyLight = (nextCfg.aoMode > 0u) || (nextCfg.smoothedModels != 0u) ||
+                              (nextCfg.billboardModels != 0u) || (nextCfg.sunShadows != 0u) ||
+                              (nextCfg.rimLight != 0u);
+        s.shadowMode = anyLight ? 2u : 0u;
+        s->_pendingPerGameLightingPersist = YES;
+        DesmumeMetalSetShadowModeSafe(s->_api, s.shadowMode);
+        DesmumeMetalSetLightingConfigSafe(s->_api, &nextCfg);
+        [s emitSettingsChanged];
+        [s reloadMenuData];
+    };
+    vc.onReset = ^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (!s) return;
+        const uint32_t resolved = DesmumeMetalGetResolvedVisualThemeSafe(s->_api);
+        const BOOL presetOn = [s isRewindBoxPresetEnabled];
+        NeoDesmumeMetalLightingConfig defCfg = DesmumeMetalDefaultLightingForTheme(resolved, presetOn);
+        s.lightingConfig = defCfg;
+        s.shadowMode = presetOn ? 2u : 0u;
+        s.hasPerGameLightingOverride = NO;
+        s->_pendingPerGameLightingReset = YES;
+        DesmumeMetalSetShadowModeSafe(s->_api, s.shadowMode);
+        DesmumeMetalSetLightingConfigSafe(s->_api, &defCfg);
+        [s emitSettingsChanged];
+        [s reloadMenuData];
+        [s->_menuNav popViewControllerAnimated:YES];
+    };
+    [_menuNav pushViewController:vc animated:YES];
 }
 
 - (NSString*)visualThemeName:(uint32_t)theme {
@@ -2391,6 +2805,13 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
         [s setRewindBoxPresetEnabled:![s isRewindBoxPresetEnabled]];
+    }]];
+
+    [gfxRows addObject:[RBDesmumeMetalMenuRow
+        rowWithTitle:DMMLoc(self.localeTag, @"Éclairage", @"Lighting")
+              detail:[self lightingSummaryText]
+         destructive:NO handler:^{
+        [weakSelf presentLightingPanel];
     }]];
 
     [gfxRows addObject:[RBDesmumeMetalMenuRow
@@ -3002,6 +3423,16 @@ static UIViewController* TopPresenterViewController(void) {
             if (_activeVC) _activeVC.visualTheme = theme;
             DesmumeMetalSetVisualThemeSafe(gDmCoreAPI, theme);
         }
+        if ([args[@"aoMode"] respondsToSelector:@selector(unsignedIntValue)] ||
+            [args[@"textureFilterMode"] respondsToSelector:@selector(unsignedIntValue)]) {
+            BOOL hasOv = NO;
+            NeoDesmumeMetalLightingConfig lCfg = DesmumeMetalParseLightingConfig(args, &hasOv);
+            if (_activeVC) {
+                _activeVC.lightingConfig = lCfg;
+                _activeVC.hasPerGameLightingOverride = hasOv;
+            }
+            DesmumeMetalSetLightingConfigSafe(gDmCoreAPI, &lCfg);
+        }
         if (_activeVC) {
             [_activeVC applyExternalGraphicsConfig:cfg];
         } else if (gDmCoreAPI && gDmCoreAPI->apply_graphics_config) {
@@ -3077,6 +3508,10 @@ static UIViewController* TopPresenterViewController(void) {
             [gfxDict[@"visualTheme"] respondsToSelector:@selector(unsignedIntValue)]
                 ? [gfxDict[@"visualTheme"] unsignedIntValue] : 0u;
         const uint32_t initialVisualTheme = (rawInitialTheme <= 5u) ? rawInitialTheme : 0u;
+        BOOL initialHasLightingOverride = NO;
+        const NeoDesmumeMetalLightingConfig parsedInitialLighting =
+            DesmumeMetalParseLightingConfig(gfxDict, &initialHasLightingOverride);
+        const BOOL hasExplicitLightingDict = ([gfxDict[@"aoMode"] respondsToSelector:@selector(unsignedIntValue)]);
 
         // Hold session lock immediately so rapid double-taps cannot race Core_Create / Core_Destroy.
         _sessionActive = YES;
@@ -3134,6 +3569,21 @@ static UIViewController* TopPresenterViewController(void) {
             }
             if (createRc == 0) {
                 DesmumeMetalSetVisualThemeSafe(gDmCoreAPI, initialVisualTheme);
+            }
+            NeoDesmumeMetalLightingConfig effectiveInitialLighting = parsedInitialLighting;
+            if (createRc == 0) {
+                const uint32_t resolvedTheme = DesmumeMetalGetResolvedVisualThemeSafe(gDmCoreAPI);
+                if (!initialHasLightingOverride && !hasExplicitLightingDict) {
+                    effectiveInitialLighting = DesmumeMetalDefaultLightingForTheme(
+                        resolvedTheme, initialShadowMode > 0u);
+                } else if (!initialHasLightingOverride &&
+                           resolvedTheme == NEO_NDS_THEME_RACING_ARCADE &&
+                           initialShadowMode > 0u &&
+                           effectiveInitialLighting.aoMode == NEO_NDS_AO_MXAO) {
+                    // Preserve Seg 40's 60 FPS no-AO Racing default until the player overrides it per game.
+                    effectiveInitialLighting.aoMode = NEO_NDS_AO_OFF;
+                }
+                DesmumeMetalSetLightingConfigSafe(gDmCoreAPI, &effectiveInitialLighting);
             }
 
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -3205,6 +3655,8 @@ static UIViewController* TopPresenterViewController(void) {
                 vc.shadowMode = initialShadowMode;
                 vc.smaaPreset = initialSmaaPreset;
                 vc.visualTheme = initialVisualTheme;
+                vc.lightingConfig = effectiveInitialLighting;
+                vc.hasPerGameLightingOverride = initialHasLightingOverride;
                 vc.metalfxSpatialSupported = (caps.metalfxSpatialSupported != 0);
                 vc.metalfxFiSupported = (caps.metalfxFiSupported != 0);
 

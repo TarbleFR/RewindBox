@@ -35,6 +35,100 @@ enum NdsEngineBackend {
   libretro,
 }
 
+/// Per-game & default Lighting settings matching the RewindBox Lighting panel.
+class DesmumeMetalLightingSettings {
+  const DesmumeMetalLightingSettings({
+    this.aoMode = 0, // 0=Off, 1=SSAO, 2=MXAO
+    this.aoDistance = 1.2, // 0.4 .. 3.0
+    this.smoothedModels = false,
+    this.billboardModels = false,
+    this.sunShadows = false,
+    this.rimLight = false,
+  });
+
+  final int aoMode;
+  final double aoDistance;
+  final bool smoothedModels;
+  final bool billboardModels;
+  final bool sunShadows;
+  final bool rimLight;
+
+  static const DesmumeMetalLightingSettings off = DesmumeMetalLightingSettings();
+  static const DesmumeMetalLightingSettings presetDefaults = DesmumeMetalLightingSettings(
+    aoMode: 2,
+    aoDistance: 1.2,
+    smoothedModels: true,
+    billboardModels: true,
+    sunShadows: true,
+    rimLight: true,
+  );
+
+  bool get anyEnabled =>
+      aoMode > 0 || smoothedModels || billboardModels || sunShadows || rimLight;
+
+  DesmumeMetalLightingSettings copyWith({
+    int? aoMode,
+    double? aoDistance,
+    bool? smoothedModels,
+    bool? billboardModels,
+    bool? sunShadows,
+    bool? rimLight,
+  }) {
+    return DesmumeMetalLightingSettings(
+      aoMode: (aoMode ?? this.aoMode).clamp(0, 2),
+      aoDistance: (aoDistance ?? this.aoDistance).clamp(0.4, 3.0),
+      smoothedModels: smoothedModels ?? this.smoothedModels,
+      billboardModels: billboardModels ?? this.billboardModels,
+      sunShadows: sunShadows ?? this.sunShadows,
+      rimLight: rimLight ?? this.rimLight,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'aoMode': aoMode,
+    'aoDistance': double.parse(aoDistance.toStringAsFixed(2)),
+    'smoothedModels': smoothedModels,
+    'billboardModels': billboardModels,
+    'sunShadows': sunShadows,
+    'rimLight': rimLight,
+  };
+
+  factory DesmumeMetalLightingSettings.fromJson(Map<String, dynamic> j) {
+    int i(String k, int d) => (j[k] as num?)?.toInt() ?? d;
+    double f(String k, double d) => (j[k] as num?)?.toDouble() ?? d;
+    bool b(String k, bool d) => (j[k] is bool) ? j[k] as bool : d;
+    return DesmumeMetalLightingSettings(
+      aoMode: i('aoMode', 0).clamp(0, 2),
+      aoDistance: f('aoDistance', 1.2).clamp(0.4, 3.0),
+      smoothedModels: b('smoothedModels', false),
+      billboardModels: b('billboardModels', false),
+      sunShadows: b('sunShadows', false),
+      rimLight: b('rimLight', false),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is DesmumeMetalLightingSettings &&
+          other.aoMode == aoMode &&
+          (other.aoDistance - aoDistance).abs() < 0.005 &&
+          other.smoothedModels == smoothedModels &&
+          other.billboardModels == billboardModels &&
+          other.sunShadows == sunShadows &&
+          other.rimLight == rimLight);
+
+  @override
+  int get hashCode => Object.hash(
+        aoMode,
+        (aoDistance * 100).round(),
+        smoothedModels,
+        billboardModels,
+        sunShadows,
+        rimLight,
+      );
+}
+
 /// Complete persisted settings for RewindBox's DeSmuME Metal 4 Native DS engine.
 class DesmumeMetalSettings {
   const DesmumeMetalSettings({
@@ -45,7 +139,8 @@ class DesmumeMetalSettings {
     this.swapScreens = false,
     this.screenGap = 0, // 0..64 px
     this.textureSmoothing = false,
-    this.textureScaling = 1, // 1=Native, 2=2x xBRZ, 4=4x xBRZ
+    this.textureScaling = 1, // 1=Native, 2=2x, 4=4x
+    this.textureFilterMode = 1, // 0=xBRZ, 1=Kuwahara + Directional Cubic
     this.edgeMarking = true,
     this.fogEnabled = true,
     this.postFilter = 1, // 0=Nearest, 1=Bilinear, 2=DS LCD Grid, 3=CAS Sharp, 4=2D Sharp, 5=2D xBRZ, 6=HD Smooth, 7=Smooth Text
@@ -67,6 +162,8 @@ class DesmumeMetalSettings {
     this.smaaPreset = 0, // 0=Off, 1=Medium SMAA 1x, 2=High SMAA 1x
     this.visualTheme = 0, // 0=Auto, 1=Racing, 2=Cozy, 3=Adventure, 4=RPG, 5=2D/Hybrid
     this.gameVisualThemes = const <String, int>{},
+    this.lighting = DesmumeMetalLightingSettings.off,
+    this.gameLightingOverrides = const <String, DesmumeMetalLightingSettings>{},
   });
 
   final NdsEngineBackend backend;
@@ -77,6 +174,7 @@ class DesmumeMetalSettings {
   final int screenGap;
   final bool textureSmoothing;
   final int textureScaling;
+  final int textureFilterMode;
   final bool edgeMarking;
   final bool fogEnabled;
   final int postFilter;
@@ -98,8 +196,41 @@ class DesmumeMetalSettings {
   final int smaaPreset;
   final int visualTheme;
   final Map<String, int> gameVisualThemes;
+  final DesmumeMetalLightingSettings lighting;
+  final Map<String, DesmumeMetalLightingSettings> gameLightingOverrides;
 
   static const DesmumeMetalSettings defaults = DesmumeMetalSettings();
+
+  bool hasLightingOverrideFor(String gameKey) =>
+      gameKey.isNotEmpty && gameLightingOverrides.containsKey(gameKey);
+
+  /// Effective Lighting config for a specific game key, falling back to global [lighting].
+  DesmumeMetalLightingSettings effectiveLightingFor(String gameKey) {
+    if (gameKey.isNotEmpty) {
+      final ov = gameLightingOverrides[gameKey];
+      if (ov != null) return ov;
+    }
+    return lighting;
+  }
+
+  /// Stores a per-game Lighting override.
+  DesmumeMetalSettings withGameLightingOverride(
+    String gameKey,
+    DesmumeMetalLightingSettings cfg,
+  ) {
+    if (gameKey.isEmpty) return this;
+    final next = Map<String, DesmumeMetalLightingSettings>.from(gameLightingOverrides);
+    next[gameKey] = cfg;
+    return copyWith(gameLightingOverrides: next);
+  }
+
+  /// Clears a per-game Lighting override.
+  DesmumeMetalSettings withoutGameLightingOverride(String gameKey) {
+    if (gameKey.isEmpty || !gameLightingOverrides.containsKey(gameKey)) return this;
+    final next = Map<String, DesmumeMetalLightingSettings>.from(gameLightingOverrides)
+      ..remove(gameKey);
+    return copyWith(gameLightingOverrides: next);
+  }
 
   /// Effective visual theme (0..5) for a specific game key, falling back to global [visualTheme].
   int effectiveVisualThemeFor(String gameKey) =>
@@ -122,7 +253,7 @@ class DesmumeMetalSettings {
 
   /// Whether the single unified all-max RewindBox preset is active.
   bool get rewindBoxPresetEnabled =>
-      shadowMode > 0 || smaaPreset > 0 || textureScaling > 1 || postFilter == 6;
+      shadowMode > 0 || smaaPreset > 0 || textureScaling > 1 || postFilter == 6 || lighting.anyEnabled;
 
   /// Unified RewindBox preset index (kept for compatibility): 0 = DS Natif, 2 = All-Max.
   int get rewindBoxPreset => rewindBoxPresetEnabled ? 2 : 0;
@@ -138,6 +269,7 @@ class DesmumeMetalSettings {
         textureScaling: 1,
         textureSmoothing: false,
         postFilter: wantSmooth ? 7 : 1,
+        lighting: DesmumeMetalLightingSettings.off,
       );
     }
     final wantSmooth = smoothText ?? true;
@@ -146,8 +278,10 @@ class DesmumeMetalSettings {
       smaaPreset: 2,
       msaaSamples: 1,
       textureScaling: 4,
+      textureFilterMode: 1,
       textureSmoothing: true,
       postFilter: wantSmooth ? 6 : 1,
+      lighting: lighting.anyEnabled ? lighting : DesmumeMetalLightingSettings.presetDefaults,
     );
   }
 
@@ -168,6 +302,7 @@ class DesmumeMetalSettings {
     'screenGap': screenGap,
     'textureSmoothing': textureSmoothing,
     'textureScaling': textureScaling,
+    'textureFilterMode': textureFilterMode,
     'edgeMarking': edgeMarking,
     'fogEnabled': fogEnabled,
     'postFilter': postFilter,
@@ -189,6 +324,12 @@ class DesmumeMetalSettings {
     'smaaPreset': smaaPreset,
     'visualTheme': visualTheme,
     if (gameVisualThemes.isNotEmpty) 'gameVisualThemes': gameVisualThemes,
+    'lighting': lighting.toJson(),
+    if (gameLightingOverrides.isNotEmpty)
+      'gameLightingOverrides': <String, Object?>{
+        for (final entry in gameLightingOverrides.entries)
+          entry.key: entry.value.toJson(),
+      },
   };
 
   factory DesmumeMetalSettings.fromJson(Map<String, dynamic> j) {
@@ -202,6 +343,27 @@ class DesmumeMetalSettings {
     double f(String k, double d) => (j[k] as num?)?.toDouble() ?? d;
     bool b(String k, bool d) => (j[k] is bool) ? j[k] as bool : d;
 
+    final parsedShadowMode = i('shadowMode', 0).clamp(0, 2);
+    final rawLighting = j['lighting'];
+    final parsedLighting = rawLighting is Map
+        ? DesmumeMetalLightingSettings.fromJson(Map<String, dynamic>.from(rawLighting))
+        : (parsedShadowMode > 0
+            ? DesmumeMetalLightingSettings.presetDefaults
+            : DesmumeMetalLightingSettings.off);
+    final parsedOverrides = <String, DesmumeMetalLightingSettings>{};
+    final rawOverrides = j['gameLightingOverrides'];
+    if (rawOverrides is Map) {
+      for (final entry in rawOverrides.entries) {
+        final k = entry.key?.toString() ?? '';
+        final v = entry.value;
+        if (k.isNotEmpty && v is Map) {
+          parsedOverrides[k] = DesmumeMetalLightingSettings.fromJson(
+            Map<String, dynamic>.from(v),
+          );
+        }
+      }
+    }
+
     return DesmumeMetalSettings(
       backend: parseBackend(j['backend']),
       rendererMode: i('rendererMode', 0).clamp(0, 1),
@@ -211,6 +373,7 @@ class DesmumeMetalSettings {
       screenGap: i('screenGap', 0).clamp(0, 64),
       textureSmoothing: b('textureSmoothing', false),
       textureScaling: switch (i('textureScaling', 1)) { 2 => 2, 4 => 4, _ => 1 },
+      textureFilterMode: i('textureFilterMode', 1).clamp(0, 1),
       edgeMarking: b('edgeMarking', true),
       fogEnabled: b('fogEnabled', true),
       postFilter: i('postFilter', 1).clamp(0, 7),
@@ -228,7 +391,7 @@ class DesmumeMetalSettings {
       showHud: b('showHud', true),
       micMode: i('micMode', 0).clamp(0, 1),
       msaaSamples: switch (i('msaaSamples', 1)) { 2 => 2, 4 => 4, _ => 1 },
-      shadowMode: i('shadowMode', 0).clamp(0, 2),
+      shadowMode: parsedShadowMode,
       smaaPreset: i('smaaPreset', 0).clamp(0, 2),
       visualTheme: i('visualTheme', 0).clamp(0, 5),
       gameVisualThemes: () {
@@ -244,6 +407,8 @@ class DesmumeMetalSettings {
         }
         return out;
       }(),
+      lighting: parsedLighting,
+      gameLightingOverrides: parsedOverrides,
     );
   }
 
@@ -256,6 +421,7 @@ class DesmumeMetalSettings {
     int? screenGap,
     bool? textureSmoothing,
     int? textureScaling,
+    int? textureFilterMode,
     bool? edgeMarking,
     bool? fogEnabled,
     int? postFilter,
@@ -277,6 +443,8 @@ class DesmumeMetalSettings {
     int? smaaPreset,
     int? visualTheme,
     Map<String, int>? gameVisualThemes,
+    DesmumeMetalLightingSettings? lighting,
+    Map<String, DesmumeMetalLightingSettings>? gameLightingOverrides,
   }) {
     return DesmumeMetalSettings(
       backend: backend ?? this.backend,
@@ -287,6 +455,7 @@ class DesmumeMetalSettings {
       screenGap: screenGap ?? this.screenGap,
       textureSmoothing: textureSmoothing ?? this.textureSmoothing,
       textureScaling: textureScaling ?? this.textureScaling,
+      textureFilterMode: textureFilterMode ?? this.textureFilterMode,
       edgeMarking: edgeMarking ?? this.edgeMarking,
       fogEnabled: fogEnabled ?? this.fogEnabled,
       postFilter: postFilter ?? this.postFilter,
@@ -308,6 +477,8 @@ class DesmumeMetalSettings {
       smaaPreset: smaaPreset ?? this.smaaPreset,
       visualTheme: visualTheme ?? this.visualTheme,
       gameVisualThemes: gameVisualThemes ?? this.gameVisualThemes,
+      lighting: lighting ?? this.lighting,
+      gameLightingOverrides: gameLightingOverrides ?? this.gameLightingOverrides,
     );
   }
 }
@@ -375,6 +546,7 @@ abstract final class DesmumeMetalInternalService {
         postFilter: (event['postFilter'] as num?)?.toInt().clamp(0, 7) ?? cur.postFilter,
         textureSmoothing: (event['textureSmoothing'] is bool) ? event['textureSmoothing'] as bool : cur.textureSmoothing,
         textureScaling: switch ((event['textureScaling'] as num?)?.toInt()) { 2 => 2, 4 => 4, 1 => 1, _ => cur.textureScaling },
+        textureFilterMode: (event['textureFilterMode'] as num?)?.toInt().clamp(0, 1) ?? cur.textureFilterMode,
         edgeMarking: (event['edgeMarking'] is bool) ? event['edgeMarking'] as bool : cur.edgeMarking,
         fogEnabled: (event['fogEnabled'] is bool) ? event['fogEnabled'] as bool : cur.fogEnabled,
         metalfxSpatial: (event['metalfxSpatial'] is bool) ? event['metalfxSpatial'] as bool : cur.metalfxSpatial,
@@ -395,6 +567,31 @@ abstract final class DesmumeMetalInternalService {
         updated = updated.withGameVisualTheme(
           event['gameKey'] as String,
           (event['visualTheme'] as num).toInt(),
+        );
+      }
+      final gKey = (event['gameKey'] is String) ? (event['gameKey'] as String) : '';
+      if (event['lightingPerGameReset'] == true && gKey.isNotEmpty) {
+        updated = updated.withoutGameLightingOverride(gKey);
+      } else if (event['lightingPerGame'] == true && gKey.isNotEmpty) {
+        final nextLighting = cur.effectiveLightingFor(gKey).copyWith(
+          aoMode: (event['aoMode'] as num?)?.toInt(),
+          aoDistance: (event['aoDistance'] as num?)?.toDouble(),
+          smoothedModels: event['smoothedModels'] is bool ? event['smoothedModels'] as bool : null,
+          billboardModels: event['billboardModels'] is bool ? event['billboardModels'] as bool : null,
+          sunShadows: event['sunShadows'] is bool ? event['sunShadows'] as bool : null,
+          rimLight: event['rimLight'] is bool ? event['rimLight'] as bool : null,
+        );
+        updated = updated.withGameLightingOverride(gKey, nextLighting);
+      } else if (event['aoMode'] is num) {
+        updated = updated.copyWith(
+          lighting: cur.lighting.copyWith(
+            aoMode: (event['aoMode'] as num).toInt(),
+            aoDistance: (event['aoDistance'] as num?)?.toDouble(),
+            smoothedModels: event['smoothedModels'] is bool ? event['smoothedModels'] as bool : null,
+            billboardModels: event['billboardModels'] is bool ? event['billboardModels'] as bool : null,
+            sunShadows: event['sunShadows'] is bool ? event['sunShadows'] as bool : null,
+            rimLight: event['rimLight'] is bool ? event['rimLight'] as bool : null,
+          ),
         );
       }
       await saveSettings(updated);
@@ -668,9 +865,19 @@ abstract final class DesmumeMetalInternalService {
 
     final gameKey = 'nds/${p.basename(originalRomPath)}';
     final effectiveTheme = settings.effectiveVisualThemeFor(gameKey);
+    final hasLightingOverride = settings.hasLightingOverrideFor(gameKey);
+    final effectiveLighting = settings.effectiveLightingFor(gameKey);
     final graphicsPayload = <String, Object?>{
       ...settings.toJson(),
       'visualTheme': effectiveTheme,
+      'textureFilterMode': settings.textureFilterMode,
+      'aoMode': effectiveLighting.aoMode,
+      'aoDistance': effectiveLighting.aoDistance,
+      'smoothedModels': effectiveLighting.smoothedModels,
+      'billboardModels': effectiveLighting.billboardModels,
+      'sunShadows': effectiveLighting.sunShadows,
+      'rimLight': effectiveLighting.rimLight,
+      'hasPerGameLightingOverride': hasLightingOverride,
       'firmwareLanguage': _firmwareLanguageForLocale(locale),
     };
 
@@ -685,7 +892,10 @@ abstract final class DesmumeMetalInternalService {
           'scale=${settings.resolutionScale}x metalfx=${settings.metalfxSpatial} '
           'fi=${settings.frameInterpMode} target_hz=${settings.frameInterpTargetHz} '
           'shadow=${settings.shadowMode} smaa=${settings.smaaPreset} filter=${settings.postFilter} '
-          'theme=$effectiveTheme '
+          'texf=${settings.textureFilterMode} ao=${effectiveLighting.aoMode}@${effectiveLighting.aoDistance.toStringAsFixed(1)} '
+          'smooth=${effectiveLighting.smoothedModels} bb=${effectiveLighting.billboardModels} '
+          'sun=${effectiveLighting.sunShadows} rim=${effectiveLighting.rimLight} '
+          'lOv=$hasLightingOverride theme=$effectiveTheme '
           'jit_prepared=$jitPrepared rom=${p.basename(originalRomPath)}\n';
       await logFile.writeAsString(header, mode: FileMode.append, flush: true);
     } catch (_) {}

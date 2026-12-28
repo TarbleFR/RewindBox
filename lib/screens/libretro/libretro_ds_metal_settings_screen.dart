@@ -197,6 +197,176 @@ class _LibretroDsMetalSettingsScreenState
             ],
           ),
 
+          // 1c. Per-game & default Lighting settings panel
+          _sectionCard(
+            theme,
+            _tr('Éclairage', 'Lighting'),
+            [
+              Text(
+                _tr('Occlusion ambiante', 'Ambient occlusion'),
+                style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<int>(
+                segments: [
+                  ButtonSegment(
+                    value: 0,
+                    label: Text(_tr('Désactivé', 'Off')),
+                  ),
+                  const ButtonSegment(
+                    value: 1,
+                    label: Text('SSAO'),
+                  ),
+                  const ButtonSegment(
+                    value: 2,
+                    label: Text('MXAO'),
+                  ),
+                ],
+                selected: {_s.lighting.aoMode.clamp(0, 2)},
+                onSelectionChanged: (v) {
+                  final nextL = _s.lighting.copyWith(aoMode: v.first);
+                  _update(_s.copyWith(
+                    lighting: nextL,
+                    shadowMode: nextL.anyEnabled ? 2 : 0,
+                  ));
+                },
+              ),
+              const SizedBox(height: 12),
+              Opacity(
+                opacity: _s.lighting.aoMode > 0 ? 1.0 : 0.42,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _tr('Distance d’occlusion', 'Occlusion distance'),
+                      style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 36,
+                          child: Text(
+                            _s.lighting.aoDistance.toStringAsFixed(1),
+                            style: theme.textTheme.bodyMedium,
+                          ),
+                        ),
+                        Expanded(
+                          child: Slider(
+                            value: _s.lighting.aoDistance.clamp(0.4, 3.0),
+                            min: 0.4,
+                            max: 3.0,
+                            divisions: 26,
+                            onChanged: _s.lighting.aoMode > 0
+                                ? (v) => _update(_s.copyWith(
+                                      lighting: _s.lighting.copyWith(aoDistance: v),
+                                    ))
+                                : null,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  _tr('Modèles lissés', 'Smoothed models'),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  _tr('Versions plus lisses des modèles du jeu', 'Smoother versions of game models'),
+                ),
+                value: _s.lighting.smoothedModels,
+                onChanged: (v) {
+                  final nextL = _s.lighting.copyWith(smoothedModels: v);
+                  _update(_s.copyWith(
+                    lighting: nextL,
+                    shadowMode: nextL.anyEnabled ? 2 : 0,
+                  ));
+                },
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  _tr('Modèles en volume', 'Billboard models'),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  _tr('Donne du relief aux éléments plats en 3D', 'Replace flat pictures with 3D models'),
+                ),
+                value: _s.lighting.billboardModels,
+                onChanged: (v) {
+                  final nextL = _s.lighting.copyWith(billboardModels: v);
+                  _update(_s.copyWith(
+                    lighting: nextL,
+                    shadowMode: nextL.anyEnabled ? 2 : 0,
+                  ));
+                },
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  _tr('Ombres solaires', 'Sun shadows'),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  _tr('Ombres projetées par le soleil', 'Shadows cast by the sun'),
+                ),
+                value: _s.lighting.sunShadows,
+                onChanged: (v) {
+                  final nextL = _s.lighting.copyWith(sunShadows: v);
+                  _update(_s.copyWith(
+                    lighting: nextL,
+                    shadowMode: nextL.anyEnabled ? 2 : 0,
+                  ));
+                },
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  _tr('Lumière de contour', 'Rim light'),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  _tr('Éclairage subtil le long des bords des objets', 'Light along the edges of objects'),
+                ),
+                value: _s.lighting.rimLight,
+                onChanged: (v) {
+                  final nextL = _s.lighting.copyWith(rimLight: v);
+                  _update(_s.copyWith(
+                    lighting: nextL,
+                    shadowMode: nextL.anyEnabled ? 2 : 0,
+                  ));
+                },
+              ),
+              const SizedBox(height: 4),
+              Text(
+                _tr(
+                  'Réglages par défaut. Chaque jeu peut être ajusté en direct depuis le menu pause en jeu.',
+                  'Default settings. Each game can be tuned live from the in-game pause menu.',
+                ),
+                style: theme.textTheme.bodySmall,
+              ),
+              if (_s.gameLightingOverrides.isNotEmpty)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => _update(_s.copyWith(
+                      gameLightingOverrides: const <String, DesmumeMetalLightingSettings>{},
+                    )),
+                    child: Text(
+                      _tr('Réinitialiser les réglages par jeu', 'Reset per-game lighting overrides'),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+
           // 2. MetalFX & Metal Frame Interpolation (requested graphics options)
           _sectionCard(
             theme,
