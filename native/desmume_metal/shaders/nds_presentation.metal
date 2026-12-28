@@ -1831,7 +1831,7 @@ static inline half3 apply_fused_post_enhance(
                 switch (themeId) {
                     case 1u: deepShadow = rgb * half3(0.64h, 0.68h, 0.78h); break; // Racing & Arcade
                     case 2u: deepShadow = rgb * half3(0.52h, 0.56h, 0.66h); break; // Cozy & Pastel
-                    case 4u: deepShadow = rgb * half3(0.50h, 0.52h, 0.64h); break; // RPG & Dark Worlds
+                    case 4u: deepShadow = rgb * half3(0.42h, 0.45h, 0.58h); break; // RPG & Dark Worlds
                     default: deepShadow = rgb * half3(0.54h, 0.58h, 0.68h); break; // 3D Adventure & Action
                 }
             } else {
@@ -1839,7 +1839,7 @@ static inline half3 apply_fused_post_enhance(
                 switch (themeId) {
                     case 1u: base = half3(0.26h, 0.29h, 0.38h); break;
                     case 2u: base = half3(0.14h, 0.17h, 0.28h); break;
-                    case 4u: base = half3(0.24h, 0.26h, 0.35h); break;
+                    case 4u: base = half3(0.18h, 0.20h, 0.30h); break;
                     default: base = half3(0.18h, 0.21h, 0.32h); break;
                 }
                 deepShadow = rgb * (rgb * 0.22h + base);

@@ -149,8 +149,8 @@ static inline ThemeLightingSpec GetThemeLightingSpec(uint32_t themeId) {
             return {-0.58f, 0.78f, 0.24f, 0.44f, {0.64f, 0.68f, 0.78f}, 0.86f, 0.03f, 0.24f, 0.36f, 1.30f};
         case 2u: // Cozy & Pastel (Animal Crossing, Pokemon, Nintendogs): elongated golden afternoon
             return {-0.82f, 0.50f, 0.28f, 0.72f, {0.44f, 0.48f, 0.60f}, 0.74f, 0.08f, 0.30f, 0.44f, 1.35f};
-        case 4u: // RPG & Dark Worlds (Suikoden, DQ, FF, Golden Sun): sculpted exploration shadows
-            return {-0.68f, 0.66f, 0.32f, 0.64f, {0.48f, 0.50f, 0.62f}, 0.74f, 0.05f, 0.36f, 0.44f, 1.35f};
+        case 4u: // RPG & Dark Worlds (Suikoden, DQ, FF, Golden Sun): true cast shadows + sculpted character/structure depth
+            return {-0.78f, 0.55f, 0.28f, 0.76f, {0.40f, 0.43f, 0.56f}, 0.68f, 0.07f, 0.36f, 0.46f, 1.05f};
         case 3u: // 3D Adventure & Action (balanced fallback)
         default:
             return {-0.74f, 0.61f, 0.28f, 0.64f, {0.46f, 0.50f, 0.62f}, 0.78f, 0.06f, 0.28f, 0.40f, 1.35f};
@@ -671,7 +671,6 @@ public:
         smoothGroundUp_[2] = -0.643f;
         hasSmoothGroundUp_ = false;
         smoothShadowSpan_ = 0.0f;
-        rpgBattleBlend_ = 0.0f;
         gRbMetalDirect2D3D.rendererReady = 0;
         // Mirror Render3D::Reset() without faulting 19.66 MiB of unused CPU _3DFramebufferMain.
         _clearColor6665.color = 0;
@@ -3844,25 +3843,7 @@ private:
         std::memcpy(nBuf.contents, packedNormalsScratch_.data(), totalVerts * sizeof(uint32_t));
 
         // Pass 4: Build theme-calibrated texel-snapped orthographic Sun VP matrix (1536x1536, scale-invariant)
-        ThemeLightingSpec ts = GetThemeLightingSpec(activeVisualTheme_);
-        if (activeVisualTheme_ == 4u) {
-            // Smooth RPG exploration vs battle balance (no ROM hacks, purely depth-spread driven):
-            // wide scenes (exploration) accentuate character volume/silhouettes;
-            // compact framed scenes (battles) soften global environment shadows while keeping crisp rim & AO.
-            const float depthRatio = wP92 / std::max(wP05, 1e-4f);
-            const float targetBattle = 1.0f - std::clamp((depthRatio - 2.2f) / 2.2f, 0.0f, 1.0f);
-            rpgBattleBlend_ += 0.12f * (targetBattle - rpgBattleBlend_);
-            const float bt = std::clamp(rpgBattleBlend_, 0.0f, 1.0f);
-            ts.shadowStrength = ts.shadowStrength + (0.36f - ts.shadowStrength) * bt;
-            ts.shadowTint[0] = ts.shadowTint[0] + (0.68f - ts.shadowTint[0]) * bt;
-            ts.shadowTint[1] = ts.shadowTint[1] + (0.70f - ts.shadowTint[1]) * bt;
-            ts.shadowTint[2] = ts.shadowTint[2] + (0.78f - ts.shadowTint[2]) * bt;
-            ts.backFloor = ts.backFloor + (0.86f - ts.backFloor) * bt;
-            ts.rimStrength = ts.rimStrength + (0.38f - ts.rimStrength) * bt;
-            ts.smoothNormalStrength = ts.smoothNormalStrength + (0.42f - ts.smoothNormalStrength) * bt;
-        } else {
-            rpgBattleBlend_ = 0.0f;
-        }
+        const ThemeLightingSpec ts = GetThemeLightingSpec(activeVisualTheme_);
         std::memset(&enhUniforms_, 0, sizeof(enhUniforms_));
         const float lRaw[3] = {
             ts.sunR * W_right[0] + ts.sunU * W_up[0] + ts.sunF * W_fwd[0],
@@ -3896,13 +3877,15 @@ private:
             }
         }
 
-        hasSunShadowThisFrame_ = (finalCasterVerts >= 3u) && (wP92 > wP05 * 1.08f);
+        hasSunShadowThisFrame_ = (finalCasterVerts >= 3u) && (wP92 > wP05 * 1.015f);
         float maxSpan = sceneSpan;
         float texelWorld = maxSpan / float(kSunShadowMapSize);
         if (hasSunShadowThisFrame_) {
             const float focusMaxW = (activeVisualTheme_ == 1u)
                 ? std::min(maxW, std::max(wP50 * 2.2f, wP92 * 0.82f))
-                : std::min(maxW, std::max(wP92 * 1.35f, wP50 * 4.0f));
+                : ((activeVisualTheme_ == 4u)
+                    ? std::min(maxW, std::max(wP92 * 1.20f, wP50 * 3.0f))
+                    : std::min(maxW, std::max(wP92 * 1.35f, wP50 * 4.0f)));
             float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
             size_t focusedCount = 0u;
             for (const DrawBatch& b : batches_) {
@@ -4030,9 +4013,9 @@ private:
             farStart = wP50 * 1.05f;
             farEnd = wP50 * 2.05f;
         } else if (activeVisualTheme_ == 4u) {
-            const float bt = std::clamp(rpgBattleBlend_, 0.0f, 1.0f);
-            farStart = wP50 * (1.65f - 0.65f * bt);
-            farEnd = wP50 * (3.00f - 1.15f * bt);
+            // Preserve crisp cast shadows across short & medium distance characters, monsters, and 3D structures.
+            farStart = wP50 * 2.15f;
+            farEnd = wP50 * 3.85f;
         }
         enhUniforms_.farStartW = std::max(farStart, 1e-4f);
         enhUniforms_.farEndW = std::max(farEnd, enhUniforms_.farStartW * 1.15f + 1e-3f);
@@ -4230,7 +4213,6 @@ private:
         smoothGroundUp_[2] = -0.643f;
         hasSmoothGroundUp_ = false;
         smoothShadowSpan_ = 0.0f;
-        rpgBattleBlend_ = 0.0f;
         targetW_ = targetH_ = 0;
     }
 
@@ -4700,7 +4682,6 @@ private:
     float smoothGroundUp_[3] = {0.0f, 0.766f, -0.643f};
     bool hasSmoothGroundUp_ = false;
     float smoothShadowSpan_ = 0.0f;
-    float rpgBattleBlend_ = 0.0f;
     Nds3DEnhanceUniforms enhUniforms_{};
     bool hasSunShadowThisFrame_ = false;
     size_t texStageOffset_[2] = {0, 0};

@@ -1085,7 +1085,7 @@ static inline half3 sh_theme_deep_shadow(half3 rgb, uint shadowModePacked) {
         switch (themeId) {
             case 1u: return rgb * half3(0.64h, 0.68h, 0.78h); // Racing & Arcade
             case 2u: return rgb * half3(0.52h, 0.56h, 0.66h); // Cozy & Pastel
-            case 4u: return rgb * half3(0.50h, 0.52h, 0.64h); // RPG & Dark Worlds
+            case 4u: return rgb * half3(0.42h, 0.45h, 0.58h); // RPG & Dark Worlds
             default: return rgb * half3(0.54h, 0.58h, 0.68h); // 3D Adventure & Action
         }
     }
@@ -1093,7 +1093,7 @@ static inline half3 sh_theme_deep_shadow(half3 rgb, uint shadowModePacked) {
     switch (themeId) {
         case 1u: base = half3(0.26h, 0.29h, 0.38h); break;
         case 2u: base = half3(0.14h, 0.17h, 0.28h); break;
-        case 4u: base = half3(0.24h, 0.26h, 0.35h); break;
+        case 4u: base = half3(0.18h, 0.20h, 0.30h); break;
         default: base = half3(0.18h, 0.21h, 0.32h); break;
     }
     return rgb * (rgb * 0.22h + base);
@@ -1128,8 +1128,12 @@ kernel void nds3d_shadow_depth_down(
     const float zC = min(sh_linear_depth(dC, p.useWBuffer), 65000.0f);
     const uint themeId = (p.shadowMode >> 3u) & 7u;
     const float farFade = (p.useWBuffer != 0u)
-        ? ((themeId == 1u) ? (1.0f - smoothstep(0.42f, 0.76f, dC)) : (1.0f - smoothstep(0.58f, 0.90f, dC)))
-        : ((themeId == 1u) ? (1.0f - smoothstep(0.955f, 0.990f, dC)) : (1.0f - smoothstep(0.975f, 0.995f, dC)));
+        ? ((themeId == 1u) ? (1.0f - smoothstep(0.42f, 0.76f, dC))
+                           : ((themeId == 4u) ? (1.0f - smoothstep(0.72f, 0.93f, dC))
+                                              : (1.0f - smoothstep(0.58f, 0.90f, dC))))
+        : ((themeId == 1u) ? (1.0f - smoothstep(0.955f, 0.990f, dC))
+                           : ((themeId == 4u) ? (1.0f - smoothstep(0.985f, 0.997f, dC))
+                                              : (1.0f - smoothstep(0.975f, 0.995f, dC))));
     const float nearFade = smoothstep(0.0015f, 0.015f, dC) * farFade;
     outLinDepth.write(half4(half(nearFade), half(zC), 0.0h, 1.0h), gid);
 }
@@ -1211,12 +1215,12 @@ kernel void nds3d_shadow_map(
             mxaoBase = 0.36f;
             mxaoMinVis = 0.64f;
         } else if (themeId == 4u) {
-            mxaoBase = 0.34f;
-            mxaoMinVis = 0.66f;
+            mxaoBase = 0.46f;
+            mxaoMinVis = 0.54f;
         }
-        const float tightMul = (themeId == 1u) ? 4.2f : ((shMode >= 2u) ? 5.5f : 4.5f);
-        const float wideMul  = (themeId == 1u) ? 10.5f : ((shMode >= 2u) ? 15.5f : 12.5f);
-        const float ndBias   = (themeId == 1u) ? 0.16f : 0.12f;
+        const float tightMul = (themeId == 1u) ? 4.2f : ((themeId == 4u) ? 5.8f : ((shMode >= 2u) ? 5.5f : 4.5f));
+        const float wideMul  = (themeId == 1u) ? 10.5f : ((themeId == 4u) ? 16.0f : ((shMode >= 2u) ? 15.5f : 12.5f));
+        const float ndBias   = (themeId == 1u) ? 0.16f : ((themeId == 4u) ? 0.10f : 0.12f);
         const float rTightWorld = dsPxWorld * tightMul;
         const float rWideWorld  = dsPxWorld * wideMul;
         const float rTightSh = clamp(pxPerDsSh * tightMul, 1.5f, 16.0f);
@@ -1279,9 +1283,9 @@ kernel void nds3d_shadow_map(
         sscsAoBase = 0.36f;
         sscsMinVis = 0.48f;
     } else if (themeId == 4u) {
-        sscsCastBase = 0.38f;
-        sscsAoBase = 0.24f;
-        sscsMinVis = 0.60f;
+        sscsCastBase = 0.56f;
+        sscsAoBase = 0.38f;
+        sscsMinVis = 0.46f;
     }
     const float3 sunDir = float3(-0.66f, 0.68f, -0.32f) * rsqrt(0.66f * 0.66f + 0.68f * 0.68f + 0.32f * 0.32f);
     const float maxRayWorld = dsPxWorld * ((shMode >= 2u) ? 32.0f : 24.0f);
