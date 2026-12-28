@@ -7791,7 +7791,7 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
                     ctx->m4ComputeBoundSetWritesTex[boundSet] = true;
                     ctx->m4ComputeBoundSetWriteTexOpaque[boundSet] = true;
                 }
-            } else if (rec.hasTextures != 0u || rec.isBuffer != 0u) {
+            } else if (rec.hasTextures != 0u) {
                 ctx->m4ComputeBoundSetReadsTex[boundSet] = true;
                 ctx->m4ComputeBoundSetReadTexOpaque[boundSet] = true;
             }
