@@ -2399,7 +2399,19 @@ vertex Nds3DVOutEnh nds3d_geometry_vertex_enh(uint vid [[vertex_id]],
     Nds3DVOutEnh o;
     o.position = float4(v.position.x, v.position.y, 0.5f * (v.position.z + v.position.w), v.position.w);
     o.texCoord = v.texCoord;
-    o.color = half4(float4(v.color) * (1.0f / 255.0f));
+    float3 vc = float3(v.color.rgb) * (1.0f / 255.0f);
+    if ((enh.flags & 32u) != 0u) {
+        // Attenuate dark angular low-poly DS native Vertex AO while preserving pure black,
+        // full white, and all saturated colored vertex lighting (torches, spells, sunsets).
+        const float vMax = max(vc.r, max(vc.g, vc.b));
+        const float vMin = min(vc.r, min(vc.g, vc.b));
+        const float vChroma = vMax - vMin;
+        const float neutralMask = (1.0f - smoothstep(0.08f, 0.20f, vChroma)) *
+                                  smoothstep(0.08f, 0.18f, vMax) *
+                                  (1.0f - smoothstep(0.68f, 0.86f, vMax));
+        vc = mix(vc, pow(max(vc, float3(1e-4f)), float3(0.72f)), 0.44f * neutralMask);
+    }
+    o.color = half4(half3(vc), half(float(v.color.a) * (1.0f / 255.0f)));
     o.clipW = v.position.w;
     const float3 eyePos = nds3d_eye_pos(v.position);
     const char4 pn = smoothNormals[vid];
@@ -2549,8 +2561,15 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
 
     // C. Directional Sun Shadow (theme-calibrated cool bounce + subtle sunlit key lift)
     if ((enh.flags & 1u) != 0u) {
-        const half effShadowStr = isRacing ? mix(half(enh.sunDir.w), min(half(enh.sunDir.w) + 0.24h, 0.86h), tunnelBoost)
-                                           : half(enh.sunDir.w);
+        half effShadowStr = isRacing ? mix(half(enh.sunDir.w), min(half(enh.sunDir.w) + 0.24h, 0.86h), tunnelBoost)
+                                     : half(enh.sunDir.w);
+        if ((enh.flags & 64u) != 0u) {
+            // RPG theme: attenuate shadows on steep distant cave/combat walls while keeping
+            // full sculpted cast shadows on characters, monsters, and foreground/exploration ground.
+            const float rpgFarWall = smoothstep(enh.farStartW * 0.62f, enh.farStartW * 1.15f, in.clipW) *
+                                     (1.0f - smoothstep(0.32f, 0.56f, abs(float(upDot))));
+            effShadowStr *= mix(1.0h, 0.42h, half(rpgFarWall));
+        }
         const half3 effShadowTint = isRacing ? mix(half3(enh.shadowTint.xyz), half3(0.32h, 0.36h, 0.48h), tunnelBoost * 0.80h)
                                              : half3(enh.shadowTint.xyz);
         const half shFactor = mix(1.0h, sunVis, effShadowStr * shadeScale);

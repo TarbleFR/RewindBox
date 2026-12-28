@@ -1297,7 +1297,7 @@ static uint32_t DetectAutoVisualTheme(const std::string& ndsPath, std::string& o
         if (matchesAny({"YDQ", "YV4", "YV5", "YV6", "AJR", "CJR", "AFF", "YF4", "A7F", "CFQ",
                         "BFX", "A8F", "BO5", "BRJ", "BMJ", "CDV", "TDV", "AEO", "YEO", "BJ3",
                         "ACV", "ACB", "YR9", "ARJ", "CLJ", "YEE", "BEE", "BE8", "AWL", "YFE",
-                        "BFE", "AWR", "AW2", "ABH", "ADW", "BD2", "YG4"})) {
+                        "BFE", "AWR", "AW2", "ABH", "ADW", "BD2", "YG4", "YKU", "C6P"})) {
             return NEO_NDS_THEME_RPG_DARK;
         }
         // 5: 2D & Hybrid (zero synthetic 3D shadows)
@@ -2798,9 +2798,9 @@ static void Core_SetLightingConfig(const NeoDesmumeMetalLightingConfig* cfg) {
     const bool billboard = (cfg->billboardModels != 0u);
     const bool sun = (cfg->sunShadows != 0u);
     const bool rim = (cfg->rimLight != 0u);
-    const uint32_t texf = (cfg->textureFilterMode <= NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC)
+    const uint32_t texf = (cfg->textureFilterMode <= NEO_NDS_TEX_FILTER_NATIVE)
                               ? cfg->textureFilterMode
-                              : NEO_NDS_TEX_FILTER_KUWAHARA_DIR_CUBIC;
+                              : NEO_NDS_TEX_FILTER_AUTO;
     inst->lightingAoMode.store(aoMode, std::memory_order_relaxed);
     inst->lightingAoDistance.store(aoDist, std::memory_order_relaxed);
     inst->lightingSmoothedModels.store(smooth, std::memory_order_relaxed);

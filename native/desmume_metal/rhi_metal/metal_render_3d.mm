@@ -4282,11 +4282,15 @@ private:
         enhUniforms_.shadowTint[1] = ts.shadowTint[1];
         enhUniforms_.shadowTint[2] = ts.shadowTint[2];
         enhUniforms_.shadowTint[3] = ts.backFloor;
+        const bool enableVertexAoAtten =
+            (activeSunShadows_ || activeSmoothedModels_ || activeAoMode_ > 0u) && (activeVisualTheme_ != 5u);
         enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) |
                              (activeRimLight_ ? 2u : 0u) |
                              (activeSmoothedModels_ ? 4u : 0u) |
                              ((activeVisualTheme_ == 1u) ? 8u : 0u) |
-                             (activeBillboardModels_ ? 16u : 0u);
+                             (activeBillboardModels_ ? 16u : 0u) |
+                             (enableVertexAoAtten ? 32u : 0u) |
+                             ((activeVisualTheme_ == 4u) ? 64u : 0u);
         // Scale-invariant camera-distance falloff: exclude distant sky/hills/backdrop from shadow & lighting tint.
         float farStart = wP50 * 1.85f;
         float farEnd = wP50 * 3.40f;
