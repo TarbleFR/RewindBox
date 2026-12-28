@@ -1,0 +1,32 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 00000000..11111111 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14749,11 +14749,10 @@
+     uint64_t now = bp_now();
+     return now >= last && now - last < cd;
+ }
+-// RewindBox (patch 0546 / 0555 / 0559): default non-3D Nominal idle prewarm to 4 workers
+-// (Seg 89 proved 6 workers drained 1515/14841 vs 1608/14870 at 4w in Seg 84 while spiking
+-// pageouts=122769, decompressions=55862, compressed=689 MiB and other-process CPU=39%).
+-// Keep RB_FLOOR_NOMINAL_IDLE_6 opt-in via S2A_RB_WARM_IDLE_WORKERS=6; keep 0555 shlib cap=60
+-// and boot_stages=512/boot_psos=384. Fair idle stays at 3 (0539).
++// RewindBox (patch 0546 / 0555 / 0559 / 0563): restore non-3D Nominal idle prewarm default to 6
++// workers (Seg 92 at 4w drained only 391/14837 before F105 active 3D -> 5119.1 ms submit_msl_blocked,
++// vs 981/14841 and 0.000 ms in Seg 89 at 6w; Seg 92 compressed=854 MiB / fp=3972 MiB were higher
++// than Seg 89 yet callback_hz stayed 59.99 Hz). Override via S2A_RB_WARM_IDLE_WORKERS.
+ static int rb_warm_idle_workers_for(int thermal) {
+     static _Atomic int env_v = -2;
+     int e_n = atomic_load_explicit(&env_v, memory_order_relaxed);
+@@ -14772,9 +14771,9 @@
+     if (thermal == 0 && NSProcessInfo.processInfo.processorCount >= 6) {
+ #if TARGET_OS_IPHONE
+         uint64_t room = rb_ios_headroom();
+-        if (room == UINT64_MAX || room > (2048ull << 20)) return 4;
++        if (room == UINT64_MAX || room > (2048ull << 20)) return 6;
+ #else
+-        return 4;
++        return 6;
+ #endif
+     }
+     return 3;
