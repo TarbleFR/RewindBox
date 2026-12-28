@@ -33,7 +33,7 @@ using VideoCore::PixelFormat;
 using VideoCore::SurfaceType;
 using VideoCore::TextureType;
 
-constexpr u64 UPLOAD_BUFFER_SIZE = 8_MiB;
+constexpr u64 UPLOAD_BUFFER_SIZE = 16_MiB;
 constexpr u64 DOWNLOAD_BUFFER_SIZE = 4_MiB;
 
 bool IsDepthFormat(MTLPixelFormat fmt) {
