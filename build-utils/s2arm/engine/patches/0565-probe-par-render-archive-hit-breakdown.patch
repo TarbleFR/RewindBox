@@ -1,0 +1,103 @@
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 00000000..11111111 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -1446,11 +1446,13 @@
+ }
+ // RewindBox (patch 0313): how this thread's last par_render got its pipeline, for the required lane's long waits (nvn_mtl.m ppq_build, pso_pend_take):
+ //   1 from an archive, 2 compiled (rb_par_last_compile_ns in the compiler), 3 the same key another thread was building
+-static _Thread_local uint8_t rb_par_last_way; static _Thread_local uint64_t rb_par_last_compile_ns;
++static _Thread_local uint8_t rb_par_last_way, rb_par_last_src;
++static _Thread_local uint64_t rb_par_last_compile_ns, rb_par_last_open_ns, rb_par_last_lookup_ns;
+ // Build a render pipeline through the archive. key = par_rkey(...), nil = not archived (built as before)
+ static id<MTLRenderPipelineState> par_render(MTLRenderPipelineDescriptor *d, NSString *key, NSError **e) {
+     rb_archive_note_startup(key);
+-    rb_par_last_way = 0; rb_par_last_compile_ns = 0;
++    rb_par_last_way = 0; rb_par_last_src = 0; rb_par_last_compile_ns = 0;
++    rb_par_last_open_ns = 0; rb_par_last_lookup_ns = 0;
+ #ifdef RB_PAR_BG_YIELD
+     // Yield BEFORE claiming a ParFlight slot so a sleeping background worker
+     // never blocks an urgent draw on par_fl_enter() for 3,000 ms.
+@@ -1602,34 +1604,43 @@
+ }
+ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NSString *key, NSError **e) {
+     BOOL rebuild=par_reference_rebuild(key);
++    uint64_t rb_ot0 = bp_now(), rb_ot1 = rb_ot0;
+     id<MTLBinaryArchive> b = rebuild ? nil : par_bundle_for(key);
++    rb_ot1 = bp_now(); rb_par_last_open_ns += rb_ot1 - rb_ot0;
+     if (b) {   // a miss (another OS / GPU than the package was made for) is no error: the device's archive and the compiler follow
+         d.binaryArchives = @[b];
+         id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
++        uint64_t rb_lt1 = bp_now(); rb_par_last_lookup_ns += rb_lt1 - rb_ot1;
+         d.binaryArchives = nil;
+-        if (ps) { rb_pso_track(ps, RB_RENDER, key, YES); par_count(1); par_scope_result(0, 1); rb_par_last_way = 1; return ps; }
+-    }
++        if (ps) { rb_pso_track(ps, RB_RENDER, key, YES); par_count(1); par_scope_result(0, 1); rb_par_last_way = 1; rb_par_last_src = 'b'; return ps; }
++    }
++    rb_ot0 = bp_now();
+     id<MTLBinaryArchive> a = rebuild ? nil : par_archive_for(key);
++    rb_ot1 = bp_now(); rb_par_last_open_ns += rb_ot1 - rb_ot0;
+     if (a) {
+         d.binaryArchives = @[a];
+         id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
++        uint64_t rb_lt1 = bp_now(); rb_par_last_lookup_ns += rb_lt1 - rb_ot1;
+         d.binaryArchives = nil;
+         if (ps) {
+-            rb_pso_track(ps, RB_RENDER, key, YES); par_count(1); par_scope_result(0, 1); rb_par_last_way = 1;
++            rb_pso_track(ps, RB_RENDER, key, YES); par_count(1); par_scope_result(0, 1); rb_par_last_way = 1; rb_par_last_src = 'a';
+             if (par_try_claim_compact(key)) par_note_ex(key, d, YES);
+             return ps;
+         }
+         par_drop(key);
+     }
++    rb_ot0 = bp_now();
+     id<MTLBinaryArchive> legacy = rebuild ? nil : par_legacy_for(key);
++    rb_ot1 = bp_now(); rb_par_last_open_ns += rb_ot1 - rb_ot0;
+     if (legacy) {
+         d.binaryArchives = @[legacy];
+         id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil];
++        uint64_t rb_lt1 = bp_now(); rb_par_last_lookup_ns += rb_lt1 - rb_ot1;
+         d.binaryArchives = nil;
+         if (ps) {
+             atomic_fetch_add_explicit(&g_par_legacy_hits, 1, memory_order_relaxed);
+             rb_pso_track(ps, RB_RENDER, key, YES);
+-            par_count(1); par_scope_result(0, 1); rb_par_last_way = 1;
++            par_count(1); par_scope_result(0, 1); rb_par_last_way = 1; rb_par_last_src = 'l';
+             if (par_try_claim_legacy_promote(key)) par_note(key, d);
+             return ps;
+         }
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 00000000..11111111 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -19981,7 +19981,7 @@
+ static unsigned g_async_frame_probes;
+ static int g_async_early;
+ #define PSO_PEND_MAX 384
+-static struct { pso_key k; id<MTLRenderPipelineState> ps; NSError *error; int used, done, late, stuck; uint8_t rb_way; uint64_t rb_began, rb_build_ns, rb_compile_ns; } g_pp[PSO_PEND_MAX];   // rb_*: RewindBox (patch 0313), set by ppq_build with done   // late: the submit thread already waited its limit for it once (pso_pend_take); stuck: a draw that cannot be skipped waited the unsafe cap for it
++static struct { pso_key k; id<MTLRenderPipelineState> ps; NSError *error; int used, done, late, stuck; uint8_t rb_way, rb_src; uint64_t rb_began, rb_build_ns, rb_compile_ns, rb_open_ns, rb_lookup_ns; } g_pp[PSO_PEND_MAX];   // rb_*: RewindBox (patch 0313), set by ppq_build with done   // late: the submit thread already waited its limit for it once (pso_pend_take); stuck: a draw that cannot be skipped waited the unsafe cap for it
+ static pthread_mutex_t g_pp_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_pp_cv = PTHREAD_COND_INITIALIZER;
+ static uint64_t g_pp_submit_mark, g_pp_kicked, g_pp_taken, g_pp_dropped;   // Whether this submission has already been predicted (by submission serial); cumulative kicked / taken / dropped untaken (pso_pend_kick) counts
+ // RewindBox (patch 0069): every pipeline kicked to the background went to the global queue at once, without bound, and a draw that needed its own waited for it behind the others
+@@ -20042,7 +20042,7 @@
+     t_rb_msl_urgent = prev_urgent;
+     uint64_t b1=bp_now();
+     pthread_mutex_lock(&g_pp_mu); g_pp[slot].ps = ps; g_pp[slot].error = rb_async_pso() ? e : nil;
+-    g_pp[slot].rb_way=rb_par_last_way; g_pp[slot].rb_began=b0; g_pp[slot].rb_build_ns=b0 ? b1-b0 : 0; g_pp[slot].rb_compile_ns=rb_par_last_compile_ns;   // RewindBox (patch 0313)
++    g_pp[slot].rb_way=rb_par_last_way; g_pp[slot].rb_src=rb_par_last_src; g_pp[slot].rb_began=b0; g_pp[slot].rb_build_ns=b0 ? b1-b0 : 0; g_pp[slot].rb_compile_ns=rb_par_last_compile_ns; g_pp[slot].rb_open_ns=rb_par_last_open_ns; g_pp[slot].rb_lookup_ns=rb_par_last_lookup_ns;   // RewindBox (patch 0313 / 0565)
+     g_pp[slot].done = 1; pthread_cond_broadcast(&g_pp_cv); pthread_mutex_unlock(&g_pp_mu);
+ }
+ static int ppq_waiting(int i) { return i >= 0 && g_pp[i].used && !g_pp[i].done && !g_ppq[i].run && g_ppq[i].d; }   // caller holds g_pp_mu
+@@ -20410,9 +20410,10 @@
+     const char *way = !g_pp[at].done ? "not finished when the wait ended" : g_pp[at].rb_way == 1 ? "found it in a pipeline archive" : g_pp[at].rb_way == 2 ? "compiled it (no archive held it)" :
+                       g_pp[at].rb_way == 3 ? "waited for the same pipeline another thread was building" : "came from a build that did not go through the archive";
+     double began = g_pp[at].done && g_pp[at].rb_began ? ((double)g_pp[at].rb_began - (double)w0) / 1e6 : 0;
+-    MLOG("【红】 RewindBox (patch 0313): long pipeline wait #%llu frame %llu: %.0f ms (%s); its build %s, %.1f ms in all, %.1f ms of them in the compiler, starting %.0f ms %s the wait",
++    MLOG("【红】 RewindBox (patch 0313): long pipeline wait #%llu frame %llu: %.0f ms (%s); its build %s, %.1f ms in all, %.1f ms of them in the compiler (archive open %.1f ms, lookup %.1f ms, src %c), starting %.0f ms %s the wait",
+          (unsigned long long)n, (unsigned long long)atomic_load(&g_cur_frame), (w1 - w0) / 1e6, required ? "required" : may_skip ? "skippable" : "not skippable", way,
+-         g_pp[at].rb_build_ns / 1e6, g_pp[at].rb_compile_ns / 1e6, began < 0 ? -began : began, began < 0 ? "before" : "after");
++         g_pp[at].rb_build_ns / 1e6, g_pp[at].rb_compile_ns / 1e6, g_pp[at].rb_open_ns / 1e6, g_pp[at].rb_lookup_ns / 1e6,
++         g_pp[at].rb_src ? (char)g_pp[at].rb_src : '?', began < 0 ? -began : began, began < 0 ? "before" : "after");
+ }
+ #include "rb_fluid_pso_rule.h"
+ static id<MTLRenderPipelineState> pso_pend_take_ex(const pso_key *k, int *timed_out, int may_skip, int storage_writes) {   // Called by the submit thread: if it is in the table, wait for it to finish compiling and take it; otherwise return nil. *timed_out: 1 = past its own limit (late), 2 = the frame's budget ran out
