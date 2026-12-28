@@ -1295,6 +1295,20 @@ kernel void nds_vec2d_plan_kernel(
     const bool hEqD = nds2d_rgba_dist_sq(pxH, pxDiag) < eqTolSq;
 
     if (eEqH && eEqV && vEqD) {
+        if (!alphaOverlay && softPixels) {
+            const half3 lumaW = half3(0.2126h, 0.7152h, 0.0722h);
+            const half3 rawO = tile[cy * 20 + (cx - sx)].rgb;
+            const half3 rawT = tile[(cy - sy) * 20 + cx].rgb;
+            const half lE = dot(E.rgb, lumaW);
+            const half lH = dot(pxH.rgb, lumaW);
+            const half lV = dot(pxV.rgb, lumaW);
+            const half lO = dot(rawO, lumaW);
+            const half lT = dot(rawT, lumaW);
+            const half lMin = min(lE, min(min(lH, lV), min(lO, lT)));
+            const half lMax = max(lE, max(max(lH, lV), max(lO, lT)));
+            outPlan.write(uint4(((lMax - lMin) > 0.020h) ? 0x80u : 0u, 0u, 0u, 0u), gid);
+            return;
+        }
         outPlan.write(uint4(0u, 0u, 0u, 0u), gid);
         return;
     }
@@ -1647,7 +1661,7 @@ fragment half4 nds_present_vector2d_plan_fragment(
     const bool softPixels = (u.postFilter >= 6u);
     half3 rgb = sample_2d_xbrz_from_plan(
         tex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, softPixels).rgba.rgb;
-    if (softPixels) {
+    if (softPixels && plan != 0u) {
         const half hdStrength = ((plan & 0x0Fu) <= 1u) ? 1.0h : 0.86h;
         rgb = nds2d_hd2d_enhance(tex, ip, int2(256, 192), rgb, hdStrength);
     }
@@ -1719,7 +1733,7 @@ fragment half4 nds_present_direct3d_base_vec2d_plan_fragment(
         const uint plan = underPlanTex.read(qid).r;
         half3 underRgb = sample_2d_xbrz_from_plan(
             underTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb;
-        if (u.postFilter >= 6u && !blendUnder) {
+        if (u.postFilter >= 6u && !blendUnder && plan != 0u) {
             const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.72h : 0.56h;
             underRgb = nds2d_hd2d_enhance(underTex, ip, int2(256, 192), underRgb, bgStrength);
         }
@@ -2027,7 +2041,7 @@ fragment half4 nds_present_direct3d_base_vec2d_plan_enh_fragment(
         const uint plan = underPlanTex.read(qid).r;
         half3 underRgb = sample_2d_xbrz_from_plan(
             underTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb;
-        if (u.postFilter >= 6u && !blendUnder) {
+        if (u.postFilter >= 6u && !blendUnder && plan != 0u) {
             const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.72h : 0.56h;
             underRgb = nds2d_hd2d_enhance(underTex, ip, int2(256, 192), underRgb, bgStrength);
         }
