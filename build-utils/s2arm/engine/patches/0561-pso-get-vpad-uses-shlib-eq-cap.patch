@@ -1,0 +1,22 @@
+RewindBox (patch 0561): use shlib depth-EQ skip cap (60f) for vertex-padding compiles in pso_get_
+
+- Seg 89 (IPA 989) hit 1128.78 ms submit_shared_wait on frame 1469 (draws_skipped_pso=1,
+  msl_source_count=1 / 967.08 ms) and draws_skipped_pso=422 in F301..600.
+- Apply rb_first_cur_shlib_eq_cap() (60 frames) when pso_get_ is awaiting a missing vertex
+  padding compile (pad && !vp_fn(vs, pad)), keeping 12 frames for fast PSO-only misses.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index b8d31d8f0..cb8928386 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -20981,7 +20981,9 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+             // RewindBox (patch 0521): keep the 90-frame flight window across the
+             // library -> PSO / vpad handoff before kicking the next async stage.
+             const int allow_flight=in_flight || (can_kick && rb_first_handoff_flight_on());
+-            const unsigned eq_cap=rb_first_cur_eq_cap();
++            // RewindBox (patch 0561): apply S2A_RB_FIRST_SHLIB_EQ_CAP (60 frames) when waiting on
++            // a vertex-padding MSL compile (500-1500 ms), keeping 12 frames for PSO-only misses.
++            const unsigned eq_cap=(pad && !vp_fn(vs,pad)) ? rb_first_cur_shlib_eq_cap() : rb_first_cur_eq_cap();
+             if (rb_first_allow_capped(rb_material(vs,fs),0,allow_flight,eq_cap)) {
+                 int pending=0;
+                 if (pad && !vp_fn(vs,pad)) {
