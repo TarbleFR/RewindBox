@@ -3629,7 +3629,6 @@ static UIViewController* TopPresenterViewController(void) {
                                              (gfxCfg.textureScaling > 1u) || (gfxCfg.postFilter == NEO_NDS_POST_HD_SMOOTH);
                 effectiveInitialLighting = DesmumeMetalDefaultLightingForTheme(
                     resolvedTheme, initialPresetOn, parsedInitialLighting.textureFilterMode);
-                initialHasLightingOverride = NO;
                 DesmumeMetalSetLightingConfigSafe(gDmCoreAPI, &effectiveInitialLighting);
             }
 
@@ -3703,7 +3702,7 @@ static UIViewController* TopPresenterViewController(void) {
                 vc.smaaPreset = initialSmaaPreset;
                 vc.visualTheme = initialVisualTheme;
                 vc.lightingConfig = effectiveInitialLighting;
-                vc.hasPerGameLightingOverride = initialHasLightingOverride;
+                vc.hasPerGameLightingOverride = NO;
                 vc.metalfxSpatialSupported = (caps.metalfxSpatialSupported != 0);
                 vc.metalfxFiSupported = (caps.metalfxFiSupported != 0);
 
