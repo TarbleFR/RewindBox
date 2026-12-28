@@ -1,0 +1,40 @@
+RewindBox (patch 0559): restore nominal idle prewarm default from 6 to 4 workers
+
+- Seg 89 (IPA 989) proved 6 concurrent prewarm workers drained fewer rows (1515/14841)
+  than 4 workers in Seg 84 (1608/14870) while driving pageouts=122769, decompressions=55862,
+  compressed=689 MiB and other-process CPU=39% during F300..F600.
+- Keep S2A_RB_FIRST_SHLIB_EQ_CAP=60 (0555: 0.000 ms msl_blocked, 74 vs 7242 shlib skips)
+  and boot_stages=512 / boot_psos=384; RB_FLOOR_NOMINAL_IDLE_6 stays opt-in (=6).
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 451ab1310..09a3ccc1c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14719,10 +14719,11 @@ static int rb_fu_burst_active(void) {
+     uint64_t now = bp_now();
+     return now >= last && now - last < cd;
+ }
+-// RewindBox (patch 0546 / 0555): scale strictly non-3D Nominal idle prewarm to 6 workers
+-// when 6+ cores and > 2 GiB headroom are available (Seg 86/88: boot loading drained only
+-// 383-1053/14869 rows before 3D paused prewarm). Opt-out: S2A_RB_WARM_IDLE_WORKERS=4.
+-// Fair idle (thermal=1) stays at 3 (0539) and active 3D / Serious+ stays strictly capped.
++// RewindBox (patch 0546 / 0555 / 0559): default non-3D Nominal idle prewarm to 4 workers
++// (Seg 89 proved 6 workers drained 1515/14841 vs 1608/14870 at 4w in Seg 84 while spiking
++// pageouts=122769, decompressions=55862, compressed=689 MiB and other-process CPU=39%).
++// Keep RB_FLOOR_NOMINAL_IDLE_6 opt-in via S2A_RB_WARM_IDLE_WORKERS=6; keep 0555 shlib cap=60
++// and boot_stages=512/boot_psos=384. Fair idle stays at 3 (0539).
+ static int rb_warm_idle_workers_for(int thermal) {
+     static _Atomic int env_v = -2;
+     int e_n = atomic_load_explicit(&env_v, memory_order_relaxed);
+@@ -14741,9 +14742,9 @@ static int rb_warm_idle_workers_for(int thermal) {
+     if (thermal == 0 && NSProcessInfo.processInfo.processorCount >= 6) {
+ #if TARGET_OS_IPHONE
+         uint64_t room = rb_ios_headroom();
+-        if (room == UINT64_MAX || room > (2048ull << 20)) return 6;
++        if (room == UINT64_MAX || room > (2048ull << 20)) return 4;
+ #else
+-        return 6;
++        return 4;
+ #endif
+     }
+     return 3;
