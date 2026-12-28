@@ -1816,8 +1816,8 @@ internal sealed class MetalShaderCache : IDisposable
     private bool _hasSavedOnce;
     private bool _disposed;
 
-    public const int MaxRetainedAotPrograms = 1400;
-    public const int MaxRetainedAotStageOnlyPrograms = 256;
+    public const int MaxRetainedAotPrograms = 768;
+    public const int MaxRetainedAotStageOnlyPrograms = 128;
     public bool IsAotRetainedFull => Volatile.Read(ref _aotRetainedPrograms) >= MaxRetainedAotPrograms;
     public bool IsAotStageOnlyRetainedFull => Volatile.Read(ref _aotStageOnlyRetainedPrograms) >= MaxRetainedAotStageOnlyPrograms;
     public bool IsInitialized => Volatile.Read(ref _initialized) != 0;

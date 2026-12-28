@@ -490,8 +490,10 @@ internal sealed class MetalRenderer : IRenderer
                 usage,
                 storage,
                 // Allow MTLHeap suballocation for mipmapped ASTC/compressed textures <= 1024x1024
-                // (capped natively at 512 KiB in 2 MiB heaps) and single-mip small textures <= 512x512.
+                // (capped natively at 512 KiB in 4 MiB heaps), small non-depth mipmapped textures <= 256x256,
+                // and single-mip small textures <= 512x512 (capped natively at 256 KiB in 2 MiB heaps).
                 allowHeapSuballoc: (MetalFormatTable.IsCompressed(fmt) && info.Width <= 1024 && info.Height <= 1024 && info.Samples <= 1) ||
+                                   (!MetalFormatTable.IsDepthOrStencil(fmt) && info.Width <= 256 && info.Height <= 256 && info.Samples <= 1) ||
                                    (info.Levels == 1 && info.Width <= 512 && info.Height <= 512 && info.Samples <= 1),
                 out ulong texHandle,
                 out RbxMetalStorage effectiveStorage))
@@ -717,8 +719,8 @@ internal sealed class MetalRenderer : IRenderer
                 deviceBytes = memStats.DeviceCurrentAllocatedBytes;
                 Volatile.Write(ref _lastDeviceAllocatedBytes, (long)deviceBytes);
             }
-            const ulong SoftVramBytes = 850UL * 1024UL * 1024UL;
-            const ulong HardVramBytes = 1050UL * 1024UL * 1024UL;
+            const ulong SoftVramBytes = 1000UL * 1024UL * 1024UL;
+            const ulong HardVramBytes = 1150UL * 1024UL * 1024UL;
             bool vramHigh = deviceBytes >= SoftVramBytes;
             bool vramHard = deviceBytes >= HardVramBytes;
 
@@ -802,7 +804,7 @@ internal sealed class MetalRenderer : IRenderer
                 }
             }
 
-            const ulong ShaderEvictDistressVramBytes = 1000UL * 1024UL * 1024UL;
+            const ulong ShaderEvictDistressVramBytes = 1150UL * 1024UL * 1024UL;
             bool evictDistress = deviceBytes >= ShaderEvictDistressVramBytes || (availPct >= 0 && availPct <= 6);
             bool evictTrigger = _programs.Count > 512 && evictDistress;
             long evictIntervalTicks = freq * 30L;
@@ -813,8 +815,8 @@ internal sealed class MetalRenderer : IRenderer
                 {
                     long nowMs = Environment.TickCount64;
                     long bootAgeMs = Math.Max(0L, nowMs - _sessionStartMs);
-                    const long minIdleMs = 150_000L;
-                    const int evictCap = 32;
+                    const long minIdleMs = 90_000L;
+                    const int evictCap = 48;
                     MetalProgram activeProgram = _pipeline.CurrentProgram;
                     int evicted = 0;
                     foreach (MetalProgram prog in _programs.Keys)

@@ -251,10 +251,7 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
             ctx->deferredResidencyRemovals.pop_front();
         }
 
-        uint64_t devCurBytes = ctx->device ? static_cast<uint64_t>([ctx->device currentAllocatedSize]) : 0ull;
-        uint64_t removalBytesThreshold = (devCurBytes >= (900ull * 1024ull * 1024ull))
-            ? (2ull * 1024ull * 1024ull)
-            : (8ull * 1024ull * 1024ull);
+        constexpr uint64_t removalBytesThreshold = 8ull * 1024ull * 1024ull;
         constexpr uint32_t kRemovalCommitCountThreshold = 128u;
         constexpr uint32_t kRemovalCommitCadence = 120u;
 
@@ -733,13 +730,8 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
         if (!b) continue;
         uint64_t len = static_cast<uint64_t>([b length]);
         if (!forceAll && len <= kArgRingChunkBytes && ctx->argRingFree.size() < kMaxArgRingPoolChunks) {
-            [b setPurgeableState:MTLPurgeableStateVolatile];
-            ctx->argRingFreeVolatile = true;
             ctx->argRingFree.push_back(b);
         } else {
-            if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
-                [b setPurgeableState:MTLPurgeableStateEmpty];
-            }
             UntrackResidencyResourceLocked(ctx, b, len);
         }
     }
@@ -761,13 +753,8 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
         if (!b) continue;
         uint64_t len = static_cast<uint64_t>([b length]);
         if (!forceAll && len <= kUploadRingChunkBytes && ctx->uploadRingFree.size() < kMaxUploadRingPoolChunks) {
-            [b setPurgeableState:MTLPurgeableStateVolatile];
-            ctx->uploadRingFreeVolatile = true;
             ctx->uploadRingFree.push_back(b);
         } else {
-            if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
-                [b setPurgeableState:MTLPurgeableStateEmpty];
-            }
             UntrackResidencyResourceLocked(ctx, b, len);
         }
     }
@@ -790,13 +777,8 @@ void ReclaimCompletedRingChunksLocked(DeviceContext *ctx, bool forceAll) {
         uint64_t len = static_cast<uint64_t>([b length]);
         if (!forceAll && len <= kPrivateScratchRingChunkBytes &&
             ctx->privateScratchRingFree.size() < kMaxPrivateScratchRingPoolChunks) {
-            [b setPurgeableState:MTLPurgeableStateVolatile];
-            ctx->privateScratchRingFreeVolatile = true;
             ctx->privateScratchRingFree.push_back(b);
         } else {
-            if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
-                [b setPurgeableState:MTLPurgeableStateEmpty];
-            }
             UntrackResidencyResourceLocked(ctx, b, len);
         }
     }
@@ -968,9 +950,6 @@ void ReleaseRingPoolsLocked(
         ctx->argRingFree.pop_back();
         if (b) {
             uint64_t len = static_cast<uint64_t>([b length]);
-            if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
-                [b setPurgeableState:MTLPurgeableStateEmpty];
-            }
             UntrackResidencyResourceLocked(ctx, b, len);
             reclaimed += len;
         }
@@ -980,9 +959,6 @@ void ReleaseRingPoolsLocked(
         ctx->uploadRingFree.pop_back();
         if (b) {
             uint64_t len = static_cast<uint64_t>([b length]);
-            if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
-                [b setPurgeableState:MTLPurgeableStateEmpty];
-            }
             UntrackResidencyResourceLocked(ctx, b, len);
             reclaimed += len;
         }
@@ -992,32 +968,17 @@ void ReleaseRingPoolsLocked(
         ctx->privateScratchRingFree.pop_back();
         if (b) {
             uint64_t len = static_cast<uint64_t>([b length]);
-            if (b.heap == nil && b.storageMode != MTLStorageModeMemoryless) {
-                [b setPurgeableState:MTLPurgeableStateEmpty];
-            }
             UntrackResidencyResourceLocked(ctx, b, len);
             reclaimed += len;
         }
     }
 
-    if (markRemainingVolatile) {
-        for (id<MTLBuffer> b : ctx->argRingFree) {
-            if (b) [b setPurgeableState:MTLPurgeableStateVolatile];
-        }
-        if (!ctx->argRingFree.empty()) ctx->argRingFreeVolatile = true;
-        for (id<MTLBuffer> b : ctx->uploadRingFree) {
-            if (b) [b setPurgeableState:MTLPurgeableStateVolatile];
-        }
-        if (!ctx->uploadRingFree.empty()) ctx->uploadRingFreeVolatile = true;
-        for (id<MTLBuffer> b : ctx->privateScratchRingFree) {
-            if (b) [b setPurgeableState:MTLPurgeableStateVolatile];
-        }
-        if (!ctx->privateScratchRingFree.empty()) ctx->privateScratchRingFreeVolatile = true;
-    } else {
-        if (ctx->argRingFree.empty()) ctx->argRingFreeVolatile = false;
-        if (ctx->uploadRingFree.empty()) ctx->uploadRingFreeVolatile = false;
-        if (ctx->privateScratchRingFree.empty()) ctx->privateScratchRingFreeVolatile = false;
-    }
+    // Ring buffers remain tracked by the committed MTLResidencySet until retired; never
+    // call setPurgeableState:Volatile/Empty on residency-tracked resources.
+    (void)markRemainingVolatile;
+    if (ctx->argRingFree.empty()) ctx->argRingFreeVolatile = false;
+    if (ctx->uploadRingFree.empty()) ctx->uploadRingFreeVolatile = false;
+    if (ctx->privateScratchRingFree.empty()) ctx->privateScratchRingFreeVolatile = false;
 
     if (outReclaimedBytes) {
         *outReclaimedBytes += reclaimed;
