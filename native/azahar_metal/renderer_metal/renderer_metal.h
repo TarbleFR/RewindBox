@@ -202,6 +202,7 @@ private:
     bool probe_noshw_peak_done{false};
     bool probe_shw_slow_done{false};
     bool probe_capturing_frame{false};
+    u32 probe_capture_swaps{0};
 
 #ifdef __OBJC__
     CAMetalLayer* main_layer{nil};

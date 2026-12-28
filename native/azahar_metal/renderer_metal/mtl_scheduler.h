@@ -168,6 +168,7 @@ public:
                             double prev_gfi_ms);
     void EndGpuProbeFrame();
     [[nodiscard]] bool IsGpuProbeActive() const noexcept { return gpu_probe_active; }
+    [[nodiscard]] u32 GpuProbeOpCount() const noexcept;
     void AttachPendingProbeOp4(const GpuProbeOp& op);
     void RecordAndFlushProbeOp4(const GpuProbeOp& op);
 

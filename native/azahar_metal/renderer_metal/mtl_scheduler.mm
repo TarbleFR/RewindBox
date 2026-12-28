@@ -1585,6 +1585,14 @@ void Scheduler::RecordAndFlushProbeOp4(const GpuProbeOp& op) {
     }
 }
 
+u32 Scheduler::GpuProbeOpCount() const noexcept {
+    if (!gpu_probe_active || !probe_state) {
+        return 0u;
+    }
+    std::scoped_lock lk{probe_state->mutex};
+    return static_cast<u32>(probe_state->ops.size());
+}
+
 void Scheduler::EndGpuProbeFrame() {
     if (!gpu_probe_active) {
         return;

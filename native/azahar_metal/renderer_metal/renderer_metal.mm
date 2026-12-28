@@ -1363,13 +1363,20 @@ void RendererMetal::SwapBuffers() {
     EndFrame();
 
     if (probe_capturing_frame) {
-        scheduler.EndGpuProbeFrame();
-        probe_capturing_frame = false;
+        ++probe_capture_swaps;
+        // Wait until at least one real multi-pass 3DS frame finishes (>=4 ops) so 60 Hz FI
+        // duplicate/half swaps never close the probe empty (ops=0).
+        if (scheduler.GpuProbeOpCount() >= 4u || probe_capture_swaps >= 12u) {
+            scheduler.EndGpuProbeFrame();
+            probe_capturing_frame = false;
+            probe_capture_swaps = 0u;
+        }
     }
 
     ++probe_frame_num;
     ++probe_win_frames;
-    if (instance.IsMetal4Active() && !last_swap_was_skipped_dup && probe_win_frames >= 8u &&
+    if (instance.IsMetal4Active() && !probe_capturing_frame && !last_swap_was_skipped_dup &&
+        probe_win_frames >= 8u &&
         (!probe_noshw_slow_done || !probe_noshw_peak_done || !probe_shw_slow_done)) {
         const auto& m = instance.Metrics();
         const u64 cur_g3 = m.gpu_3ds_time_ns.load(std::memory_order_relaxed);
@@ -1406,6 +1413,7 @@ void RendererMetal::SwapBuffers() {
             if (trigger != nullptr) {
                 scheduler.BeginGpuProbeFrame(trigger, probe_frame_num + 1u, avg_g3_ms, avg_gfi_ms);
                 probe_capturing_frame = true;
+                probe_capture_swaps = 0u;
                 probe_last_fire_frame = probe_frame_num;
             }
         }
