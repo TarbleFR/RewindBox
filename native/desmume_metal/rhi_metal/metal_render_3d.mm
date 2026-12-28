@@ -145,8 +145,8 @@ struct ThemeLightingSpec {
 
 static inline ThemeLightingSpec GetThemeLightingSpec(uint32_t themeId) {
     switch (themeId) {
-        case 1u: // Racing & Arcade (Mario Kart DS, Ridge Racer, DKR): rich near/mid cast shadows, clean sides, deep tunnels
-            return {-0.66f, 0.68f, 0.32f, 0.72f, {0.44f, 0.48f, 0.60f}, 0.72f, 0.07f, 0.32f, 0.44f, 1.05f};
+        case 1u: // Racing & Arcade (Mario Kart DS, Ridge Racer, DKR): crisp near-kart shadow, zero road halo, deep tunnels
+            return {-0.52f, 0.80f, 0.28f, 0.58f, {0.48f, 0.52f, 0.62f}, 0.78f, 0.00f, 0.26f, 0.36f, 1.50f};
         case 2u: // Cozy & Pastel (Animal Crossing, Pokemon, Nintendogs): elongated golden afternoon
             return {-0.82f, 0.50f, 0.28f, 0.72f, {0.44f, 0.48f, 0.60f}, 0.74f, 0.08f, 0.30f, 0.44f, 1.35f};
         case 4u: // RPG & Dark Worlds (Suikoden, DQ, FF, Golden Sun): true cast shadows + sculpted character/structure depth
@@ -1178,12 +1178,16 @@ public:
                                      (wantCpuCopy && !postCopyFastPso_);
             const bool hasPostEnhance = (postEnhanceRenderPso_ != nil) || (postEnhancePso_ != nil);
             const bool themeAllowsShadows = (activeVisualTheme_ != 5u);
-            bool needShadows = (activeShadowMode_ > 0u) && themeAllowsShadows &&
+            const bool needAa = (activeSmaaPreset_ > 0u) && (postCopyFastPso_ != nil) &&
+                                hasPostEnhance;
+            const bool wantShadows = (activeShadowMode_ > 0u) && themeAllowsShadows;
+            // On Racing theme (Theme 1), true 3D Sun Shadow Map handles kart/tunnel shadows without
+            // screen-space MXAO darkening every surface edge or forcing 19.66 MiB depthTex_ DRAM reads.
+            const bool skipMxaoForRacing = wantShadows && (activeVisualTheme_ == 1u) && (activeMsaaSamples_ <= 1u || needAa);
+            bool needShadows = wantShadows && !skipMxaoForRacing &&
                                (postCopyFastPso_ != nil) &&
                                (shadowDepthDownPso_ != nil) && (shadowMapPso_ != nil) &&
                                (shadowBlurHPso_ != nil) && (shadowBlurVPso_ != nil) && hasPostEnhance;
-            const bool needAa = (activeSmaaPreset_ > 0u) && (postCopyFastPso_ != nil) &&
-                                hasPostEnhance;
 
             if (needPostAux) {
                 postAuxIdleFrames_ = 0u;
@@ -1217,9 +1221,11 @@ public:
                     shadowIdleFrames_++;
                 }
                 if (shadowIdleFrames_ > 180u &&
-                    (shadowTexA_[0] != nil || shadowTexA_[1] != nil || shadowTexB_ != nil || sunShadowTex_ != nil)) {
+                    (shadowTexA_[0] != nil || shadowTexA_[1] != nil || shadowTexB_ != nil || (!wantShadows && sunShadowTex_ != nil))) {
                     ReleaseShadowTargetsIfIdle();
-                    ReleaseSunShadowTargetsIfIdle();
+                    if (!wantShadows) {
+                        ReleaseSunShadowTargetsIfIdle();
+                    }
                 }
             }
 
@@ -1406,7 +1412,7 @@ public:
             const bool useMsaa = use1Mrt && !needAa && canResolveMsaaDepth && (msaaIdx >= 0) &&
                                  EnsureMsaaPipelines(activeMsaaSamples_) &&
                                  EnsureMsaaTargets(_framebufferWidth, _framebufferHeight, activeMsaaSamples_);
-            const bool useEnhLighting = needShadows && !useMsaa && hasSunShadowThisFrame_ &&
+            const bool useEnhLighting = wantShadows && !useMsaa && hasSunShadowThisFrame_ &&
                                         (smoothNormalBuf_[slot] != nil) &&
                                         EnsureEnhancedPipelines() && EnsureSunShadowTarget();
             if (needEnhance) {
@@ -3772,8 +3778,8 @@ private:
         }
 
         if (isRacingTheme) {
-            const bool spansCenter = (tunnelCeilMinX < -0.25f) && (tunnelCeilMaxX > 0.25f) && (tunnelCeilMaxY >= 0.78f);
-            const float rawTunnel = spansCenter ? std::clamp((tunnelScreenArea - 0.16f) / 0.26f, 0.0f, 1.0f) : 0.0f;
+            const bool spansCenter = (tunnelCeilMinX < -0.25f) && (tunnelCeilMaxX > 0.25f) && (tunnelCeilMaxY >= 0.72f);
+            const float rawTunnel = spansCenter ? std::clamp((tunnelScreenArea - 0.14f) / 0.24f, 0.0f, 1.0f) : 0.0f;
             smoothTunnelBlend_ += 0.25f * (rawTunnel - smoothTunnelBlend_);
             if (smoothTunnelBlend_ < 0.002f) smoothTunnelBlend_ = 0.0f;
         } else {
@@ -3923,12 +3929,18 @@ private:
         hasSunShadowThisFrame_ = (finalCasterVerts >= 3u) && (wP92 > wP05 * 1.015f);
         float maxSpan = sceneSpan;
         float texelWorld = maxSpan / float(kSunShadowMapSize);
+        float racingFocusMaxW = wP50 * 1.5f;
         if (hasSunShadowThisFrame_) {
             const float focusMaxW = (activeVisualTheme_ == 1u)
-                ? std::min(maxW, std::max(wP92 * 1.08f, wP50 * 2.85f))
+                ? std::min(maxW, std::max(wP05 * 3.6f, wP05 + sceneSpan * 0.14f))
                 : ((activeVisualTheme_ == 4u)
                     ? std::min(maxW, std::max(wP92 * 1.20f, wP50 * 3.0f))
                     : std::min(maxW, std::max(wP92 * 1.35f, wP50 * 4.0f)));
+            if (activeVisualTheme_ == 1u) {
+                racingFocusMaxW = focusMaxW;
+            }
+            const float ndcLimX = (activeVisualTheme_ == 1u) ? 0.85f : 1.35f;
+            const float ndcLimY = (activeVisualTheme_ == 1u) ? 0.95f : 1.35f;
             float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
             size_t focusedCount = 0u;
             for (const DrawBatch& b : batches_) {
@@ -3938,8 +3950,8 @@ private:
                     const float w = clipPos[vi].w;
                     if (w <= 1e-4f || w > focusMaxW) continue;
                     const float invW = 1.0f / w;
-                    if (std::fabs(clipPos[vi].x * invW) > 1.35f ||
-                        std::fabs(clipPos[vi].y * invW) > 1.35f) {
+                    if (std::fabs(clipPos[vi].x * invW) > ndcLimX ||
+                        std::fabs(clipPos[vi].y * invW) > ndcLimY) {
                         continue;
                     }
                     float e[3];
@@ -3967,14 +3979,17 @@ private:
                 }
             }
             const float rawSpan = std::max(std::max(maxX - minX, maxY - minY), sceneSpan * 0.10f) * 1.08f;
+            const float shrinkRate = (activeVisualTheme_ == 1u) ? 0.18f : 0.04f;
             if (smoothShadowSpan_ <= 0.0f || rawSpan < smoothShadowSpan_ * 0.4f || rawSpan > smoothShadowSpan_ * 2.5f) {
                 smoothShadowSpan_ = rawSpan;
             } else if (rawSpan > smoothShadowSpan_) {
                 smoothShadowSpan_ = rawSpan;
             } else {
-                smoothShadowSpan_ += 0.04f * (rawSpan - smoothShadowSpan_);
+                smoothShadowSpan_ += shrinkRate * (rawSpan - smoothShadowSpan_);
             }
-            maxSpan = std::max(rawSpan, smoothShadowSpan_);
+            maxSpan = (activeVisualTheme_ == 1u)
+                          ? std::min(std::max(rawSpan, smoothShadowSpan_), rawSpan * 1.25f)
+                          : std::max(rawSpan, smoothShadowSpan_);
             texelWorld = maxSpan / float(kSunShadowMapSize);
             const float halfSpan = 0.5f * maxSpan;
             const float cx = std::floor(0.5f * (minX + maxX) / texelWorld + 0.5f) * texelWorld;
@@ -4053,8 +4068,8 @@ private:
         float farStart = wP50 * 1.85f;
         float farEnd = wP50 * 3.40f;
         if (activeVisualTheme_ == 1u) {
-            farStart = wP50 * 1.75f;
-            farEnd = wP50 * 3.25f;
+            farStart = racingFocusMaxW * 0.65f;
+            farEnd = racingFocusMaxW * 1.10f;
         } else if (activeVisualTheme_ == 4u) {
             // Preserve crisp cast shadows across short & medium distance characters, monsters, and 3D structures.
             farStart = wP50 * 2.15f;
