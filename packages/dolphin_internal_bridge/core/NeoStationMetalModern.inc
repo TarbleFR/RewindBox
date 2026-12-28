@@ -1212,7 +1212,7 @@ struct Metal4ContextState
   MRCOwned<id> cached_rp_desc;
   MRCOwned<id> ts_heap;
   u64 ts_freq = 0;
-  TsFrameBucket ts_frame_buckets[4]{};
+  TsFrameBucket ts_frame_buckets[16]{};
 
   Slot slots[kSlotCount];
   int slot_cursor = 0;
@@ -2752,7 +2752,7 @@ int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
           auto& s = ctx.slots[idx];
           if (s.in_use || !s.has_pending_ts || s.tick > done_t || s.ts_is_present != present_pass)
             return;
-          auto& b = ctx.ts_frame_buckets[s.ts_frame_id & 3u];
+          auto& b = ctx.ts_frame_buckets[s.ts_frame_id & 15u];
           if (b.frame_id != s.ts_frame_id)
           {
             b = {};
