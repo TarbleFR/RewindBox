@@ -1862,7 +1862,9 @@ kernel void nds3d_post_enhance(
             const half zMax = max(max(sh00.g, sh10.g), max(sh01.g, sh11.g));
             const float2 fr = saturate(shCoord - float2(s0));
             const half3 deepShadow = sh_theme_deep_shadow(rgb, p.shadowMode);
-            if (zMin > 0.0h && ((vMax - vMin) <= 0.035h || float(zMax) <= float(zMin) * 1.12f)) {
+            const bool flatAo = (zMin > 0.0h) && ((vMax - vMin) <= 0.06h || float(zMax) <= float(zMin) * 1.18f);
+            const bool tinySkyAo = (zMin <= 0.0h) && ((vMax - vMin) <= 0.04h);
+            if (flatAo || tinySkyAo) {
                 const half vis = half(saturate(mix(
                     mix(float(sh00.r), float(sh10.r), fr.x),
                     mix(float(sh01.r), float(sh11.r), fr.x),
@@ -2040,7 +2042,9 @@ fragment half4 nds3d_post_enhance_fragment(
             const half zMax = max(max(gZ.w, gZ.z), max(gZ.x, gZ.y));
             const float2 fr = saturate(shCoord - float2(s0));
             const half3 deepShadow = sh_theme_deep_shadow(rgb, p.shadowMode);
-            if (zMin > 0.0h && ((vMax - vMin) <= 0.035h || float(zMax) <= float(zMin) * 1.12f)) {
+            const bool flatAo = (zMin > 0.0h) && ((vMax - vMin) <= 0.06h || float(zMax) <= float(zMin) * 1.18f);
+            const bool tinySkyAo = (zMin <= 0.0h) && ((vMax - vMin) <= 0.04h);
+            if (flatAo || tinySkyAo) {
                 // Smooth surface with no sky texel and no depth discontinuity:
                 // bilinear L2 shadow upsample matches bilateral without reading 19.66 MiB depthTex_.
                 const half vis = half(saturate(mix(

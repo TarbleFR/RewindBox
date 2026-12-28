@@ -1928,7 +1928,9 @@ static inline half3 apply_fused_post_enhance(
                 }
                 deepShadow = rgb * (rgb * 0.22h + base);
             }
-            if (zMin > 0.0h && ((vMax - vMin) <= 0.035h || float(zMax) <= float(zMin) * 1.12f)) {
+            const bool flatAo = (zMin > 0.0h) && ((vMax - vMin) <= 0.06h || float(zMax) <= float(zMin) * 1.18f);
+            const bool tinySkyAo = (zMin <= 0.0h) && ((vMax - vMin) <= 0.04h);
+            if (flatAo || tinySkyAo) {
                 const half vis = half(saturate(mix(
                     mix(float(gV.w), float(gV.z), fr.x),
                     mix(float(gV.x), float(gV.y), fr.x),
