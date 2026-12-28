@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "b32ebf226d3917a5acbc057bf20030edcd525f5c",
-  "run": 52197601992,
-  "job": 161411654968,
+  "source": "38ef0c2a19bccf2fa3fdacb622282cec1c726c74",
+  "run": 52277141149,
+  "job": 161668064432,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18010613746,
-  "name": "MeloNX-engine-b32ebf226d3917a5acbc057bf20030edcd525f5c",
-  "bytes": 105809445,
-  "sha256": "24f86a4fb677c3c1b1c1518ae206389baaed853391543839b8376ea6850a5bb3",
-  "expiresAt": "2027-03-28T00:48:42Z",
+  "artifact": 18043297710,
+  "name": "MeloNX-engine-38ef0c2a19bccf2fa3fdacb622282cec1c726c74",
+  "bytes": 105808562,
+  "sha256": "f5b928a8275a24d568a22bc75135ae65d1d888c39ed67f3e3720432d1f829f2c",
+  "expiresAt": "2027-03-28T10:35:55Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "82d4643f6c62504190b47234b3904e55176bdca7615f72308179b7c216aec381",
-      "bytes": 43188824
+      "sha256": "04dde8825f93bdcae2e478fb142fd9aebeb330f31932dffab497da58ab2d27ca",
+      "bytes": 43188888
     },
     "iossimulator-arm64": {
-      "sha256": "5208cac081c58e192a9bba8ce227deb1ae8fe98fad7a7e728a419178a2744a91",
+      "sha256": "0fd663e8433b4dc5f32a29290b5ef948e6dc731a374fc9edb66d73d563cbafe0",
       "bytes": 43425688
     }
   },
   "identities": {
-    "ios-arm64": "94c25243fadd247208020b52c6ca77a44cc4c3feb45ff70c5a10e99f56273060",
-    "iossimulator-arm64": "00b880529a601d9ad51ddc07436a27c68f47cccf524628eb0f6f55fb54908fe9"
+    "ios-arm64": "fa24fbbe4341d516b427a1906ff6d276ed1b4c610665ab2f21a805c7a5f6b4f7",
+    "iossimulator-arm64": "8f4ed772d2fb98e4b56a2b1bd237560d6c55e4cfc35166ef95d80bc73805b37c"
   },
-  "contractSha256": "600d2fdda896bb8bd9c01f8528b379bf1eabf4acf939f1b6b1ebf82342707060",
-  "resultSha256": "ff8a4d6c50f89afd495fcdec472f31d4404c8fa75d2839348f1c3a4ad89bcee7",
-  "packagedFingerprint": "a6f8345d01902cb224b98b8315670eb18a03ada53e333ddf11a7dd56f12dc92b",
+  "contractSha256": "76495cce8cb54f4661c56ed0154fb60bd03c13c85923085ed0f5db020c47a396",
+  "resultSha256": "8956fdaa94c824391ce2d48c830cf94c84794fcfca0cb1990c82234b9fca776e",
+  "packagedFingerprint": "772635f134f1a00e8f845dc92047e28a8f8cba9c15ac8ec9816ad96ea3e1cbbd",
   "replaces": {
-    "source": "ef89da2249b273c735a30704f96f31a76c465cf5",
-    "run": 52189789975,
-    "artifact": 18007953947,
-    "packagedFingerprint": "b41324f6c47c13bd0d2dc79e1cc76dded905460d87ff43cdfe8e42343711e90e",
-    "reason": "Critical regression & perf lot post-Seg 88 (commits 18a05c2f1, 3ef28b3d3, 18d0ad894, 551876ad0, 576fe0c5b, 6606f395c, c860e6a29, f15b5172d, 8b28556af, merged cleanly at b32ebf226): fixes M4 Blit->Vertex monotonic flag, preload WAW hazard (4 sites + tickAdvance=2), compute shadow restore on early return, sRGB Cube/CubeArray MaxSlicesForTexture, MRT constant blend overwrite, prewarm isMetal4 key, ErrPipeline (-9) exact-key retry; protects LUT/UI/MRT passes from async drops, delays MarkGameplayEntered past splash, stops 10 ms bounded-hold retry loop (gameplay budget 40 ms + 1st critical miss sync); fixes UpgradeLegacyStageBufferBindings (setDefaults before setArgDescs, msl_secondary_slot==0), 6 ms compute / 2 ms decoupled CopyBuffer pacing, 4 ms counter poll, 50 ms sync_wait slice, keeps TaskGraph/PoolThread/TaskWorker2/VSync Count on P-cores; removes all ResidencySet-violating setPurgeableState:Volatile/Empty calls on rings/heaps/buffers/textures/TBO pool, restores 8 MiB removal threshold, 4 MiB rings, 2/2/4 MiB heaps, kMetal4MaxSlotCount=24, fixes combinedStridedBuffers accounting + max(NextRetireM4TickLocked, m4TimelineSeq+1), unconditional MetalFX release when unused, proactive M4 allocator recycle at >=850 MiB, small non-depth heap suballoc, RAM thresholds 1000/1150/1150 MiB, StorageCacheCapacity=4, MaxRetainedAotPrograms=768/128; removes sync boot Deflate on disk writes, streams SaveDiskIndex in 16 KiB SOH buffer, bumps observed_pso_v2.manifest with dual-FlipVertY AOT preload, stops 128-shard micro-shard overwrite churn (single sharedM4CaptureSlot + >=24 PSO guard), converts compiledShaderCache (128 iOS) to a true victim cache (preserving setArgEncoders in 8b28556af after macOS GPU probe 42a caught nil-encoder bind skips); tracks exact 2D (level, slice) ranges on compute textures and decouples read-only bindless from canDropExplicit. Verified CI runs 52197521135 (MeloNX Metal RHI checks, 4m59s, incl. macOS GPU probe 42a, iOS/sim archives, .NET 10) and 52197601992 (MeloNX embedded engine, 13m48s, 2/2 sim, 2/2 backing, 2/2 guest SVC). Keeps [temp-probe] mb=compQ/compI/renQ/renV intact. Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone. Note: com.apple.developer.sustained-execution=True in build-utils/configure_rpcs3_ios_v2.py:53 remains untouched (non-MeloNX file)."
+    "source": "b32ebf226d3917a5acbc057bf20030edcd525f5c",
+    "run": 52197601992,
+    "artifact": 18010613746,
+    "packagedFingerprint": "a6f8345d01902cb224b98b8315670eb18a03ada53e333ddf11a7dd56f12dc92b",
+    "reason": "Segment 90 regression & perf lot on SSBU 01006A800016E000 (IPA 989 b32ebf226d39 vs Seg 86 IPA 987 57c1461398ba: active median 53.9->37.8 FPS, p10 35.6->22.4, >100 ms 0.3->4.8%, 33 freeze events peak 491.7 ms; RAM/GC improved: footprint max 3234->3142 MiB, 0 memoryWarning). 5 isolated reversible fixes synced at 38ef0c2a1: (1) 606819068+7c5a5b57a reverts 3ef28b3d3 unbounded gameplay shader/PSO holds (budget 40->10 ms, removes 4 >=35 ms sync compile blocks, removes hasSmall2D/!anyClearedWhole sync overrides, restores immediate MarkGameplayEntered on first Present); (2) 310db8986 restores 2-slot M4 capture, lowers allShardsFull skip guard 24->8, raises m4FastLookupDisabled cutoff 6->32 consecutive >=60 ms misses, restores checkpoint threshold 48||128; (3) fc58bedef coalesces m4QueueDirtyStagesForVertex into pass-entry renQ barrier (renQ was 206,876/365,708 = 56.6% of M4 barriers in Seg 90) and only ORs preloadStages when pendingPreloadCmd4 != nil; (4) 663b5ab95 restores kMetal4MaxSlotCount 24->64 (m4SlotW 155/54.0 -> 336/141.8 ms); (5) dff22bf47 restores 1 ms Compute+StorageWrite pacing and 10 ms sync_wait slice (NoteGuestFlushWaits longest 118.9->427.6 ms, decoupled 2 ms CopyBuffer pacing kept). Keeps MTLMathModeSafe, MoltenVK vulkan default/fallback, 94 C-ABI exports, and [temp-probe] mb=compQ/compI/renQ/renV intact. Verified CI runs 52277141183 (MeloNX Metal RHI checks, 5m06s) and 52277141149 (MeloNX embedded engine, 13m14s, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone. Note: com.apple.developer.sustained-execution=True in build-utils/configure_rpcs3_ios_v2.py:53 remains untouched (non-MeloNX file)."
   }
 }
