@@ -1686,6 +1686,8 @@ static void ResetMetal4BarrierTrackingLocked(DeviceContext *ctx, bool clearCommi
     ctx->m4ActiveCoveredPreloadStages = 0u;
     ctx->m4ActiveCoveredPreloadDispatch = false;
     ctx->m4ActivePreloadBarrierSafe = true;
+    ctx->m4DirtyRenderTexKeys.clear();
+    ctx->m4DirtyRenderTexOverflow = false;
     ctx->m4ActiveWaitTickBeforeCommit = 0ull;
     ctx->m4ComputeBlitWrittenRanges.clear();
     ctx->m4ComputeBlitReadRanges.clear();
@@ -2296,6 +2298,8 @@ bool EnsureActiveCommandBufferLocked(DeviceContext *ctx) {
         ctx->m4ActiveCoveredPreloadStages = 0u;
         ctx->m4ActiveCoveredPreloadDispatch = false;
         ctx->m4ActivePreloadBarrierSafe = true;
+        ctx->m4DirtyRenderTexKeys.clear();
+        ctx->m4DirtyRenderTexOverflow = false;
         ctx->activeCmdTag++;
         if (ctx->activeCmdTag == 0u) ctx->activeCmdTag = 1u;
         return true;
@@ -2314,6 +2318,62 @@ static inline const void *TextureRootKeyLocked(id<MTLTexture> tex) {
         return (__bridge const void *)backing;
     }
     return (__bridge const void *)root;
+}
+
+static inline void PushM4DirtyRenderTexKeyLocked(DeviceContext *ctx, const void *rootKey) {
+    if (!ctx || !rootKey || ctx->m4DirtyRenderTexOverflow) return;
+    for (const void *existing : ctx->m4DirtyRenderTexKeys) {
+        if (existing == rootKey) return;
+    }
+    if (ctx->m4DirtyRenderTexKeys.size() >= 64u) {
+        ctx->m4DirtyRenderTexOverflow = true;
+        return;
+    }
+    ctx->m4DirtyRenderTexKeys.push_back(rootKey);
+}
+
+static inline bool HasM4DirtyRenderTexKeyLocked(const DeviceContext *ctx, const void *rootKey) {
+    if (!ctx || !rootKey) return false;
+    if (ctx->m4DirtyRenderTexOverflow) return true;
+    for (const void *existing : ctx->m4DirtyRenderTexKeys) {
+        if (existing == rootKey) return true;
+    }
+    return false;
+}
+
+static inline bool ClearPassAttachmentsConflictLocked(
+    const DeviceContext *ctx,
+    MTLRenderPassDescriptor *rp) {
+    if (!ctx || !rp || ctx->m4DirtyRenderTexOverflow) return true;
+    for (NSUInteger i = 0; i < 8; ++i) {
+        if (id<MTLTexture> t = rp.colorAttachments[i].texture) {
+            if (HasM4DirtyRenderTexKeyLocked(ctx, TextureRootKeyLocked(t))) return true;
+        }
+    }
+    if (rp.depthAttachment && rp.depthAttachment.texture) {
+        if (HasM4DirtyRenderTexKeyLocked(ctx, TextureRootKeyLocked(rp.depthAttachment.texture))) return true;
+    }
+    if (rp.stencilAttachment && rp.stencilAttachment.texture) {
+        if (HasM4DirtyRenderTexKeyLocked(ctx, TextureRootKeyLocked(rp.stencilAttachment.texture))) return true;
+    }
+    return false;
+}
+
+static inline void RecordRenderPassAttachmentsDirtyLocked(
+    DeviceContext *ctx,
+    MTLRenderPassDescriptor *rp) {
+    if (!ctx || !rp || ctx->m4DirtyRenderTexOverflow) return;
+    for (NSUInteger i = 0; i < 8; ++i) {
+        if (id<MTLTexture> t = rp.colorAttachments[i].texture) {
+            PushM4DirtyRenderTexKeyLocked(ctx, TextureRootKeyLocked(t));
+        }
+    }
+    if (rp.depthAttachment && rp.depthAttachment.texture) {
+        PushM4DirtyRenderTexKeyLocked(ctx, TextureRootKeyLocked(rp.depthAttachment.texture));
+    }
+    if (rp.stencilAttachment && rp.stencilAttachment.texture) {
+        PushM4DirtyRenderTexKeyLocked(ctx, TextureRootKeyLocked(rp.stencilAttachment.texture));
+    }
 }
 
 static inline void RefreshM4CommittedDirtyStagesLocked(DeviceContext *ctx) {
@@ -3234,6 +3294,8 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             ctx->m4ActiveCoveredPreloadStages = 0u;
             ctx->m4ActiveCoveredPreloadDispatch = false;
             ctx->m4ActivePreloadBarrierSafe = true;
+            ctx->m4DirtyRenderTexKeys.clear();
+            ctx->m4DirtyRenderTexOverflow = false;
 
             uint64_t cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
             uint64_t signalVal = ctx->pendingSignalSync;
@@ -3752,7 +3814,15 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
                                   preloadUncovered ||
                                   (dirty != 0u && ctx->m4QueueDirtyStagesForVertex != 0u));
         uint32_t effectiveDirty = dirty | (needVertexUpfront ? ctx->m4QueueDirtyStagesForVertex : 0u);
-        if (effectiveDirty != 0u) {
+        bool skipDisjointClear = clearOnlyPass && !isDedicated && !preloadUncovered &&
+                                 ((dirty & (kM4StageDispatch | kM4StageBlit)) == 0u) &&
+                                 ((ctx->m4CommittedDirtyStages & (kM4StageVertex | kM4StageFragment)) == 0u) &&
+                                 !ClearPassAttachmentsConflictLocked(ctx, rp);
+        if (skipDisjointClear) {
+            // Attachment root keys are disjoint from every prior render target / sampled RT in
+            // this command buffer, with no pending compute/blit/preload or cross-CB render work.
+            // Keep m4ActiveDirtyStages intact so subsequent draw passes still synchronize cleanly.
+        } else if (effectiveDirty != 0u) {
             MTLStages before = needVertexUpfront ? (MTLStageVertex | MTLStageFragment) : MTLStageFragment;
             uint32_t preloadStages = preloadUncovered
                 ? (ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit)
@@ -3780,6 +3850,12 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
                     ctx->m4QueueDirtyStagesForVertex = 0u;
                     ctx->m4DirtyBufferWriteStagesForVertex = 0u;
                 }
+                if (needVertexUpfront &&
+                    ((ctx->m4CommittedDirtyStages | ctx->m4ActiveDirtyStages) &
+                     (kM4StageVertex | kM4StageFragment)) == 0u) {
+                    ctx->m4DirtyRenderTexKeys.clear();
+                    ctx->m4DirtyRenderTexOverflow = false;
+                }
             }
         } else if (!isDedicated) {
             if ((!clearOnlyPass && (ctx->m4ActiveCoveredPreloadStages & (kM4StageVertex | kM4StageFragment)) != (kM4StageVertex | kM4StageFragment)) ||
@@ -3790,6 +3866,9 @@ static id<MTL4RenderCommandEncoder> OpenRenderEncoderOnCb4Locked(
     } else if (!isDedicated) {
         ctx->m4RenderEncPendingQueueBarrier = false;
         ctx->m4ActivePreloadBarrierSafe = false;
+    }
+    if (!isDedicated) {
+        RecordRenderPassAttachmentsDirtyLocked(ctx, rp);
     }
     return enc4;
 }
@@ -3910,6 +3989,8 @@ rbx_metal_status_t CommitMetal4PresentLocked(
         ctx->m4ActiveCoveredPreloadStages = 0u;
         ctx->m4ActiveCoveredPreloadDispatch = false;
         ctx->m4ActivePreloadBarrierSafe = true;
+        ctx->m4DirtyRenderTexKeys.clear();
+        ctx->m4DirtyRenderTexOverflow = false;
 
         if (pso && srcTex && uniforms && uniformsSize > 0ull) {
             uint64_t uAddr = 0ull;
@@ -7808,6 +7889,10 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
                     outWrite);
                 size_t after = canWrite ? outWrite.size() : outRead.size();
                 if (after > before && rec.hasTextures != 0u) {
+                    if (!isCompute && ([((id<MTLTexture>)r) usage] & MTLTextureUsageRenderTarget) != 0) {
+                        rbx_metal::PushM4DirtyRenderTexKeyLocked(
+                            ctx, tit->second.rootKey ? tit->second.rootKey : rbx_metal::TextureRootKeyLocked((id<MTLTexture>)r));
+                    }
                     if (canWrite) {
                         rbx_metal::MarkTextureGpuWrittenLocked(ctx, tit->first, nextSeq);
                     } else if (!tit->second.everBoundToGpu) {
@@ -7829,13 +7914,23 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
                     if ((mask & writeBit) == 0u) {
                         outWrite.push_back(r);
                         mask |= (readBit | writeBit);
-                        if (rec.hasTextures != 0u) rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
+                        if (rec.hasTextures != 0u) {
+                            if (!isCompute && ([((id<MTLTexture>)r) usage] & MTLTextureUsageRenderTarget) != 0) {
+                                rbx_metal::PushM4DirtyRenderTexKeyLocked(ctx, rbx_metal::TextureRootKeyLocked((id<MTLTexture>)r));
+                            }
+                            rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
+                        }
                     }
                 } else {
                     if ((mask & (readBit | writeBit)) == 0u) {
                         outRead.push_back(r);
                         mask |= readBit;
-                        if (rec.hasTextures != 0u) rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
+                        if (rec.hasTextures != 0u) {
+                            if (!isCompute && ([((id<MTLTexture>)r) usage] & MTLTextureUsageRenderTarget) != 0) {
+                                rbx_metal::PushM4DirtyRenderTexKeyLocked(ctx, rbx_metal::TextureRootKeyLocked((id<MTLTexture>)r));
+                            }
+                            rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
+                        }
                     }
                 }
             }
@@ -9488,6 +9583,12 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                         }
                     }
                     if (mtlTex && (curTexUsage & reqUsage) != 0 && curTexType == wantType) {
+#if RBX_HAS_METAL4_SDK
+                        if (!isCompute && (curTexUsage & MTLTextureUsageRenderTarget) != 0) {
+                            rbx_metal::PushM4DirtyRenderTexKeyLocked(
+                                ctx, tit->second.rootKey ? tit->second.rootKey : rbx_metal::TextureRootKeyLocked(mtlTex));
+                        }
+#endif
                         if (directSet) {
                             uint64_t word = curTexGpuId;
                             if (word == 0ull) {
