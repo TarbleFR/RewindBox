@@ -343,6 +343,13 @@ inline bool GetRequiredClearExtent(const Surface* surf, u32 level, u32& out_w, u
         out_h = 400u * surf->res_scale;
         return out_w > 0u && out_h > 0u;
     }
+    if (surf->width == 256u && surf->height == 416u && !surf->has_upper_pad_write) {
+        const u32 active_h =
+            (!surf->has_write_above_320 && surf->render_frame_count >= 2u) ? 320u : 400u;
+        out_w = 240u * surf->res_scale;
+        out_h = active_h * surf->res_scale;
+        return out_w > 0u && out_h > 0u;
+    }
     if (surf->width == 128u && surf->height == 256u && !surf->has_upper_pad_write) {
         out_w = 120u * surf->res_scale;
         out_h = 200u * surf->res_scale;
@@ -5021,6 +5028,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         if (depth_surf && (write_depth_fb || write_stencil_fb)) {
             depth_surf->MarkCopyViewDirty();
             depth_surf->NoteWriteRect(scissor.top, true);
+            depth_surf->NoteRenderFrame(runtime.CurrentFrame());
         }
         auto& metrics = instance.Metrics();
         metrics.draw_calls.fetch_add(1, std::memory_order_relaxed);
