@@ -1,0 +1,33 @@
+RewindBox (patch 0577): align thermal=0 rb_scene_msl_cap backlog par2 with rb_high_qos_msl_compile
+
+Patch 0539 already enabled rb_th <= 1 && (!rb_gpu_active() || rb_obs_pending_now() >= 4u)
+inside rb_high_qos_msl_compile(), while rb_scene_msl_cap() only allowed that backlog path
+at th == 1. During Seg 103 (Fire Emblem, thermal=0 100%, pending=20 / peak=51), Lane 1 of
+g_observed failed to claim t_rb_msl_urgent=1 and fell back to throttled rb_msl_bg_enter().
+Steady-state (<4 pending), Serious+ (>=2), and live submit waits (rb_fu_burst_active) stay at 1.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8a1b80d..41ef6a0 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -21542,13 +21542,15 @@ static NSMutableSet<NSString *> *g_rb_sh_failed; // g_shpre_mu (patch 0521)
+ // Shared by the two observed lanes and the exact sibling of a cold draw.
+ static _Atomic int g_rb_obs_msl_active;
+ static int rb_scene_msl_cap(void) {
+-    // RewindBox (patch 0462): keep off-submit urgent compiles at 1 during active 3D
+-    // gameplay so MTLCompilerService always has headroom for live submit compiles.
++    // RewindBox (patch 0462 / 0539 / 0577): match rb_high_qos_msl_compile() so Nominal
++    // (thermal=0) also admits 2 urgent observed compiles during zone-entry backlogs
++    // (pending >= 4) when no live submit wait is active; steady-state, Serious+, and
++    // live first-use bursts remain strictly capped at 1.
+     int th = rb_cached_thermal();
+     if (rb_urgent_par2_on() && !rb_fu_burst_active() &&
+-        (th == 0 ? (!rb_bulk_busy() && !rb_gpu_active())
+-                 : (th == 1 && rb_urgent_fair_par2_on() &&
+-                    (!rb_gpu_active() || rb_obs_pending_now() >= 4u)))) {
++        ((th == 0 && !rb_bulk_busy() && !rb_gpu_active()) ||
++         (th <= 1 && rb_urgent_fair_par2_on() &&
++          (!rb_gpu_active() || rb_obs_pending_now() >= 4u)))) {
+         return 2;
+     }
+     return 1;
