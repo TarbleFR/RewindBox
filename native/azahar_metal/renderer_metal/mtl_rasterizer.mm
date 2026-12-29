@@ -1108,6 +1108,7 @@ bool EvaluateConstantTevColor(const Pica::RegsInternal& regs,
 }
 
 bool EvaluateIdentityTex0Copy(const Pica::RegsInternal& regs,
+                              const std::optional<std::array<f32, 4>>& primary_color,
                               Pica::FramebufferRegs::LogicOp logic_op,
                               bool alpha_unused) noexcept {
     using TexturingRegs = Pica::TexturingRegs;
@@ -1120,6 +1121,10 @@ bool EvaluateIdentityTex0Copy(const Pica::RegsInternal& regs,
     if (regs.texturing.fog_mode != TexturingRegs::FogMode::None || logic_op != LO::Copy) {
         return false;
     }
+
+    const bool light_on = (regs.lighting.disable == 0);
+    const bool prim_a_dyn = light_on && (regs.lighting.config0.enable_primary_alpha != 0);
+    const bool sec_a_dyn = light_on && (regs.lighting.config0.enable_secondary_alpha != 0);
 
     enum class Sym : u8 {
         Zero,
@@ -1141,6 +1146,12 @@ bool EvaluateIdentityTex0Copy(const Pica::RegsInternal& regs,
     const auto const_sym = [](u32 v) noexcept -> Sym {
         if (v == 0u) return Sym::Zero;
         if (v == 255u) return Sym::One;
+        return Sym::Other;
+    };
+    const auto float_sym = [](f32 x) noexcept -> Sym {
+        const f32 c = std::rint(std::clamp(x, 0.0f, 1.0f) * 255.0f);
+        if (c <= 0.5f) return Sym::Zero;
+        if (c >= 254.5f) return Sym::One;
         return Sym::Other;
     };
     const auto mul_sym = [](Sym a, Sym b) noexcept -> Sym {
@@ -1204,10 +1215,32 @@ bool EvaluateIdentityTex0Copy(const Pica::RegsInternal& regs,
             const_sym(stage.const_b),
             const_sym(stage.const_a),
         };
-        const auto read_src = [&](Src eff) noexcept -> Sym4 {
+        const auto read_src = [&](Src eff, bool alpha_only_const) noexcept -> Sym4 {
             switch (eff) {
             case Src::Texture0:
                 return {Sym::Tex0R, Sym::Tex0G, Sym::Tex0B, Sym::Tex0A};
+            case Src::PrimaryColor:
+                if (!primary_color.has_value()) {
+                    return {Sym::Other, Sym::Other, Sym::Other, Sym::Other};
+                }
+                return {
+                    float_sym((*primary_color)[0]),
+                    float_sym((*primary_color)[1]),
+                    float_sym((*primary_color)[2]),
+                    float_sym((*primary_color)[3]),
+                };
+            case Src::PrimaryFragmentColor:
+                if (!alpha_only_const) {
+                    return {Sym::Other, Sym::Other, Sym::Other, Sym::Other};
+                }
+                return {Sym::Other, Sym::Other, Sym::Other,
+                        !light_on ? Sym::Zero : (!prim_a_dyn ? Sym::One : Sym::Other)};
+            case Src::SecondaryFragmentColor:
+                if (!alpha_only_const) {
+                    return {Sym::Other, Sym::Other, Sym::Other, Sym::Other};
+                }
+                return {Sym::Other, Sym::Other, Sym::Other,
+                        !light_on ? Sym::Zero : (!sec_a_dyn ? Sym::One : Sym::Other)};
             case Src::Constant:
                 return cconst;
             case Src::Previous:
@@ -1220,7 +1253,8 @@ bool EvaluateIdentityTex0Copy(const Pica::RegsInternal& regs,
         };
         const auto eval_cmod = [&](Src raw, CMod mod) noexcept -> Sym3 {
             const Src eff = (i == 0 && raw == Src::Previous) ? stage.color_source3.Value() : raw;
-            const Sym4 s = read_src(eff);
+            const bool a_only = (mod == CMod::SourceAlpha || mod == CMod::OneMinusSourceAlpha);
+            const Sym4 s = read_src(eff, a_only);
             switch (mod) {
             case CMod::SourceColor: return {s[0], s[1], s[2]};
             case CMod::OneMinusSourceColor: return {inv_sym(s[0]), inv_sym(s[1]), inv_sym(s[2])};
@@ -1250,7 +1284,8 @@ bool EvaluateIdentityTex0Copy(const Pica::RegsInternal& regs,
         };
         const auto eval_amod = [&](Src raw, AMod mod) noexcept -> Sym {
             const Src eff = (i == 0 && raw == Src::Previous) ? stage.alpha_source3.Value() : raw;
-            const Sym4 s = read_src(eff);
+            const bool a_only = (mod == AMod::SourceAlpha || mod == AMod::OneMinusSourceAlpha);
+            const Sym4 s = read_src(eff, a_only);
             switch (mod) {
             case AMod::SourceAlpha: return s[3];
             case AMod::OneMinusSourceAlpha: return inv_sym(s[3]);
@@ -4582,48 +4617,66 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         const bool alpha_unused =
             (fs_overrides & Pica::Shader::FSOverride::AlphaOutUnused) != 0u;
         if (!uses_border0 && t0_addr != 0u && t0_addr != fb_color_addr &&
-            t0_addr != fb_depth_addr &&
-            EvaluateIdentityTex0Copy(regs, pipeline_info.state.blending.logic_op, alpha_unused)) {
-            // Look up source texture FIRST so SlotVector::Reserve() cannot dangle dst_surf.
+            t0_addr != fb_depth_addr) {
             const VideoCore::SurfaceId dst_color_id = framebuffer->color_id;
-            Surface& src_surf = res_cache.GetTextureSurface(pica_textures_all[0]);
-            Surface& dst_surf = res_cache.GetSurface(dst_color_id);
-            const u32 sw = src_surf.GetScaledWidth();
-            const u32 sh = src_surf.GetScaledHeight();
-            const bool compat =
-                &src_surf != &dst_surf && src_surf.addr != 0u &&
-                src_surf.sample_count == 1u && dst_surf.sample_count == 1u &&
-                !src_surf.IsCustom() && !dst_surf.IsCustom() &&
-                (src_surf.type == VideoCore::SurfaceType::Color ||
-                 src_surf.type == VideoCore::SurfaceType::Texture) &&
-                dst_surf.type == VideoCore::SurfaceType::Color &&
-                src_surf.pixel_format == dst_surf.pixel_format &&
-                src_surf.traits.native == dst_surf.traits.native &&
-                src_surf.width == dst_surf.width && src_surf.height == dst_surf.height &&
-                src_surf.res_scale == dst_surf.res_scale &&
-                pica_textures_all[0].config.width == src_surf.width &&
-                pica_textures_all[0].config.height == src_surf.height &&
-                src_surf.current == Type::Scaled && dst_surf.current == Type::Scaled &&
-                src_surf.levels == 1u && dst_surf.levels == 1u &&
-                src_surf.texture_type == VideoCore::TextureType::Texture2D &&
-                dst_surf.texture_type == VideoCore::TextureType::Texture2D &&
-                !src_surf.HasPendingClear() && !src_surf.HasDeferredBlit() &&
-                src_surf.identity_pin_detach_streak < 2u &&
-                (static_cast<u64>(sw) * static_cast<u64>(sh) >= 1'500'000ULL);
-            if (compat) {
-                u32 req_w = 0u;
-                u32 req_h = 0u;
-                if (GetRequiredClearExtent(&dst_surf, 0u, req_w, req_h) &&
-                    scissor.left == 0u && scissor.bottom == 0u &&
-                    scissor.right >= req_w && scissor.top >= req_h) {
-                    Tex0IdentityQuery id_q{static_cast<f32>(sw), static_cast<f32>(sh), false};
-                    const bool cov = EvaluateFullscreenQuadCoverage(
-                        is_indexed, req_w, req_h, pipeline_info.dynamic_info.depth_clamp,
-                        nullptr, &id_q);
-                    if (cov && id_q.is_identity &&
-                        runtime.TryZeroCopyIdentityPin(src_surf, dst_surf)) {
-                        vertex_batch.clear();
-                        return true;
+            const Surface& pre_dst = res_cache.GetSurface(dst_color_id);
+            const u32 pre_sw = pre_dst.GetScaledWidth();
+            const u32 pre_sh = pre_dst.GetScaledHeight();
+            u32 req_w = 0u;
+            u32 req_h = 0u;
+            const bool pre_compat =
+                pre_dst.sample_count == 1u && !pre_dst.IsCustom() &&
+                pre_dst.type == VideoCore::SurfaceType::Color &&
+                pre_dst.current == Type::Scaled && pre_dst.levels == 1u &&
+                pre_dst.texture_type == VideoCore::TextureType::Texture2D &&
+                pica_textures_all[0].config.width == pre_dst.width &&
+                pica_textures_all[0].config.height == pre_dst.height &&
+                (static_cast<u64>(pre_sw) * static_cast<u64>(pre_sh) >= 1'500'000ULL) &&
+                GetRequiredClearExtent(&pre_dst, 0u, req_w, req_h) &&
+                scissor.left == 0u && scissor.bottom == 0u &&
+                scissor.right >= req_w && scissor.top >= req_h;
+            if (pre_compat) {
+                FullscreenClearInfo id_clear_info{};
+                Tex0IdentityQuery id_q{static_cast<f32>(pre_sw), static_cast<f32>(pre_sh), false};
+                const bool cov = EvaluateFullscreenQuadCoverage(
+                    is_indexed, req_w, req_h, pipeline_info.dynamic_info.depth_clamp,
+                    &id_clear_info, &id_q);
+                if (cov && id_q.is_identity) {
+                    const std::optional<std::array<f32, 4>> prim =
+                        id_clear_info.uniform_primary_color
+                            ? std::optional<std::array<f32, 4>>{id_clear_info.primary_color}
+                            : std::nullopt;
+                    if (EvaluateIdentityTex0Copy(regs, prim, pipeline_info.state.blending.logic_op,
+                                                 alpha_unused)) {
+                        // Look up source texture FIRST so SlotVector::Reserve() cannot dangle dst_surf.
+                        Surface& src_surf = res_cache.GetTextureSurface(pica_textures_all[0]);
+                        Surface& dst_surf = res_cache.GetSurface(dst_color_id);
+                        const bool compat =
+                            &src_surf != &dst_surf && src_surf.addr != 0u &&
+                            src_surf.sample_count == 1u && dst_surf.sample_count == 1u &&
+                            !src_surf.IsCustom() && !dst_surf.IsCustom() &&
+                            (src_surf.type == VideoCore::SurfaceType::Color ||
+                             src_surf.type == VideoCore::SurfaceType::Texture) &&
+                            dst_surf.type == VideoCore::SurfaceType::Color &&
+                            src_surf.pixel_format == dst_surf.pixel_format &&
+                            src_surf.traits.native == dst_surf.traits.native &&
+                            src_surf.width == dst_surf.width &&
+                            src_surf.height == dst_surf.height &&
+                            src_surf.res_scale == dst_surf.res_scale &&
+                            src_surf.GetScaledWidth() == dst_surf.GetScaledWidth() &&
+                            src_surf.GetScaledHeight() == dst_surf.GetScaledHeight() &&
+                            pica_textures_all[0].config.width == src_surf.width &&
+                            pica_textures_all[0].config.height == src_surf.height &&
+                            src_surf.current == Type::Scaled && dst_surf.current == Type::Scaled &&
+                            src_surf.levels == 1u && dst_surf.levels == 1u &&
+                            src_surf.texture_type == VideoCore::TextureType::Texture2D &&
+                            dst_surf.texture_type == VideoCore::TextureType::Texture2D &&
+                            !src_surf.HasPendingClear() && !src_surf.HasDeferredBlit() &&
+                            src_surf.identity_pin_detach_streak < 2u;
+                        if (compat && runtime.TryZeroCopyIdentityPin(src_surf, dst_surf)) {
+                            vertex_batch.clear();
+                            return true;
+                        }
                     }
                 }
             }
