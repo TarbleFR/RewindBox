@@ -1,0 +1,21 @@
+{
+  "engine": "mupen_metal",
+  "framework": "MupenMetalCore.framework",
+  "repository": "https://github.com/libretro/mupen64plus-libretro-nx.git",
+  "revision": "8623e490a8773fcb6c10f424cebbdb0ac44e88ea",
+  "release": "mupen64plus-next-metal4-1.0",
+  "abi_version": 1,
+  "minimum_ios": "18.0",
+  "jit_arena_bytes": 33554432,
+  "license": "GPL-2.0-or-later",
+  "patches": [
+    {
+      "path": "native/mupen64plus-next/arm64-jit-abi.patch",
+      "sha256": "e61c0b1aa3ab3a483bd1a977c2867a2721a8ec3771fb855cd059a317ed3b351d"
+    },
+    {
+      "path": "native/mupen_metal/patches/gliden64-metal-hook.patch",
+      "sha256": "6d0d798abd3adf54237ad7d2c9b7f6d296f9392349d1bf5f879e40c89b3940d5"
+    }
+  ]
+}

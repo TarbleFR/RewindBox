@@ -1,0 +1,26 @@
+diff --git a/GLideN64/src/Graphics/Context.cpp b/GLideN64/src/Graphics/Context.cpp
+index 1d4b315..8d22e91 100644
+--- a/GLideN64/src/Graphics/Context.cpp
++++ b/GLideN64/src/Graphics/Context.cpp
+@@ -1,5 +1,9 @@
+ #include "Context.h"
++#ifdef REWINDBOX_METAL_GLIDEN64
++extern graphics::ContextImpl* RewindBox_CreateMetalContextImpl();
++#else
+ #include "OpenGLContext/opengl_ContextImpl.h"
++#endif
+ 
+ using namespace graphics;
+ 
+@@ -28,7 +32,11 @@ Context::~Context() {
+ 
+ void Context::init()
+ {
++#ifdef REWINDBOX_METAL_GLIDEN64
++	m_impl.reset(RewindBox_CreateMetalContextImpl());
++#else
+ 	m_impl.reset(new opengl::ContextImpl);
++#endif
+ 	m_impl->init();
+ 	m_fbTexFormats.reset(m_impl->getFramebufferTextureFormats());
+ 	Multisampling = m_impl->isSupported(SpecialFeatures::Multisampling);

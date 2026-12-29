@@ -1,0 +1,19 @@
+name: mupen_metal_internal_bridge
+resolution: workspace
+description: Standalone in-process native Apple Metal 4 Nintendo 64 (Mupen64Plus + GLideN64) Core bridge for RewindBox.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: '>=3.9.2'
+  flutter: '>=3.35.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: MupenMetalInternalBridgePlugin

@@ -1,0 +1,55 @@
+Mupen64Plus Metal 4 Native Core for RewindBox (Nintendo 64)
+===========================================================
+
+Upstream emulation core:
+  Mupen64Plus-Next + GLideN64 (libretro fork) commit 8623e490a8773fcb6c10f424cebbdb0ac44e88ea
+  Upstream repository: https://github.com/libretro/mupen64plus-libretro-nx
+  RewindBox AArch64 32 MiB W^X JIT / Cached Interpreter patch:
+    native/mupen64plus-next/arm64-jit-abi.patch
+  RewindBox GLideN64 Metal RHI factory hook patch:
+    native/mupen_metal/patches/gliden64-metal-hook.patch
+
+RewindBox standalone native Apple Metal 4 GPU RHI backend (automatic Metal 3
+fallback on iOS 18-25), GLideN64 combiner-to-MSL 3.0 compiler, MetalFX Spatial
+upscaling, MetalFX Frame Interpolation (iOS 26+), post-processing pipeline,
+CoreAudio sink, and iOS bridge:
+  https://github.com/TarbleFR/RewindBox (branch Claude)
+  Paths: native/mupen_metal, build-utils/mupen_metal, packages/mupen_metal_internal_bridge
+
+Combined Work License: GNU General Public License v2.0 or later (GPL-2.0-or-later)
+
+Copyright (C) 2002-2026 Mupen64Plus Team, GLideN64 (gonetz) & libretro contributors
+Copyright (C) 2026 RewindBox / TarbleFR contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 2 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+RewindBox (LICENSE.md / assets/legal/NeoStation-GPL-3.0.txt). If not, see
+<https://www.gnu.org/licenses/>.
+
+Component Licenses
+------------------
+1. Mupen64Plus-Core & new_dynarec (Ari64 / Mupen64Plus Team) — GPL-2.0-or-later
+   https://github.com/mupen64plus/mupen64plus-core
+2. GLideN64 & GLideNHQ (Sergey Lipskiy / gonetz) — GPL-2.0-or-later
+   https://github.com/gonetz/GLideN64
+3. Mupen64Plus RSP-HLE & CXD4 RSP — GPL-2.0-or-later / CC0-1.0
+4. minizip / zlib — zlib License
+5. MupenMetalCoreABI.h — MIT License (RewindBox)
+
+Apple System Frameworks Only
+----------------------------
+MupenMetalCore.framework links exclusively against Apple iOS system frameworks
+(AudioToolbox, AVFAudio, AVFoundation, CoreAudio, CoreFoundation, CoreGraphics,
+Foundation, Metal, weak MetalFX, QuartzCore, UIKit).
+The iOS host bridge (mupen_metal_internal_bridge) additionally links Apple
+system frameworks (CoreHaptics, GameController, Security).
+Zero OpenGL ES, zero glsm, zero Vulkan, zero MoltenVK, and zero Libretro runtime
+dependencies are linked or bundled.
