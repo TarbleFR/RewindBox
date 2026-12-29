@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 52422942456,
-  "job": 162163187593,
+  "run": 52568549247,
+  "job": 162654212038,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18104580252,
-  "name": "DesmumeMetalCore-c6f32b07a8026e62a7fc97f41a52196fa0bb10b7",
-  "bytes": 1785090,
-  "sha256": "d442bee783284bb3ffe1d6400d039c900e3ad926b9addb9f861a3d220f66f3ca",
-  "expiresAt": "2027-01-12T01:14:18Z",
+  "artifact": 18163549355,
+  "name": "DesmumeMetalCore-c5efd94fa5d0693ca6db9376cfd8837e42bbcde3",
+  "bytes": 1791493,
+  "sha256": "f3699fb4b77f71272d3c445951caff20665f89644942d64649b87b39798e2bb0",
+  "expiresAt": "2027-01-12T16:57:17Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "835ea8209cbf8e3df06dc463ee03201251e5674598403cdf6dc4ffe3d6177308",
-      "bytes": 5195480
+      "sha256": "c9e47518a67c5fe362c463c5318e5cd1e3a950281bd2819fe0202bf74ec05c24",
+      "bytes": 5197136
     }
   },
   "metallib": {
     "sha256": "b95ed59974a68f9f25d001b244b0b776046968b9d6a7ac6d61fdee6a6c3a2c9c",
     "bytes": 697618
   },
-  "packagedFingerprint": "939b1369c1446a3661504bee70185eb3a0a939a89f7602482316b2480d3c49b5",
+  "packagedFingerprint": "3bf55ce1a9ac8bc4d118ec99ab3604e74a5171d59376c9a4fde5c19b91e63ebb",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 52408485688,
-    "artifact": 18097297714,
-    "packagedFingerprint": "a916d3ccf6369a5750d49e63afe89bf0430c9b42dd686a1b2406661afce7f01d",
-    "reason": ""
+    "run": 52422942456,
+    "artifact": 18104580252,
+    "packagedFingerprint": "939b1369c1446a3661504bee70185eb3a0a939a89f7602482316b2480d3c49b5",
+    "reason": "Fix Suikoden Tierkreis exploration shadow-catcher blending, consensus perspective fit, local 3D floor check, and 2D-in-3D backdrop tile exclusion"
   }
 }
