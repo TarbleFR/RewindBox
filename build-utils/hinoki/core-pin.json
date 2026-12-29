@@ -2,23 +2,23 @@
   "status": "verified",
   "source": "32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd",
   "release": "3.0.0",
-  "run": 52586500241,
-  "job": 162716640022,
+  "run": 52620314163,
+  "job": 162832870895,
   "attempt": 1,
   "workflow": ".github/workflows/hinoki-core.yml",
-  "artifact": 18171024414,
-  "name": "HinokiCore-a63f7ded745ad0cc9556c39d98222e6cdc7eedb9",
-  "bytes": 13513574,
-  "sha256": "6a90e86cca5d05a5ed1d33ada9f9123fd61fcac31d04b54898570c34ca7382e7",
-  "expiresAt": "2027-01-12T18:41:47Z",
+  "artifact": 18187410818,
+  "name": "HinokiCore-4b3b9861c605ba64f3d1409d3063f4827203a703",
+  "bytes": 13519138,
+  "sha256": "f0fa7b36c32bdeb613f775065bb49261e7adb78ccf946da89259c701831e3afa",
+  "expiresAt": "2027-01-12T21:50:12Z",
   "image": "Frameworks/HinokiCore.framework/HinokiCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "b3b7e1b7b74d9656dc4f3db4ee5c56f65a9d910b559a333270d99a681ba80696",
-      "bytes": 44302056
+      "sha256": "090e98e42eb417a69fb29bf569659d5c32649b6b6710acc528277a1dea9c642d",
+      "bytes": 44319176
     }
   },
-  "packagedFingerprint": "943b7720894acd06bc931a535cfd044fc5b64fa256389da7f6357e4d74e82d1a",
+  "packagedFingerprint": "abae71778a0b22f6bfe51d1d23071ed928c94fe4887066f32a43d290cc5ceec1",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -47,5 +47,12 @@
     "/usr/lib/libc++.1.dylib",
     "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
     "/usr/lib/libobjc.A.dylib"
-  ]
+  ],
+  "replaces": {
+    "source": "32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd",
+    "run": 52586500241,
+    "artifact": 18171024414,
+    "packagedFingerprint": "943b7720894acd06bc931a535cfd044fc5b64fa256389da7f6357e4d74e82d1a",
+    "reason": ""
+  }
 }
