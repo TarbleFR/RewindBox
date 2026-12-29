@@ -10603,7 +10603,22 @@ rbx_metal_status_t rbx_metal_sync_signal(
         ? ctx->asyncState->waitingSyncTarget.load(std::memory_order_acquire)
         : 0ull;
     bool waiterNeedFlush = (waitTarget > 0ull) && (ctx->pendingSignalSync >= waitTarget);
-    if (flush_now) {
+    if (flush_now == 1u) {
+        @autoreleasepool {
+            if (TryFastSignalSyncWithoutCmdLocked(ctx)) {
+                return RBX_METAL_OK;
+            }
+            if (!rbx_metal::HasActiveCmdLocked(ctx)) {
+                if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
+            }
+            return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+        }
+    }
+    if (flush_now == 2u) {
+        if (rbx_metal::HasActiveRenderEncLocked(ctx)) {
+            ctx->urgentFlushRequested.store(true, std::memory_order_release);
+            return RBX_METAL_OK;
+        }
         @autoreleasepool {
             if (TryFastSignalSyncWithoutCmdLocked(ctx)) {
                 return RBX_METAL_OK;
@@ -10688,9 +10703,9 @@ rbx_metal_status_t rbx_metal_sync_wait(
                     bool hasRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
                     // Measure grace strictly from waitStart (never reset by new renderPassStartedAt)
                     // so back-to-back render passes cannot starve WaitSync / NoteGuestFlushWaits.
-                    // 3 ms lets typical active TBDR passes finish and flush via urgentFlushRequested
+                    // 1 ms lets typical active TBDR passes finish and flush via urgentFlushRequested
                     // at rbx_metal_cmd_end_render_pass without splitting them cross-thread mid-pass.
-                    bool graceElapsed = (now - waitStart) >= std::chrono::milliseconds(3);
+                    bool graceElapsed = (now - waitStart) >= std::chrono::milliseconds(1);
                     if (!hasRenderEnc) {
                         if (!TryFastSignalSyncWithoutCmdLocked(ctx)) {
                             if (!rbx_metal::HasActiveCmdLocked(ctx)) {

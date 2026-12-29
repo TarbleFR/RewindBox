@@ -618,6 +618,7 @@ internal sealed class MetalRenderer : IRenderer
         // preventing 250 ms menu stalls without shattering 33 ms outdoor TBDR passes on every query.
         bool hasAgedUnflushedQueries = _counterPool.HasAgedUnflushedQueries(Stopwatch.Frequency / 125L);
         bool flushNow = strict;
+        byte flushMode = flushNow ? (byte)1 : (byte)0;
         if (strict && _pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !hasAgedUnflushedQueries)
         {
             long lastCommit = _pipeline.LastCommitTicks;
@@ -625,6 +626,7 @@ internal sealed class MetalRenderer : IRenderer
             if (lastCommit != 0 && (Stopwatch.GetTimestamp() - lastCommit) < minInterval)
             {
                 flushNow = false;
+                flushMode = _pipeline.HasPendingComputeWrite ? (byte)2 : (byte)0;
             }
         }
         else if (strict && !_pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !_pipeline.HasPendingBufferCopy && !_pipeline.HasPendingComputeWrite && !hasAgedUnflushedQueries)
@@ -634,26 +636,44 @@ internal sealed class MetalRenderer : IRenderer
             if (lastCommit != 0 && (Stopwatch.GetTimestamp() - lastCommit) < minInterPassInterval)
             {
                 flushNow = false;
+                flushMode = 0;
+            }
+        }
+        else if (!strict && _pipeline.IsRenderPassActive)
+        {
+            // Never split an open TBDR pass for non-strict WaitForIdle syncs; defer commit to
+            // render-pass end when a runtime-writable Compute+StorageWrite is pending (>= 0.5 ms).
+            if (_pipeline.HasPendingComputeWrite)
+            {
+                long nowCompute = Stopwatch.GetTimestamp();
+                long lastComputeCommit = Volatile.Read(ref _lastComputeWriteCommitTicks);
+                long minComputeWriteInterval = Stopwatch.Frequency / 2000L; // 0.5 ms decoupled pacing
+                if (lastComputeCommit == 0 || (nowCompute - lastComputeCommit) >= minComputeWriteInterval)
+                {
+                    flushMode = 2;
+                }
             }
         }
         else if (!strict && !_pipeline.IsRenderPassActive)
         {
             // Commit true DMA texture-to-buffer readback copies immediately before the next 3D
-            // pass queues behind them. Pace runtime-writable Compute+StorageWrite at 1 ms so guest
+            // pass queues behind them. Pace runtime-writable Compute+StorageWrite at 0.5 ms so guest
             // CPU waits don't merge behind the next 3D render pass; keep decoupled non-strict
             // CopyBuffer pacing at 2 ms using its own timestamp.
             if (_pipeline.HasPendingReadbackCopy)
             {
                 flushNow = true;
+                flushMode = 1;
             }
             else if (_pipeline.HasPendingComputeWrite)
             {
                 long nowCompute = Stopwatch.GetTimestamp();
                 long lastComputeCommit = Volatile.Read(ref _lastComputeWriteCommitTicks);
-                long minComputeWriteInterval = Stopwatch.Frequency / 1000L; // 1 ms decoupled pacing
+                long minComputeWriteInterval = Stopwatch.Frequency / 2000L; // 0.5 ms decoupled pacing
                 if (lastComputeCommit == 0 || (nowCompute - lastComputeCommit) >= minComputeWriteInterval)
                 {
                     flushNow = true;
+                    flushMode = 1;
                 }
             }
             else if (_pipeline.HasPendingBufferCopy)
@@ -664,23 +684,32 @@ internal sealed class MetalRenderer : IRenderer
                 if (lastCopyCommit == 0 || (nowCopy - lastCopyCommit) >= minAsyncWriteInterval)
                 {
                     flushNow = true;
+                    flushMode = 1;
                     Volatile.Write(ref _lastBufferCopyCommitTicks, nowCopy);
                 }
             }
         }
         bool hadPendingComputeWrite = _pipeline.HasPendingComputeWrite;
-        if (flushNow)
+        if (flushMode == 1)
         {
             _pipeline.EndActiveRenderPass();
         }
-        MetalRhiNative.SyncSignal(_device, id, flushNow ? (byte)1 : (byte)0);
-        if (flushNow)
+        MetalRhiNative.SyncSignal(_device, id, flushMode);
+        if (flushMode == 1)
         {
             if (hadPendingComputeWrite)
             {
                 Volatile.Write(ref _lastComputeWriteCommitTicks, Stopwatch.GetTimestamp());
             }
             _pipeline.NotifyCommandBufferCommitted();
+        }
+        else if (flushMode == 2)
+        {
+            _pipeline.MarkUrgentFlushOnPassEnd();
+            if (hadPendingComputeWrite)
+            {
+                Volatile.Write(ref _lastComputeWriteCommitTicks, Stopwatch.GetTimestamp());
+            }
         }
         if (_counterPool.HasPending)
         {

@@ -32,6 +32,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool _renderPassActive;
     private bool _hasPendingReadbackCopy;
     private bool _hasPendingComputeWrite;
+    private int _urgentFlushOnPassEnd;
     private bool _hasPendingBufferCopy;
 
     private readonly uint[] _colorWriteMasks = new uint[MaxColorTargets];
@@ -537,6 +538,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     internal bool IsRenderPassActive => Volatile.Read(ref _renderPassActive);
     internal bool HasPendingReadbackCopy => Volatile.Read(ref _hasPendingReadbackCopy);
     internal bool HasPendingComputeWrite => Volatile.Read(ref _hasPendingComputeWrite);
+    internal void MarkUrgentFlushOnPassEnd() => Volatile.Write(ref _urgentFlushOnPassEnd, 1);
     internal bool HasPendingBufferCopy => Volatile.Read(ref _hasPendingBufferCopy);
     internal long LastCommitTicks => Volatile.Read(ref _lastCommitTicks);
     internal long CmdEpoch => Volatile.Read(ref _cmdEpoch);
@@ -557,6 +559,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         Volatile.Write(ref _renderPassActive, false);
         Volatile.Write(ref _hasPendingReadbackCopy, false);
         Volatile.Write(ref _hasPendingComputeWrite, false);
+        Volatile.Write(ref _urgentFlushOnPassEnd, 0);
         Volatile.Write(ref _hasPendingBufferCopy, false);
         Volatile.Write(ref _lastCommitTicks, Stopwatch.GetTimestamp());
         _renderer?.NoteCommandBufferCommitted();
@@ -630,9 +633,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (_renderPassActive)
         {
             CompleteCurrentPassAsyncState();
+            bool urgentFlush = Interlocked.Exchange(ref _urgentFlushOnPassEnd, 0) != 0;
             MetalRhiNative.CmdEndRenderPass(_device);
             _renderPassActive = false;
             _boundVbFirstSlot = uint.MaxValue;
+            if (urgentFlush)
+            {
+                NotifyCommandBufferCommitted();
+                return;
+            }
             InvalidateComputeStageCache();
             return;
         }
@@ -2606,6 +2615,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private void MarkRenderPassClosedForRecovery()
     {
+        Volatile.Write(ref _urgentFlushOnPassEnd, 0);
         _renderPassActive = false;
         _stateDirty = true;
         _vertexBuffersDirty = true;
