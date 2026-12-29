@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "f30fe4bf19f3db3c976192efbc0dd93628e0c60baec4153a8eb52a37c0a9dfad",
+  "packagedFingerprint": "e4f82cad7db15c79ca71be762533941b272235f3c923a4a26b3db912f93d2964",
   "producers": {
     "engine": {
-      "run": 52565538023,
+      "run": 52626533961,
       "attempt": 1,
-      "artifact": 18163848023,
-      "name": "s2arm-engine-framework-5d30a1f88efc7c7fd250003aa334d429914f4b8f",
-      "bytes": 25992775,
-      "sha256": "02dcc5a3b79c040324e2d89a50cf65cd585081a41906c46f3af5c9ecda057a98",
-      "headSha": "5d30a1f88efc7c7fd250003aa334d429914f4b8f",
+      "artifact": 18190510894,
+      "name": "s2arm-engine-framework-2e4bc05d761660211d84fd09270ad9f7af50bb43",
+      "bytes": 25992778,
+      "sha256": "71dc19d0233a6cc5bd0f6e16e738ce0504fb76c622a7ae11ecb2c7d0cc32f93b",
+      "headSha": "2e4bc05d761660211d84fd09270ad9f7af50bb43",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-28T16:51:47Z",
+      "expiresAt": "2027-01-28T22:36:12Z",
       "members": {
-        "S2ArmEngine.framework.zip": "20ee6109acad93ce016a84362e7a2eca2dabb829e83da8c2975e0e5edac527dc",
-        "NS2Pro.framework.zip": "12cb82478782303aa6845b7757ef146c02f04edfbc4e53210f7ef65c201aadbf"
+        "S2ArmEngine.framework.zip": "e736d0b6f10936f8069386e54ddbeb9b5ff00c8946b637db85b793d8ce509b52",
+        "NS2Pro.framework.zip": "f2e63c76116c730fecffac2ba86adb80122c3fa953c5ecb316a9d2e2202dce20"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "02dcc5a3b79c040324e2d89a50cf65cd585081a41906c46f3af5c9ecda057a98",
+    "engine": "71dc19d0233a6cc5bd0f6e16e738ce0504fb76c622a7ae11ecb2c7d0cc32f93b",
     "prepare": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
     "sysdata": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "a4a26b258863a20430d7237c4f1a33e42e80035ac41a3aa84eb4f64b02276bae",
-      "bytes": 117434952,
-      "fingerprint": "f30fe4bf19f3db3c976192efbc0dd93628e0c60baec4153a8eb52a37c0a9dfad"
+      "sha256": "ce4ff9e31da7c96f375bbc9e31833fc019e990d094967d9fb4a955b9a69e999b",
+      "bytes": 117434984,
+      "fingerprint": "e4f82cad7db15c79ca71be762533941b272235f3c923a4a26b3db912f93d2964"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 52565538023,
+      "run": 52626533961,
       "attempt": 1,
-      "head_sha": "5d30a1f88efc7c7fd250003aa334d429914f4b8f",
+      "head_sha": "2e4bc05d761660211d84fd09270ad9f7af50bb43",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2272,10 +2272,6 @@
           "sha256": "4691f629720b79802dc2b2237a7f08e427f29a33ad855191295b7ab7725705b3"
         },
         {
-          "name": "0566-prioritize-boot-stages-1024-over-boot-psos.patch",
-          "sha256": "ff4e18c92ca886cb8bd316bb4654aad0a30f2b188876527c6a79deeed28a1f00"
-        },
-        {
           "name": "0567-fair-worker-yield-only-urgent-burst.patch",
           "sha256": "e9841ac6d82b24ee4e3cc68d8b4394eaada01b7fd854e821a0aa819077025475"
         },
@@ -2296,13 +2292,21 @@
           "sha256": "4e9537077c346832f74bee18803ab80d09c6cfc4e04d622771a3e5233592db71"
         },
         {
-          "name": "0574-temp-iogpu-gap-attribution-probe.patch",
-          "sha256": "c42eb8c2993a91af378218a93d8ac1df11d3462e849650dbba04af5b01422c33"
+          "name": "0575-prewarm-slow-stages-chrono-before-boot-stages.patch",
+          "sha256": "a2554f228a10c9efef931ef7d787bd421f1866cd6da0a948f810195150c4de9a"
+        },
+        {
+          "name": "0576-allow-depth-eq-first-draw-gap-reset.patch",
+          "sha256": "40c561b5f58bea8a369c541737f346e332b1e7d31d8168e6a173d8c8f23dace7"
+        },
+        {
+          "name": "0577-align-nominal-scene-msl-cap-backlog-par2.patch",
+          "sha256": "cd2d5af4449a8eeb9ace242458f05138a77c8b8f5d4774ab09e6b656128eb8d6"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "20ee6109acad93ce016a84362e7a2eca2dabb829e83da8c2975e0e5edac527dc",
-        "NS2Pro.framework.zip": "12cb82478782303aa6845b7757ef146c02f04edfbc4e53210f7ef65c201aadbf"
+        "S2ArmEngine.framework.zip": "e736d0b6f10936f8069386e54ddbeb9b5ff00c8946b637db85b793d8ce509b52",
+        "NS2Pro.framework.zip": "f2e63c76116c730fecffac2ba86adb80122c3fa953c5ecb316a9d2e2202dce20"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
