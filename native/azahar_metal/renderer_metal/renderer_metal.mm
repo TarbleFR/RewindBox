@@ -1095,7 +1095,8 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                         present_reads[present_read_count++] = present_tex[i];
                     }
                 }
-                scheduler.MarkPresentReads4(present_reads.data(), present_read_count);
+                scheduler.MarkPresentReads4(present_reads.data(), present_read_count,
+                                            any_spatial_active);
                 const u64 committed_ptick =
                     (override_ptick > prev_ptick) ? override_ptick : scheduler.LastPresentTick4();
                 if (committed_ptick > prev_ptick) {

@@ -620,24 +620,27 @@ void Scheduler::NoteFragmentTextureRead4(id<MTLTexture> tex) noexcept {
                      tex, kWriteStageFragment4);
 }
 
-void Scheduler::MarkPresentReads4(id<MTLTexture> const* texs, u32 count) noexcept {
+void Scheduler::MarkPresentReads4(id<MTLTexture> const* texs, u32 count,
+                                  bool includes_compute_read) noexcept {
     if (!instance.IsMetal4Active()) {
         return;
     }
-    constexpr u32 kAllStages = kWriteStageFragment4 | kWriteStageComputeBlit4;
-    pending_for_compute_blit4 |= kAllStages;
+    const u32 read_stages = includes_compute_read
+                                ? (kWriteStageFragment4 | kWriteStageComputeBlit4)
+                                : kWriteStageFragment4;
+    pending_for_compute_blit4 |= read_stages;
     bool any = false;
     if (texs) {
         for (u32 i = 0; i < count; ++i) {
             if (texs[i]) {
                 RecordHazardTex4(frag_pending_reads4, frag_pending_reads_count4,
-                                 frag_reads_overflow_stages4, texs[i], kAllStages);
+                                 frag_reads_overflow_stages4, texs[i], read_stages);
                 any = true;
             }
         }
     }
     if (!any) {
-        frag_reads_overflow_stages4 |= kAllStages;
+        frag_reads_overflow_stages4 |= read_stages;
     }
 }
 

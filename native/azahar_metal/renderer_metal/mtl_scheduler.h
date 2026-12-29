@@ -205,7 +205,8 @@ public:
     void MarkRenderWrite4(id<MTLTexture> tex0 = nil, id<MTLTexture> tex1 = nil) noexcept;
     void MarkRenderReadOnly4(id<MTLTexture> tex) noexcept;
     void NoteFragmentTextureRead4(id<MTLTexture> tex) noexcept;
-    void MarkPresentReads4(id<MTLTexture> const* texs, u32 count) noexcept;
+    void MarkPresentReads4(id<MTLTexture> const* texs, u32 count,
+                           bool includes_compute_read = true) noexcept;
     void MarkComputeOrBlitWrite4() noexcept;
     void MarkGpuWrite4() noexcept;
     void EmitRenderPassEntryBarrier4(id render_encoder);
