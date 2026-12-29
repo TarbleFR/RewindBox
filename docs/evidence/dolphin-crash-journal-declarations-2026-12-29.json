@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "review_date": "2026-12-29",
+  "scope": "DolphinCrashJournal private header added to dolphin_internal_bridge.podspec (9b77d2553): adds Classes/DolphinCrashJournal.h to s.private_header_files only. No third-party code, hosted package, or new system framework; pubspec.lock is unchanged.",
+  "baseline_inventory": "docs/evidence/metal-engines-translation-declarations-2026-12-11.json",
+  "baseline_inventory_sha256": "8ff553c1a8d40a11b372f3f0a39573ee4b25ee4aa5aa298e4b6d909974afcaa5",
+  "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
+  "declarations": {
+    "packages/dolphin_internal_bridge/ios/dolphin_internal_bridge.podspec": {
+      "before": "423b2c7f963ebf946604a87db7eb87929d6f31377e5b0f928a7aa73bc66e22c7",
+      "after": "625c35a566cb9f706c78df5af8ac48cc389bfab1f4d4d91edcff994dce206f9d"
+    }
+  },
+  "dependency_changes": {
+    "external_packages_added": [],
+    "external_packages_removed": [],
+    "private_headers_added": {
+      "packages/dolphin_internal_bridge/ios/dolphin_internal_bridge.podspec": [
+        "Classes/DolphinCrashJournal.h"
+      ]
+    }
+  },
+  "host_license": "GPL-3.0-or-later; local private header only, no external hosted packages or system frameworks added.",
+  "complete_corresponding_source_attested": false
+}

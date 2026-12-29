@@ -66,6 +66,7 @@ EXTERNAL_FOLDER_ACCESS_PODSPEC = "packages/external_folder_access/ios/external_f
 EXTERNAL_FOLDER_ACCESS_OAUTH_REVIEW = "docs/evidence/external-folder-access-oauth-declarations-2026-12-24.json"
 REWIND_TRANSLATION_PODSPEC = "packages/rewind_translation/ios/rewind_translation.podspec"
 REWIND_TRANSLATION_RECORDING_REVIEW = "docs/evidence/rewind-translation-recording-declarations-2026-12-27.json"
+DOLPHIN_CRASH_JOURNAL_REVIEW = "docs/evidence/dolphin-crash-journal-declarations-2026-12-29.json"
 STIKJIT_BRIDGE_PODSPEC = "packages/stikjit_bridge/ios/stikjit_bridge.podspec"
 STIKJIT_BRIDGE_ON_DEVICE_PAIRING_REVIEW = "docs/evidence/stikjit-bridge-on-device-pairing-declarations-2026-12-25.json"
 XENIOS_CORE_PIN = "build-utils/xenia/core-pin.json"
@@ -216,9 +217,40 @@ def check_metal_engines_translation_declarations(root: Path, pubspec_lock_sha256
         current = sha256(read_input(root, root / name))
         if (not (name == "pubspec.yaml" and (root / DESMUME_METAL_REVIEW).is_file()) and
                 not (name == REWIND_TRANSLATION_PODSPEC and (root / REWIND_TRANSLATION_RECORDING_REVIEW).is_file()) and
+                not (name == DOLPHIN_PODSPEC and (root / DOLPHIN_CRASH_JOURNAL_REVIEW).is_file()) and
                 update.get("after") != current):
             raise SystemExit(f"Metal engines/translation source/license declaration changed since review: {name}")
         declarations[name] = update["after"]
+
+
+def check_dolphin_crash_journal_declarations(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
+    """DolphinCrashJournal private header addition on dolphin_internal_bridge.podspec, chained after Metal engines/translation."""
+    review = json.loads(read_input(root, root / DOLPHIN_CRASH_JOURNAL_REVIEW))
+    expected_deps = {
+        "external_packages_added": [],
+        "external_packages_removed": [],
+        "private_headers_added": {
+            DOLPHIN_PODSPEC: [
+                "Classes/DolphinCrashJournal.h",
+            ]
+        },
+    }
+    if (review.get("schema") != 1 or
+            review.get("baseline_inventory") != METAL_ENGINES_TRANSLATION_REVIEW or
+            review.get("baseline_inventory_sha256") != sha256(read_input(root, root / METAL_ENGINES_TRANSLATION_REVIEW)) or
+            review.get("pubspec_lock_sha256") != pubspec_lock_sha256 or
+            review.get("complete_corresponding_source_attested") is not False or
+            review.get("dependency_changes") != expected_deps):
+        raise SystemExit("dolphin_internal_bridge DolphinCrashJournal review has a different baseline or dependency scope")
+    updates = review.get("declarations", {})
+    if set(updates) != {DOLPHIN_PODSPEC}:
+        raise SystemExit("dolphin_internal_bridge DolphinCrashJournal declaration review scope changed")
+    update = updates[DOLPHIN_PODSPEC]
+    if update.get("before") != declarations.get(DOLPHIN_PODSPEC):
+        raise SystemExit(f"Wrong previous declaration identity: {DOLPHIN_PODSPEC}")
+    if update.get("after") != sha256(read_input(root, root / DOLPHIN_PODSPEC)):
+        raise SystemExit(f"dolphin_internal_bridge DolphinCrashJournal source/license declaration changed since review: {DOLPHIN_PODSPEC}")
+    declarations[DOLPHIN_PODSPEC] = update["after"]
 
 
 def check_rewind_translation_recording_declarations(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
@@ -987,6 +1019,8 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         check_metal_engines_translation_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
         if (root / REWIND_TRANSLATION_RECORDING_REVIEW).is_file():
             check_rewind_translation_recording_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
+        if (root / DOLPHIN_CRASH_JOURNAL_REVIEW).is_file():
+            check_dolphin_crash_journal_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
     if (root / DESMUME_METAL_REVIEW).is_file():
         check_desmume_metal_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
     if (root / EXTERNAL_FOLDER_ACCESS_OAUTH_REVIEW).is_file():
