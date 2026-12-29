@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "131ecf5672edb0ed0d1359ddbb2ab9a13da2f9e234113f60ec2c85e035986453",
+  "packagedFingerprint": "f30fe4bf19f3db3c976192efbc0dd93628e0c60baec4153a8eb52a37c0a9dfad",
   "producers": {
     "engine": {
-      "run": 52423079287,
+      "run": 52565538023,
       "attempt": 1,
-      "artifact": 18103422686,
-      "name": "s2arm-engine-framework-ab2f3358e23659da2bbd57fd6775f211007124db",
-      "bytes": 25992953,
-      "sha256": "35a3f62c327e12048da48c4aac393276659df7d0a8ad3951a03278d01150c322",
-      "headSha": "ab2f3358e23659da2bbd57fd6775f211007124db",
+      "artifact": 18163848023,
+      "name": "s2arm-engine-framework-5d30a1f88efc7c7fd250003aa334d429914f4b8f",
+      "bytes": 25992775,
+      "sha256": "02dcc5a3b79c040324e2d89a50cf65cd585081a41906c46f3af5c9ecda057a98",
+      "headSha": "5d30a1f88efc7c7fd250003aa334d429914f4b8f",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-28T01:24:34Z",
+      "expiresAt": "2027-01-28T16:51:47Z",
       "members": {
-        "S2ArmEngine.framework.zip": "8450349b269df47cc339b4372ef65227df3f2c8fef2924323ff33bd1c532dc26",
-        "NS2Pro.framework.zip": "98f6221276217d6e0fc6562f0642a487f0fc61f2b6f6faece6dae36bb51ade3a"
+        "S2ArmEngine.framework.zip": "20ee6109acad93ce016a84362e7a2eca2dabb829e83da8c2975e0e5edac527dc",
+        "NS2Pro.framework.zip": "12cb82478782303aa6845b7757ef146c02f04edfbc4e53210f7ef65c201aadbf"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "35a3f62c327e12048da48c4aac393276659df7d0a8ad3951a03278d01150c322",
+    "engine": "02dcc5a3b79c040324e2d89a50cf65cd585081a41906c46f3af5c9ecda057a98",
     "prepare": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
     "sysdata": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "9241408a6498038f59e36432237b55fe15cb352ad1fb68ade7970a62320edcd5",
-      "bytes": 117435800,
-      "fingerprint": "131ecf5672edb0ed0d1359ddbb2ab9a13da2f9e234113f60ec2c85e035986453"
+      "sha256": "a4a26b258863a20430d7237c4f1a33e42e80035ac41a3aa84eb4f64b02276bae",
+      "bytes": 117434952,
+      "fingerprint": "f30fe4bf19f3db3c976192efbc0dd93628e0c60baec4153a8eb52a37c0a9dfad"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 52423079287,
+      "run": 52565538023,
       "attempt": 1,
-      "head_sha": "ab2f3358e23659da2bbd57fd6775f211007124db",
+      "head_sha": "5d30a1f88efc7c7fd250003aa334d429914f4b8f",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2292,17 +2292,17 @@
           "sha256": "3ba180261972998aa287e26c5a5ac206f90d681313e5fb9d3ed8c8bc5d58db9d"
         },
         {
-          "name": "0571-dlss-m3-gpu-only-mtlevent-sync.patch",
-          "sha256": "708a3a9ac4f1b926ac60932553a291006786ea201ed2e83e407567d80dd2d8bb"
+          "name": "0573-fix-gov-sample-publish-order-boot-prewarm-hold.patch",
+          "sha256": "4e9537077c346832f74bee18803ab80d09c6cfc4e04d622771a3e5233592db71"
         },
         {
-          "name": "0572-bounded-preemptive-interpass-cut-and-starve-fix.patch",
-          "sha256": "6c62da59d15c458a910e8a29104c95db59e896de621a8b4958c84fa429a22f71"
+          "name": "0574-temp-iogpu-gap-attribution-probe.patch",
+          "sha256": "c42eb8c2993a91af378218a93d8ac1df11d3462e849650dbba04af5b01422c33"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "8450349b269df47cc339b4372ef65227df3f2c8fef2924323ff33bd1c532dc26",
-        "NS2Pro.framework.zip": "98f6221276217d6e0fc6562f0642a487f0fc61f2b6f6faece6dae36bb51ade3a"
+        "S2ArmEngine.framework.zip": "20ee6109acad93ce016a84362e7a2eca2dabb829e83da8c2975e0e5edac527dc",
+        "NS2Pro.framework.zip": "12cb82478782303aa6845b7757ef146c02f04edfbc4e53210f7ef65c201aadbf"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
