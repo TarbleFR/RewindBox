@@ -17464,6 +17464,10 @@ def patch_metal_early_discard_shaders(root: Path) -> None:
 
 def patch_metal_opaque_alpha_test(root: Path) -> None:
     """Prove opaque-texture alpha-test AlwaysPass on Metal to restore Apple TBDR HSR and Early-Z."""
+    def patch(path: Path, old: str, new: str, description: str) -> None:
+        if new not in path.read_text(encoding='utf-8'):
+            replace_once(path, old, new, description)
+
     tc_h = root / 'Source/Core/VideoCommon/TextureCacheBase.h'
     tc_cpp = root / 'Source/Core/VideoCommon/TextureCacheBase.cpp'
     ps_h = root / 'Source/Core/VideoCommon/PixelShaderGen.h'
@@ -17905,6 +17909,10 @@ def patch_metal_opaque_alpha_test(root: Path) -> None:
 
 def patch_metal_additive_quad_batch(root: Path) -> None:
     """Coalesce consecutive 2D additive single-texture fullscreen quads into one multi-tap draw."""
+    def patch(path: Path, old: str, new: str, description: str) -> None:
+        if new not in path.read_text(encoding='utf-8'):
+            replace_once(path, old, new, description)
+
     agfx_h = root / 'Source/Core/VideoCommon/AbstractGfx.h'
     vmb_cpp = root / 'Source/Core/VideoCommon/VertexManagerBase.cpp'
     mtl_dir = root / 'Source/Core/VideoBackends/Metal'
