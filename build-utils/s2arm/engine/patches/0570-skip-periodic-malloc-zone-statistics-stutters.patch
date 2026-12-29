@@ -1,0 +1,114 @@
+diff --git a/ios/rb_vm_audit.m b/ios/rb_vm_audit.m
+index 67542dd..9453a53 100644
+--- a/ios/rb_vm_audit.m
++++ b/ios/rb_vm_audit.m
+@@ -308,6 +308,22 @@ static NSDictionary *rb_heap_owners(void)
+              @"coverage": @"instrumented_sites_only"};
+ }
+ 
++// RewindBox (patch 0570): walking all malloc zones every 60 s via malloc_zone_statistics
++// locks every magazine and took 17-39 ms elapsed in Seg 100 (IPA 995). Keep rb_heap_measure()
++// and rb_heap_owners() intact for memory governor accounting (0173/0177/0181/0186), and gate
++// only the intrusive malloc zone walk behind opt-in S2A_RB_HEAP_ZONE_WALK=1.
++static int rb_heap_zone_walk_on(void)
++{
++    static _Atomic int cached;
++    int mode = atomic_load_explicit(&cached, memory_order_relaxed);
++    if (!mode) {
++        const char *value = getenv("S2A_RB_HEAP_ZONE_WALK");
++        mode = (value && !strcmp(value, "1")) ? 1 : -1;
++        atomic_store_explicit(&cached, mode, memory_order_relaxed);
++    }
++    return mode > 0;
++}
++
+ static void rb_heap_ledger(unsigned generation, uint64_t frame, uint64_t sample_ns)
+ {
+     static unsigned previous_generation;
+@@ -321,25 +337,28 @@ static void rb_heap_ledger(unsigned generation, uint64_t frame, uint64_t sample_
+     vm_address_t *zones = NULL;
+     unsigned count = 0, emitted = 0;
+     uint64_t started = rb_vm_now();
+-    kern_return_t status = malloc_get_all_zones(mach_task_self(), NULL, &zones, &count);
+-    if (status == KERN_SUCCESS && zones) {
+-        for (unsigned i = 0; i < count && rb_vm_alive(generation); ++i) {
+-            malloc_zone_t *zone = (malloc_zone_t *)(uintptr_t)zones[i];
+-            if (!zone || !zone->introspect || !zone->introspect->statistics) continue;
+-            malloc_statistics_t stats = {0};
+-            uint64_t zone_started_ns = rb_vm_now();
+-            malloc_zone_statistics(zone, &stats);
+-            uint64_t zone_ended_ns = rb_vm_now();
+-            const char *name = malloc_get_zone_name(zone);
+-            rb_vm_write_json("[RB-VM-HEAP]", @{
+-                @"event": @"malloc_zone", @"sample_ns": @(sample_ns),
+-                @"generation": @(generation), @"zone_index": @(i),
+-                @"started_ns": @(zone_started_ns), @"ended_ns": @(zone_ended_ns),
+-                @"name": name ? ([NSString stringWithUTF8String:name] ?: @"unknown") : @"unnamed",
+-                @"size_in_use": @(stats.size_in_use), @"size_allocated": @(stats.size_allocated),
+-                @"max_size_in_use": @(stats.max_size_in_use)
+-            });
+-            ++emitted;
++    kern_return_t status = KERN_SUCCESS;
++    if (rb_heap_zone_walk_on()) {
++        status = malloc_get_all_zones(mach_task_self(), NULL, &zones, &count);
++        if (status == KERN_SUCCESS && zones) {
++            for (unsigned i = 0; i < count && rb_vm_alive(generation); ++i) {
++                malloc_zone_t *zone = (malloc_zone_t *)(uintptr_t)zones[i];
++                if (!zone || !zone->introspect || !zone->introspect->statistics) continue;
++                malloc_statistics_t stats = {0};
++                uint64_t zone_started_ns = rb_vm_now();
++                malloc_zone_statistics(zone, &stats);
++                uint64_t zone_ended_ns = rb_vm_now();
++                const char *name = malloc_get_zone_name(zone);
++                rb_vm_write_json("[RB-VM-HEAP]", @{
++                    @"event": @"malloc_zone", @"sample_ns": @(sample_ns),
++                    @"generation": @(generation), @"zone_index": @(i),
++                    @"started_ns": @(zone_started_ns), @"ended_ns": @(zone_ended_ns),
++                    @"name": name ? ([NSString stringWithUTF8String:name] ?: @"unknown") : @"unnamed",
++                    @"size_in_use": @(stats.size_in_use), @"size_allocated": @(stats.size_allocated),
++                    @"max_size_in_use": @(stats.max_size_in_use)
++                });
++                ++emitted;
++            }
+         }
+     }
+     if (!rb_vm_alive(generation)) return;
+diff --git a/runtime/src/lowva.c b/runtime/src/lowva.c
+index 6849c0d..8993804 100644
+--- a/runtime/src/lowva.c
++++ b/runtime/src/lowva.c
+@@ -8,7 +8,9 @@
+ #include <time.h>
+ #include <unistd.h>
+ #if defined(__APPLE__)
++#include <TargetConditionals.h>
+ #include <malloc/malloc.h>
++#include <stdlib.h>
+ #endif
+ 
+ #define MB (1ull << 20)
+@@ -118,7 +120,23 @@ static void ledger(const char *why, const char *stuck) {
+ #if defined(__APPLE__)
+     // malloc 总账（各区合计）：iPhone 上 malloc 大块落低区、Mac 上落窗口之上——Mac 局判「iPhone 低区够不够」要它（10-29 IML 档巫师3：
+     //   Mac 的 iPhone 低区模拟只给 malloc 留 512 MB，calloc 4 MB 失败时低区还有 1.9 GB）。取各区的锁：崩溃处理里不取
+-    if (strcmp(why, "崩溃时")) { malloc_statistics_t st; malloc_zone_statistics(NULL, &st);
++    // RewindBox (patch 0570): walking all malloc zones in the routine 30 s "巡检" ledger
++    // faults/decompresses thousands of VM pages while holding g_mu on iOS devices (Seg 100
++    // IPA 995: 127-222 ms stutter clusters every exact 30.00 s, 3911-6024 soft page faults,
++    // 6/7 steady-state >50 ms frames). Keep it for abnormal/failure ledgers and macOS sims;
++    // opt back into routine 30 s malloc stats on iOS with S2A_RB_LOWVA_MALLOC_STAT=1.
++    static _Atomic int rb_lowva_mstat;
++    int mstat = atomic_load_explicit(&rb_lowva_mstat, memory_order_relaxed);
++    if (!mstat) {
++        const char *e = getenv("S2A_RB_LOWVA_MALLOC_STAT");
++#if defined(TARGET_OS_IOS) && TARGET_OS_IOS && !TARGET_OS_SIMULATOR
++        mstat = (e && !strcmp(e, "1")) ? 1 : -1;
++#else
++        mstat = (e && !strcmp(e, "0")) ? -1 : 1;
++#endif
++        atomic_store_explicit(&rb_lowva_mstat, mstat, memory_order_relaxed);
++    }
++    if (strcmp(why, "崩溃时") && (mstat > 0 || strcmp(why, "巡检"))) { malloc_statistics_t st; malloc_zone_statistics(NULL, &st);
+         snprintf(ms, sizeof ms, "；malloc 在用 %llu MB、峰值 %llu MB、占地址 %llu MB", (unsigned long long)(st.size_in_use / MB), (unsigned long long)(st.max_size_in_use / MB), (unsigned long long)(st.size_allocated / MB)); }
+ #endif
+     LOG("低区账 [%s]%s%s：空洞合计 T %llu MB、最大一块 B %llu MB、保留量 R %llu MB；文件句柄已开 n %d / 软上限 S %llu；%s%s拦不到的（Metal 内部 / malloc / 运行时）%llu MB%s",
