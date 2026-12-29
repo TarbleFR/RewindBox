@@ -1,0 +1,44 @@
+RewindBox (patch 0576): allow gap-reset on depth-EQUAL material pairs after quiet interval
+
+In Seg 103 (Fire Emblem 04007EF01F8AE000, IPA 997), rb_first_allow_capped() disabled the
+0525 quiet-gap reset whenever cap_override != 0, causing material pairs that rendered cleanly
+for >60 frames to immediately hit RB_FIRST_EXPIRED on a new PSO/vpad/shader variant
+(blocked_frame_limit peaked at 43 in F900, 120 cumulative).
+Continuously drawn missing geometry has frame - last == 1 <= gap (60), so it never resets
+and keeps the 0545/0555 no-black-wall caps intact. Opt-out: S2A_RB_FIRST_EQ_GAP_RESET=0.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 487fc9e..8a1b80d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -20548,6 +20548,21 @@ static unsigned rb_first_cur_shlib_eq_cap(void) {
+     return (R.has_rt && R.rt.depth && S.ds.dt && !S.ds.dw && S.ds.df == NVN_DEPTH_FUNC_EQUAL)
+         ? rb_first_shlib_eq_cap() : 0u;
+ }
++// RewindBox (patch 0576): allow gap-reset (after >S2A_RB_FIRST_WINDOW_GAP=60 quiet frames,
++// max RB_FIRST_MAX_RESETS=2) on depth-EQUAL material pairs that already rendered cleanly before
++// hitting a new PSO/vpad/shader variant (Seg 103: 120 blocked_frame_limit refusals).
++// Continuously drawn missing geometry has frame-last==1 <= gap, keeping 0545/0555 caps intact.
++// Opt-out: S2A_RB_FIRST_EQ_GAP_RESET=0.
++static _Atomic int g_rb_first_eq_gap_reset_opt = -1;
++static int rb_first_eq_gap_reset_on(void) {
++    int v = atomic_load_explicit(&g_rb_first_eq_gap_reset_opt, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_FIRST_EQ_GAP_RESET");
++        v = (e && !strcmp(e, "0")) ? 0 : 1;
++        atomic_store_explicit(&g_rb_first_eq_gap_reset_opt, v, memory_order_relaxed);
++    }
++    return v;
++}
+ static int rb_first_allow_capped(rb_material_pair pair, int record, int in_flight, unsigned cap_override) {
+     uint64_t frame=atomic_load_explicit(&g_cur_frame,memory_order_relaxed);
+     uintptr_t v=(uintptr_t)nvn_hm_get(&g_rb_first_windows,&pair);
+@@ -20562,7 +20577,7 @@ static int rb_first_allow_capped(rb_material_pair pair, int record, int in_fligh
+             return 1;
+         }
+         int gap = rb_first_window_gap();
+-        if (!cap_override && packed && rb_first_recovery() && in_flight && rb_first_flight_window_on() &&
++        if ((!cap_override || rb_first_eq_gap_reset_on()) && packed && rb_first_recovery() && in_flight && rb_first_flight_window_on() &&
+             gap > 0 && frame > last && (frame - last) > (uint64_t)gap && resets < RB_FIRST_MAX_RESETS) {
+             if (record) nvn_hm_put(&g_rb_first_windows,&pair,(void *)rb_first_pack(frame, frame, resets + 1u));
+             return 1;
