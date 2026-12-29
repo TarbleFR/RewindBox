@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52564076060,
-  "job": 162638622701,
+  "run": 52624913040,
+  "job": 162848458602,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 18162153353,
-  "name": "AzaharMetalCore-d39a6508bdce6220e9b6a142fd5f732716d78730",
-  "bytes": 7583279,
-  "sha256": "fec518efa2aa0d243c37649b9267f9ee8c3b53953950fa484b7f2ae36a312529",
-  "expiresAt": "2027-01-12T16:35:21Z",
+  "artifact": 18189666315,
+  "name": "AzaharMetalCore-e2e1c0d3d7319842cc7c1b0225eea9c2e51bd42d",
+  "bytes": 7571117,
+  "sha256": "f6052b81fa6327551832a3097db0daa6982287c1a0a61c43c491e021d2b1c042",
+  "expiresAt": "2027-01-12T22:18:00Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "a4d6e5697ad9540619fe1d55a2b47ec5970e52b865a8c1121711a1965d32ddb4",
-      "bytes": 26886912
+      "sha256": "04b9ed2609536f592cb4abacd4656695ca7cd7a4a06948ae78a990c31b1649e2",
+      "bytes": 26848968
     }
   },
   "metallib": {
     "sha256": "fdce1b8f7bc8f7ced1966c16c0428d555007ca82ab0dbe152c8438abadfeaaaf",
     "bytes": 188193
   },
-  "packagedFingerprint": "69b3174d2543528b3d26ee7716090351bf5cad8ff35ebe91c2fc31942d97a82b",
+  "packagedFingerprint": "39f2a19bf30290e4757099bb9297ba635633a7c87fdf63093eaaead9828d7044",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52426149358,
-    "artifact": 18104368892,
-    "packagedFingerprint": "52376d5b62eb878120bdb0ae84d8f9d57210523c78af60dc3728095253721e44",
-    "reason": "rc98: drop false compute read hazard in MarkPresentReads4 when spatial upscaler is inactive, resolve primary vertex alpha on software DrawTriangles path for constant blend folding, and add temporary gpuprof timeline offsets/target addrs/d0 first-draw clear diagnostics"
+    "run": 52564076060,
+    "artifact": 18162153353,
+    "packagedFingerprint": "69b3174d2543528b3d26ee7716090351bf5cad8ff35ebe91c2fc31942d97a82b",
+    "reason": "rc99: retire temporary [rb-metal-gpuprof] probe (eliminates 101-112ms w_cmd_slot4 spikes), revert neutral 256x416 / Fan-DrawTriangles clear patches (e6660bd2d + 8ff7d8e33, 0 effect on 2 IPAs), unlock 2400x4000 TBDR trim on stencil-writing full-clear passes (Title3D #15/#17), add zero-copy identity Tex0 copy elision with PrimaryColor/FragmentColor alpha constant support (RE:R #03/#16), and allow safe Tier-2 deferred-blit recovery after 16 clean full-clear-first frames (RE:R Deck #18 blit)"
   }
 }
