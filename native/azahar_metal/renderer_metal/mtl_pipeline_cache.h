@@ -283,7 +283,6 @@ public:
                              bool& alpha_emulation) const;
 
     u64 CurrentVSHash() const noexcept { return current_vs_hash; }
-    u64 CurrentFSHash() const noexcept { return current_fs_hash; }
     VSColorAlphaMap CurrentVSColorAlphaMap() const noexcept { return current_vs_color_alpha_map; }
     bool CurrentFSWritesDepth() const noexcept { return current_fs_writes_depth; }
     bool CurrentFSUsesFramebufferFetch() const noexcept { return current_fs_uses_fb_fetch; }

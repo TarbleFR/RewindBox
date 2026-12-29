@@ -1363,63 +1363,6 @@ void RendererMetal::SwapBuffers() {
 
     EndFrame();
 
-    if (probe_capturing_frame) {
-        ++probe_capture_swaps;
-        // Wait until at least one real multi-pass 3DS frame finishes (>=4 ops) so 60 Hz FI
-        // duplicate/half swaps never close the probe empty (ops=0).
-        if (scheduler.GpuProbeOpCount() >= 4u || probe_capture_swaps >= 12u) {
-            scheduler.EndGpuProbeFrame();
-            probe_capturing_frame = false;
-            probe_capture_swaps = 0u;
-        }
-    }
-
-    ++probe_frame_num;
-    ++probe_win_frames;
-    if (instance.IsMetal4Active() && !probe_capturing_frame && !last_swap_was_skipped_dup &&
-        probe_win_frames >= 8u &&
-        (!probe_noshw_slow_done || !probe_noshw_peak_done || !probe_shw_slow_done)) {
-        const auto& m = instance.Metrics();
-        const u64 cur_g3 = m.gpu_3ds_time_ns.load(std::memory_order_relaxed);
-        const u64 cur_g = m.gpu_time_ns.load(std::memory_order_relaxed);
-        const u64 cur_shw =
-            m.pica_diag[static_cast<std::size_t>(PicaDiagStat::ShadowWr)].load(
-                std::memory_order_relaxed);
-        const double avg_g3_ms =
-            static_cast<double>(cur_g3 - probe_prev_gpu_3ds_ns) /
-            (1.0e6 * static_cast<double>(probe_win_frames));
-        const double avg_g_ms =
-            static_cast<double>(cur_g - probe_prev_gpu_ns) /
-            (1.0e6 * static_cast<double>(probe_win_frames));
-        const double avg_gfi_ms = std::max(0.0, avg_g_ms - avg_g3_ms);
-        const bool has_shw = (cur_shw > probe_prev_shw);
-        probe_prev_gpu_3ds_ns = cur_g3;
-        probe_prev_gpu_ns = cur_g;
-        probe_prev_shw = cur_shw;
-        probe_win_frames = 0u;
-
-        if (probe_frame_num >= 90u &&
-            (probe_last_fire_frame == 0u || probe_frame_num >= probe_last_fire_frame + 120u)) {
-            const char* trigger = nullptr;
-            if (!has_shw && !probe_noshw_peak_done && avg_g3_ms >= 21.5) {
-                trigger = "noshw_peak";
-                probe_noshw_peak_done = true;
-            } else if (!has_shw && !probe_noshw_slow_done && avg_g3_ms >= 18.0) {
-                trigger = "noshw_slow";
-                probe_noshw_slow_done = true;
-            } else if (has_shw && !probe_shw_slow_done && avg_g3_ms >= 17.0) {
-                trigger = "shw_slow";
-                probe_shw_slow_done = true;
-            }
-            if (trigger != nullptr) {
-                scheduler.BeginGpuProbeFrame(trigger, probe_frame_num + 1u, avg_g3_ms, avg_gfi_ms);
-                probe_capturing_frame = true;
-                probe_capture_swaps = 0u;
-                probe_last_fire_frame = probe_frame_num;
-            }
-        }
-    }
-
     const SwapStageSample swap_sample{
         .prep_ms = prep_ms,
         .flush_ms = render_flush_ms,

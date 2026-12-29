@@ -11,9 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <string>
 #include <utility>
-#include <vector>
 
 #include "common/common_funcs.h"
 #include "common/common_types.h"
@@ -34,49 +32,6 @@ enum class StateFlags : u32 {
 DECLARE_ENUM_FLAG_OPERATORS(StateFlags)
 
 class Instance;
-
-// Temporary rc93 per-pass Metal 4 GPU attribution probe (revert after Seg 96 measurement).
-struct GpuProbeTopShader {
-    u64 fs_hash{0};
-    u32 draws{0};
-    u32 verts{0};
-    u8 flags{0}; // bit0=lit, bit1=sh2, bit2=cube, bit3=fog, bit4=pt, bit5=pmask, bit6=atst, bit7=blend
-    u8 tex_mask{0};
-};
-
-struct GpuProbeOp {
-    char tag[16]{};
-    u32 w{0};
-    u32 h{0};
-    u32 full_w{0};
-    u32 full_h{0};
-    u32 color_fmt{0};
-    char la[4]{'-', '-', '-', '\0'};
-    char sa[4]{'-', '-', '-', '\0'};
-    bool trimmed{false};
-    bool memless{false};
-    bool full_clear_dc{false};
-    u32 draws{0};
-    u32 verts{0};
-    u32 lit_draws{0};
-    u32 sh2_draws{0};
-    u32 cube_draws{0};
-    u32 fog_draws{0};
-    u32 pt_draws{0};
-    u32 pmask_draws{0};
-    u32 p2a_draws{0};
-    u32 atst_draws{0};
-    u32 blend_draws{0};
-    u32 fbf_draws{0};
-    u32 dw_draws{0};
-    u32 top_count{0};
-    std::array<GpuProbeTopShader, 3> top{};
-    u32 color_addr{0};
-    u32 depth_addr{0};
-    char note[192]{};
-    double start_s{0.0};
-    double end_s{0.0};
-};
 
 class Scheduler {
 public:
@@ -165,15 +120,6 @@ public:
     [[nodiscard]] bool IsSubmitting() const noexcept {
         return is_submitting;
     }
-
-    // Temporary rc93 Metal 4 per-pass GPU probe hooks (zero cost when inactive).
-    void BeginGpuProbeFrame(const char* label, u64 frame_num, double prev_g3_ms,
-                            double prev_gfi_ms);
-    void EndGpuProbeFrame();
-    [[nodiscard]] bool IsGpuProbeActive() const noexcept { return gpu_probe_active; }
-    [[nodiscard]] u32 GpuProbeOpCount() const noexcept;
-    void AttachPendingProbeOp4(const GpuProbeOp& op);
-    void RecordAndFlushProbeOp4(const GpuProbeOp& op);
 
     void SetBackgrounded(bool bg) noexcept {
         backgrounded.store(bg, std::memory_order_release);
@@ -286,23 +232,6 @@ private:
     double last_present_slot_wait_ms{0.0};
     std::atomic<bool> backgrounded{false};
     std::atomic<u32> present_error_log_count{0};
-
-    struct ProbeFrameState {
-        std::mutex mutex;
-        const Instance* instance{nullptr};
-        std::string label;
-        u64 frame_num{0};
-        double prev_g3_ms{0.0};
-        double prev_gfi_ms{0.0};
-        std::vector<GpuProbeOp> ops;
-        u32 pending_ops{0};
-        bool closed{false};
-        bool emitted{false};
-    };
-    bool gpu_probe_active{false};
-    std::shared_ptr<ProbeFrameState> probe_state;
-    std::function<void(double, double)> pending_probe_cb4;
-    char probe_compute_tag4[16]{};
 
     static constexpr u32 kCmdSlotCount4 = 16;
     static constexpr u32 kPresentSlotCount4 = 8;

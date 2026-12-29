@@ -75,11 +75,6 @@ public:
 
     /// Records a draw call on the active render pass (for LiveDebug metrics).
     void NoteDrawCall() noexcept { ++pass_draws; }
-    void NoteProbeDraw(u64 fs_hash, u32 verts, u8 tex_mask, bool lit, bool sh2, bool cube,
-                       bool fog, bool proctex, bool pmask, bool p2a, bool atst, bool blend,
-                       bool fbf, bool writes_depth);
-    void SetProbePassNote(const char* note) noexcept;
-    bool IsProbeNoteEmpty() const noexcept { return probe_pass_active && probe_note[0] == '\0'; }
 
     /// Tracks how many Present boundaries the currently open pass has spanned.
     u32 KeptOpenFrames() const noexcept { return kept_open_frames; }
@@ -186,46 +181,6 @@ private:
     u64 pass_generation{0};
     std::function<void()> on_end_rendering;
     bool in_end_rendering_callback{false};
-
-    // Temporary rc93 per-pass GPU attribution state (active only on probed frames).
-    bool probe_pass_active{false};
-    bool probe_has_pass{false};
-    struct ProbePassShader {
-        u64 fs_hash{0};
-        u32 draws{0};
-        u32 verts{0};
-        u8 flags{0};
-        u8 tex_mask{0};
-    };
-    std::array<ProbePassShader, 16> probe_shaders{};
-    u32 probe_shader_count{0};
-    // Avoid pulling full GpuProbeOp header into every TU; mirror fields needed in .mm.
-    char probe_tag[16]{};
-    u32 probe_w{0};
-    u32 probe_h{0};
-    u32 probe_full_w{0};
-    u32 probe_full_h{0};
-    u32 probe_color_fmt{0};
-    char probe_la[4]{'-', '-', '-', '\0'};
-    char probe_sa[4]{'-', '-', '-', '\0'};
-    bool probe_trimmed{false};
-    bool probe_memless{false};
-    bool probe_full_clear_dc{false};
-    u32 probe_verts{0};
-    u32 probe_lit{0};
-    u32 probe_sh2{0};
-    u32 probe_cube{0};
-    u32 probe_fog{0};
-    u32 probe_pt{0};
-    u32 probe_pmask{0};
-    u32 probe_p2a{0};
-    u32 probe_atst{0};
-    u32 probe_blend{0};
-    u32 probe_fbf{0};
-    u32 probe_dw{0};
-    u32 probe_color_addr{0};
-    u32 probe_depth_addr{0};
-    char probe_note[192]{};
 };
 
 } // namespace Metal

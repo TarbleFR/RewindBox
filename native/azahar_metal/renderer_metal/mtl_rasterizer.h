@@ -114,8 +114,7 @@ private:
     bool EvaluateFullscreenQuadCoverage(bool accelerate, bool is_indexed, u32 req_w, u32 req_h,
                                         bool depth_clamp,
                                         FullscreenClearInfo* out_clear = nullptr,
-                                        Tex0IdentityQuery* out_tex0_id = nullptr,
-                                        int* out_reject_code = nullptr) noexcept;
+                                        Tex0IdentityQuery* out_tex0_id = nullptr) noexcept;
     void UploadUniforms(bool accelerate_draw);
     bool Draw(bool accelerate, bool is_indexed);
     bool SetupVertexArray();

@@ -8,9 +8,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cinttypes>
-#include <cstdio>
-#include <cstring>
 #include <string>
 
 #include "common/alignment.h"
@@ -176,7 +173,6 @@ Scheduler::Scheduler(const Instance& instance_)
 }
 
 Scheduler::~Scheduler() {
-    EndGpuProbeFrame();
     Finish();
     @autoreleasepool {
         if (inline_ring_buf4) {
@@ -396,11 +392,6 @@ void Scheduler::DiscardActiveSlot4() {
         }
     }
 #endif
-    if (pending_probe_cb4) {
-        auto cb = std::move(pending_probe_cb4);
-        pending_probe_cb4 = {};
-        cb(0.0, 0.0);
-    }
     has_pre_pass_commands = false;
     ClearHazardTables4();
     ResetTouchedTextures4();
@@ -433,27 +424,12 @@ double Scheduler::ComputePacedPresentTime(double pace_period_s) noexcept {
 
 void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable,
                             double pace_period_s) {
-    std::function<void(double, double)> probe_cb;
-    if (tick > 0 && pending_probe_cb4) {
-        probe_cb = std::move(pending_probe_cb4);
-        pending_probe_cb4 = {};
-    }
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
-        if (slot_idx < 0) {
-            if (probe_cb) {
-                probe_cb(0.0, 0.0);
-            }
-            return;
-        }
+        if (slot_idx < 0) return;
         id cb = (tick > 0) ? slots4[slot_idx].cmdbuf : present_slots4[slot_idx].cmdbuf;
         id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)instance.GetCommandQueue4();
-        if (!cb || !q4) {
-            if (probe_cb) {
-                probe_cb(0.0, 0.0);
-            }
-            return;
-        }
+        if (!cb || !q4) return;
         if (tick > 0) {
             const auto t0 = std::chrono::steady_clock::now();
             [(id<MTL4CommandBuffer>)cb endCommandBuffer];
@@ -461,8 +437,7 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
             instance.CommitResidencyIfNeeded();
             const auto t2 = std::chrono::steady_clock::now();
             MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
-                master_semaphore->MakeCommitOptions4(tick, drawable == nil, false,
-                                                     std::move(probe_cb)));
+                master_semaphore->MakeCommitOptions4(tick, drawable == nil));
             if (drawable) {
                 [q4 waitForDrawable:drawable];
             }
@@ -521,7 +496,6 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
                 present_slots4[slot_idx].tick = ptick;
             }
         }
-        return;
     }
 #else
     (void)slot_idx;
@@ -529,9 +503,6 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
     (void)drawable;
     (void)pace_period_s;
 #endif
-    if (probe_cb) {
-        probe_cb(0.0, 0.0);
-    }
 }
 
 id Scheduler::CommandBuffer4() {
@@ -671,29 +642,6 @@ id Scheduler::BeginComputeOrBlit4(NSString* label) {
         if (label) {
             enc.label = label;
         }
-        if (gpu_probe_active) {
-            const char* tag = "cmp";
-            if (label) {
-                if ([label containsString:@"FeedbackCopy"]) {
-                    tag = "fbc";
-                } else if ([label containsString:@"CopyTextures"]) {
-                    tag = "copy";
-                } else if ([label containsString:@"DetachPartial"]) {
-                    tag = "detach";
-                } else if ([label containsString:@"DeferredDepth"]) {
-                    tag = "def_d";
-                } else if ([label containsString:@"UploadCustom"]) {
-                    tag = "up_cust";
-                } else if ([label containsString:@"Upload"]) {
-                    tag = "upload";
-                } else if ([label containsString:@"Download"]) {
-                    tag = "dl";
-                } else if ([label containsString:@"PreStage"]) {
-                    tag = "pre_d";
-                }
-            }
-            std::snprintf(probe_compute_tag4, sizeof(probe_compute_tag4), "%s", tag);
-        }
         if (pending_for_compute_blit4 != 0) {
             const MTLStages after_stages = ToMtlStages4(pending_for_compute_blit4);
             if (after_stages != 0) {
@@ -720,12 +668,6 @@ void Scheduler::EndComputeOrBlit4(id encoder) {
             [(id<MTL4ComputeCommandEncoder>)encoder endEncoding];
             MarkComputeOrBlitWrite4();
             NoteNonPassCommand();
-            if (gpu_probe_active && probe_compute_tag4[0] != '\0') {
-                GpuProbeOp op{};
-                std::snprintf(op.tag, sizeof(op.tag), "%s", probe_compute_tag4);
-                probe_compute_tag4[0] = '\0';
-                AttachPendingProbeOp4(op);
-            }
         }
     }
 #else
@@ -877,11 +819,6 @@ void Scheduler::Flush() {
     EndActiveRenderPass();
     if (instance.IsMetal4Active()) {
         if (active_slot4_idx < 0) {
-            if (pending_probe_cb4) {
-                auto cb = std::move(pending_probe_cb4);
-                pending_probe_cb4 = {};
-                cb(0.0, 0.0);
-            }
             return;
         }
         if (backgrounded.load(std::memory_order_acquire)) {
@@ -1445,188 +1382,6 @@ void Scheduler::LimitFramesInFlight(u32 max_in_flight) {
         } else if (target > 0 && !master_semaphore->IsFree(target)) {
             master_semaphore->Wait(target, WaitReason::LimitInFlight);
         }
-    }
-}
-
-namespace {
-
-void EmitGpuProbeLocked(auto& state) {
-    if (!state || !state->closed || state->emitted || state->pending_ops != 0 || !state->instance) {
-        return;
-    }
-    state->emitted = true;
-    std::vector<std::pair<double, double>> intervals;
-    intervals.reserve(state->ops.size());
-    double sum_pass_ms = 0.0;
-    double min_s = 0.0;
-    double max_e = 0.0;
-    for (const auto& op : state->ops) {
-        if (op.end_s > op.start_s && op.start_s > 0.0) {
-            if (min_s == 0.0 || op.start_s < min_s) min_s = op.start_s;
-            if (op.end_s > max_e) max_e = op.end_s;
-            bool dup = false;
-            for (const auto& iv : intervals) {
-                if (iv.first == op.start_s && iv.second == op.end_s) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (!dup) {
-                intervals.emplace_back(op.start_s, op.end_s);
-                sum_pass_ms += (op.end_s - op.start_s) * 1000.0;
-            }
-        }
-    }
-    const double wall_ms = (max_e > min_s && min_s > 0.0) ? ((max_e - min_s) * 1000.0) : 0.0;
-    char hdr[256];
-    std::snprintf(hdr, sizeof(hdr),
-                  "frame=%s f=%llu ops=%zu sum_ms=%.3f wall_ms=%.3f g3_prev=%.2f gfi_prev=%.2f",
-                  state->label.c_str(), static_cast<unsigned long long>(state->frame_num),
-                  state->ops.size(), sum_pass_ms, wall_ms, state->prev_g3_ms, state->prev_gfi_ms);
-    state->instance->EmitDiagnostic("rb-metal-gpuprof", hdr);
-
-    for (std::size_t i = 0; i < state->ops.size(); ++i) {
-        const auto& op = state->ops[i];
-        const double ms =
-            (op.end_s > op.start_s && op.start_s > 0.0) ? ((op.end_s - op.start_s) * 1000.0) : 0.0;
-        if (op.draws == 0 && ms < 0.05 && std::strcmp(op.tag, "shw") != 0) {
-            continue;
-        }
-        char line[1024];
-        const double rel_s =
-            (op.start_s > 0.0 && min_s > 0.0) ? ((op.start_s - min_s) * 1000.0) : 0.0;
-        const double rel_e =
-            (op.end_s > 0.0 && min_s > 0.0) ? ((op.end_s - min_s) * 1000.0) : 0.0;
-        int pos = std::snprintf(
-            line, sizeof(line),
-            "#%02zu %s %ux%u(%ux%u) fmt=%u la=%s sa=%s%s%s%s d=%u v=%u lit=%u sh2=%u cube=%u "
-            "fog=%u pt=%u pm=%u p2a=%u at=%u bl=%u fbf=%u dw=%u ms=%.3f[%.2f..%.2f]",
-            i, op.tag, op.w, op.h, op.full_w, op.full_h, op.color_fmt, op.la, op.sa,
-            op.trimmed ? " trim" : "", op.memless ? " ml" : "", op.full_clear_dc ? " fcdc" : "",
-            op.draws, op.verts, op.lit_draws, op.sh2_draws, op.cube_draws, op.fog_draws, op.pt_draws,
-            op.pmask_draws, op.p2a_draws, op.atst_draws, op.blend_draws, op.fbf_draws, op.dw_draws,
-            ms, rel_s, rel_e);
-        auto append_fmt = [&](auto&&... args) {
-            if (pos <= 0 || static_cast<std::size_t>(pos) >= sizeof(line) - 1u) {
-                return;
-            }
-            const std::size_t rem = sizeof(line) - static_cast<std::size_t>(pos);
-            const int w = std::snprintf(line + pos, rem, args...);
-            if (w > 0) {
-                pos += static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(w), rem - 1u));
-            }
-        };
-        if (op.color_addr != 0u || op.depth_addr != 0u) {
-            append_fmt(" c=%08x d=%08x", op.color_addr, op.depth_addr);
-        }
-        if (op.note[0] != '\0') {
-            append_fmt(" %s", op.note);
-        }
-        if (op.top_count > 0) {
-            append_fmt(" top=");
-            for (u32 t = 0; t < op.top_count && pos > 0 && static_cast<std::size_t>(pos) + 64 < sizeof(line);
-                 ++t) {
-                const auto& sh = op.top[t];
-                char fl[10];
-                int fi = 0;
-                if (sh.flags & 1u) fl[fi++] = 'L';
-                if (sh.flags & 2u) fl[fi++] = 'S';
-                if (sh.flags & 4u) fl[fi++] = 'C';
-                if (sh.flags & 8u) fl[fi++] = 'F';
-                if (sh.flags & 16u) fl[fi++] = 'P';
-                if (sh.flags & 32u) fl[fi++] = 'M';
-                if (sh.flags & 64u) fl[fi++] = 'A';
-                if (sh.flags & 128u) fl[fi++] = 'B';
-                fl[fi] = '\0';
-                append_fmt("%s%016" PRIx64 ":%u:%u:m%x:%s", (t == 0) ? "" : ",", sh.fs_hash,
-                           sh.draws, sh.verts, static_cast<unsigned>(sh.tex_mask), fl);
-            }
-        }
-        state->instance->EmitDiagnostic("rb-metal-gpuprof", line);
-    }
-}
-
-} // namespace
-
-void Scheduler::BeginGpuProbeFrame(const char* label, u64 frame_num, double prev_g3_ms,
-                                   double prev_gfi_ms) {
-    if (!instance.IsMetal4Active() || gpu_probe_active) {
-        return;
-    }
-    Flush();
-    auto state = std::make_shared<ProbeFrameState>();
-    state->instance = &instance;
-    state->label = label ? label : "frame";
-    state->frame_num = frame_num;
-    state->prev_g3_ms = prev_g3_ms;
-    state->prev_gfi_ms = prev_gfi_ms;
-    state->ops.reserve(48);
-    probe_state = std::move(state);
-    probe_compute_tag4[0] = '\0';
-    gpu_probe_active = true;
-}
-
-void Scheduler::AttachPendingProbeOp4(const GpuProbeOp& op) {
-    if (!gpu_probe_active || !probe_state) {
-        return;
-    }
-    auto state = probe_state;
-    std::size_t idx = 0;
-    {
-        std::scoped_lock lk{state->mutex};
-        idx = state->ops.size();
-        state->ops.push_back(op);
-        ++state->pending_ops;
-    }
-    auto prev_cb = std::move(pending_probe_cb4);
-    pending_probe_cb4 = [state, idx, prev_cb = std::move(prev_cb)](double s, double e) mutable {
-        if (prev_cb) {
-            prev_cb(s, e);
-        }
-        std::scoped_lock lk{state->mutex};
-        if (idx < state->ops.size()) {
-            state->ops[idx].start_s = s;
-            state->ops[idx].end_s = e;
-        }
-        if (state->pending_ops > 0) {
-            --state->pending_ops;
-        }
-        EmitGpuProbeLocked(state);
-    };
-}
-
-void Scheduler::RecordAndFlushProbeOp4(const GpuProbeOp& op) {
-    if (!gpu_probe_active || !probe_state) {
-        return;
-    }
-    AttachPendingProbeOp4(op);
-    if (!is_submitting) {
-        Flush();
-    }
-}
-
-u32 Scheduler::GpuProbeOpCount() const noexcept {
-    if (!gpu_probe_active || !probe_state) {
-        return 0u;
-    }
-    std::scoped_lock lk{probe_state->mutex};
-    return static_cast<u32>(probe_state->ops.size());
-}
-
-void Scheduler::EndGpuProbeFrame() {
-    if (!gpu_probe_active) {
-        return;
-    }
-    gpu_probe_active = false;
-    probe_compute_tag4[0] = '\0';
-    if (!is_submitting) {
-        Flush();
-    }
-    auto state = std::move(probe_state);
-    if (state) {
-        std::scoped_lock lk{state->mutex};
-        state->closed = true;
-        EmitGpuProbeLocked(state);
     }
 }
 

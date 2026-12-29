@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <utility>
 
 #include "common/scope_exit.h"
@@ -117,71 +116,6 @@ int RenderManager::FindOrCreateTrimEntry(u32 color_addr, u32 depth_addr, u16 col
         .last_use_gen = gen,
     };
     return dst_idx;
-}
-
-void RenderManager::NoteProbeDraw(u64 fs_hash, u32 verts, u8 tex_mask, bool lit, bool sh2,
-                                  bool cube, bool fog, bool proctex, bool pmask, bool p2a,
-                                  bool atst, bool blend, bool fbf, bool writes_depth) {
-    if (!probe_pass_active) {
-        return;
-    }
-    probe_verts += verts;
-    if (lit) ++probe_lit;
-    if (sh2) ++probe_sh2;
-    if (cube) ++probe_cube;
-    if (fog) ++probe_fog;
-    if (proctex) ++probe_pt;
-    if (pmask) ++probe_pmask;
-    if (p2a) ++probe_p2a;
-    if (atst) ++probe_atst;
-    if (blend) ++probe_blend;
-    if (fbf) ++probe_fbf;
-    if (writes_depth) ++probe_dw;
-
-    const u8 flags = static_cast<u8>((lit ? 1u : 0u) | (sh2 ? 2u : 0u) | (cube ? 4u : 0u) |
-                                     (fog ? 8u : 0u) | (proctex ? 16u : 0u) | (pmask ? 32u : 0u) |
-                                     (atst ? 64u : 0u) | (blend ? 128u : 0u));
-    for (u32 i = 0; i < probe_shader_count; ++i) {
-        if (probe_shaders[i].fs_hash == fs_hash) {
-            ++probe_shaders[i].draws;
-            probe_shaders[i].verts += verts;
-            probe_shaders[i].flags |= flags;
-            probe_shaders[i].tex_mask |= tex_mask;
-            return;
-        }
-    }
-    if (probe_shader_count < probe_shaders.size()) {
-        probe_shaders[probe_shader_count++] = ProbePassShader{
-            .fs_hash = fs_hash,
-            .draws = 1u,
-            .verts = verts,
-            .flags = flags,
-            .tex_mask = tex_mask,
-        };
-    } else {
-        u32 min_i = 0;
-        for (u32 i = 1; i < probe_shaders.size(); ++i) {
-            if (probe_shaders[i].verts < probe_shaders[min_i].verts) {
-                min_i = i;
-            }
-        }
-        if (verts > probe_shaders[min_i].verts) {
-            probe_shaders[min_i] = ProbePassShader{
-                .fs_hash = fs_hash,
-                .draws = 1u,
-                .verts = verts,
-                .flags = flags,
-                .tex_mask = tex_mask,
-            };
-        }
-    }
-}
-
-void RenderManager::SetProbePassNote(const char* note) noexcept {
-    if (!probe_pass_active || probe_note[0] != '\0' || !note) {
-        return;
-    }
-    std::snprintf(probe_note, sizeof(probe_note), "%s", note);
 }
 
 void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* color_surf_in,
@@ -546,14 +480,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         MTLPixelFormat color_fmt = MTLPixelFormatInvalid;
         MTLPixelFormat depth_fmt = MTLPixelFormatInvalid;
         MTLPixelFormat stencil_fmt = MTLPixelFormatInvalid;
-        char la_c = '-', la_d = '-', la_s = '-';
-        char sa_c = '-', sa_d = '-', sa_s = '-';
-        const auto la_ch = [](MTLLoadAction la) noexcept -> char {
-            return (la == MTLLoadActionClear) ? 'C' : ((la == MTLLoadActionLoad) ? 'L' : 'D');
-        };
-        const auto sa_ch = [](MTLStoreAction sa) noexcept -> char {
-            return (sa == MTLStoreActionStore) ? 'S' : 'D';
-        };
 
         const auto fill_descriptor = [&](auto* desc) {
             if (shadow_rendering) {
@@ -580,8 +506,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                     att.loadAction = MTLLoadActionLoad;
                 }
                 att.storeAction = MTLStoreActionStore;
-                la_c = la_ch(att.loadAction);
-                sa_c = sa_ch(att.storeAction);
                 color_fmt = MTLPixelFormatR32Uint;
                 return;
             }
@@ -619,8 +543,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 att.storeAction = (color_tex.storageMode == MTLStorageModeMemoryless)
                                       ? MTLStoreActionDontCare
                                       : MTLStoreActionStore;
-                la_c = la_ch(att.loadAction);
-                sa_c = sa_ch(att.storeAction);
                 color_fmt = color_tex.pixelFormat;
             }
 
@@ -650,8 +572,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 }
                 desc.depthAttachment.storeAction =
                     discard_depth_store ? MTLStoreActionDontCare : MTLStoreActionStore;
-                la_d = la_ch(desc.depthAttachment.loadAction);
-                sa_d = sa_ch(desc.depthAttachment.storeAction);
                 depth_fmt = depth_tex.pixelFormat;
 
                 if (has_stencil) {
@@ -675,8 +595,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                     desc.stencilAttachment.storeAction =
                         (discard_depth_store || !want_stencil_store) ? MTLStoreActionDontCare
                                                                       : MTLStoreActionStore;
-                    la_s = la_ch(desc.stencilAttachment.loadAction);
-                    sa_s = sa_ch(desc.stencilAttachment.storeAction);
                     stencil_fmt = depth_tex.pixelFormat;
                 }
             }
@@ -849,52 +767,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         kept_open_frames = 0;
         ++pass_generation;
 
-        if (scheduler.IsGpuProbeActive() && instance.IsMetal4Active()) {
-            probe_pass_active = true;
-            probe_has_pass = true;
-            probe_shader_count = 0;
-            std::snprintf(probe_tag, sizeof(probe_tag), "%s", shadow_rendering ? "shw" : "pass");
-            probe_w = current_width;
-            probe_h = current_height;
-            probe_full_w = current_full_w;
-            probe_full_h = current_full_h;
-            probe_color_fmt = static_cast<u32>(color_fmt);
-            probe_la[0] = la_c;
-            probe_la[1] = la_d;
-            probe_la[2] = la_s;
-            probe_la[3] = '\0';
-            probe_sa[0] = sa_c;
-            probe_sa[1] = sa_d;
-            probe_sa[2] = sa_s;
-            probe_sa[3] = '\0';
-            probe_trimmed = is_trimmed;
-            probe_memless = (depth_tex != nil && depth_tex.storageMode == MTLStorageModeMemoryless);
-            probe_full_clear_dc = full_clear_dontcare;
-            probe_verts = 0;
-            probe_lit = 0;
-            probe_sh2 = 0;
-            probe_cube = 0;
-            probe_fog = 0;
-            probe_pt = 0;
-            probe_pmask = 0;
-            probe_p2a = 0;
-            probe_atst = 0;
-            probe_blend = 0;
-            probe_fbf = 0;
-            probe_dw = 0;
-            probe_color_addr = shadow_rendering
-                                   ? (color_surf_in ? static_cast<u32>(color_surf_in->addr) : 0u)
-                                   : (color_surf ? static_cast<u32>(color_surf->addr) : 0u);
-            probe_depth_addr = depth_surf ? static_cast<u32>(depth_surf->addr) : 0u;
-            probe_note[0] = '\0';
-        } else {
-            probe_pass_active = false;
-            probe_has_pass = false;
-            probe_color_addr = 0u;
-            probe_depth_addr = 0u;
-            probe_note[0] = '\0';
-        }
-
         instance.Metrics().render_passes.fetch_add(1, std::memory_order_relaxed);
         scheduler.MakeDirty(StateFlags::AllDirty);
     }
@@ -910,9 +782,8 @@ void RenderManager::EndRenderingAndFlushIfMajor() {
         !is_m4 || scheduler.LastSubmittedTick() == 0 ||
         scheduler.IsFree(scheduler.LastSubmittedTick());
     const bool flush_major_pass =
-        !scheduler.IsGpuProbeActive() && gpu_idle_soon &&
-        (is_m4 ? (active_encoder4 != nil) : (active_encoder != nil)) && !current_shadow_pass &&
-        pass_draws >= (is_m4 ? 16u : 4u) &&
+        gpu_idle_soon && (is_m4 ? (active_encoder4 != nil) : (active_encoder != nil)) &&
+        !current_shadow_pass && pass_draws >= (is_m4 ? 16u : 4u) &&
         (static_cast<u64>(current_width) * static_cast<u64>(current_height) >= 1'500'000ULL);
     EndRendering();
     if (flush_major_pass) {
@@ -1034,63 +905,6 @@ void RenderManager::EndRendering() {
         // so PresentWithoutEndingPass() can never present ahead of this pass's writes.
         scheduler.NoteNonPassCommand();
         scheduler.MakeDirty(StateFlags::AllDirty);
-    }
-    if (probe_has_pass) {
-        GpuProbeOp op{};
-        std::snprintf(op.tag, sizeof(op.tag), "%s", probe_tag);
-        op.w = probe_w;
-        op.h = probe_h;
-        op.full_w = probe_full_w;
-        op.full_h = probe_full_h;
-        op.color_fmt = probe_color_fmt;
-        std::copy_n(probe_la, 4, op.la);
-        std::copy_n(probe_sa, 4, op.sa);
-        op.trimmed = probe_trimmed;
-        op.memless = probe_memless;
-        op.full_clear_dc = probe_full_clear_dc;
-        op.draws = closed_pass_draws;
-        op.verts = probe_verts;
-        op.lit_draws = probe_lit;
-        op.sh2_draws = probe_sh2;
-        op.cube_draws = probe_cube;
-        op.fog_draws = probe_fog;
-        op.pt_draws = probe_pt;
-        op.pmask_draws = probe_pmask;
-        op.p2a_draws = probe_p2a;
-        op.atst_draws = probe_atst;
-        op.blend_draws = probe_blend;
-        op.fbf_draws = probe_fbf;
-        op.dw_draws = probe_dw;
-        op.color_addr = probe_color_addr;
-        op.depth_addr = probe_depth_addr;
-        std::snprintf(op.note, sizeof(op.note), "%s", probe_note);
-        if (probe_shader_count > 0) {
-            std::sort(probe_shaders.begin(), probe_shaders.begin() + probe_shader_count,
-                      [](const ProbePassShader& a, const ProbePassShader& b) {
-                          return a.verts > b.verts;
-                      });
-            op.top_count = std::min<u32>(3u, probe_shader_count);
-            for (u32 i = 0; i < op.top_count; ++i) {
-                op.top[i] = GpuProbeTopShader{
-                    .fs_hash = probe_shaders[i].fs_hash,
-                    .draws = probe_shaders[i].draws,
-                    .verts = probe_shaders[i].verts,
-                    .flags = probe_shaders[i].flags,
-                    .tex_mask = probe_shaders[i].tex_mask,
-                };
-            }
-        }
-        probe_pass_active = false;
-        probe_has_pass = false;
-        probe_shader_count = 0;
-        probe_color_addr = 0u;
-        probe_depth_addr = 0u;
-        probe_note[0] = '\0';
-        if (!scheduler.IsSubmitting()) {
-            scheduler.RecordAndFlushProbeOp4(op);
-        } else {
-            scheduler.AttachPendingProbeOp4(op);
-        }
     }
     last_closed_depth_tex = (closed_pass_draws > 0) ? closed_depth_tex : nil;
     if (on_end_rendering && !in_end_rendering_callback) {

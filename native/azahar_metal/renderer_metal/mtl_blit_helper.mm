@@ -5,7 +5,6 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
 
 #include "common/logging/log.h"
@@ -526,25 +525,6 @@ void BlitHelper::ClearTextureRect(id<MTLTexture> tex, const VideoCore::TextureCl
                 [enc4 endEncoding];
                 scheduler.MarkRenderWrite4(tex, nil);
                 scheduler.NoteNonPassCommand();
-                if (scheduler.IsGpuProbeActive()) {
-                    GpuProbeOp op{};
-                    std::snprintf(op.tag, sizeof(op.tag), "%s", full_mip_rect ? "clrf" : "clrr");
-                    op.w = right - left;
-                    op.h = top - bottom;
-                    op.full_w = mip_w;
-                    op.full_h = mip_h;
-                    op.color_fmt = static_cast<u32>(tex.pixelFormat);
-                    op.la[0] = is_color ? 'C' : '-';
-                    op.la[1] = is_color ? '-' : 'D';
-                    op.la[2] = has_stencil ? 'S' : '-';
-                    op.la[3] = '\0';
-                    op.sa[0] = (left > 0u) ? 'x' : '0';
-                    op.sa[1] = (bottom > 0u) ? 'y' : '0';
-                    op.sa[2] = '-';
-                    op.sa[3] = '\0';
-                    op.draws = 1u;
-                    scheduler.RecordAndFlushProbeOp4(op);
-                }
             }
 #endif
             return;
@@ -717,30 +697,6 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
                 [enc4 endEncoding];
                 scheduler.MarkRenderWrite4(dst_tex, nil);
                 scheduler.NoteNonPassCommand();
-                if (scheduler.IsGpuProbeActive()) {
-                    GpuProbeOp op{};
-                    std::snprintf(op.tag, sizeof(op.tag), "blit");
-                    op.w = dst_right - dst_left;
-                    op.h = dst_top - dst_bottom;
-                    op.full_w = dst_w;
-                    op.full_h = dst_h;
-                    op.color_fmt = static_cast<u32>(dst_tex.pixelFormat);
-                    op.la[0] = full_dst ? 'D' : 'L';
-                    op.la[1] = '-';
-                    op.la[2] = '-';
-                    op.la[3] = '\0';
-                    op.sa[0] = 'S';
-                    op.sa[1] = '-';
-                    op.sa[2] = '-';
-                    op.sa[3] = '\0';
-                    op.draws = 1u;
-                    const bool flip = (blit.src_rect.left > blit.src_rect.right) ||
-                                      (blit.src_rect.bottom > blit.src_rect.top);
-                    std::snprintf(op.note, sizeof(op.note), "src=%ux%u,flip=%u,lin=%u,box=%u",
-                                  src_w, src_h, flip ? 1u : 0u, linear ? 1u : 0u,
-                                  box_flags != 0u ? 1u : 0u);
-                    scheduler.RecordAndFlushProbeOp4(op);
-                }
             }
 #endif
             return;

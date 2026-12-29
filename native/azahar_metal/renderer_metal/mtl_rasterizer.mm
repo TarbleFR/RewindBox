@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -3104,17 +3103,7 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
 bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_indexed, u32 req_w,
                                                      u32 req_h, bool depth_clamp,
                                                      FullscreenClearInfo* out_clear,
-                                                     Tex0IdentityQuery* out_tex0_id,
-                                                     int* out_reject_code) noexcept {
-    auto rej = [&](int code) noexcept -> bool {
-        if (out_reject_code) {
-            *out_reject_code = code;
-        }
-        return false;
-    };
-    if (out_reject_code) {
-        *out_reject_code = 0;
-    }
+                                                     Tex0IdentityQuery* out_tex0_id) noexcept {
     if (out_clear) {
         *out_clear = {};
     }
@@ -3122,7 +3111,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
         out_tex0_id->is_identity = false;
     }
     if (req_w == 0u || req_h == 0u) {
-        return rej(1);
+        return false;
     }
 
     const u32 num_vertices =
@@ -3136,14 +3125,14 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
     const bool valid_quad_fan =
         accelerate && (topo == TriangleTopology::Fan && num_vertices == 4u);
     if (!valid_tri && !valid_quad_list && !valid_quad_strip && !valid_quad_fan) {
-        return rej(2);
+        return false;
     }
 
     const auto& vp = pipeline_info.dynamic_info.viewport;
     const s32 vp_w_i = std::abs(vp.right - vp.left);
     const s32 vp_h_i = std::abs(vp.bottom - vp.top);
     if (vp_w_i <= 0 || vp_h_i <= 0) {
-        return rej(1);
+        return false;
     }
     const f32 vp_x = static_cast<f32>(std::min(vp.left, vp.right));
     const f32 vp_y = static_cast<f32>(std::min(vp.top, vp.bottom));
@@ -3164,7 +3153,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
     auto project_vertex = [&](u32 k, Vec4f vtx_pos, bool has_uv, f32 tu, f32 tv, bool has_col,
                               const std::array<f32, 4>& vc) noexcept -> bool {
         if (!EvalFinite(vtx_pos) || vtx_pos[3] <= 1e-6f) {
-            return rej(4);
+            return false;
         }
         const f32 raw_ndc_z = vtx_pos[2] / vtx_pos[3];
         if (raw_ndc_z > 0.0f && raw_ndc_z < 0.000001f) {
@@ -3181,7 +3170,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
                 : 0.0f;
         const f32 clip2 = raw_vs.depth_map ? (vtx_pos[2] + vtx_pos[3]) : 1.0f;
         if (clip0 < -1e-5f || clip1 < -1e-5f || clip2 < -1e-5f) {
-            return rej(4);
+            return false;
         }
         const f32 out_y = raw_vs.flip_viewport ? vtx_pos[1] : -vtx_pos[1];
         const f32 out_z = raw_vs.depth_map
@@ -3192,10 +3181,10 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
         const f32 ndc_y = out_y * inv_w;
         const f32 ndc_z = out_z * inv_w;
         if (!std::isfinite(ndc_x) || !std::isfinite(ndc_y) || !std::isfinite(ndc_z)) {
-            return rej(4);
+            return false;
         }
         if (!depth_clamp && (ndc_z < -1e-4f || ndc_z > 1.0f + 1e-4f)) {
-            return rej(4);
+            return false;
         }
         pts[k] = Pt2f{vp_x + (ndc_x * 0.5f + 0.5f) * vp_w, vp_y + (0.5f - ndc_y * 0.5f) * vp_h};
         if (id_ok && has_uv) {
@@ -3233,7 +3222,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
                 MakeVec4(hv.position.x, hv.position.y, hv.position.z, hv.position.w);
             const std::array<f32, 4> vc{hv.color.x, hv.color.y, hv.color.z, hv.color.w};
             if (!project_vertex(k, vtx_pos, false, 0.0f, 0.0f, out_clear != nullptr, vc)) {
-                return rej(4);
+                return false;
             }
         }
     } else {
@@ -3246,14 +3235,14 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
             const auto idx_span = memory.GetPhysicalSpan(idx_addr);
             const u8* raw_idx = idx_span.data();
             const std::size_t raw_size = idx_span.size();
-            if (!raw_idx) return rej(3);
+            if (!raw_idx) return false;
             for (u32 k = 0; k < num_vertices; ++k) {
                 if (index_u8) {
-                    if (static_cast<std::size_t>(k) >= raw_size) return rej(3);
+                    if (static_cast<std::size_t>(k) >= raw_size) return false;
                     v_indices[k] = static_cast<u32>(raw_idx[k]);
                 } else {
                     const std::size_t off = static_cast<std::size_t>(k) * sizeof(u16);
-                    if (off + sizeof(u16) > raw_size) return rej(3);
+                    if (off + sizeof(u16) > raw_size) return false;
                     u16 rv = 0;
                     std::memcpy(&rv, raw_idx + off, sizeof(u16));
                     v_indices[k] = static_cast<u32>(rv);
@@ -3296,13 +3285,13 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
                 const u32 attr_stride = vtx_attrs.GetStride(attr_idx);
                 const u32 reg = regs.vs.GetRegisterForAttribute(attr_idx);
                 if (reg < 16u && size <= 4u) {
-                    if (!raw_loader) return rej(3);
+                    if (!raw_loader) return false;
                     const auto fmt = vtx_attrs.GetFormat(attr_idx);
                     for (u32 k = 0; k < num_vertices; ++k) {
                         const std::size_t off =
                             static_cast<std::size_t>(v_indices[k]) * loader.byte_count + src_off;
                         if (off + static_cast<std::size_t>(size) * elem_bytes > raw_loader_size) {
-                            return rej(3);
+                            return false;
                         }
                         Vec4f val = MakeVec4(0.0f, 0.0f, 0.0f, 1.0f);
                         for (u32 c = 0; c < size; ++c) {
@@ -3331,10 +3320,10 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
                                 break;
                             }
                             default:
-                                return rej(3);
+                                return false;
                             }
                         }
-                        if (!EvalFinite(val)) return rej(3);
+                        if (!EvalFinite(val)) return false;
                         v_inputs[k][reg] = val;
                     }
                     reg_loaded[reg] = true;
@@ -3350,7 +3339,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
                     const auto& def = pica.input_default_attributes[i];
                     const Vec4f val = MakeVec4(def.x.ToFloat32(), def.y.ToFloat32(),
                                                def.z.ToFloat32(), def.w.ToFloat32());
-                    if (!EvalFinite(val)) return rej(3);
+                    if (!EvalFinite(val)) return false;
                     for (u32 k = 0; k < num_vertices; ++k) {
                         v_inputs[k][reg] = val;
                     }
@@ -3394,7 +3383,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
             std::array<Vec4f, 16> vs_out{};
             if (!EvalPicaVS(code, swizzles, vs_cfg.state.main_offset, raw_pica, v_inputs[k],
                             vs_out)) {
-                return rej(3);
+                return false;
             }
             std::array<Vec4f, 16> reg_out{};
             reg_out.fill(MakeVec4(0.0f, 0.0f, 0.0f, 1.0f));
@@ -3419,7 +3408,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
                                          read_sem(reg_out, Sem::COLOR_A)}
                     : std::array<f32, 4>{0.0f, 0.0f, 0.0f, 0.0f};
             if (!project_vertex(k, vtx_pos, id_ok, tu, tv, out_clear && color_mapped, vc)) {
-                return rej(4);
+                return false;
             }
         }
     }
@@ -3470,7 +3459,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
     if (valid_tri) {
         const std::array<Pt2f, 3> t0{pts[0], pts[1], pts[2]};
         if (!TriSurvivesCulling(t0[0], t0[1], t0[2], cull_mode, front_face)) {
-            return rej(5);
+            return false;
         }
         const f32 w = static_cast<f32>(req_w);
         const f32 h = static_cast<f32>(req_h);
@@ -3478,7 +3467,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
                                           Pt2f{0.0f, h}};
         for (const auto& c : corners) {
             if (!PointInConvexPoly(t0.data(), 3u, c)) {
-                return rej(6);
+                return false;
             }
         }
         fill_clear_info();
@@ -3493,10 +3482,10 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_in
                               : std::array<Pt2f, 3>{pts[3], pts[4], pts[5]});
     if (!TriSurvivesCulling(t0[0], t0[1], t0[2], cull_mode, front_face) ||
         !TriSurvivesCulling(t1[0], t1[1], t1[2], cull_mode, front_face)) {
-        return rej(5);
+        return false;
     }
     if (!TwoTrisCoverRect(t0, t1, req_w, req_h)) {
-        return rej(6);
+        return false;
     }
     fill_clear_info();
     return true;
@@ -4915,56 +4904,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         return true;
     }
 
-    if (scheduler.IsGpuProbeActive() && !shadow_rendering && renderpass_cache.IsProbeNoteEmpty()) {
-        const Surface* p_surf = color_surf ? color_surf : depth_surf;
-        const u32 p_lvl = color_surf ? framebuffer->ColorLevel() : framebuffer->DepthLevel();
-        u32 rq_w = 0u;
-        u32 rq_h = 0u;
-        int cov = -1;
-        if (scissor_mode != Pica::RasterizerRegs::ScissorMode::Exclude && alpha_always_draw &&
-            regs.texturing.fog_mode != Pica::TexturingRegs::FogMode::Gas &&
-            pipeline_info.state.blending.rgb_blend_emulation == 0 &&
-            pipeline_info.state.blending.alpha_blend_emulation == 0) {
-            if (!GetRequiredClearExtent(p_surf, p_lvl, rq_w, rq_h)) {
-                cov = -2;
-            } else if (scissor.left != 0u || scissor.bottom != 0u || scissor.right < rq_w ||
-                       scissor.top < rq_h) {
-                cov = -3;
-            } else {
-                int rcode = 0;
-                const bool cov_ok = EvaluateFullscreenQuadCoverage(
-                    accelerate, is_indexed, rq_w, rq_h, pipeline_info.dynamic_info.depth_clamp,
-                    nullptr, nullptr, &rcode);
-                cov = cov_ok ? 0 : rcode;
-            }
-        }
-        const auto p_topo =
-            accelerate ? regs.pipeline.triangle_topology.Value() : TriangleTopology::List;
-        const u32 p_nv =
-            accelerate ? regs.pipeline.num_vertices : static_cast<u32>(vertex_batch.size());
-        const auto& p_ds = pipeline_info.state.depth_stencil;
-        char d0_buf[192];
-        std::snprintf(
-            d0_buf, sizeof(d0_buf),
-            "d0=acc:%u,idx:%u,t:%u,nv:%u,sc:%u,%u-%u,%u,rq:%ux%u,upw:%u,w320:%u,pds:%u,"
-            "bl:%u,w:%u%u%u,dt:%u/%u,st:%u/%u/%u,aa:%u,fg:%u,tm:%x,cov:%d",
-            accelerate ? 1u : 0u, is_indexed ? 1u : 0u, static_cast<u32>(p_topo), p_nv,
-            scissor.left, scissor.bottom, scissor.right, scissor.top, rq_w, rq_h,
-            (p_surf && p_surf->has_upper_pad_write) ? 1u : 0u,
-            (p_surf && p_surf->has_write_above_320) ? 1u : 0u,
-            p_surf ? p_surf->partial_detach_streak : 0u,
-            pipeline_info.state.blending.blend_enable != 0 ? 1u : 0u,
-            write_color_fb ? 1u : 0u, write_depth_fb ? 1u : 0u, write_stencil_fb ? 1u : 0u,
-            p_ds.depth_test_enable != 0 ? 1u : 0u, static_cast<u32>(p_ds.depth_compare_op.Value()),
-            p_ds.stencil_test_enable != 0 ? 1u : 0u,
-            static_cast<u32>(p_ds.stencil_compare_op.Value()),
-            static_cast<u32>(p_ds.stencil_pass_op.Value()),
-            alpha_always_draw ? 1u : 0u,
-            static_cast<u32>(regs.texturing.fog_mode.Value()),
-            static_cast<unsigned>(pipeline_cache.CurrentFSUsedTexMask()), cov);
-        renderpass_cache.SetProbePassNote(d0_buf);
-    }
-
     if (!shadow_rendering) {
         if (keep_open_depth) {
             kept_pass_gen = renderpass_cache.PassGeneration();
@@ -5041,7 +4980,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         bl.color_write_mask == 0u;
 
     bool succeeded = true;
-    u32 probe_draw_verts = 0;
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
         const bool wait_built =
@@ -5098,7 +5036,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 }
             }
             renderpass_cache.NoteDrawCall();
-            probe_draw_verts = hw_use_indices ? hw_index_count : num_vertices;
             drew = true;
         }
     } else {
@@ -5131,7 +5068,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                         vertexCount:sw_vertex_count];
             }
             renderpass_cache.NoteDrawCall();
-            probe_draw_verts = sw_vertex_count;
             drew = true;
         }
     }
@@ -5227,24 +5163,6 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             if ((fs_diag & PicaFsDiagBit::TwoSidedLit) != 0u) {
                 metrics.RecordPicaStat(PicaDiagStat::TwoSidedLit);
             }
-        }
-        if (scheduler.IsGpuProbeActive() && renderpass_cache.IsRendering()) {
-            using CFmt = Pica::FramebufferRegs::ColorFormat;
-            const u32 p_full_mask =
-                (cur_targets.color_fmt == CFmt::RGB565 || cur_targets.color_fmt == CFmt::RGB8)
-                    ? 0x7u
-                    : 0xFu;
-            const bool p_pmask = !shadow_rendering && write_color_fb &&
-                                 (bl.color_write_mask != p_full_mask);
-            renderpass_cache.NoteProbeDraw(
-                pipeline_cache.CurrentFSHash(), probe_draw_verts,
-                pipeline_cache.CurrentFSUsedTexMask(), pipeline_cache.CurrentFSUsesLighting(),
-                tex0_diag_kind == 2u, tex0_diag_kind == 1u,
-                (fs_diag & PicaFsDiagBit::Fog) != 0u, (fs_diag & PicaFsDiagBit::ProcTex) != 0u,
-                p_pmask, (fs_diag & PicaFsDiagBit::TevPrevRgbToA) != 0u, fallback_alpha_test,
-                !shadow_rendering && bl.blend_enable != 0,
-                pipeline_cache.CurrentFSUsesFramebufferFetch(),
-                pipeline_cache.CurrentFSWritesDepth());
         }
     }
 
