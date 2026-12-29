@@ -216,12 +216,19 @@ EM_HELPER_NEW = '''    internal static int StallCompactions => System.Threading.
 
             long lohSize = info.GenerationInfo[3].SizeAfterBytes;
             long lohFrag = info.GenerationInfo[3].FragmentationAfterBytes;
+            bool tightForBootCompact = (devicePercent >= 0 && devicePercent <= 15) ||
+                                       (avail != 0 && avail <= 1536UL * MiB);
+            bool bootLohReclaimable = lohFrag >= 96 * MiB ||
+                                      (System.GC.CollectionCount(2) == 0 && lohSize >= 192 * MiB);
             if (sinceFirst >= 15_000 &&
+                tightForBootCompact &&
                 lohSize >= 144 * MiB &&
+                bootLohReclaimable &&
                 System.Threading.Interlocked.Exchange(ref _bootLohSweepDone, 1) == 0)
             {
                 // Reclaim boot/shader-cache LOH (~180-230 MiB) during a genuine >= 500 ms loading screen gap
-                // instead of burning the flag on a non-blocking sweep and freezing gameplay for 500-640 ms later.
+                // only under real device pressure (<= 15% or <= 1.5 GiB headroom) and material LOH waste,
+                // avoiding 400+ ms stop-the-world compactions when abundant RAM is available (e.g. SSBU at 23%).
                 int beforeBoot = System.Threading.Volatile.Read(ref Compactions);
                 Compact("selectiveLohGap");
                 if (System.Threading.Volatile.Read(ref Compactions) != beforeBoot)
@@ -233,8 +240,8 @@ EM_HELPER_NEW = '''    internal static int StallCompactions => System.Threading.
 
             long combined = info.GenerationInfo[2].FragmentationAfterBytes + lohFrag;
             bool gapCompact = done < SelectiveMaxPerSession &&
-                ((sinceLast >= 30_000 && (lohFrag >= 64 * MiB || (combined >= 96 * MiB && devicePercent >= 0 && devicePercent <= 18))) ||
-                 (sinceLast >= 15_000 && lohFrag >= 128 * MiB));
+                ((sinceLast >= 30_000 && devicePercent >= 0 && devicePercent <= 18 && (lohFrag >= 96 * MiB || combined >= 128 * MiB)) ||
+                 (sinceLast >= 15_000 && ((devicePercent >= 0 && devicePercent <= 15 && lohFrag >= 128 * MiB) || lohFrag >= 192 * MiB)));
             if (!gapCompact)
             {
                 return;
