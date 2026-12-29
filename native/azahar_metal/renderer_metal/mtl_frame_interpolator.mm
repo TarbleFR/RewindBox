@@ -245,6 +245,14 @@ PresentEnhancer::~PresentEnhancer() {
             ReleaseObjWithResidency(obj, need_commit);
             mfx_out_tex[i] = nil;
         }
+        for (auto& e : retired_spatial) {
+            e.scaler = nil;
+            e.fence = nil;
+            id obj = e.out_tex;
+            ReleaseObjWithResidency(obj, need_commit);
+            e.out_tex = nil;
+        }
+        retired_spatial.clear();
         fg_interpolator = nil;
         fg_fence = nil;
         auto rel_tex = [&](id<MTLTexture> __strong& t) {
@@ -528,27 +536,59 @@ void PresentEnhancer::UpdateStatus(LiveDebugLogger& live_debug, const char* new_
 // MetalFX Spatial Upscaling
 // ============================================================================
 
-void PresentEnhancer::ReleaseSpatialSlot(Scheduler& scheduler, int slot) {
-    if (slot < 0 || slot >= 3) return;
-    if (!mfx_out_tex[slot] && !mfx_spatial[slot]) return;
-    scheduler.Finish();
+void PresentEnhancer::PruneRetiredSpatial(Scheduler& scheduler, bool force_wait) {
+    if (retired_spatial.empty()) return;
     @autoreleasepool {
-        mfx_spatial[slot] = nil;
-        mfx_spatial_fence[slot] = nil;
-        mfx_in_tex[slot] = nil;
-        if (mfx_out_tex[slot]) {
-            instance.UnregisterAllocation(mfx_out_tex[slot]);
-            mfx_out_tex[slot] = nil;
+        bool need_commit = false;
+        std::erase_if(retired_spatial, [&](RetiredSpatialEntry& e) {
+            const bool gpu_done =
+                force_wait || e.gpu_tick == 0 || scheduler.IsFree(e.gpu_tick);
+            const bool present_done =
+                force_wait || e.present_tick == 0 || scheduler.IsPresentFree(e.present_tick);
+            if (!gpu_done || !present_done) {
+                return false;
+            }
+            if (e.out_tex) {
+                instance.UnregisterAllocation(e.out_tex);
+                need_commit = true;
+            }
+            e.out_tex = nil;
+            e.fence = nil;
+            e.scaler = nil;
+            return true;
+        });
+        if (need_commit) {
             instance.CommitResidencyIfNeeded();
         }
     }
+}
+
+void PresentEnhancer::ReleaseSpatialSlot(Scheduler& scheduler, int slot) {
+    if (slot < 0 || slot >= 3) return;
+    PruneRetiredSpatial(scheduler, false);
+    if (!mfx_out_tex[slot] && !mfx_spatial[slot]) return;
+    const u64 gtick = instance.IsMetal4Active() ? scheduler.LastSubmittedTick()
+                                              : scheduler.CurrentTick();
+    const u64 ptick = instance.IsMetal4Active() ? scheduler.LastPresentTick4() : 0u;
+    retired_spatial.push_back(RetiredSpatialEntry{
+        .gpu_tick = gtick,
+        .present_tick = ptick,
+        .scaler = mfx_spatial[slot],
+        .fence = mfx_spatial_fence[slot],
+        .out_tex = mfx_out_tex[slot],
+    });
+    mfx_spatial[slot] = nil;
+    mfx_spatial_fence[slot] = nil;
+    mfx_in_tex[slot] = nil;
+    mfx_out_tex[slot] = nil;
     mfx_in_w[slot] = mfx_in_h[slot] = mfx_out_w[slot] = mfx_out_h[slot] = 0;
     mfx_fmt[slot] = 0;
     mfx_is_m4[slot] = false;
+    PruneRetiredSpatial(scheduler, false);
 }
 
 void PresentEnhancer::ReleaseAllSpatial(Scheduler& scheduler) {
-    bool any = false;
+    bool any = !retired_spatial.empty();
     for (int i = 0; i < 3; ++i) {
         if (mfx_out_tex[i] || mfx_spatial[i]) any = true;
     }
@@ -576,6 +616,7 @@ void PresentEnhancer::ReleaseAllSpatial(Scheduler& scheduler) {
             instance.CommitResidencyIfNeeded();
         }
     }
+    PruneRetiredSpatial(scheduler, true);
     instance.Metrics().metalfx_spatial_active.store(false, std::memory_order_relaxed);
 }
 
@@ -586,6 +627,7 @@ id<MTLTexture> PresentEnhancer::PrepareSpatialSlot(Scheduler& scheduler,
                                                    u32 dst_h,
                                                    bool& out_active) {
     out_active = false;
+    PruneRetiredSpatial(scheduler, false);
     if (slot < 0 || slot >= 3) return in_tex;
     if (!metalfx_spatial_enabled || !instance.SupportsMetalFXSpatial() || !in_tex) {
         ReleaseSpatialSlot(scheduler, slot);

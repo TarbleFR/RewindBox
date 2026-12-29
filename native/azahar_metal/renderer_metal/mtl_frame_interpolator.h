@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 #include "common/common_types.h"
 
@@ -235,10 +236,20 @@ private:
     std::shared_ptr<AsyncHandlerState> async_handler_state{std::make_shared<AsyncHandlerState>()};
 
 #ifdef __OBJC__
+    struct RetiredSpatialEntry {
+        u64 gpu_tick{0};
+        u64 present_tick{0};
+        id scaler{nil};
+        id<MTLFence> fence{nil};
+        id<MTLTexture> out_tex{nil};
+    };
+    void PruneRetiredSpatial(Scheduler& scheduler, bool force_wait);
+
     std::array<id, 3> mfx_spatial{nil, nil, nil};
     std::array<id<MTLFence>, 3> mfx_spatial_fence{nil, nil, nil};
     std::array<id<MTLTexture>, 3> mfx_in_tex{nil, nil, nil};
     std::array<id<MTLTexture>, 3> mfx_out_tex{nil, nil, nil};
+    std::vector<RetiredSpatialEntry> retired_spatial;
 
     // Frame Interpolation pipelines
     id<MTLRenderPipelineState> fg_copy_pso{nil};
