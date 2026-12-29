@@ -408,6 +408,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
 @property(nonatomic, assign) const NeoHinokiAPI* api;
 @property(nonatomic, copy) NSString* loadDetail;
 @property(nonatomic, copy) NSString* journalPath;
+- (void)teardownSession;
 @end
 
 static std::atomic<uint64_t> gHinokiTransaction{0};
@@ -782,12 +783,14 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
         HinokiJournal(self.journalPath, @"prepared");
         char bootErr[512] = {0};
         int booted = self.api->boot_title(titleId.UTF8String, kHinokiBootTimeoutMs, bootErr, sizeof(bootErr));
+        NSString* bootDetail = (!booted && bootErr[0])
+            ? [NSString stringWithUTF8String:bootErr]
+            : @"boot failed";
         dispatch_async(dispatch_get_main_queue(), ^{
           if (!booted) {
-            NSString* detail = bootErr[0] ? [NSString stringWithUTF8String:bootErr] : @"boot failed";
-            HinokiJournal(self.journalPath, [@"bootFailed " stringByAppendingString:detail]);
+            HinokiJournal(self.journalPath, [@"bootFailed " stringByAppendingString:bootDetail]);
             [self teardownSession];
-            result(@{@"ok" : @NO, @"error" : @"bootFailed", @"detail" : detail});
+            result(@{@"ok" : @NO, @"error" : @"bootFailed", @"detail" : bootDetail});
             return;
           }
           HinokiJournal(self.journalPath, @"booted");
