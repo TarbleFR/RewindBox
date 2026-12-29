@@ -3397,7 +3397,10 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
         const bool is_pot_fb =
             (width == 256u && height == 512u) || (width == 256u && height == 416u) ||
             (width == 128u && height == 256u);
-        const u32 active_h = (width == 128u && height == 256u) ? 200u : 400u;
+        const u32 active_h =
+            (width == 128u && height == 256u)
+                ? 200u
+                : ((width == 256u && height == 416u && !has_write_above_320) ? 320u : 400u);
         const bool is_pot_pad_backfill =
             res_scale > 1u && !IsCustom() && is_pot_fb &&
             texture_type == TextureType::Texture2D && rect.left == 0u && rect.right >= width &&
@@ -3406,7 +3409,33 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
             if (full_level0_upload) {
                 has_upper_pad_write = false;
                 if (width == 256u && height == 416u) {
-                    has_write_above_320 = true;
+                    const u64 px_count = static_cast<u64>(width) * static_cast<u64>(height);
+                    const u64 row_start = 320ULL * static_cast<u64>(width);
+                    const u64 row_end = 400ULL * static_cast<u64>(width);
+                    const bool is_d24s8 = (pixel_format == PixelFormat::D24S8);
+                    const bool is_rgba8 =
+                        (!is_d24s8 && traits.native == MTLPixelFormatRGBA8Unorm);
+                    const bool can_scan =
+                        ((is_d24s8 && staging.size >= px_count * 5ULL) ||
+                         (is_rgba8 && staging.size >= px_count * 4ULL)) &&
+                        staging.mapped.size() >= row_end * 4ULL;
+                    if (can_scan) {
+                        const u8* ptr = staging.mapped.data();
+                        u32 first = 0;
+                        std::memcpy(&first, ptr + row_start * 4ULL, sizeof(first));
+                        bool uniform_band = true;
+                        for (u64 i = row_start + 1ULL; i < row_end; ++i) {
+                            u32 v = 0;
+                            std::memcpy(&v, ptr + i * 4ULL, sizeof(v));
+                            if (v != first) {
+                                uniform_band = false;
+                                break;
+                            }
+                        }
+                        has_write_above_320 = !uniform_band;
+                    } else {
+                        has_write_above_320 = true;
+                    }
                 }
             }
         } else {

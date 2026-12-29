@@ -3100,8 +3100,8 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
     return true;
 }
 
-bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h,
-                                                     bool depth_clamp,
+bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool accelerate, bool is_indexed, u32 req_w,
+                                                     u32 req_h, bool depth_clamp,
                                                      FullscreenClearInfo* out_clear,
                                                      Tex0IdentityQuery* out_tex0_id) noexcept {
     if (out_clear) {
@@ -3113,12 +3113,18 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
     if (req_w == 0u || req_h == 0u) {
         return false;
     }
-    const u32 num_vertices = regs.pipeline.num_vertices;
-    const auto topo = regs.pipeline.triangle_topology.Value();
+
+    const u32 num_vertices =
+        accelerate ? regs.pipeline.num_vertices : static_cast<u32>(vertex_batch.size());
+    const auto topo =
+        accelerate ? regs.pipeline.triangle_topology.Value() : TriangleTopology::List;
     const bool valid_tri = (topo == TriangleTopology::List && num_vertices == 3u);
     const bool valid_quad_list = (topo == TriangleTopology::List && num_vertices == 6u);
-    const bool valid_quad_strip = (topo == TriangleTopology::Strip && num_vertices == 4u);
-    if (!valid_tri && !valid_quad_list && !valid_quad_strip) {
+    const bool valid_quad_strip =
+        accelerate && (topo == TriangleTopology::Strip && num_vertices == 4u);
+    const bool valid_quad_fan =
+        accelerate && (topo == TriangleTopology::Fan && num_vertices == 4u);
+    if (!valid_tri && !valid_quad_list && !valid_quad_strip && !valid_quad_fan) {
         return false;
     }
 
@@ -3133,184 +3139,19 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
     const f32 vp_w = static_cast<f32>(vp_w_i);
     const f32 vp_h = static_cast<f32>(vp_h_i);
 
-    const auto& vtx_attrs = regs.pipeline.vertex_attributes;
-    const PAddr base_address = vtx_attrs.GetPhysicalBaseAddress();
-    std::array<u32, 6> v_indices{};
-    if (is_indexed) {
-        const bool index_u8 = (regs.pipeline.index_array.format == 0);
-        const PAddr idx_addr = base_address + regs.pipeline.index_array.offset;
-        const auto idx_span = memory.GetPhysicalSpan(idx_addr);
-        const u8* raw_idx = idx_span.data();
-        const std::size_t raw_size = idx_span.size();
-        if (!raw_idx) return false;
-        for (u32 k = 0; k < num_vertices; ++k) {
-            if (index_u8) {
-                if (static_cast<std::size_t>(k) >= raw_size) return false;
-                v_indices[k] = static_cast<u32>(raw_idx[k]);
-            } else {
-                const std::size_t off = static_cast<std::size_t>(k) * sizeof(u16);
-                if (off + sizeof(u16) > raw_size) return false;
-                u16 rv = 0;
-                std::memcpy(&rv, raw_idx + off, sizeof(u16));
-                v_indices[k] = static_cast<u32>(rv);
-            }
-        }
-    } else {
-        for (u32 k = 0; k < num_vertices; ++k) {
-            v_indices[k] = vertex_info.vs_input_index_min + k;
-        }
-    }
-
-    std::array<std::array<Vec4f, 16>, 6> v_inputs{};
-    for (u32 k = 0; k < num_vertices; ++k) {
-        v_inputs[k].fill(MakeVec4(0.0f, 0.0f, 0.0f, 1.0f));
-    }
-
-    std::array<bool, 16> reg_loaded{};
-    for (std::size_t li = 0; li < std::size(vtx_attrs.attribute_loaders); ++li) {
-        const auto& loader = vtx_attrs.attribute_loaders[li];
-        if (loader.component_count == 0 || loader.byte_count == 0) {
-            continue;
-        }
-        const PAddr loader_base = base_address + loader.data_offset;
-        const auto loader_span = memory.GetPhysicalSpan(loader_base);
-        const u8* raw_loader = loader_span.data();
-        const std::size_t raw_loader_size = loader_span.size();
-        u32 src_off = 0;
-        for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
-            const u32 attr_idx = loader.GetComponent(comp);
-            if (attr_idx >= 12) {
-                src_off = Common::AlignUp(src_off, 4u) + (attr_idx - 11u) * 4u;
-                continue;
-            }
-            const u32 size = vtx_attrs.GetNumElements(attr_idx);
-            if (size == 0) {
-                continue;
-            }
-            const u32 elem_bytes = vtx_attrs.GetElementSizeInBytes(attr_idx);
-            src_off = Common::AlignUp(src_off, elem_bytes);
-            const u32 attr_stride = vtx_attrs.GetStride(attr_idx);
-            const u32 reg = regs.vs.GetRegisterForAttribute(attr_idx);
-            if (reg < 16u && size <= 4u) {
-                if (!raw_loader) return false;
-                const auto fmt = vtx_attrs.GetFormat(attr_idx);
-                for (u32 k = 0; k < num_vertices; ++k) {
-                    const std::size_t off =
-                        static_cast<std::size_t>(v_indices[k]) * loader.byte_count + src_off;
-                    if (off + static_cast<std::size_t>(size) * elem_bytes > raw_loader_size) {
-                        return false;
-                    }
-                    Vec4f val = MakeVec4(0.0f, 0.0f, 0.0f, 1.0f);
-                    for (u32 c = 0; c < size; ++c) {
-                        const u8* p = raw_loader + off + static_cast<std::size_t>(c) * elem_bytes;
-                        switch (fmt) {
-                        case PipelineRegs::VertexAttributeFormat::BYTE: {
-                            s8 sv = 0;
-                            std::memcpy(&sv, p, sizeof(sv));
-                            val[c] = static_cast<f32>(sv);
-                            break;
-                        }
-                        case PipelineRegs::VertexAttributeFormat::UBYTE:
-                            val[c] = static_cast<f32>(*p);
-                            break;
-                        case PipelineRegs::VertexAttributeFormat::SHORT: {
-                            s16 sv = 0;
-                            std::memcpy(&sv, p, sizeof(sv));
-                            val[c] = static_cast<f32>(sv);
-                            break;
-                        }
-                        case PipelineRegs::VertexAttributeFormat::FLOAT: {
-                            f32 fv = 0.0f;
-                            std::memcpy(&fv, p, sizeof(fv));
-                            val[c] = fv;
-                            break;
-                        }
-                        default:
-                            return false;
-                        }
-                    }
-                    if (!EvalFinite(val)) return false;
-                    v_inputs[k][reg] = val;
-                }
-                reg_loaded[reg] = true;
-            }
-            src_off += attr_stride;
-        }
-    }
-
-    for (u32 i = 0; i < 16u; ++i) {
-        if (vtx_attrs.IsDefaultAttribute(i)) {
-            const u32 reg = regs.vs.GetRegisterForAttribute(i);
-            if (reg < 16u && !reg_loaded[reg]) {
-                const auto& def = pica.input_default_attributes[i];
-                const Vec4f val = MakeVec4(def.x.ToFloat32(), def.y.ToFloat32(),
-                                           def.z.ToFloat32(), def.w.ToFloat32());
-                if (!EvalFinite(val)) return false;
-                for (u32 k = 0; k < num_vertices; ++k) {
-                    v_inputs[k][reg] = val;
-                }
-            }
-        }
-    }
-
-    RefreshCachedVSPica();
-    RawVSPicaUniforms raw_pica{};
-    std::memcpy(&raw_pica, &cached_vs_pica, sizeof(raw_pica));
     RawVSUniformData raw_vs{};
     std::memcpy(&raw_vs, &vs_data, sizeof(raw_vs));
-
-    const Pica::Shader::Generator::PicaVSConfig vs_cfg{regs, pica.vs_setup};
-    const auto& code = pica.vs_setup.GetProgramCode();
-    const auto& swizzles = pica.vs_setup.GetSwizzleData();
-    const u32 num_outputs = std::min<u32>(vs_cfg.state.num_outputs, 16u);
-    const auto semantic_maps = vs_cfg.state.gs_state.GetSemanticMaps();
-    const u32 active_out_count =
-        std::min<u32>(vs_cfg.state.gs_state.gs_output_attributes_count, 16u);
-
-    auto read_sem = [&](const std::array<Vec4f, 16>& reg_out,
-                        Pica::RasterizerRegs::VSOutputAttributes::Semantic sem) -> f32 {
-        const auto& m = semantic_maps[static_cast<std::size_t>(sem)];
-        if (m.attribute_index < active_out_count && m.attribute_index < 16u) {
-            return reg_out[m.attribute_index][m.component_index & 3u];
-        }
-        return 1.0f;
-    };
 
     std::array<Pt2f, 6> pts{};
     std::array<f32, 6> z_vals{};
     std::array<std::array<f32, 4>, 6> c_vals{};
-    bool id_ok = (out_tex0_id != nullptr && out_tex0_id->tex_w > 0.0f && out_tex0_id->tex_h > 0.0f);
+    bool id_ok = accelerate && (out_tex0_id != nullptr && out_tex0_id->tex_w > 0.0f &&
+                                out_tex0_id->tex_h > 0.0f);
     f32 w0 = 0.0f;
     bool color_mapped = true;
-    if (out_clear) {
-        using Sem = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
-        const Sem c_sems[4] = {Sem::COLOR_R, Sem::COLOR_G, Sem::COLOR_B, Sem::COLOR_A};
-        for (Sem s : c_sems) {
-            const auto& m = semantic_maps[static_cast<std::size_t>(s)];
-            if (m.attribute_index >= active_out_count || m.attribute_index >= 16u) {
-                color_mapped = false;
-                break;
-            }
-        }
-    }
-    for (u32 k = 0; k < num_vertices; ++k) {
-        std::array<Vec4f, 16> vs_out{};
-        if (!EvalPicaVS(code, swizzles, vs_cfg.state.main_offset, raw_pica, v_inputs[k], vs_out)) {
-            return false;
-        }
-        std::array<Vec4f, 16> reg_out{};
-        reg_out.fill(MakeVec4(0.0f, 0.0f, 0.0f, 1.0f));
-        for (u32 i = 0; i < 16u; ++i) {
-            const u32 mapped = vs_cfg.state.output_map[i];
-            if (mapped < num_outputs && mapped < 16u) {
-                reg_out[mapped] = vs_out[i];
-            }
-        }
-        using Sem = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
-        Vec4f vtx_pos = MakeVec4(read_sem(reg_out, Sem::POSITION_X),
-                                 read_sem(reg_out, Sem::POSITION_Y),
-                                 read_sem(reg_out, Sem::POSITION_Z),
-                                 read_sem(reg_out, Sem::POSITION_W));
+
+    auto project_vertex = [&](u32 k, Vec4f vtx_pos, bool has_uv, f32 tu, f32 tv, bool has_col,
+                              const std::array<f32, 4>& vc) noexcept -> bool {
         if (!EvalFinite(vtx_pos) || vtx_pos[3] <= 1e-6f) {
             return false;
         }
@@ -3346,14 +3187,12 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
             return false;
         }
         pts[k] = Pt2f{vp_x + (ndc_x * 0.5f + 0.5f) * vp_w, vp_y + (0.5f - ndc_y * 0.5f) * vp_h};
-        if (id_ok) {
+        if (id_ok && has_uv) {
             if (k == 0u) {
                 w0 = vtx_pos[3];
             } else if (std::fabs(vtx_pos[3] - w0) > 1e-4f * w0) {
                 id_ok = false;
             }
-            const f32 tu = read_sem(reg_out, Sem::TEXCOORD0_U);
-            const f32 tv = read_sem(reg_out, Sem::TEXCOORD0_V);
             if (!std::isfinite(tu) || !std::isfinite(tv) || tu < -1e-4f || tu > 1.0001f ||
                 tv < -1e-4f || tv > 1.0001f ||
                 std::fabs(tu * out_tex0_id->tex_w - pts[k].x) > 1e-2f ||
@@ -3363,13 +3202,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
         }
         if (out_clear) {
             z_vals[k] = std::clamp(ndc_z, 0.0f, 1.0f);
-            if (color_mapped) {
-                const std::array<f32, 4> vc{
-                    read_sem(reg_out, Sem::COLOR_R),
-                    read_sem(reg_out, Sem::COLOR_G),
-                    read_sem(reg_out, Sem::COLOR_B),
-                    read_sem(reg_out, Sem::COLOR_A),
-                };
+            if (color_mapped && has_col) {
                 if (EvalFinite(vc)) {
                     for (int c = 0; c < 4; ++c) {
                         c_vals[k][c] = std::clamp(vc[c], 0.0f, 1.0f);
@@ -3377,6 +3210,205 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                 } else {
                     color_mapped = false;
                 }
+            }
+        }
+        return true;
+    };
+
+    if (!accelerate) {
+        for (u32 k = 0; k < num_vertices; ++k) {
+            const auto& hv = vertex_batch[k];
+            const Vec4f vtx_pos =
+                MakeVec4(hv.position.x, hv.position.y, hv.position.z, hv.position.w);
+            const std::array<f32, 4> vc{hv.color.x, hv.color.y, hv.color.z, hv.color.w};
+            if (!project_vertex(k, vtx_pos, false, 0.0f, 0.0f, out_clear != nullptr, vc)) {
+                return false;
+            }
+        }
+    } else {
+        const auto& vtx_attrs = regs.pipeline.vertex_attributes;
+        const PAddr base_address = vtx_attrs.GetPhysicalBaseAddress();
+        std::array<u32, 6> v_indices{};
+        if (is_indexed) {
+            const bool index_u8 = (regs.pipeline.index_array.format == 0);
+            const PAddr idx_addr = base_address + regs.pipeline.index_array.offset;
+            const auto idx_span = memory.GetPhysicalSpan(idx_addr);
+            const u8* raw_idx = idx_span.data();
+            const std::size_t raw_size = idx_span.size();
+            if (!raw_idx) return false;
+            for (u32 k = 0; k < num_vertices; ++k) {
+                if (index_u8) {
+                    if (static_cast<std::size_t>(k) >= raw_size) return false;
+                    v_indices[k] = static_cast<u32>(raw_idx[k]);
+                } else {
+                    const std::size_t off = static_cast<std::size_t>(k) * sizeof(u16);
+                    if (off + sizeof(u16) > raw_size) return false;
+                    u16 rv = 0;
+                    std::memcpy(&rv, raw_idx + off, sizeof(u16));
+                    v_indices[k] = static_cast<u32>(rv);
+                }
+            }
+        } else {
+            for (u32 k = 0; k < num_vertices; ++k) {
+                v_indices[k] = vertex_info.vs_input_index_min + k;
+            }
+        }
+
+        std::array<std::array<Vec4f, 16>, 6> v_inputs{};
+        for (u32 k = 0; k < num_vertices; ++k) {
+            v_inputs[k].fill(MakeVec4(0.0f, 0.0f, 0.0f, 1.0f));
+        }
+
+        std::array<bool, 16> reg_loaded{};
+        for (std::size_t li = 0; li < std::size(vtx_attrs.attribute_loaders); ++li) {
+            const auto& loader = vtx_attrs.attribute_loaders[li];
+            if (loader.component_count == 0 || loader.byte_count == 0) {
+                continue;
+            }
+            const PAddr loader_base = base_address + loader.data_offset;
+            const auto loader_span = memory.GetPhysicalSpan(loader_base);
+            const u8* raw_loader = loader_span.data();
+            const std::size_t raw_loader_size = loader_span.size();
+            u32 src_off = 0;
+            for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
+                const u32 attr_idx = loader.GetComponent(comp);
+                if (attr_idx >= 12) {
+                    src_off = Common::AlignUp(src_off, 4u) + (attr_idx - 11u) * 4u;
+                    continue;
+                }
+                const u32 size = vtx_attrs.GetNumElements(attr_idx);
+                if (size == 0) {
+                    continue;
+                }
+                const u32 elem_bytes = vtx_attrs.GetElementSizeInBytes(attr_idx);
+                src_off = Common::AlignUp(src_off, elem_bytes);
+                const u32 attr_stride = vtx_attrs.GetStride(attr_idx);
+                const u32 reg = regs.vs.GetRegisterForAttribute(attr_idx);
+                if (reg < 16u && size <= 4u) {
+                    if (!raw_loader) return false;
+                    const auto fmt = vtx_attrs.GetFormat(attr_idx);
+                    for (u32 k = 0; k < num_vertices; ++k) {
+                        const std::size_t off =
+                            static_cast<std::size_t>(v_indices[k]) * loader.byte_count + src_off;
+                        if (off + static_cast<std::size_t>(size) * elem_bytes > raw_loader_size) {
+                            return false;
+                        }
+                        Vec4f val = MakeVec4(0.0f, 0.0f, 0.0f, 1.0f);
+                        for (u32 c = 0; c < size; ++c) {
+                            const u8* p =
+                                raw_loader + off + static_cast<std::size_t>(c) * elem_bytes;
+                            switch (fmt) {
+                            case PipelineRegs::VertexAttributeFormat::BYTE: {
+                                s8 sv = 0;
+                                std::memcpy(&sv, p, sizeof(sv));
+                                val[c] = static_cast<f32>(sv);
+                                break;
+                            }
+                            case PipelineRegs::VertexAttributeFormat::UBYTE:
+                                val[c] = static_cast<f32>(*p);
+                                break;
+                            case PipelineRegs::VertexAttributeFormat::SHORT: {
+                                s16 sv = 0;
+                                std::memcpy(&sv, p, sizeof(sv));
+                                val[c] = static_cast<f32>(sv);
+                                break;
+                            }
+                            case PipelineRegs::VertexAttributeFormat::FLOAT: {
+                                f32 fv = 0.0f;
+                                std::memcpy(&fv, p, sizeof(fv));
+                                val[c] = fv;
+                                break;
+                            }
+                            default:
+                                return false;
+                            }
+                        }
+                        if (!EvalFinite(val)) return false;
+                        v_inputs[k][reg] = val;
+                    }
+                    reg_loaded[reg] = true;
+                }
+                src_off += attr_stride;
+            }
+        }
+
+        for (u32 i = 0; i < 16u; ++i) {
+            if (vtx_attrs.IsDefaultAttribute(i)) {
+                const u32 reg = regs.vs.GetRegisterForAttribute(i);
+                if (reg < 16u && !reg_loaded[reg]) {
+                    const auto& def = pica.input_default_attributes[i];
+                    const Vec4f val = MakeVec4(def.x.ToFloat32(), def.y.ToFloat32(),
+                                               def.z.ToFloat32(), def.w.ToFloat32());
+                    if (!EvalFinite(val)) return false;
+                    for (u32 k = 0; k < num_vertices; ++k) {
+                        v_inputs[k][reg] = val;
+                    }
+                }
+            }
+        }
+
+        RefreshCachedVSPica();
+        RawVSPicaUniforms raw_pica{};
+        std::memcpy(&raw_pica, &cached_vs_pica, sizeof(raw_pica));
+
+        const Pica::Shader::Generator::PicaVSConfig vs_cfg{regs, pica.vs_setup};
+        const auto& code = pica.vs_setup.GetProgramCode();
+        const auto& swizzles = pica.vs_setup.GetSwizzleData();
+        const u32 num_outputs = std::min<u32>(vs_cfg.state.num_outputs, 16u);
+        const auto semantic_maps = vs_cfg.state.gs_state.GetSemanticMaps();
+        const u32 active_out_count =
+            std::min<u32>(vs_cfg.state.gs_state.gs_output_attributes_count, 16u);
+
+        auto read_sem = [&](const std::array<Vec4f, 16>& reg_out,
+                            Pica::RasterizerRegs::VSOutputAttributes::Semantic sem) -> f32 {
+            const auto& m = semantic_maps[static_cast<std::size_t>(sem)];
+            if (m.attribute_index < active_out_count && m.attribute_index < 16u) {
+                return reg_out[m.attribute_index][m.component_index & 3u];
+            }
+            return 1.0f;
+        };
+
+        if (out_clear) {
+            using Sem = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
+            const Sem c_sems[4] = {Sem::COLOR_R, Sem::COLOR_G, Sem::COLOR_B, Sem::COLOR_A};
+            for (Sem s : c_sems) {
+                const auto& m = semantic_maps[static_cast<std::size_t>(s)];
+                if (m.attribute_index >= active_out_count || m.attribute_index >= 16u) {
+                    color_mapped = false;
+                    break;
+                }
+            }
+        }
+        for (u32 k = 0; k < num_vertices; ++k) {
+            std::array<Vec4f, 16> vs_out{};
+            if (!EvalPicaVS(code, swizzles, vs_cfg.state.main_offset, raw_pica, v_inputs[k],
+                            vs_out)) {
+                return false;
+            }
+            std::array<Vec4f, 16> reg_out{};
+            reg_out.fill(MakeVec4(0.0f, 0.0f, 0.0f, 1.0f));
+            for (u32 i = 0; i < 16u; ++i) {
+                const u32 mapped = vs_cfg.state.output_map[i];
+                if (mapped < num_outputs && mapped < 16u) {
+                    reg_out[mapped] = vs_out[i];
+                }
+            }
+            using Sem = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
+            const Vec4f vtx_pos = MakeVec4(read_sem(reg_out, Sem::POSITION_X),
+                                           read_sem(reg_out, Sem::POSITION_Y),
+                                           read_sem(reg_out, Sem::POSITION_Z),
+                                           read_sem(reg_out, Sem::POSITION_W));
+            const f32 tu = id_ok ? read_sem(reg_out, Sem::TEXCOORD0_U) : 0.0f;
+            const f32 tv = id_ok ? read_sem(reg_out, Sem::TEXCOORD0_V) : 0.0f;
+            const std::array<f32, 4> vc =
+                (out_clear && color_mapped)
+                    ? std::array<f32, 4>{read_sem(reg_out, Sem::COLOR_R),
+                                         read_sem(reg_out, Sem::COLOR_G),
+                                         read_sem(reg_out, Sem::COLOR_B),
+                                         read_sem(reg_out, Sem::COLOR_A)}
+                    : std::array<f32, 4>{0.0f, 0.0f, 0.0f, 0.0f};
+            if (!project_vertex(k, vtx_pos, id_ok, tu, tv, out_clear && color_mapped, vc)) {
+                return false;
             }
         }
     }
@@ -3443,9 +3475,11 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
     }
 
     const std::array<Pt2f, 3> t0{pts[0], pts[1], pts[2]};
-    const std::array<Pt2f, 3> t1 = valid_quad_strip
-                                       ? std::array<Pt2f, 3>{pts[2], pts[1], pts[3]}
-                                       : std::array<Pt2f, 3>{pts[3], pts[4], pts[5]};
+    const std::array<Pt2f, 3> t1 =
+        valid_quad_strip
+            ? std::array<Pt2f, 3>{pts[2], pts[1], pts[3]}
+            : (valid_quad_fan ? std::array<Pt2f, 3>{pts[0], pts[2], pts[3]}
+                              : std::array<Pt2f, 3>{pts[3], pts[4], pts[5]});
     if (!TriSurvivesCulling(t0[0], t0[1], t0[2], cull_mode, front_face) ||
         !TriSurvivesCulling(t1[0], t1[1], t1[2], cull_mode, front_face)) {
         return false;
@@ -4210,7 +4244,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 (pipeline_cache.PeekFSUsedTexMask(regs, fs_overrides) & 0x01u) != 0u) {
                 Tex0IdentityQuery id_q{static_cast<f32>(fb_s.GetScaledWidth()),
                                        static_cast<f32>(fb_s.GetScaledHeight()), false};
-                (void)EvaluateFullscreenQuadCoverage(is_indexed, 1u, 1u,
+                (void)EvaluateFullscreenQuadCoverage(true, is_indexed, 1u, 1u,
                                                      pipeline_info.dynamic_info.depth_clamp,
                                                      nullptr, &id_q);
                 if (id_q.is_identity) {
@@ -4271,7 +4305,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     const auto check_full_target_coverage =
         [&](const Surface* surf, u32 level, FullscreenClearInfo* out_clear = nullptr) -> bool {
-        if (!accelerate || !surf || scissor_mode == Pica::RasterizerRegs::ScissorMode::Exclude ||
+        if (!surf || scissor_mode == Pica::RasterizerRegs::ScissorMode::Exclude ||
             !alpha_always_draw || regs.texturing.fog_mode == Pica::TexturingRegs::FogMode::Gas ||
             pipeline_info.state.blending.rgb_blend_emulation != 0 ||
             pipeline_info.state.blending.alpha_blend_emulation != 0) {
@@ -4286,7 +4320,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             scissor.top < req_h) {
             return false;
         }
-        return EvaluateFullscreenQuadCoverage(is_indexed, req_w, req_h,
+        return EvaluateFullscreenQuadCoverage(accelerate, is_indexed, req_w, req_h,
                                               pipeline_info.dynamic_info.depth_clamp, out_clear);
     };
 
@@ -4393,7 +4427,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             pipeline_info.dynamic_info.stencil_write_mask == 0xFFu;
 
         const bool pure_clear_candidate =
-            accelerate && !feedback_swapped && !color_sampled && !depth_sampled &&
+            !feedback_swapped && !color_sampled && !depth_sampled &&
             pipeline_cache.CurrentFSUsedTexMask() == 0u &&
             !pipeline_cache.CurrentFSUsesFramebufferFetch() &&
             !Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs) &&
