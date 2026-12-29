@@ -330,25 +330,6 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             }
             Interlocked.Decrement(ref _activeDemandWork);
         }
-        catch (ObjectDisposedException)
-        {
-            if (added)
-            {
-                lock (_urgentDemandLock)
-                {
-                    for (int i = _urgentDemandList.Count - 1; i >= 0; i--)
-                    {
-                        if (_urgentDemandList[i].Seq == seq && ReferenceEquals(_urgentDemandList[i].Ticket, ticket))
-                        {
-                            _urgentDemandList[i] = _urgentDemandList[_urgentDemandList.Count - 1];
-                            _urgentDemandList.RemoveAt(_urgentDemandList.Count - 1);
-                            break;
-                        }
-                    }
-                }
-            }
-            Interlocked.Decrement(ref _activeDemandWork);
-        }
         return ticket;
     }
 
@@ -407,27 +388,6 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             _fastHitSignal.Release();
         }
         catch (InvalidOperationException)
-        {
-            if (added)
-            {
-                lock (_fastHitDemandLock)
-                {
-                    for (int i = _fastHitDemandList.Count - 1; i >= 0; i--)
-                    {
-                        if (_fastHitDemandList[i].Seq == seq && ReferenceEquals(_fastHitDemandList[i].Ticket, ticket))
-                        {
-                            _fastHitDemandList[i] = _fastHitDemandList[_fastHitDemandList.Count - 1];
-                            _fastHitDemandList.RemoveAt(_fastHitDemandList.Count - 1);
-                            break;
-                        }
-                    }
-                }
-            }
-            Volatile.Write(ref ticket.OnFastHit, 0);
-            Interlocked.Decrement(ref _fastHitPendingCount);
-            Interlocked.Decrement(ref _activeDemandWork);
-        }
-        catch (ObjectDisposedException)
         {
             if (added)
             {
