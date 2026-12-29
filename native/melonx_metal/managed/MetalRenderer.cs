@@ -38,6 +38,7 @@ internal sealed class MetalRenderer : IRenderer
     private readonly object _sync = new();
     private Action<Action> _interruptAction;
     private readonly long _sessionStartMs = Environment.TickCount64;
+    private long _deviceBaselineAllocatedBytes;
     private long _lastDeviceAllocatedBytes;
     private long _frameCounter;
     private long _lastTrimTick;
@@ -79,6 +80,10 @@ internal sealed class MetalRenderer : IRenderer
         _device = device;
         _caps = caps;
         _allocator = new MetalMemoryAllocator(device, caps);
+        if (_allocator.TryGetStats(out RbxMetalMemoryStats initStats))
+        {
+            _deviceBaselineAllocatedBytes = (long)initStats.DeviceCurrentAllocatedBytes;
+        }
         _isGameplayActiveDelegate = () => HasEnteredGameplay;
         _compileScheduler = new MetalCompileScheduler(
             _isGameplayActiveDelegate,
@@ -713,16 +718,29 @@ internal sealed class MetalRenderer : IRenderer
             long nowTick = Stopwatch.GetTimestamp();
             long freq = Stopwatch.Frequency;
             int availPct = HostMemoryBudget.DeviceAvailablePercent;
-            ulong deviceBytes = 0ul;
+            ulong rawDeviceBytes = 0ul;
+            ulong engineDeviceBytes = 0ul;
             if (_allocator.TryGetStats(out RbxMetalMemoryStats memStats))
             {
-                deviceBytes = memStats.DeviceCurrentAllocatedBytes;
-                Volatile.Write(ref _lastDeviceAllocatedBytes, (long)deviceBytes);
+                rawDeviceBytes = memStats.DeviceCurrentAllocatedBytes;
+                long curBase = Volatile.Read(ref _deviceBaselineAllocatedBytes);
+                if ((long)rawDeviceBytes < curBase)
+                {
+                    Volatile.Write(ref _deviceBaselineAllocatedBytes, (long)rawDeviceBytes);
+                    curBase = (long)rawDeviceBytes;
+                }
+                ulong deltaBytes = rawDeviceBytes > (ulong)curBase ? (rawDeviceBytes - (ulong)curBase) : 0ul;
+                ulong floorBytes = Math.Max(memStats.TexturesPrivateBytes, memStats.HeapsBytes);
+                engineDeviceBytes = Math.Max(deltaBytes, floorBytes);
+                Volatile.Write(ref _lastDeviceAllocatedBytes, (long)engineDeviceBytes);
             }
             const ulong SoftVramBytes = 1000UL * 1024UL * 1024UL;
             const ulong HardVramBytes = 1150UL * 1024UL * 1024UL;
-            bool vramHigh = deviceBytes >= SoftVramBytes;
-            bool vramHard = deviceBytes >= HardVramBytes;
+            bool rawProcessDanger = rawDeviceBytes >= 2048UL * 1024UL * 1024UL ||
+                                    (availPct >= 0 && availPct <= 6) ||
+                                    HostMemoryBudget.AvailableBytes < 768UL * 1024UL * 1024UL;
+            bool vramHigh = engineDeviceBytes >= SoftVramBytes || rawProcessDanger;
+            bool vramHard = engineDeviceBytes >= HardVramBytes || rawProcessDanger;
 
             // Space native GPU trims well above GpuContext.CheckHostMemory() (10 s) so
             // metal_native never duplicates TextureCache/BufferCache trim churn every 5 s,
@@ -805,7 +823,7 @@ internal sealed class MetalRenderer : IRenderer
             }
 
             const ulong ShaderEvictDistressVramBytes = 1150UL * 1024UL * 1024UL;
-            bool evictDistress = deviceBytes >= ShaderEvictDistressVramBytes || (availPct >= 0 && availPct <= 6);
+            bool evictDistress = engineDeviceBytes >= ShaderEvictDistressVramBytes || rawProcessDanger;
             bool evictTrigger = _programs.Count > 512 && evictDistress;
             long evictIntervalTicks = freq * 30L;
             long prevEvictTick = Interlocked.Read(ref _lastColdEvictTick);
