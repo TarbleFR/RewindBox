@@ -100,11 +100,14 @@ extern "C" {
 
 save_memory_data saved_memory;
 
+static void InternalNoopPollCb(void) {}
+
 // Minimal internal callbacks consumed by mupen64plus-core (never exported)
 retro_log_printf_t log_cb = nullptr;
 retro_environment_t environ_cb = nullptr;
 retro_environment_t environ_clear_thread_waits_cb = nullptr;
 retro_audio_sample_batch_t audio_batch_cb = nullptr;
+retro_input_poll_t poll_cb = InternalNoopPollCb;
 
 bool libretro_swap_buffer = false;
 bool retro_savestate_complete = false;

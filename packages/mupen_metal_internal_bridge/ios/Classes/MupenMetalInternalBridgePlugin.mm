@@ -1066,8 +1066,11 @@ static void MupenMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) {
     for (GCController* ctrl in GCController.controllers) {
         if (ctrl.extendedGamepad) {
             id saved = [_savedHandlers objectForKey:ctrl];
-            ctrl.extendedGamepad.valueChangedHandler =
-                (saved && saved != [NSNull null]) ? (GCExtendedGamepadValueChangedHandler)saved : nil;
+            if (saved && saved != [NSNull null]) {
+                ctrl.extendedGamepad.valueChangedHandler = (GCExtendedGamepadValueChangedHandler)saved;
+            } else {
+                ctrl.extendedGamepad.valueChangedHandler = nil;
+            }
         }
     }
     [_savedHandlers removeAllObjects];
