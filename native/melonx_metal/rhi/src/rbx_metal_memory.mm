@@ -4141,18 +4141,26 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
         rbx_metal::MaybePaceRingRetiredMemoryLocked(ctx);
         auto it = ctx->textures.find(texture);
         if (it == ctx->textures.end() || !it->second.texture) return RBX_METAL_ERR_INVALID_ARG;
-        if (rbx_metal::HasPendingPreloadLocked(ctx) && it->second.lastPreloadTag == ctx->pendingPreloadTag) {
-            rbx_metal::FlushPendingPreloadLocked(ctx, false);
-            it = ctx->textures.find(texture);
-            if (it == ctx->textures.end() || !it->second.texture) return RBX_METAL_ERR_INVALID_ARG;
-        }
         if (it->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
             return RBX_METAL_ERR_UNSUPPORTED;
         }
 
         id<MTLTexture> dstTex = it->second.texture;
+        auto flushSameTexPreloadIfNeeded = [&]() -> bool {
+            if (rbx_metal::HasPendingPreloadLocked(ctx) &&
+                it->second.lastPreloadTag == ctx->pendingPreloadTag) {
+                rbx_metal::FlushPendingPreloadLocked(ctx, false);
+                it = ctx->textures.find(texture);
+                if (it == ctx->textures.end() || !it->second.texture) {
+                    return false;
+                }
+                dstTex = it->second.texture;
+            }
+            return true;
+        };
         MTLTextureType dstType = [dstTex textureType];
         if (dstType == MTLTextureTypeTextureBuffer) {
+            if (!flushSameTexPreloadIfNeeded()) return RBX_METAL_ERR_INVALID_ARG;
             id<MTLBuffer> tbBuf = [dstTex buffer];
             if (!tbBuf) return RBX_METAL_ERR_UNSUPPORTED;
             NSUInteger tbOff = [dstTex bufferOffset];
@@ -4254,6 +4262,9 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                           !usedInActiveCmd &&
                           !backgrounded &&
                           rbx_metal::HasAnyQueueLocked(ctx);
+        if (!canPreload && !flushSameTexPreloadIfNeeded()) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
         MTLPixelFormat mtlFmt = [dstTex pixelFormat];
         if (!is1D &&
             (it->second.pixelFormat == RBX_METAL_FMT_D24_UNORM_S8 ||
@@ -4358,6 +4369,9 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                         /*srcIsImmutableStaging=*/true);
             }
             if (!usedPreloadDs) {
+                if (canPreload && !flushSameTexPreloadIfNeeded()) {
+                    return RBX_METAL_ERR_INVALID_ARG;
+                }
                 if (!rbx_metal::EncodeCopyBufferToTextureLocked(
                         ctx, /*preload=*/false, dStaging, dOff, static_cast<NSUInteger>(dBpr), dImgStride,
                         MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
@@ -4503,6 +4517,9 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                 /*preload=*/true,
                 dstTexInBindless);
             if (!usedPreloadBc) {
+                if (canPreload && !flushSameTexPreloadIfNeeded()) {
+                    return RBX_METAL_ERR_INVALID_ARG;
+                }
                 if (!EncodeTranscodeBcBufferToTextureLocked(
                         ctx,
                         staging,
@@ -4562,6 +4579,9 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
                 dstTexInBindless);
         }
         if (!usedPreload) {
+            if (canPreload && !flushSameTexPreloadIfNeeded()) {
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
             if (!rbx_metal::EncodeCopyBufferToTextureLocked(
                     ctx, /*preload=*/false, staging, stagingOff, bpr, imgStride,
                     MTLSizeMake(width, effH, depth), dstTex, slice, mip_level,
