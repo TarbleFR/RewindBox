@@ -2135,6 +2135,7 @@ struct Nds3DEnhanceUniforms {
     float    farStartW;   // offset 132 ( 4 B): clipW where shadow/lighting falloff starts
     float    farEndW;     // offset 136 ( 4 B): clipW where shadow/lighting fades completely to 0
     float    tunnelBlend; // offset 140 ( 4 B): smoothed overhead tunnel/overpass blend (Theme 1)
+    float4   depthProj;   // offset 144 (16 B): x = projAlpha (Z-buf), y = projBeta (Z-buf), z = useWBuffer, w = skyDepthCutoff
 };
 
 static inline float3 nds3d_eye_pos(float4 clipPos) {
@@ -2261,6 +2262,85 @@ fragment Nds3DFragOut1Mrt nds3d_shadow_catcher_fragment_wbuf(
     Nds3DFragOut1Mrt out;
     out.color = c;
     out.depthOut = compute_nds3d_depth(baseW, u);
+    return out;
+}
+
+fragment Nds3DFragOut1Mrt nds3d_clear_shadow_catcher_fragment(
+    Nds3DFullOut in [[stage_in]],
+    texture2d<half,  access::sample> clearColorTex [[texture(0)]],
+    depth2d<float,   access::sample> sunShadowMap  [[texture(1)]],
+    texture2d<float, access::sample> clearDepthTex [[texture(2)]],
+    constant Nds3DEnhanceUniforms&   enh           [[buffer(1)]]) {
+    constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+    const float dNear = clamp(clearDepthTex.sample(sNear, in.uv).r, 0.0f, 1.0f);
+    if (dNear >= enh.depthProj.w || dNear >= 0.9992f || dNear <= 0.0005f) {
+        discard_fragment();
+    }
+
+    const uint2 cdSize = uint2(max(clearDepthTex.get_width(), 1u), max(clearDepthTex.get_height(), 1u));
+    const float2 fPos = in.uv * float2(cdSize) - 0.5f;
+    const int2 p0 = int2(floor(fPos));
+    const float2 fr = fPos - float2(p0);
+    const int2 pMax = int2(cdSize) - 1;
+    const float2 invCd = 1.0f / float2(cdSize);
+    const float d00 = clamp(clearDepthTex.sample(sNear, (float2(clamp(p0, int2(0), pMax)) + 0.5f) * invCd).r, 0.0f, 1.0f);
+    const float d10 = clamp(clearDepthTex.sample(sNear, (float2(clamp(p0 + int2(1, 0), int2(0), pMax)) + 0.5f) * invCd).r, 0.0f, 1.0f);
+    const float d01 = clamp(clearDepthTex.sample(sNear, (float2(clamp(p0 + int2(0, 1), int2(0), pMax)) + 0.5f) * invCd).r, 0.0f, 1.0f);
+    const float d11 = clamp(clearDepthTex.sample(sNear, (float2(clamp(p0 + int2(1, 1), int2(0), pMax)) + 0.5f) * invCd).r, 0.0f, 1.0f);
+    const float dMin4 = min(min(d00, d10), min(d01, d11));
+    const float dMax4 = max(max(d00, d10), max(d01, d11));
+    const float dUse = ((dMax4 - dMin4) < 0.004f)
+        ? mix(mix(d00, d10, fr.x), mix(d01, d11, fr.x), fr.y)
+        : dNear;
+
+    float clipW = 0.0f;
+    if (enh.depthProj.z > 0.5f) {
+        clipW = dUse * (16777215.0f / 4096.0f);
+    } else {
+        const float denom = dUse - enh.depthProj.x;
+        if (denom >= -1e-6f) {
+            discard_fragment();
+        }
+        clipW = enh.depthProj.y / denom;
+    }
+    if (clipW <= 1e-3f || clipW >= enh.farEndW) {
+        discard_fragment();
+    }
+
+    const float3 eyePos = float3(1.333333f * (in.uv.x * 2.0f - 1.0f) * clipW,
+                                 (1.0f - in.uv.y * 2.0f) * clipW,
+                                 2.0f * clipW);
+    const float3 Esh = eyePos + enh.groundUp.xyz * (enh.params.w * 1.15f) + enh.sunDir.xyz * (enh.params.w * 0.85f);
+    const float3 sp = (enh.sunVP * float4(Esh, 1.0f)).xyz;
+    const float2 suv = float2(sp.x * 0.5f + 0.5f, 0.5f - sp.y * 0.5f);
+    const float refZ = sp.z - 0.00075f;
+    if (suv.x <= 0.005f || suv.x >= 0.995f || suv.y <= 0.005f || suv.y >= 0.995f ||
+        refZ <= 0.0f || refZ >= 0.999f) {
+        discard_fragment();
+    }
+
+    constexpr sampler sShadow(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::less);
+    const float invSz = enh.params.z;
+    const float2 o0 = float2(0.72f, 0.42f) * invSz;
+    const float2 o1 = float2(-0.42f, 0.72f) * invSz;
+    const half v0 = half(sunShadowMap.sample_compare(sShadow, suv + o0, refZ));
+    const half v1 = half(sunShadowMap.sample_compare(sShadow, suv - o0, refZ));
+    const half v2 = half(sunShadowMap.sample_compare(sShadow, suv + o1, refZ));
+    const half v3 = half(sunShadowMap.sample_compare(sShadow, suv - o1, refZ));
+    const half sunVis = (v0 + v1 + v2 + v3) * 0.25h;
+    const half distFade = half(1.0f - smoothstep(enh.farStartW, enh.farEndW, clipW));
+    const half sunEdgeFade = 1.0h - smoothstep(0.90h, 0.995h, max(abs(half(suv.x) * 2.0h - 1.0h), abs(half(suv.y) * 2.0h - 1.0h)));
+    const half occ = (1.0h - sunVis) * distFade * sunEdgeFade;
+    const half shadowAlpha = clamp(occ * half(enh.sunDir.w) * 0.62h, 0.0h, 0.49h);
+    if (shadowAlpha < 0.008h) {
+        discard_fragment();
+    }
+
+    const half4 bg = clearColorTex.sample(sNear, in.uv);
+    const half3 shadowRgb = half3(0.025h, 0.042h, 0.115h);
+    Nds3DFragOut1Mrt out;
+    out.color = (bg.a >= 0.5h) ? half4(mix(bg.rgb, shadowRgb, shadowAlpha), bg.a) : half4(shadowRgb, shadowAlpha);
+    out.depthOut = dNear;
     return out;
 }
 
