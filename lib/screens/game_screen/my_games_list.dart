@@ -1252,7 +1252,11 @@ class _SystemGamesListState extends State<SystemGamesList> {
         embedded: embedded,
         onInteractionChanged: (active) {
           if (!mounted) return;
-          setState(() => _isPlaylistActionOpen = active);
+          if (active) {
+            _gamepadNav.deactivate();
+          } else {
+            _gamepadNav.activate();
+          }
         },
         onLibraryChanged: () async {
           if (!mounted) return;
