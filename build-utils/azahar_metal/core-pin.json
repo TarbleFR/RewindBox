@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52426149358,
-  "job": 162174058033,
+  "run": 52564076060,
+  "job": 162638622701,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 18104368892,
-  "name": "AzaharMetalCore-8d8f37fd9d5801c2eb1c5070e0f1ddc9cf0c487b",
-  "bytes": 7578889,
-  "sha256": "28d5fc30a712f3db8f24b1310fb161734dba77898061d61e88fa2159b1864802",
-  "expiresAt": "2027-01-12T01:39:45Z",
+  "artifact": 18162153353,
+  "name": "AzaharMetalCore-d39a6508bdce6220e9b6a142fd5f732716d78730",
+  "bytes": 7583279,
+  "sha256": "fec518efa2aa0d243c37649b9267f9ee8c3b53953950fa484b7f2ae36a312529",
+  "expiresAt": "2027-01-12T16:35:21Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "493de5f7032a0c51ca2a8f76ff79853bbd644cbaf3804efcbbd257773fe84581",
-      "bytes": 26870504
+      "sha256": "a4d6e5697ad9540619fe1d55a2b47ec5970e52b865a8c1121711a1965d32ddb4",
+      "bytes": 26886912
     }
   },
   "metallib": {
     "sha256": "fdce1b8f7bc8f7ced1966c16c0428d555007ca82ab0dbe152c8438abadfeaaaf",
     "bytes": 188193
   },
-  "packagedFingerprint": "52376d5b62eb878120bdb0ae84d8f9d57210523c78af60dc3728095253721e44",
+  "packagedFingerprint": "69b3174d2543528b3d26ee7716090351bf5cad8ff35ebe91c2fc31942d97a82b",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52406646632,
-    "artifact": 18095064499,
-    "packagedFingerprint": "83657d33446bb1c7cd2aac25c8bb715904143b0b002630cd477c079dbc7f4929",
-    "reason": "rc97: async fallback PSO compilation (fix 45-89ms p99 stalls on pso_fb>0), fix 256x416 bottom-screen upload flag & Fan/DrawTriangles fullscreen clear fusion, gate inter-scene ClearAll trim on available RAM (fix 410MB churn), and add temporary clrf/clrr/blit gpuprof attribution"
+    "run": 52426149358,
+    "artifact": 18104368892,
+    "packagedFingerprint": "52376d5b62eb878120bdb0ae84d8f9d57210523c78af60dc3728095253721e44",
+    "reason": "rc98: drop false compute read hazard in MarkPresentReads4 when spatial upscaler is inactive, resolve primary vertex alpha on software DrawTriangles path for constant blend folding, and add temporary gpuprof timeline offsets/target addrs/d0 first-draw clear diagnostics"
   }
 }
