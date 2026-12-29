@@ -942,7 +942,16 @@ id<MTLHeap> EnsureHeapLocked(
     hdesc.type = MTLHeapTypeAutomatic;
     hdesc.storageMode = storageMode;
     hdesc.hazardTrackingMode = MTLHazardTrackingModeTracked;
-    hdesc.size = static_cast<NSUInteger>(std::max(heapCapacityBytes, requiredBytes + 65536ull));
+    uint64_t devCurBytes = ctx->device ? static_cast<uint64_t>([ctx->device currentAllocatedSize]) : 0ull;
+    bool memWarn = ctx->asyncState &&
+                   (ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) ||
+                    ctx->asyncState->pendingMemoryTrim.load(std::memory_order_acquire));
+    uint64_t effectiveCapacity = heapCapacityBytes;
+    if ((memWarn || devCurBytes >= (900ull * 1024ull * 1024ull)) &&
+        effectiveCapacity > (1024ull * 1024ull)) {
+        effectiveCapacity = std::max<uint64_t>(1024ull * 1024ull, effectiveCapacity / 2ull);
+    }
+    hdesc.size = static_cast<NSUInteger>(std::max(effectiveCapacity, requiredBytes + 65536ull));
     id<MTLHeap> heap = [ctx->device newHeapWithDescriptor:hdesc];
     if (!heap) {
         *outHeapId = 0;
@@ -5669,6 +5678,7 @@ rbx_metal_status_t rbx_metal_memory_trim(
         std::vector<id> evictedObjs;
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
+            rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
             uint64_t completedSeq = ctx->asyncState
                 ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
                 : 0ull;
