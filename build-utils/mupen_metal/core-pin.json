@@ -1,0 +1,42 @@
+{
+  "status": "verified",
+  "source": "8623e490a8773fcb6c10f424cebbdb0ac44e88ea",
+  "release": "mupen64plus-next-metal4-1.0",
+  "run": 52571866194,
+  "job": 162665782316,
+  "attempt": 1,
+  "workflow": ".github/workflows/mupen-metal-core.yml",
+  "artifact": 18165982661,
+  "name": "MupenMetalCore-4287a5b6faa19b935bb4322096ea4311b6475748",
+  "bytes": 1025631,
+  "sha256": "c574292776dde00f46273974ac08face75b6bb8066b4ae6c78045a35e70188a5",
+  "expiresAt": "2027-01-12T17:14:38Z",
+  "image": "Frameworks/MupenMetalCore.framework/MupenMetalCore",
+  "binaries": {
+    "ios-arm64": {
+      "sha256": "24ca61279c48e51b544f73833cd602e04e62f7faacea73439519102c9ecfa340",
+      "bytes": 2322024
+    }
+  },
+  "metallib": {
+    "sha256": "ca960e9604f3784fd80a5894077770fbc00e15cfe87ca1f94adf2f3c36fe8b9d",
+    "bytes": 118352
+  },
+  "packagedFingerprint": "7ea8abf97115e9812130c3271625ed209f526074bf5c9da2af57e66b9466142b",
+  "minimumOS": "18.0.0",
+  "sdk": "26.5.0",
+  "dependencies": [
+    "/System/Library/Frameworks/Foundation.framework/Foundation",
+    "/System/Library/Frameworks/Metal.framework/Metal",
+    "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
+    "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
+    "/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+    "/System/Library/Frameworks/CoreAudio.framework/CoreAudio",
+    "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+    "/System/Library/Frameworks/UIKit.framework/UIKit",
+    "/usr/lib/libc++.1.dylib",
+    "/usr/lib/libSystem.B.dylib",
+    "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
+    "/usr/lib/libobjc.A.dylib"
+  ]
+}
