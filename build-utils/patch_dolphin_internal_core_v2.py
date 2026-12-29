@@ -17437,6 +17437,7 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
             replace_once(path, old, new, description)
 
     agfx_h = root / 'Source/Core/VideoCommon/AbstractGfx.h'
+    ig_h = root / 'Source/Core/VideoCommon/IndexGenerator.h'
     vmb_cpp = root / 'Source/Core/VideoCommon/VertexManagerBase.cpp'
     mtl_dir = root / 'Source/Core/VideoBackends/Metal'
     st_h = mtl_dir / 'MTLStateTracker.h'
@@ -17467,6 +17468,12 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
           '  virtual void Draw(u32 base_vertex, u32 num_vertices) {}\n'
           '  virtual void DrawIndexed(u32 base_index, u32 num_indices, u32 base_vertex) {}',
           'add AdditiveTexQuadTap and TryBatchAdditiveTexQuad hook to AbstractGfx.h')
+
+    patch(ig_h,
+          '  u32 GetIndexLen() const { return static_cast<u32>(m_index_buffer_current - m_base_index_ptr); }',
+          '  u32 GetIndexLen() const { return static_cast<u32>(m_index_buffer_current - m_base_index_ptr); }\n'
+          '  const u16* GetBasePointer() const { return m_base_index_ptr; }',
+          'expose GetBasePointer on IndexGenerator.h for Metal index inspection')
 
     patch(vmb_cpp,
           '#include "VideoCommon/VertexManagerBase.h"\n\n#include <array>',
@@ -17539,7 +17546,8 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
         '  u32 mtx_idx = g_main_cp_state.matrix_index_a.PosNormalMtxIdx;\n'
         '  if (decl.posmtx.enable)\n'
         '  {\n'
-        '    if (decl.posmtx.type != ComponentFormat::UByte || decl.posmtx.offset >= vertex_stride)\n'
+        '    if (decl.posmtx.type != ComponentFormat::UByte ||\n'
+        '        decl.posmtx.offset < 0 || static_cast<u32>(decl.posmtx.offset) >= vertex_stride)\n'
         '      return fail(13);\n'
         '    mtx_idx = verts[decl.posmtx.offset];\n'
         '    for (u32 i = 1u; i < 4u; ++i)\n'
@@ -17740,7 +17748,8 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
         '    if (chan >= 2u || !decl.colors[chan].enable ||\n'
         '        decl.colors[chan].type != ComponentFormat::UByte ||\n'
         '        decl.colors[chan].components != 4 ||\n'
-        '        decl.colors[chan].offset + 4u > vertex_stride)\n'
+        '        decl.colors[chan].offset < 0 ||\n'
+        '        static_cast<u32>(decl.colors[chan].offset) + 4u > vertex_stride)\n'
         '      return false;\n'
         '    const u8 v0_c = verts[decl.colors[chan].offset + comp_idx];\n'
         '    for (u32 i = 1u; i < 4u; ++i)\n'
@@ -17937,7 +17946,7 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
         '  for (u32 ch = 0; ch < 3u; ++ch)\n'
         '  {\n'
         '    if (!std::isfinite(out_w[ch]) || !std::isfinite(out_b[ch]) ||\n'
-        '        out_w[ch] < 0.0f || out_b[ch] < 0.0f)\n'
+        '        out_w[ch] < 0.0f || out_b[ch] < 0.0f || (out_w[ch] + out_b[ch]) > 1.001f)\n'
         '      return fail(38);\n'
         '  }\n'
         '  if (out_w[0] == 0.0f && out_w[1] == 0.0f && out_w[2] == 0.0f)\n'
@@ -17971,7 +17980,7 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
           '          m_base_buffer_pointer,\n'
           '          static_cast<size_t>(m_cur_buffer_pointer - m_base_buffer_pointer),\n'
           '          vertex_stride, m_index_generator.GetNumVerts(),\n'
-          '          m_cpu_index_buffer.data(), index_size,\n'
+          '          m_index_generator.GetBasePointer(), index_size,\n'
           '          m_current_primitive_type, sampled_textures,\n'
           '          pixel_shader_manager.constants,\n'
           '          Core::System::GetInstance().GetVertexShaderManager().constants,\n'
@@ -17979,6 +17988,8 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
           '      g_gfx->TryBatchAdditiveTexQuad(additive_tap))\n'
           '  {\n'
           '    m_cur_buffer_pointer = m_base_buffer_pointer;\n'
+          '    if (const u16* base_idx = m_index_generator.GetBasePointer())\n'
+          '      m_index_generator.Start(const_cast<u16*>(base_idx));\n'
           '    INCSTAT(g_stats.this_frame.num_draw_calls);\n'
           '    return;\n'
           '  }\n'
@@ -18251,6 +18262,7 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
         '  m_additive_batch.uniforms.bias[0] += br;\n'
         '  m_additive_batch.uniforms.bias[1] += bg;\n'
         '  m_additive_batch.uniforms.bias[2] += bb;\n'
+        '  MarkTextureUsedInRender(texture);\n'
         '  return true;\n'
         '}\n\n'
         'void Metal::StateTracker::FlushAdditiveQuadBatch()\n'
@@ -18300,6 +18312,7 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
         '      {\n'
         '        memcpy(ptr, &m_additive_batch.uniforms, sizeof(AdditiveQuadUniforms));\n'
         '        Metal4SetArgAddress(m_m4_fs_tbl_cached, addr, 0);\n'
+        '        m_m4_fs_addrs[0] = addr;\n'
         '        id enc4 = m_current_render_encoder4.Get();\n'
         '        if (m_m4_imp_draw && enc4 && object_getClass(enc4) == m_m4_renc_cls) [[likely]]\n'
         '        {\n'
@@ -18348,6 +18361,8 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
         '    m_dirty_samplers |= 1u;\n'
         '    m_m4_fs_tex_ids[0] = 0;\n'
         '    m_m4_fs_sampler_ids[0] = 0;\n'
+        '    m_m4_fs_addrs[0] = 0;\n'
+        '    m_current.fragment_buffers[0] = nullptr;\n'
         '    m_flags.has_gx_ps_uniform = false;\n'
         '    m_flags.has_utility_ps_uniform = false;\n'
         '    m_m4_slot0_no_aniso = false;\n'
