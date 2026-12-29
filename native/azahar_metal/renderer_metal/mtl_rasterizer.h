@@ -111,8 +111,7 @@ private:
         u8 cached_hi{255};
     };
     bool ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& out_hi) noexcept;
-    bool EvaluateFullscreenQuadCoverage(bool accelerate, bool is_indexed, u32 req_w, u32 req_h,
-                                        bool depth_clamp,
+    bool EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h, bool depth_clamp,
                                         FullscreenClearInfo* out_clear = nullptr,
                                         Tex0IdentityQuery* out_tex0_id = nullptr) noexcept;
     void UploadUniforms(bool accelerate_draw);

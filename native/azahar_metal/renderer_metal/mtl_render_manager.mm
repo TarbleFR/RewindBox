@@ -63,11 +63,6 @@ std::pair<u32, u32> MinActiveExtentForDiscardDepth(const Surface* s, u32 full_w,
         if (s->width == 256u && s->height == 512u) {
             return {std::min(full_w, 240u * s->res_scale), std::min(full_h, 400u * s->res_scale)};
         }
-        if (s->width == 256u && s->height == 416u) {
-            const u32 active_h =
-                (!s->has_write_above_320 && s->render_frame_count >= 2u) ? 320u : 400u;
-            return {std::min(full_w, 240u * s->res_scale), std::min(full_h, active_h * s->res_scale)};
-        }
         if (s->width == 128u && s->height == 256u) {
             return {std::min(full_w, 120u * s->res_scale), std::min(full_h, 200u * s->res_scale)};
         }

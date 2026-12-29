@@ -618,15 +618,6 @@ public:
             if (rect_top > threshold) {
                 has_upper_pad_write = true;
             }
-        } else if (width == 256u && height == 416u) {
-            const u32 pad_thresh = scaled_coords ? (400u * res_scale) : 400u;
-            if (rect_top > pad_thresh) {
-                has_upper_pad_write = true;
-            }
-            const u32 bot_thresh = scaled_coords ? (320u * res_scale) : 320u;
-            if (rect_top > bot_thresh) {
-                has_write_above_320 = true;
-            }
         } else if (width == 128u && height == 256u) {
             const u32 threshold = scaled_coords ? (200u * res_scale) : 200u;
             if (rect_top > threshold) {
@@ -740,7 +731,6 @@ public:
     std::array<u32, kMaxDepthPassSlots> full_clear_dead_store_streak{};
     u64 last_full_clear_discard_frame{0};
     bool has_upper_pad_write{false};
-    bool has_write_above_320{false};
     u32 partial_detach_streak{0};
     u64 last_render_frame{~u64{0}};
     u32 render_frame_count{0};

@@ -1434,7 +1434,6 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
          clear.texture_rect.right >= w && clear.texture_rect.top >= h);
     if (exact_full_surface) {
         surface.has_upper_pad_write = false;
-        surface.has_write_above_320 = false;
     }
     const u32 pad_limit = 16u * surface.res_scale;
     const bool is_padded_screen_target =
@@ -1466,18 +1465,8 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         clear.texture_rect.left == 0 && clear.texture_rect.bottom == 0 &&
         clear.texture_rect.right >= 240u * surface.res_scale &&
         clear.texture_rect.top >= 400u * surface.res_scale;
-    const bool padded_bottom_clear =
-        !exact_full_surface && !surface.IsCustom() && !surface.has_upper_pad_write &&
-        !surface.has_write_above_320 && surface.render_frame_count >= 2u &&
-        (IsDepthFormat(surface.traits.native) || surface.type == SurfaceType::Color) &&
-        surface.texture_type == TextureType::Texture2D && surface.levels == 1 &&
-        surface.width == 256u && surface.height == 416u &&
-        clear.texture_level == 0 && clear.texture_layer == 0 &&
-        clear.texture_rect.left == 0 && clear.texture_rect.bottom == 0 &&
-        clear.texture_rect.right >= 240u * surface.res_scale &&
-        clear.texture_rect.top >= 320u * surface.res_scale;
     const bool full_surface =
-        exact_full_surface || padded_viewport_clear || pot_top_screen_clear || padded_bottom_clear;
+        exact_full_surface || padded_viewport_clear || pot_top_screen_clear;
 
     if (id<MTLTexture> tex = surface.Texture()) {
         if (full_surface && surface.texture_type == TextureType::Texture2D) {
@@ -1608,11 +1597,9 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     const bool both_d24s8 =
         (source.pixel_format == PixelFormat::D24S8 && dest.pixel_format == PixelFormat::D24S8);
     if ((dest.width == 256u && dest.height == 512u) ||
-        (dest.width == 256u && dest.height == 416u) ||
         (dest.width == 128u && dest.height == 256u)) {
         if (whole_dest && source.width == dest.width && source.height == dest.height) {
             dest.has_upper_pad_write = source.has_upper_pad_write;
-            dest.has_write_above_320 = source.has_write_above_320;
         } else {
             for (const auto& c : copies) {
                 if (c.dst_level == 0) {
@@ -1941,11 +1928,9 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         dest.texture_type == TextureType::Texture2D;
     if (blit.dst_level == 0 &&
         ((dest.width == 256u && dest.height == 512u) ||
-         (dest.width == 256u && dest.height == 416u) ||
          (dest.width == 128u && dest.height == 256u))) {
         if (whole_dest && source.width == dest.width && source.height == dest.height) {
             dest.has_upper_pad_write = source.has_upper_pad_write;
-            dest.has_write_above_320 = source.has_write_above_320;
         } else {
             dest.NoteWriteRect(std::max(dst.top, dst.bottom), true);
         }
@@ -2265,7 +2250,6 @@ Surface::Surface(Surface&& other) noexcept
       full_clear_dead_store_streak{std::exchange(other.full_clear_dead_store_streak, {})},
       last_full_clear_discard_frame{std::exchange(other.last_full_clear_discard_frame, 0)},
       has_upper_pad_write{std::exchange(other.has_upper_pad_write, false)},
-      has_write_above_320{std::exchange(other.has_write_above_320, false)},
       partial_detach_streak{std::exchange(other.partial_detach_streak, 0)},
       last_render_frame{std::exchange(other.last_render_frame, ~u64{0})},
       render_frame_count{std::exchange(other.render_frame_count, 0u)},
@@ -2664,7 +2648,6 @@ void Surface::PrepareForRecycle() noexcept {
     ResetFullClearDeadStoreStreaks();
     last_full_clear_discard_frame = 0u;
     has_upper_pad_write = false;
-    has_write_above_320 = false;
     partial_detach_streak = 0;
     last_render_frame = ~u64{0};
     render_frame_count = 0u;
@@ -3137,10 +3120,6 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
             levels == 1u) {
             if (width == 256u && height == 512u) {
                 ch = std::min<u32>(tex_h, 400u * res_scale);
-            } else if (width == 256u && height == 416u) {
-                const u32 active_h =
-                    (!has_write_above_320 && render_frame_count >= 2u) ? 320u : 400u;
-                ch = std::min<u32>(tex_h, active_h * res_scale);
             } else if (width == 128u && height == 256u) {
                 ch = std::min<u32>(tex_h, 200u * res_scale);
             }
@@ -3351,7 +3330,6 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
             }
             if (uniform) {
                 has_upper_pad_write = false;
-                has_write_above_320 = false;
                 VideoCore::ClearValue cv{};
                 cv.depth = static_cast<f32>(first >> 8) / 16777215.0f;
                 cv.stencil = static_cast<u8>(first & 0xFFu);
@@ -3377,7 +3355,6 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
             }
             if (uniform) {
                 has_upper_pad_write = false;
-                has_write_above_320 = false;
                 VideoCore::ClearValue cv{};
                 const f32 r = static_cast<f32>(first & 0xFFu) / 255.0f;
                 const f32 g = static_cast<f32>((first >> 8u) & 0xFFu) / 255.0f;
@@ -3395,12 +3372,8 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     }
     if (upload.texture_level == 0) {
         const bool is_pot_fb =
-            (width == 256u && height == 512u) || (width == 256u && height == 416u) ||
-            (width == 128u && height == 256u);
-        const u32 active_h =
-            (width == 128u && height == 256u)
-                ? 200u
-                : ((width == 256u && height == 416u && !has_write_above_320) ? 320u : 400u);
+            (width == 256u && height == 512u) || (width == 128u && height == 256u);
+        const u32 active_h = (width == 256u && height == 512u) ? 400u : 200u;
         const bool is_pot_pad_backfill =
             res_scale > 1u && !IsCustom() && is_pot_fb &&
             texture_type == TextureType::Texture2D && rect.left == 0u && rect.right >= width &&
@@ -3408,35 +3381,6 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
         if (is_pot_pad_backfill) {
             if (full_level0_upload) {
                 has_upper_pad_write = false;
-                if (width == 256u && height == 416u) {
-                    const u64 px_count = static_cast<u64>(width) * static_cast<u64>(height);
-                    const u64 row_start = 320ULL * static_cast<u64>(width);
-                    const u64 row_end = 400ULL * static_cast<u64>(width);
-                    const bool is_d24s8 = (pixel_format == PixelFormat::D24S8);
-                    const bool is_rgba8 =
-                        (!is_d24s8 && traits.native == MTLPixelFormatRGBA8Unorm);
-                    const bool can_scan =
-                        ((is_d24s8 && staging.size >= px_count * 5ULL) ||
-                         (is_rgba8 && staging.size >= px_count * 4ULL)) &&
-                        staging.mapped.size() >= row_end * 4ULL;
-                    if (can_scan) {
-                        const u8* ptr = staging.mapped.data();
-                        u32 first = 0;
-                        std::memcpy(&first, ptr + row_start * 4ULL, sizeof(first));
-                        bool uniform_band = true;
-                        for (u64 i = row_start + 1ULL; i < row_end; ++i) {
-                            u32 v = 0;
-                            std::memcpy(&v, ptr + i * 4ULL, sizeof(v));
-                            if (v != first) {
-                                uniform_band = false;
-                                break;
-                            }
-                        }
-                        has_write_above_320 = !uniform_band;
-                    } else {
-                        has_write_above_320 = true;
-                    }
-                }
             }
         } else {
             InvalidateOuterPadClear();
