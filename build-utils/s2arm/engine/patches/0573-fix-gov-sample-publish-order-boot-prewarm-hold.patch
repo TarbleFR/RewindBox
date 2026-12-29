@@ -1,0 +1,29 @@
+diff --git a/graphics/nvn/gfx/nvn/rb_memory_governor.inc b/graphics/nvn/gfx/nvn/rb_memory_governor.inc
+index 6fefa6d3..14c809a4 100644
+--- a/graphics/nvn/gfx/nvn/rb_memory_governor.inc
++++ b/graphics/nvn/gfx/nvn/rb_memory_governor.inc
+@@ -104,11 +104,10 @@ static void rb_gov_sample(unsigned long event) {
+     if (!rb_working_set_on()) return;
+ #endif
+     uint64_t now = bp_now();
+-    if (!event && now < atomic_load_explicit(&rb_gov_next,memory_order_relaxed)) return;
++    if (!event && now < atomic_load_explicit(&rb_gov_next,memory_order_acquire)) return;
+     pthread_mutex_lock(&rb_gov_mu);
+     now = bp_now();
+     if (!event && now < atomic_load(&rb_gov_next)) { pthread_mutex_unlock(&rb_gov_mu); return; }
+-    atomic_store(&rb_gov_next,now + 500 * NSEC_PER_MSEC);
+     uint64_t room = UINT64_MAX;
+ #if TARGET_OS_IPHONE
+     room = rb_ios_headroom();
+@@ -202,6 +201,11 @@ static void rb_gov_sample(unsigned long event) {
+                   (rb_gov_all_nvn2() && rb_pacing_setting(&rb_gov_floor_option,"S2A_RB_PSO_HEADROOM"));
+     unsigned plan = rb_gov_make_plan(mib,tier,room,protect,old);
+     atomic_store_explicit(&rb_gov_plan,plan,memory_order_release);
++    // RewindBox (patch 0573): publish rb_gov_next with release ordering only after
++    // rb_gov_room, rb_ws_room_bytes, and rb_gov_plan are visible so concurrent boot
++    // callers (rb_spec_level) cannot skip rb_gov_mu and read -1 MB / startup_limit=0
++    // (Seg 102 L468-L474 held all 6 boot prewarm workers until frame 3 L619).
++    atomic_store_explicit(&rb_gov_next, now + 500 * NSEC_PER_MSEC, memory_order_release);
+     if (event || plan != old) MLOG("[RB-MEM-GOV] owner=prefetch optional_reads=%s budget_bytes=%llu",
+         tier == RB_GOV_NORMAL ? "admitted" : "held", (unsigned long long)rb_gov_share(plan,RB_GOV_PREFETCH));
+     if (event || plan != old || was_stressed != stressed) MLOG("[RB-MEM-GOV] tier=%u event=%lu headroom_MiB=%lld total_MiB=%u ordered_quotas_bytes prefetch=%llu upload=%llu texture=%llu pipeline=%llu thermal=%d compressed_logical_bytes=%lld stress_cap=%d",
