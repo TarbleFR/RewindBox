@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 52568549247,
-  "job": 162654212038,
+  "run": 52621494787,
+  "job": 162836888824,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18163549355,
-  "name": "DesmumeMetalCore-c5efd94fa5d0693ca6db9376cfd8837e42bbcde3",
-  "bytes": 1791493,
-  "sha256": "f3699fb4b77f71272d3c445951caff20665f89644942d64649b87b39798e2bb0",
-  "expiresAt": "2027-01-12T16:57:17Z",
+  "artifact": 18185539950,
+  "name": "DesmumeMetalCore-c39c05885aaf5c3fc17ea4ede4540c2dc1c73057",
+  "bytes": 1793845,
+  "sha256": "220706df124c4a7e431a85fd81fa952f30f6815700a461a228f4a6fe59a18b2c",
+  "expiresAt": "2027-01-12T21:55:15Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "c9e47518a67c5fe362c463c5318e5cd1e3a950281bd2819fe0202bf74ec05c24",
-      "bytes": 5197136
+      "sha256": "7dfbfdfafdead1d3ad3d06866dc5385e79a3732e4d433c18168e67634f04db92",
+      "bytes": 5213520
     }
   },
   "metallib": {
-    "sha256": "b95ed59974a68f9f25d001b244b0b776046968b9d6a7ac6d61fdee6a6c3a2c9c",
-    "bytes": 697618
+    "sha256": "872e741c5c7e96e226420eff61a7a9f2218f5a71c83741ebaa2d20c3ca536f62",
+    "bytes": 697794
   },
-  "packagedFingerprint": "3bf55ce1a9ac8bc4d118ec99ab3604e74a5171d59376c9a4fde5c19b91e63ebb",
+  "packagedFingerprint": "931bdf69063da4ab9a84db18b3634e472d567c329fbfcf42f586aadf342b4988",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 52422942456,
-    "artifact": 18104580252,
-    "packagedFingerprint": "939b1369c1446a3661504bee70185eb3a0a939a89f7602482316b2480d3c49b5",
-    "reason": "Fix Suikoden Tierkreis exploration shadow-catcher blending, consensus perspective fit, local 3D floor check, and 2D-in-3D backdrop tile exclusion"
+    "run": 52568549247,
+    "artifact": 18163549355,
+    "packagedFingerprint": "3bf55ce1a9ac8bc4d118ec99ab3604e74a5171d59376c9a4fde5c19b91e63ebb",
+    "reason": "Clean combat backdrop shadows, fix exact 2D tile filter for Flesaria/WorldMap, and stabilize exploration cast shadows in Suikoden Tierkreis (Segment 49)"
   }
 }
