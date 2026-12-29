@@ -1032,6 +1032,8 @@ struct DeviceContext {
     bool m4ActivePreloadBarrierSafe = true;
     std::vector<const void *> m4DirtyRenderTexKeys;
     bool m4DirtyRenderTexOverflow = false;
+    std::vector<const void *> m4PendingPassTexKeys;
+    bool m4PendingPassTexOverflow = false;
     uint64_t m4ActiveWaitTickBeforeCommit = 0ull;
     std::vector<M4BlitRange> m4ComputeBlitWrittenRanges;
     std::vector<M4BlitRange> m4ComputeBlitReadRanges;
