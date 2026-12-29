@@ -45,6 +45,7 @@ internal sealed class MetalRenderer : IRenderer
     private long _lastColdEvictTick;
     private long _lastMemSummaryTick;
     private long _lastArchiveCheckpointTick;
+    private long _lastComputeWriteCommitTicks;
     private long _lastBufferCopyCommitTicks;
     private long _lastCounterPollTicks;
     private int _mathModeLogged;
@@ -647,9 +648,10 @@ internal sealed class MetalRenderer : IRenderer
             }
             else if (_pipeline.HasPendingComputeWrite)
             {
-                long lastCommit = _pipeline.LastCommitTicks;
-                long minComputeWriteInterval = Stopwatch.Frequency / 1000L; // 1 ms pacing
-                if (lastCommit == 0 || (Stopwatch.GetTimestamp() - lastCommit) >= minComputeWriteInterval)
+                long nowCompute = Stopwatch.GetTimestamp();
+                long lastComputeCommit = Volatile.Read(ref _lastComputeWriteCommitTicks);
+                long minComputeWriteInterval = Stopwatch.Frequency / 1000L; // 1 ms decoupled pacing
+                if (lastComputeCommit == 0 || (nowCompute - lastComputeCommit) >= minComputeWriteInterval)
                 {
                     flushNow = true;
                 }
@@ -666,6 +668,7 @@ internal sealed class MetalRenderer : IRenderer
                 }
             }
         }
+        bool hadPendingComputeWrite = _pipeline.HasPendingComputeWrite;
         if (flushNow)
         {
             _pipeline.EndActiveRenderPass();
@@ -673,6 +676,10 @@ internal sealed class MetalRenderer : IRenderer
         MetalRhiNative.SyncSignal(_device, id, flushNow ? (byte)1 : (byte)0);
         if (flushNow)
         {
+            if (hadPendingComputeWrite)
+            {
+                Volatile.Write(ref _lastComputeWriteCommitTicks, Stopwatch.GetTimestamp());
+            }
             _pipeline.NotifyCommandBufferCommitted();
         }
         if (_counterPool.HasPending)
