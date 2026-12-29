@@ -24,6 +24,21 @@ std::string default_resources_root() {
     return {};
 }
 
+std::string diagnostics_log_root() {
+    @autoreleasepool {
+        NSString *docs = NSSearchPathForDirectoriesInDomains(
+            NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        if (!docs.length)
+            return {};
+        NSString *dir = [docs stringByAppendingPathComponent:@"Diagnostics/PSVita"];
+        [NSFileManager.defaultManager createDirectoryAtPath:dir
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:nil];
+        return dir.UTF8String ? std::string(dir.UTF8String) : std::string{};
+    }
+}
+
 std::string os_version_string() {
     @autoreleasepool {
         return NSProcessInfo.processInfo.operatingSystemVersionString.UTF8String ?: "iOS";

@@ -15,6 +15,8 @@ import 'emulator_memory_cleanup.dart';
 import 'hinoki_jit_service.dart';
 import 'hinoki_settings_service.dart';
 import 'logger_service.dart';
+import 'storage/storage_import_activity.dart';
+import 'storage/storage_picker_copies.dart';
 
 class HinokiLaunchOutcome {
   const HinokiLaunchOutcome.success()
@@ -120,55 +122,77 @@ abstract final class HinokiInternalService {
     return written;
   }
 
-  static Future<HinokiInstallResult?> installFirmware() async {
-    await ensureLayout();
-    final picked = await FilePicker.pickFiles(
-      allowMultiple: false,
-      type: FileType.custom,
-      allowedExtensions: const <String>['pup', 'PUP'],
-      withData: false,
-      lockParentWindow: true,
-    );
-    if (picked == null || picked.files.isEmpty || picked.files.first.path == null) {
-      return null;
-    }
-    return HinokiInternalBridge.installContent(
-      path: picked.files.first.path!,
-      storageRoot: (await engineDirectory()).path,
-      vitaRoot: (await vitaDirectory()).path,
-      cacheRoot: (await cacheDirectory()).path,
-    );
-  }
+  static Future<HinokiInstallResult?> installFirmware() =>
+      StorageImportActivity.run(() async {
+        await ensureLayout();
+        final picked = await FilePicker.pickFiles(
+          allowMultiple: false,
+          type: FileType.custom,
+          allowedExtensions: const <String>['pup', 'PUP'],
+          withData: false,
+          lockParentWindow: true,
+        );
+        if (picked == null ||
+            picked.files.isEmpty ||
+            picked.files.first.path == null) {
+          return null;
+        }
+        final sourcePath = picked.files.first.path!;
+        final file = File(sourcePath);
+        final expectedLength = await file.exists() ? await file.length() : -1;
+        final res = await HinokiInternalBridge.installContent(
+          path: sourcePath,
+          storageRoot: (await engineDirectory()).path,
+          vitaRoot: (await vitaDirectory()).path,
+          cacheRoot: (await cacheDirectory()).path,
+        );
+        if (res.ok && expectedLength >= 0) {
+          await StoragePickerCopies.discardAfterVerifiedImport(
+            sourcePath,
+            expectedLength: expectedLength,
+          );
+        }
+        return res;
+      });
 
-  static Future<List<HinokiInstallResult>?> importGames({String zrif = ''}) async {
-    await ensureLayout();
-    final picked = await FilePicker.pickFiles(
-      allowMultiple: true,
-      type: FileType.custom,
-      allowedExtensions: const <String>['vpk', 'pkg', 'zip'],
-      withData: false,
-      lockParentWindow: true,
-    );
-    if (picked == null) return null;
-    final results = <HinokiInstallResult>[];
-    final storageRoot = (await engineDirectory()).path;
-    final vitaRoot = (await vitaDirectory()).path;
-    final cacheRoot = (await cacheDirectory()).path;
-    for (final f in picked.files) {
-      if (f.path == null) continue;
-      results.add(
-        await HinokiInternalBridge.installContent(
-          path: f.path!,
-          zrif: zrif,
-          storageRoot: storageRoot,
-          vitaRoot: vitaRoot,
-          cacheRoot: cacheRoot,
-        ),
-      );
-    }
-    await syncInstalledTitles();
-    return results;
-  }
+  static Future<List<HinokiInstallResult>?> importGames({String zrif = ''}) =>
+      StorageImportActivity.run(() async {
+        await ensureLayout();
+        final picked = await FilePicker.pickFiles(
+          allowMultiple: true,
+          type: FileType.custom,
+          allowedExtensions: const <String>['vpk', 'pkg', 'zip'],
+          withData: false,
+          lockParentWindow: true,
+        );
+        if (picked == null) return null;
+        final results = <HinokiInstallResult>[];
+        final storageRoot = (await engineDirectory()).path;
+        final vitaRoot = (await vitaDirectory()).path;
+        final cacheRoot = (await cacheDirectory()).path;
+        for (final f in picked.files) {
+          final sourcePath = f.path;
+          if (sourcePath == null) continue;
+          final file = File(sourcePath);
+          final expectedLength = await file.exists() ? await file.length() : -1;
+          final res = await HinokiInternalBridge.installContent(
+            path: sourcePath,
+            zrif: zrif,
+            storageRoot: storageRoot,
+            vitaRoot: vitaRoot,
+            cacheRoot: cacheRoot,
+          );
+          results.add(res);
+          if (res.ok && expectedLength >= 0) {
+            await StoragePickerCopies.discardAfterVerifiedImport(
+              sourcePath,
+              expectedLength: expectedLength,
+            );
+          }
+        }
+        if (results.any((r) => r.ok)) await syncInstalledTitles();
+        return results;
+      });
 
   static Future<HinokiLaunchOutcome> launch({
     required String romPath,

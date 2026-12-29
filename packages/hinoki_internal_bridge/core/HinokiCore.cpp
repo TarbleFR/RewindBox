@@ -52,6 +52,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -215,66 +216,83 @@ void restore_signal_handlers() {
     sigaction(SIGBUS, &g_prev_bus, nullptr);
 }
 
-void apply_session_settings(EmuEnvState &emuenv) {
-    auto &cc = emuenv.cfg.current_config;
-    // Safe defaults for iOS / Apple Silicon: native Metal backend.
-    cc.backend_renderer = "Metal";
-    cc.audio_backend = "SDL";
-    cc.audio_volume = 100;
-    cc.resolution_multiplier = 1.0f;
-    cc.anisotropic_filtering = 1;
-    cc.v_sync = true;
-    cc.high_accuracy = false;
-    cc.texture_cache = true;
-    cc.shader_cache = true;
-    cc.async_pipeline_compilation = true;
-    cc.stretch_the_display_area = false;
-    cc.ngs_enable = true;
-    cc.pstv_mode = false;
-    cc.cpu_opt = true;
-    cc.screen_filter = "Bilinear";
-    cc.memory_mapping = "double-buffer";
+void flush_vita_log() {
+    if (auto logger = spdlog::default_logger())
+        logger->flush();
+}
 
-    for (const auto &[key, value] : g_session_settings) {
-        if (key == "backend-renderer") {
-            const std::string lower = to_lower(value);
-            cc.backend_renderer = (lower == "vulkan") ? "Vulkan" : "Metal";
-        } else if (key == "resolution-multiplier") {
-            try {
-                cc.resolution_multiplier = std::clamp(std::stof(value), 0.5f, 3.0f);
-            } catch (...) {}
-        } else if (key == "anisotropic-filtering") {
-            try {
-                cc.anisotropic_filtering = std::clamp(std::stoi(value), 1, 16);
-            } catch (...) {}
-        } else if (key == "audio-volume") {
-            try {
-                cc.audio_volume = std::clamp(std::stoi(value), 0, 100);
-            } catch (...) {}
-        } else if (key == "screen-filter") {
-            if (!value.empty())
-                cc.screen_filter = value;
-        } else if (key == "v-sync") {
-            cc.v_sync = parse_bool(value, cc.v_sync);
-        } else if (key == "cpu-opt") {
-            cc.cpu_opt = parse_bool(value, cc.cpu_opt);
-        } else if (key == "ngs-enable") {
-            cc.ngs_enable = parse_bool(value, cc.ngs_enable);
-        } else if (key == "high-accuracy") {
-            cc.high_accuracy = parse_bool(value, cc.high_accuracy);
-        } else if (key == "texture-cache") {
-            cc.texture_cache = parse_bool(value, cc.texture_cache);
-        } else if (key == "stretch-display") {
-            cc.stretch_the_display_area = parse_bool(value, cc.stretch_the_display_area);
-        } else if (key == "pstv-mode") {
-            cc.pstv_mode = parse_bool(value, cc.pstv_mode);
-        } else if (key == "async-pipeline-compilation") {
-            cc.async_pipeline_compilation = parse_bool(value, cc.async_pipeline_compilation);
-        } else if (key == "fps-hack") {
-            cc.fps_hack = parse_bool(value, cc.fps_hack);
+void apply_session_settings(EmuEnvState &emuenv) {
+    auto apply_fields = [&](auto &target) {
+        // Safe defaults for iOS / Apple Silicon: native Metal backend.
+        target.backend_renderer = "Metal";
+        target.audio_backend = "SDL";
+        target.audio_volume = 100;
+        target.resolution_multiplier = 1.0f;
+        target.anisotropic_filtering = 1;
+        target.v_sync = true;
+        target.high_accuracy = false;
+        target.texture_cache = true;
+        target.shader_cache = true;
+        target.async_pipeline_compilation = true;
+        target.stretch_the_display_area = false;
+        target.ngs_enable = true;
+        target.pstv_mode = false;
+        target.cpu_opt = true;
+        target.screen_filter = "Bilinear";
+        target.memory_mapping = "double-buffer";
+
+        for (const auto &[key, value] : g_session_settings) {
+            if (key == "backend-renderer") {
+                const std::string lower = to_lower(value);
+                target.backend_renderer = (lower == "vulkan") ? "Vulkan" : "Metal";
+            } else if (key == "resolution-multiplier") {
+                try {
+                    target.resolution_multiplier = std::clamp(std::stof(value), 0.5f, 3.0f);
+                } catch (...) {}
+            } else if (key == "anisotropic-filtering") {
+                try {
+                    target.anisotropic_filtering = std::clamp(std::stoi(value), 1, 16);
+                } catch (...) {}
+            } else if (key == "audio-volume") {
+                try {
+                    target.audio_volume = std::clamp(std::stoi(value), 0, 100);
+                } catch (...) {}
+            } else if (key == "screen-filter") {
+                if (!value.empty())
+                    target.screen_filter = value;
+            } else if (key == "v-sync") {
+                target.v_sync = parse_bool(value, target.v_sync);
+            } else if (key == "cpu-opt") {
+                target.cpu_opt = parse_bool(value, target.cpu_opt);
+            } else if (key == "ngs-enable") {
+                target.ngs_enable = parse_bool(value, target.ngs_enable);
+            } else if (key == "high-accuracy") {
+                target.high_accuracy = parse_bool(value, target.high_accuracy);
+            } else if (key == "texture-cache") {
+                target.texture_cache = parse_bool(value, target.texture_cache);
+            } else if (key == "stretch-display") {
+                target.stretch_the_display_area = parse_bool(value, target.stretch_the_display_area);
+            } else if (key == "pstv-mode") {
+                target.pstv_mode = parse_bool(value, target.pstv_mode);
+            } else if (key == "async-pipeline-compilation") {
+                target.async_pipeline_compilation = parse_bool(value, target.async_pipeline_compilation);
+            } else if (key == "fps-hack") {
+                target.fps_hack = parse_bool(value, target.fps_hack);
+            }
         }
-    }
-    app::apply_renderer_config(emuenv);
+    };
+
+    apply_fields(emuenv.cfg);
+    apply_fields(emuenv.cfg.current_config);
+
+    const bool use_vulkan = (to_lower(emuenv.cfg.backend_renderer) == "vulkan");
+    setenv("V3K_RENDERER", use_vulkan ? "vulkan" : "metal", 1);
+    emuenv.backend_renderer = use_vulkan ? renderer::Backend::Vulkan : renderer::Backend::Metal;
+
+    // apply_renderer_config() dereferences *emuenv.renderer unconditionally,
+    // which is still null during prepare / firmware import before a game boots.
+    if (emuenv.renderer)
+        app::apply_renderer_config(emuenv);
 }
 
 void map_button_bit(uint32_t old_mask, uint32_t new_mask, uint32_t bit, SDL_GamepadButton btn) {
@@ -355,10 +373,13 @@ int api_prepare(const NeoHinokiConfiguration *config, uint32_t /*timeout_ms*/,
         const fs::path cache_path(g_cache_root);
         const fs::path resources_path(g_resources_root);
 
+        const std::string diag_log_dir = neo_hinoki_apple::diagnostics_log_root();
+        const fs::path log_path = diag_log_dir.empty() ? storage_path : fs::path(diag_log_dir);
+
         g_root_paths = Root{};
         g_root_paths.set_static_assets_path(resources_path);
         g_root_paths.set_vita_fs_path(vita_path);
-        g_root_paths.set_log_path(storage_path);
+        g_root_paths.set_log_path(log_path);
         g_root_paths.set_config_path(storage_path);
         g_root_paths.set_shared_path(storage_path);
         g_root_paths.set_cache_path(cache_path);
@@ -366,9 +387,10 @@ int api_prepare(const NeoHinokiConfiguration *config, uint32_t /*timeout_ms*/,
 
         fs::create_directories(vita_path);
         fs::create_directories(storage_path);
+        fs::create_directories(log_path);
         fs::create_directories(cache_path);
-        fs::create_directories(storage_path / "shaderlog");
-        fs::create_directories(storage_path / "texturelog");
+        fs::create_directories(log_path / "shaderlog");
+        fs::create_directories(log_path / "texturelog");
         fs::create_directories(storage_path / "patch");
         fs::create_directories(storage_path / "textures");
 
@@ -397,8 +419,16 @@ int api_prepare(const NeoHinokiConfiguration *config, uint32_t /*timeout_ms*/,
             return 0;
         }
 
-        emuenv->vulkan_device_info =
-            std::make_unique<renderer::VulkanDeviceInfo>(renderer::enumerate_vulkan_devices());
+        try {
+            emuenv->vulkan_device_info =
+                std::make_unique<renderer::VulkanDeviceInfo>(renderer::enumerate_vulkan_devices());
+        } catch (const std::exception &ex) {
+            LOG_WARN("Vulkan device enumeration skipped: {}", ex.what());
+            emuenv->vulkan_device_info = std::make_unique<renderer::VulkanDeviceInfo>();
+        } catch (...) {
+            LOG_WARN("Vulkan device enumeration skipped: unknown exception");
+            emuenv->vulkan_device_info = std::make_unique<renderer::VulkanDeviceInfo>();
+        }
 
         init_libraries(*emuenv);
         app::init_apps_list(*emuenv);
@@ -411,8 +441,10 @@ int api_prepare(const NeoHinokiConfiguration *config, uint32_t /*timeout_ms*/,
         g_session = std::make_unique<app::AppSessionController>(*emuenv);
         g_emuenv = std::move(emuenv);
         apply_session_settings(*g_emuenv);
-        ensure_sdl_headless();
         g_initialized = true;
+        LOG_INFO("HinokiCore prepared. vita_fs_path='{}' log_path='{}' backend='{}'",
+                 g_emuenv->vita_fs_path.string(), log_path.string(), g_emuenv->cfg.backend_renderer);
+        flush_vita_log();
         return 1;
     } catch (const std::exception &ex) {
         copy_str(error, capacity, std::string("Hinoki prepare exception: ") + ex.what());
@@ -704,6 +736,19 @@ int api_install_content(const char *path, const char *zrif,
     }
 
     const fs::path input(path);
+    const fs::path vita_root = g_emuenv->vita_fs_path.empty()
+        ? g_emuenv->cfg.get_vita_fs_path()
+        : g_emuenv->vita_fs_path;
+    std::error_code ec;
+    const bool is_dir = fs::is_directory(input, ec);
+    const bool is_file = !is_dir && fs::is_regular_file(input, ec);
+    if (!is_dir && !is_file) {
+        LOG_ERROR("Content file not found or unreadable: '{}'", input.string());
+        flush_vita_log();
+        copy_str(out_message, capacity, "Content file not found or unreadable");
+        return 0;
+    }
+
     const std::string ext = to_lower(input.extension().string());
 
     auto report_float = [progress, context](float pct) {
@@ -713,17 +758,26 @@ int api_install_content(const char *path, const char *zrif,
 
     try {
         if (ext == ".pup") {
+            LOG_INFO("Installing PS Vita firmware PUP: '{}' -> '{}'",
+                     input.string(), vita_root.string());
+            flush_vita_log();
             const auto res = install_pup(
-                g_emuenv->cfg.get_vita_fs_path(), input,
+                vita_root, input,
                 [&report_float](uint32_t pct) { report_float(static_cast<float>(pct)); });
             if (res.empty()) {
+                LOG_ERROR("PS Vita firmware installation failed for '{}'", input.string());
+                flush_vita_log();
                 copy_str(out_message, capacity, "PS Vita firmware installation failed");
                 return 0;
             }
+            LOG_INFO("PS Vita firmware installed: {}", res);
+            flush_vita_log();
             copy_str(out_message, capacity, "Firmware installed: " + res);
             return 1;
         }
         if (ext == ".vpk" || ext == ".zip") {
+            LOG_INFO("Installing PS Vita archive: '{}'", input.string());
+            flush_vita_log();
             const auto reinstall = [](const std::string &, const std::string &) { return true; };
             const auto contents = install_archive(
                 *g_emuenv, input,
@@ -742,35 +796,56 @@ int api_install_content(const char *path, const char *zrif,
                         break;
                     }
                 }
+                LOG_ERROR("Archive install failed for '{}': {}", input.string(), err);
+                flush_vita_log();
                 copy_str(out_message, capacity, err);
                 return 0;
             }
             app::scan_apps(*g_emuenv);
+            LOG_INFO("Installed archive: '{}'", input.string());
+            flush_vita_log();
             copy_str(out_message, capacity, "Installed archive");
             return 1;
         }
         if (ext == ".pkg") {
+            LOG_INFO("Installing PS Vita PKG: '{}'", input.string());
+            flush_vita_log();
             std::string zrif_str = (zrif && zrif[0]) ? std::string(zrif) : read_zrif_sidecar(input);
             if (zrif_str.empty())
-                zrif_str = find_pkg_zrif(input, g_emuenv->cfg.get_vita_fs_path());
+                zrif_str = find_pkg_zrif(input, vita_root);
             const bool ok = install_pkg(input, *g_emuenv, zrif_str, report_float);
             if (!ok) {
+                LOG_ERROR("PKG install failed for '{}' (check license/zRIF)", input.string());
+                flush_vita_log();
                 copy_str(out_message, capacity, "PKG install failed (check license/zRIF)");
                 return 0;
             }
             app::scan_apps(*g_emuenv);
+            LOG_INFO("Installed PKG: '{}'", input.string());
+            flush_vita_log();
             copy_str(out_message, capacity, "Installed PKG");
             return 1;
         }
-        if (fs::is_directory(input)) {
+        if (is_dir) {
             app::scan_apps(*g_emuenv);
+            LOG_INFO("Scanned folder: '{}'", input.string());
+            flush_vita_log();
             copy_str(out_message, capacity, "Scanned folder");
             return 1;
         }
+        LOG_ERROR("Unsupported PS Vita content format: '{}'", ext);
+        flush_vita_log();
         copy_str(out_message, capacity, "Unsupported PS Vita content format: " + ext);
         return 0;
     } catch (const std::exception &ex) {
+        LOG_ERROR("Install error: {}", ex.what());
+        flush_vita_log();
         copy_str(out_message, capacity, std::string("Install error: ") + ex.what());
+        return 0;
+    } catch (...) {
+        LOG_ERROR("Install error: unknown C++ exception");
+        flush_vita_log();
+        copy_str(out_message, capacity, "Install error: unknown exception");
         return 0;
     }
 }

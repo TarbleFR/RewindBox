@@ -6,6 +6,7 @@
 namespace neo_hinoki_apple {
 
 std::string default_resources_root();
+std::string diagnostics_log_root();
 std::string os_version_string();
 void set_screen_always_on(bool on);
 void log_line(const char *msg);

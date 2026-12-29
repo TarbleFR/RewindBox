@@ -75,6 +75,52 @@ static void HinokiJournal(NSString* path, NSString* stage) {
   close(fd);
 }
 
+static NSString* HinokiDiagnosticsLogPath(void) {
+  static NSString* logPath = nil;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    NSString* docs = NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (!docs.length) return;
+    NSString* dir = [docs stringByAppendingPathComponent:@"Diagnostics/PSVita"];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+    logPath = [dir stringByAppendingPathComponent:@"session.log"];
+  });
+  return logPath;
+}
+
+static void HinokiDiagLog(NSString* message) {
+  NSString* path = HinokiDiagnosticsLogPath();
+  if (!path.length) return;
+  NSFileManager* fm = NSFileManager.defaultManager;
+  NSDictionary* attrs = [fm attributesOfItemAtPath:path error:nil];
+  if (attrs && attrs.fileSize > (512ULL * 1024ULL)) {
+    NSString* oldPath = [path stringByAppendingString:@".old"];
+    [fm removeItemAtPath:oldPath error:nil];
+    [fm moveItemAtPath:path toPath:oldPath error:nil];
+  }
+  NSString* line = [NSString stringWithFormat:@"%.3f [bridge] %@\n",
+      NSProcessInfo.processInfo.systemUptime, message ?: @""];
+  const char* bytes = line.UTF8String;
+  const int fd = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+  if (fd < 0) return;
+  (void)write(fd, bytes, strlen(bytes));
+  fsync(fd);
+  close(fd);
+}
+
+static NSString* HinokiNormalizeFilePath(NSString* raw) {
+  if (!raw.length) return @"";
+  if ([raw hasPrefix:@"file://"]) {
+    NSURL* url = [NSURL URLWithString:raw];
+    if (url && url.path.length) return url.path;
+  }
+  return raw;
+}
+
 static UIViewController* HinokiTopViewController(void) {
   UIWindow* keyWindow = nil;
   for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
@@ -457,18 +503,25 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
     if (!handle) {
       const char* err = dlerror();
       self.loadDetail = err ? [NSString stringWithUTF8String:err] : @"dlopen failed";
+      HinokiDiagLog([NSString stringWithFormat:@"dlopen failed: %@", self.loadDetail]);
       return @{@"state" : @"coreLoadFailed", @"osVersion" : osVer, @"detail" : self.loadDetail};
     }
     auto getter = (NeoHinokiGetAPI)dlsym(handle, "NeoHinoki_GetAPI");
     if (!getter) {
       self.loadDetail = @"NeoHinoki_GetAPI missing";
+      HinokiDiagLog(@"dlsym NeoHinoki_GetAPI missing");
       return @{@"state" : @"coreLoadFailed", @"osVersion" : osVer, @"detail" : self.loadDetail};
     }
     const NeoHinokiAPI* api = getter(NEO_HINOKI_ABI_VERSION);
     if (!api || api->version != NEO_HINOKI_ABI_VERSION || api->size < sizeof(NeoHinokiAPI)) {
+      HinokiDiagLog(@"abiMismatch loading HinokiCore");
       return @{@"state" : @"abiMismatch", @"osVersion" : osVer};
     }
     self.api = api;
+    NSString* loadedRev = api->source_revision
+        ? [NSString stringWithUTF8String:api->source_revision]
+        : @"";
+    HinokiDiagLog([NSString stringWithFormat:@"loaded HinokiCore rev=%@ os=%@", loadedRev, osVer]);
   }
   NSString* rev = self.api->source_revision
       ? [NSString stringWithUTF8String:self.api->source_revision]
@@ -515,10 +568,14 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
   cfg.context = (__bridge void*)self;
 
   char err[512] = {0};
+  HinokiDiagLog([NSString stringWithFormat:@"prepare begin tx=%llu", (unsigned long long)transaction]);
   if (!self.api->prepare(&cfg, kHinokiPrepareTimeoutMs, err, sizeof(err))) {
-    if (errorOut) *errorOut = err[0] ? [NSString stringWithUTF8String:err] : @"prepare failed";
+    NSString* detail = err[0] ? [NSString stringWithUTF8String:err] : @"prepare failed";
+    HinokiDiagLog([NSString stringWithFormat:@"prepare failed: %@", detail]);
+    if (errorOut) *errorOut = detail;
     return NO;
   }
+  HinokiDiagLog([NSString stringWithFormat:@"prepare ok tx=%llu", (unsigned long long)transaction]);
   return YES;
 }
 
@@ -663,12 +720,25 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
       result(@{@"ok" : @NO, @"message" : @"HinokiCore is not available"});
       return;
     }
-    NSString* path = args[@"path"] ?: @"";
+    NSString* path = HinokiNormalizeFilePath(args[@"path"] ?: @"");
     NSString* zrif = args[@"zrif"] ?: @"";
     dispatch_async(self.sessionQueue, ^{
+      NSFileManager* fm = NSFileManager.defaultManager;
+      if (!path.length || ![fm isReadableFileAtPath:path]) {
+        HinokiDiagLog([NSString stringWithFormat:@"installContent unreadable: %@", path]);
+        dispatch_async(dispatch_get_main_queue(), ^{
+          result(@{@"ok" : @NO, @"message" : @"Selected file is not readable"});
+        });
+        return;
+      }
+      NSDictionary* attrs = [fm attributesOfItemAtPath:path error:nil];
+      unsigned long long fileSize = attrs ? attrs.fileSize : 0ULL;
+      HinokiDiagLog([NSString stringWithFormat:@"installContent begin file=%@ bytes=%llu",
+          path.lastPathComponent, fileSize]);
       NSString* err = nil;
       if (![self ensurePreparedWithArgs:args transaction:gHinokiTransaction.load() error:&err] ||
           !self.api->install_content) {
+        HinokiDiagLog([NSString stringWithFormat:@"installContent prepare failed: %@", err ?: @"prepare failed"]);
         dispatch_async(dispatch_get_main_queue(), ^{
           result(@{@"ok" : @NO, @"message" : err ?: @"prepare failed"});
         });
@@ -677,6 +747,7 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
       char msg[512] = {0};
       int ok = self.api->install_content(path.UTF8String, zrif.UTF8String, nullptr, nullptr, msg, sizeof(msg));
       NSString* nsMsg = msg[0] ? [NSString stringWithUTF8String:msg] : @"";
+      HinokiDiagLog([NSString stringWithFormat:@"installContent done ok=%d msg=%@", ok, nsMsg]);
       dispatch_async(dispatch_get_main_queue(), ^{
         result(@{@"ok" : @(ok != 0), @"message" : nsMsg});
       });
@@ -720,7 +791,9 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
 
     uint64_t tx = gHinokiTransaction.fetch_add(1, std::memory_order_acq_rel) + 1;
     self.journalPath = [(args[@"storageRoot"] ?: @"") stringByAppendingPathComponent:@"launch-journal.txt"];
-    HinokiJournal(self.journalPath, [NSString stringWithFormat:@"launch tx=%llu title=%@", (unsigned long long)tx, titleId]);
+    NSString* launchLine = [NSString stringWithFormat:@"launch tx=%llu title=%@", (unsigned long long)tx, titleId];
+    HinokiJournal(self.journalPath, launchLine);
+    HinokiDiagLog(launchLine);
 
     [NSURLCache.sharedURLCache removeAllCachedResponses];
     malloc_zone_pressure_relief(NULL, 0);
@@ -781,6 +854,7 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
           return;
         }
         HinokiJournal(self.journalPath, @"prepared");
+        HinokiDiagLog(@"prepared");
         char bootErr[512] = {0};
         int booted = self.api->boot_title(titleId.UTF8String, kHinokiBootTimeoutMs, bootErr, sizeof(bootErr));
         NSString* bootDetail = (!booted && bootErr[0])
@@ -788,12 +862,15 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
             : @"boot failed";
         dispatch_async(dispatch_get_main_queue(), ^{
           if (!booted) {
-            HinokiJournal(self.journalPath, [@"bootFailed " stringByAppendingString:bootDetail]);
+            NSString* failLine = [@"bootFailed " stringByAppendingString:bootDetail];
+            HinokiJournal(self.journalPath, failLine);
+            HinokiDiagLog(failLine);
             [self teardownSession];
             result(@{@"ok" : @NO, @"error" : @"bootFailed", @"detail" : bootDetail});
             return;
           }
           HinokiJournal(self.journalPath, @"booted");
+          HinokiDiagLog(@"booted");
           result(@{@"ok" : @YES});
         });
       });
