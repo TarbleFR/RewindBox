@@ -1,0 +1,71 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 621520e..993835c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -40,8 +40,22 @@ static uint64_t g_dlss_evals, g_dlss_skips;
+ // preserving full temporal upscaling quality (jittered 960x540 -> 1920x1080).
+ // Synchronized with g_q4 via a dedicated MTLSharedEvent; any cb3 error triggers
+ // a non-fatal fallback to Metal 4 spatial scaling without calling mtl_gpu_halt.
++// RewindBox (patch 0571): switch DLSS-M3 cross-queue GPU-to-GPU sync from CPU-visible
++// MTLSharedEvent to GPU-only MTLEvent ([g_dev newEvent]), eliminating the ~2.76-3.06 ms/frame
++// cross-queue kernel handoff bubble measured in Seg 83 (0544). Opt-out via
++// S2A_RB_DLSS_GPU_EVENT=0 (restores MTLSharedEvent).
++static int rb_dlss_gpu_event_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_DLSS_GPU_EVENT");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static id<MTLCommandQueue> g_dlss_m3_q;
+-static id<MTLSharedEvent> g_dlss_m3_ev;
++static id<MTLEvent> g_dlss_m3_ev;
+ static _Atomic uint64_t g_dlss_m3_ev_val;
+ static _Atomic int g_dlss_m3_inflight;
+ static _Atomic int g_dlss_m3_faulted;
+@@ -49,7 +63,17 @@ static BOOL dlss_m3_init(void) {
+     if (g_dlss_m3_q && g_dlss_m3_ev) return YES;
+     if (!g_dev) return NO;
+     if (!g_dlss_m3_q) g_dlss_m3_q = [g_dev newCommandQueue];
+-    if (!g_dlss_m3_ev) g_dlss_m3_ev = [g_dev newSharedEvent];
++    if (!g_dlss_m3_ev) {
++        int gpuOnly = rb_dlss_gpu_event_on();
++        g_dlss_m3_ev = gpuOnly ? [g_dev newEvent] : [g_dev newSharedEvent];
++        if (!g_dlss_m3_ev && gpuOnly) g_dlss_m3_ev = [g_dev newSharedEvent];
++        static int logged_ev;
++        if (g_dlss_m3_ev && !logged_ev++) {
++            BOOL isShared = [g_dlss_m3_ev conformsToProtocol:@protocol(MTLSharedEvent)];
++            MLOG("RewindBox (patch 0571): DLSS-M3 bridge sync event = %s (S2A_RB_DLSS_GPU_EVENT=0 forces MTLSharedEvent)",
++                 isShared ? "MTLSharedEvent" : "MTLEvent(gpu-only)");
++        }
++    }
+     return g_dlss_m3_q != nil && g_dlss_m3_ev != nil;
+ }
+ static void dlss_m3_drain(void) {
+@@ -673,7 +697,7 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+             id<MTLFXTemporalScalerBase> t3 = ts;
+             id<MTLTexture> c3 = c, dp3 = dp, mv3 = mv, o3 = o, ex3 = ex;
+             id<MTLCommandQueue> q3 = g_dlss_m3_q;
+-            id<MTLSharedEvent> ev = g_dlss_m3_ev;
++            id<MTLEvent> ev = g_dlss_m3_ev;
+             uint64_t cur_frame = atomic_load(&g_cur_frame);
+             BOOL b_reset = reset; NSUInteger b_cw = cw, b_ch = ch;
+             rec_queue_block(^{
+@@ -702,7 +726,13 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+                             if (!atomic_exchange_explicit(&g_dlss_m3_faulted, 1, memory_order_release))
+                                 MLOG("【黄】 DLSS → Metal 3 temporal bridge error on frame %llu (%s); falling back to Metal 4 spatial scaler without stopping session",
+                                      (unsigned long long)cur_frame, b.error.description.UTF8String);
+-                            if (ev.signaledValue < v2) ev.signaledValue = v2;
++                            if ([ev conformsToProtocol:@protocol(MTLSharedEvent)]) {
++                                id<MTLSharedEvent> sev = (id<MTLSharedEvent>)ev;
++                                if (sev.signaledValue < v2) sev.signaledValue = v2;
++                            } else {
++                                id<MTLCommandBuffer> ub = [q3 commandBuffer];
++                                if (ub) { [ub encodeSignalEvent:ev value:v2]; [ub commit]; }
++                            }
+                         }
+                         atomic_fetch_sub_explicit(&g_dlss_m3_inflight, 1, memory_order_release);
+                         rb_gcd_tag_leave(rb_gtag);
