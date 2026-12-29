@@ -214,7 +214,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
   self.metalView.api = self.api;
   [self.view addSubview:self.metalView];
 
-  __weak typeof(self) weakSelf = self;
+  __weak __typeof__(self) weakSelf = self;
   self.controlsView = [[RBHinokiTouchControlsView alloc]
       initWithFrame:self.view.bounds
         gameKeyHint:self.titleId
@@ -277,7 +277,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
   GCController* ctrl = GCController.controllers.firstObject;
   [self.controlsView setPhysicalControllerConnected:(ctrl != nil)];
   if (!ctrl || !ctrl.extendedGamepad) return;
-  __weak typeof(self) weakSelf = self;
+  __weak __typeof__(self) weakSelf = self;
   ctrl.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad* pad, GCControllerElement* elem) {
     uint32_t m = 0;
     if (pad.buttonA.pressed) m |= NEO_HINOKI_BTN_CROSS;
@@ -312,7 +312,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
   [self.overlayTimer invalidate];
   self.prevFrames = 0;
   self.prevNs = 0;
-  __weak typeof(self) weakSelf = self;
+  __weak __typeof__(self) weakSelf = self;
   self.overlayTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer* t) {
     RBHinokiSessionController* s = weakSelf;
     if (!s || !s.api || !s.api->get_stats || [s.overlayLevel isEqualToString:@"off"]) {
@@ -342,7 +342,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
   if (self.presentedViewController) return;
   if (self.api && self.api->set_paused) self.api->set_paused(1);
   if (self.api && self.api->set_buttons) self.api->set_buttons(0);
-  __weak typeof(self) weakSelf = self;
+  __weak __typeof__(self) weakSelf = self;
   RBHinokiSessionMenuController* menu = [[RBHinokiSessionMenuController alloc]
          initWithTexts:self.texts
        currentSettings:self.settings
@@ -733,7 +733,7 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
     vc.settings = [NSMutableDictionary dictionaryWithDictionary:
         ([args[@"settings"] isKindOfClass:NSDictionary.class] ? args[@"settings"] : @{})];
     vc.overlayLevel = [args[@"overlay"] isKindOfClass:NSString.class] ? args[@"overlay"] : @"off";
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     vc.onQuit = ^{
       if (weakSelf.api && weakSelf.api->request_stop) weakSelf.api->request_stop();
       dispatch_async(weakSelf.sessionQueue, ^{
