@@ -64,6 +64,11 @@ abstract final class RetroAchievementsCapabilities {
       return const {'ds', 'nds'}.contains(system)
           ? RetroAchievementsCapability.supported : RetroAchievementsCapability.unsupported;
     }
+    if (engine == 'mupen_metal') {
+      // Standalone native Metal 4 Nintendo 64 engine (exposes RDRAM via get_main_ram).
+      return system == 'n64'
+          ? RetroAchievementsCapability.supported : RetroAchievementsCapability.unsupported;
+    }
     if (engine != 'libretro') return RetroAchievementsCapability.unsupported;
     if (const {'3ds', '5200', 'gw', 'pico'}.contains(system) ||
         const {'azahar', 'a5200', 'gw', 'nestopia'}.contains(core)) {

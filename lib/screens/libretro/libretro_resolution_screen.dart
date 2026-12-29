@@ -11,6 +11,7 @@ import '../../services/libretro_resolution_service.dart';
 import '../../services/libretro_video_settings_service.dart';
 import '../../services/logger_service.dart';
 import 'libretro_ds_metal_settings_screen.dart';
+import 'libretro_n64_metal_settings_screen.dart';
 import 'libretro_skin_manager_screen.dart';
 import 'libretro_video_metal_settings_screen.dart';
 
@@ -381,6 +382,30 @@ class _LibretroResolutionScreenState extends State<LibretroResolutionScreen>
                           onTap: () => Navigator.of(context).push<void>(
                             MaterialPageRoute<void>(
                               builder: (_) => const LibretroDsMetalSettingsScreen(),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (widget.console == 'n64')
+                      Card(
+                        key: const ValueKey('libretro-resolution-n64-metal4'),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        child: ListTile(
+                          leading: Icon(Icons.auto_awesome_outlined, color: theme.colorScheme.primary),
+                          title: Text(
+                            Localizations.localeOf(context).languageCode.toLowerCase().startsWith('fr')
+                                ? 'Mupen64Plus Metal 4 & Backup Libretro'
+                                : 'Mupen64Plus Metal 4 & Libretro Backup',
+                          ),
+                          subtitle: Text(
+                            Localizations.localeOf(context).languageCode.toLowerCase().startsWith('fr')
+                                ? 'Moteur Metal 4 natif par défaut, résolution interne 1×–12×, MetalFX et secours Mupen64Plus-Next.'
+                                : 'Native Metal 4 engine by default, 1×–12× internal resolution, MetalFX, and Mupen64Plus-Next backup.',
+                          ),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: () => Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const LibretroN64MetalSettingsScreen(),
                             ),
                           ),
                         ),

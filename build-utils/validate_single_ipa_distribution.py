@@ -101,12 +101,17 @@ HINOKI_EXTENSIONS = {
     },
 }
 HINOKI_IMAGES = ('Frameworks/HinokiCore.framework/HinokiCore',)
+# Native Apple Metal 4 Nintendo 64 engine (MupenMetalCore.framework, Mupen64Plus-Next + GLideN64 Metal 4).
+# Reuses LibretroJITHelper.appex (no additional extension); ships Frameworks/MupenMetalCore.framework/MupenMetalCore.
+MUPEN_METAL_IDENTITY = 'MupenMetal-native-identity.json'
+MUPEN_METAL_IMAGES = ('Frameworks/MupenMetalCore.framework/MupenMetalCore',)
 IDENTITY_ENGINES = {XENIA_IDENTITY: (XENIA_EXTENSIONS, XENIA_IMAGES), S2ARM_IDENTITY: (S2ARM_EXTENSIONS, S2ARM_IMAGES),
                     LIBRETRO_JIT_IDENTITY: (LIBRETRO_JIT_EXTENSIONS, ()),
                     AZAHAR_METAL_IDENTITY: ({}, AZAHAR_METAL_IMAGES),
                     BEETLE_METAL_IDENTITY: ({}, BEETLE_METAL_IMAGES),
                     DESMUME_METAL_IDENTITY: ({}, DESMUME_METAL_IMAGES),
-                    HINOKI_IDENTITY: (HINOKI_EXTENSIONS, HINOKI_IMAGES)}
+                    HINOKI_IDENTITY: (HINOKI_EXTENSIONS, HINOKI_IMAGES),
+                    MUPEN_METAL_IDENTITY: ({}, MUPEN_METAL_IMAGES)}
 PACKET_TUNNEL_EXTENSION_POINT = 'com.apple.networkextension.packet-tunnel'
 SHARE_EXTENSION_POINT = 'com.apple.share-services'
 DONOR_EXTENSION_POINT = 'com.apple.ar.viewer'

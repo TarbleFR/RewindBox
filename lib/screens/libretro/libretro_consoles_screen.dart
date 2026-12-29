@@ -35,6 +35,7 @@ import '../../widgets/libretro_engine_panel.dart';
 import '../armsx2/armsx2_metal_settings_screen.dart';
 import 'libretro_library_actions.dart';
 import 'libretro_ds_metal_settings_screen.dart';
+import 'libretro_n64_metal_settings_screen.dart';
 import 'libretro_ps1_metal_settings_screen.dart';
 import 'libretro_skin_manager_screen.dart';
 import '../../widgets/glass/glass_banner.dart';
@@ -1233,6 +1234,25 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
                   : () => Navigator.of(context).push<void>(
                         MaterialPageRoute<void>(
                           builder: (_) => const LibretroDsMetalSettingsScreen(),
+                        ),
+                      ),
+              icon: const Icon(Icons.auto_awesome_outlined),
+              label: Text(
+                _locale.languageCode.toLowerCase().startsWith('fr')
+                    ? 'Metal 4 & Graphismes'
+                    : 'Metal 4 & Graphics',
+              ),
+            ),
+          ),
+        if (console.id == 'n64')
+          LibretroFocusRing(
+            child: OutlinedButton.icon(
+              key: const ValueKey('libretro-console-metal-n64'),
+              onPressed: busy
+                  ? null
+                  : () => Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const LibretroN64MetalSettingsScreen(),
                         ),
                       ),
               icon: const Icon(Icons.auto_awesome_outlined),

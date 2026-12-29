@@ -121,6 +121,13 @@ class LegalCreditsDialog {
       'assets/legal/desmume_metal/LICENSE.txt',
     ),
     _LegalEntry(
+      'Mupen64Plus Metal Native Core (Nintendo 64)',
+      'Mupen64Plus Team, GLideN64 (gonetz), libretro/mupen64plus-libretro-nx and RewindBox Metal 4 backend',
+      'GPL-2.0-or-later',
+      'https://github.com/libretro/mupen64plus-libretro-nx',
+      'assets/legal/mupen_metal/LICENSE.txt',
+    ),
+    _LegalEntry(
       'RewindBox modifications to the engines',
       'TarbleFR; changes made from August 2026',
       'Notice of modified engines, revisions and change locations',

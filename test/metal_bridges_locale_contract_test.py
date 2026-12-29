@@ -55,6 +55,17 @@ BRIDGES = {
              r'DesmumeMetalLocalized\([^,]+,\s*@"((?:[^"\\]|\\.)*)",\s*@"((?:[^"\\]|\\.)*)"\)'),
         ],
     },
+    "mupen": {
+        "dir": ROOT / "packages/mupen_metal_internal_bridge/ios/Classes",
+        "plugin": "MupenMetalInternalBridgePlugin.mm",
+        "vc_class": "RBMupenMetalMenuViewController",
+        "loc_helpers": ("MMLoc(", "MupenMetalLocalized("),
+        "table": ROOT / "packages/mupen_metal_internal_bridge/ios/Classes/MupenMetalLocalizationTable.h",
+        "key_sources": [
+            ("packages/mupen_metal_internal_bridge/ios/Classes/MupenMetalInternalBridgePlugin.mm",
+             r'MMLoc\([^,]+,\s*@"((?:[^"\\]|\\.)*)",\s*@"((?:[^"\\]|\\.)*)"\)'),
+        ],
+    },
 }
 
 FORBIDDEN_PATTERNS = [

@@ -40,6 +40,7 @@ class DiagnosticsDirectory {
     if (value.startsWith('armsx2')) return 'PS2';
     if (value.contains('beetle_metal') || value.contains('beetlemetal')) return 'PS1';
     if (value.contains('desmume_metal') || value.contains('desmumemetal')) return 'NintendoDS';
+    if (value.contains('mupen_metal') || value.contains('mupenmetal')) return 'N64';
     if (value.startsWith('melonx') || value.startsWith('ryujinx')) return 'Switch';
     if (value.contains('3ds') || value.startsWith('azahar')) return 'Nintendo3DS';
     if (value.startsWith('ppsspp')) return 'PSP';
@@ -117,6 +118,7 @@ class DiagnosticsDirectory {
         'PS2': ['ARMSX2 host and JIT diagnostics'],
         'PS1/BeetleMetal': ['session.log', 'previous-session.log'],
         'NintendoDS/DesmumeMetal': ['session.log', 'previous-session.log'],
+        'N64/MupenMetal': ['session.log', 'previous-session.log'],
         'GameCube/Dolphin': ['per-session Dolphin journals'],
         'Wii/Dolphin': ['per-session Dolphin journals'],
         'Dolphin': ['process-wide Dolphin host journal'],

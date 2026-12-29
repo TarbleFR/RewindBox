@@ -63,6 +63,7 @@ LIBRETRO_NETPLAY_DECLARATIONS_REVIEW = "docs/evidence/libretro-netplay-declarati
 METAL_ENGINES_TRANSLATION_REVIEW = "docs/evidence/metal-engines-translation-declarations-2026-12-11.json"
 DESMUME_METAL_REVIEW = "docs/evidence/desmume-metal-declarations-2026-12-19.json"
 HINOKI_REVIEW = "docs/evidence/hinoki-declarations-2026-12-29.json"
+MUPEN_METAL_REVIEW = "docs/evidence/mupen-metal-declarations-2026-12-29.json"
 EXTERNAL_FOLDER_ACCESS_PODSPEC = "packages/external_folder_access/ios/external_folder_access.podspec"
 EXTERNAL_FOLDER_ACCESS_OAUTH_REVIEW = "docs/evidence/external-folder-access-oauth-declarations-2026-12-24.json"
 REWIND_TRANSLATION_PODSPEC = "packages/rewind_translation/ios/rewind_translation.podspec"
@@ -346,8 +347,38 @@ def check_hinoki_declarations(root: Path, pubspec_lock_sha256: str, declarations
         if update.get("before") != declarations.get(name):
             raise SystemExit(f"Wrong previous declaration identity: {name}")
         current = sha256(read_input(root, root / name))
-        if update.get("after") != current:
+        if not (name == "pubspec.yaml" and (root / MUPEN_METAL_REVIEW).is_file()) and update.get("after") != current:
             raise SystemExit(f"Hinoki source/license declaration changed since review: {name}")
+        declarations[name] = update["after"]
+
+
+def check_mupen_metal_declarations(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
+    """Standalone Apple Metal 4 Nintendo 64 (Mupen64Plus + GLideN64) bridge declarations, chained after Hinoki."""
+    review = json.loads(read_input(root, root / MUPEN_METAL_REVIEW))
+    changes = review.get("dependency_changes", {})
+    if (review.get("schema") != 1 or
+            review.get("baseline_inventory") != HINOKI_REVIEW or
+            review.get("baseline_inventory_sha256") != sha256(read_input(root, root / HINOKI_REVIEW)) or
+            review.get("pubspec_lock_sha256") != pubspec_lock_sha256 or
+            review.get("complete_corresponding_source_attested") is not False or
+            changes.get("external_packages_added") != [] or changes.get("external_packages_removed") != [] or
+            changes.get("local_plugins_added") != ["mupen_metal_internal_bridge"] or
+            changes.get("assets_added") != ["assets/legal/mupen_metal/"]):
+        raise SystemExit("Mupen64Plus Metal 4 declaration review has a different baseline or dependency scope")
+    expected_updates = {
+        "pubspec.yaml",
+        "packages/mupen_metal_internal_bridge/pubspec.yaml",
+        "packages/mupen_metal_internal_bridge/ios/mupen_metal_internal_bridge.podspec",
+    }
+    updates = review.get("declarations", {})
+    if set(updates) != expected_updates:
+        raise SystemExit("Mupen64Plus Metal 4 declaration review scope changed")
+    for name, update in updates.items():
+        if update.get("before") != declarations.get(name):
+            raise SystemExit(f"Wrong previous declaration identity: {name}")
+        current = sha256(read_input(root, root / name))
+        if update.get("after") != current:
+            raise SystemExit(f"Mupen64Plus Metal 4 source/license declaration changed since review: {name}")
         declarations[name] = update["after"]
 
 
@@ -1058,6 +1089,8 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         check_desmume_metal_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
     if (root / HINOKI_REVIEW).is_file():
         check_hinoki_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
+    if (root / MUPEN_METAL_REVIEW).is_file():
+        check_mupen_metal_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
     if (root / EXTERNAL_FOLDER_ACCESS_OAUTH_REVIEW).is_file():
         check_external_folder_access_oauth_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
     if (root / STIKJIT_BRIDGE_ON_DEVICE_PAIRING_REVIEW).is_file():

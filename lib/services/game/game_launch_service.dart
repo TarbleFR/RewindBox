@@ -29,6 +29,7 @@ import 'package:neostation/services/libretro_internal_service.dart';
 import '../azahar_metal_internal_service.dart';
 import '../beetle_metal_internal_service.dart';
 import '../desmume_metal_internal_service.dart';
+import '../mupen_metal_internal_service.dart';
 import '../xenia_internal_service.dart';
 import '../../l10n/xenia_locale.dart';
 import '../hinoki_internal_service.dart';
@@ -814,6 +815,45 @@ class GameLaunchService {
           return GameLaunchResult.success();
         }
         // DESMUME_METAL_INTERNAL_END: embedded_nds_metal_route
+
+        // MUPEN_METAL_INTERNAL_BEGIN: embedded_n64_metal_route
+        // Standalone Apple Metal 4 Nintendo 64 engine (default for Nintendo 64;
+        // coexists with Libretro Mupen64Plus-Next backup sharing canonical .srm saves).
+        if (MupenMetalInternalService.isNintendo64System(system) &&
+            await EmbeddedEnginePolicy.instance.allowsSystem(system) &&
+            await MupenMetalInternalService.shouldLaunchMetalNative(system)) {
+          final locale = Localizations.localeOf(context);
+          final outcome = await MupenMetalInternalService.launch(
+            system: system,
+            game: game,
+            locale: locale,
+          );
+          if (!context.mounted) return GameLaunchResult.failure('', '');
+          if (!outcome.success) {
+            return GameLaunchResult.failure(
+              outcome.errorMessage ?? 'Échec du démarrage Mupen64Plus Metal 4.',
+              outcome.technicalDetails,
+            );
+          }
+          if (outcome.jitPairingExpired && context.mounted) {
+            AppNotification.showNotification(
+              context,
+              LaunchPrerequisiteLocale.text(
+                context,
+                LaunchPrerequisite.pairingFileExpired.key,
+              ),
+              type: NotificationType.info,
+            );
+          }
+          GameSessionManager.registerGameLaunch(
+            system,
+            game,
+            MupenMetalInternalService.sessionExecutable,
+          );
+          await FavoritesService.recordGamePlayed(game);
+          return GameLaunchResult.success();
+        }
+        // MUPEN_METAL_INTERNAL_END: embedded_n64_metal_route
 
         // LIBRETRO_INTERNAL_BEGIN: embedded_route
         // Systems whose libretro core ships with NeoStation run inside the

@@ -39,10 +39,22 @@ APP_VERSION_BEFORE = b'version: 0.0.8+480\n'
 APP_VERSION_AFTER = b'version: 0.0.12+480\n'
 METAL_ENGINES_TRANSLATION_REVIEW = 'docs/evidence/metal-engines-translation-declarations-2026-12-11.json'
 DESMUME_METAL_REVIEW = 'docs/evidence/desmume-metal-declarations-2026-12-19.json'
+HINOKI_REVIEW = 'docs/evidence/hinoki-declarations-2026-12-29.json'
+MUPEN_METAL_REVIEW = 'docs/evidence/mupen-metal-declarations-2026-12-29.json'
 DESMUME_METAL_PUBSPEC_LINES = (
     b'  - packages/desmume_metal_internal_bridge\n',
     b'  desmume_metal_internal_bridge:\n    path: packages/desmume_metal_internal_bridge\n',
     b'    - assets/legal/desmume_metal/\n',
+)
+HINOKI_PUBSPEC_LINES = (
+    b'  - packages/hinoki_internal_bridge\n',
+    b'  hinoki_internal_bridge:\n    path: packages/hinoki_internal_bridge\n',
+    b'    - assets/legal/hinoki/\n',
+)
+MUPEN_METAL_PUBSPEC_LINES = (
+    b'  - packages/mupen_metal_internal_bridge\n',
+    b'  mupen_metal_internal_bridge:\n    path: packages/mupen_metal_internal_bridge\n',
+    b'    - assets/legal/mupen_metal/\n',
 )
 METAL_TRANSLATION_PUBSPEC_LINES = (
     b'  - packages/rewind_translation\n',
@@ -79,9 +91,25 @@ def without(data, lines, what):
     return data
 
 
+def hinoki_pubspec():
+    """pubspec.yaml as the Hinoki review left it: before the Mupen64Plus Metal 4 review."""
+    data = (ROOT / 'pubspec.yaml').read_bytes()
+    if (ROOT / MUPEN_METAL_REVIEW).is_file():
+        data = without(data, MUPEN_METAL_PUBSPEC_LINES, 'mupen metal')
+    return data
+
+
+def desmume_metal_pubspec():
+    """pubspec.yaml as the DeSmuME Metal review left it: before the Hinoki review."""
+    data = hinoki_pubspec()
+    if (ROOT / HINOKI_REVIEW).is_file():
+        data = without(data, HINOKI_PUBSPEC_LINES, 'hinoki')
+    return data
+
+
 def metal_engines_pubspec():
     """pubspec.yaml as the metal engines/translation review left it: before the DeSmuME Metal review."""
-    data = (ROOT / 'pubspec.yaml').read_bytes()
+    data = desmume_metal_pubspec()
     if (ROOT / DESMUME_METAL_REVIEW).is_file():
         data = without(data, DESMUME_METAL_PUBSPEC_LINES, 'desmume metal')
     return data
@@ -105,6 +133,7 @@ def pre_metal_podspecs():
             (b"  s.dependency 'rewind_translation'\n", b''),
         ],
         'packages/dolphin_internal_bridge/ios/dolphin_internal_bridge.podspec': [
+            (b"'Classes/DolphinCrashJournal.h', ", b''),
             (b", 'Classes/TouchController/DolphinControllerProfiles.h'", b''),
             (b", 'Classes/DOLMetalFXCapabilities.h', 'Classes/RBLiveDiagnosticJournal.h'", b''),
             (b"  s.dependency 'rewind_translation'\n", b''),
@@ -251,8 +280,20 @@ class EngineReview(Gate, unittest.TestCase):
             desmume = json.loads((ROOT / DESMUME_METAL_REVIEW).read_bytes())
             self.assertEqual(desmume['baseline_inventory'], METAL_ENGINES_TRANSLATION_REVIEW)
             self.assertEqual(desmume['declarations']['pubspec.yaml'],
-                             dict(before=sha(metal_engines_pubspec()), after=sha((ROOT / 'pubspec.yaml').read_bytes())),
-                             'the desmume metal review starts where the metal engines/translation review ended and ends the chain')
+                             dict(before=sha(metal_engines_pubspec()), after=sha(desmume_metal_pubspec())),
+                             'the desmume metal review starts where the metal engines/translation review ended')
+        if (ROOT / HINOKI_REVIEW).is_file():
+            hinoki = json.loads((ROOT / HINOKI_REVIEW).read_bytes())
+            self.assertEqual(hinoki['baseline_inventory'], DESMUME_METAL_REVIEW)
+            self.assertEqual(hinoki['declarations']['pubspec.yaml'],
+                             dict(before=sha(desmume_metal_pubspec()), after=sha(hinoki_pubspec())),
+                             'the hinoki review starts where the desmume metal review ended')
+        if (ROOT / MUPEN_METAL_REVIEW).is_file():
+            mupen = json.loads((ROOT / MUPEN_METAL_REVIEW).read_bytes())
+            self.assertEqual(mupen['baseline_inventory'], HINOKI_REVIEW)
+            self.assertEqual(mupen['declarations']['pubspec.yaml'],
+                             dict(before=sha(hinoki_pubspec()), after=sha((ROOT / 'pubspec.yaml').read_bytes())),
+                             'the mupen metal review starts where the hinoki review ended and ends the chain')
         pre_metal = pre_metal_podspecs()
         for name in ENGINE_PACKAGE:
             expected_bytes = pre_metal.get(name, (ROOT / name).read_bytes())
@@ -291,26 +332,34 @@ class EngineReview(Gate, unittest.TestCase):
         pre_metal = pre_metal_podspecs()
         self.refused({**pre_metal, 'pubspec.yaml': engine_pubspec() + b'# changed after the review\n'},
                      'S2Arm engine source/license declaration changed since review: pubspec.yaml',
-                     hidden=[LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW, METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW])
+                     hidden=[LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW, METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW, HINOKI_REVIEW, MUPEN_METAL_REVIEW])
         if (ROOT / LEGAL_ASSETS_REVIEW).is_file():
             self.refused({**pre_metal, 'pubspec.yaml': legal_assets_pubspec() + b'# changed after the review\n'},
                          'Legal assets source/license declaration changed since review: pubspec.yaml',
-                         hidden=[APP_VERSION_REVIEW, METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW])
+                         hidden=[APP_VERSION_REVIEW, METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW, HINOKI_REVIEW, MUPEN_METAL_REVIEW])
         if (ROOT / APP_VERSION_REVIEW).is_file():
             self.refused({**pre_metal, 'pubspec.yaml': app_version_pubspec() + b'# changed after the review\n'},
                          'App version source/license declaration changed since review: pubspec.yaml',
-                         hidden=[METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW])
+                         hidden=[METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW, HINOKI_REVIEW, MUPEN_METAL_REVIEW])
         if (ROOT / METAL_ENGINES_TRANSLATION_REVIEW).is_file():
             self.refused({'pubspec.yaml': metal_engines_pubspec() + b'# changed after the review\n'},
                          'Metal engines/translation source/license declaration changed since review: pubspec.yaml',
-                         hidden=[DESMUME_METAL_REVIEW])
+                         hidden=[DESMUME_METAL_REVIEW, HINOKI_REVIEW, MUPEN_METAL_REVIEW])
         if (ROOT / DESMUME_METAL_REVIEW).is_file():
+            self.refused({'pubspec.yaml': desmume_metal_pubspec() + b'# changed after the review\n'},
+                         'DeSmuME Metal source/license declaration changed since review: pubspec.yaml',
+                         hidden=[HINOKI_REVIEW, MUPEN_METAL_REVIEW])
+        if (ROOT / HINOKI_REVIEW).is_file():
+            self.refused({'pubspec.yaml': hinoki_pubspec() + b'# changed after the review\n'},
+                         'Hinoki source/license declaration changed since review: pubspec.yaml',
+                         hidden=[MUPEN_METAL_REVIEW])
+        if (ROOT / MUPEN_METAL_REVIEW).is_file():
             self.refused({'pubspec.yaml': (ROOT / 'pubspec.yaml').read_bytes() + b'# changed after the review\n'},
-                         'DeSmuME Metal source/license declaration changed since review: pubspec.yaml')
+                         'Mupen64Plus Metal 4 source/license declaration changed since review: pubspec.yaml')
 
     def test_the_engine_review_postimage_is_accepted_without_the_legal_assets_review(self):
         declarations = self.run_with({**pre_metal_podspecs(), 'pubspec.yaml': engine_pubspec()},
-                                     hidden=[LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW, METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW])
+                                     hidden=[LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW, METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW, HINOKI_REVIEW, MUPEN_METAL_REVIEW])
         self.assertIsInstance(declarations, dict)
 
     def test_bridge_declarations_changed_after_the_review_are_refused(self):
@@ -320,7 +369,7 @@ class EngineReview(Gate, unittest.TestCase):
                 self.refused({**pre_metal, 'pubspec.yaml': app_version_pubspec(),
                               name: pre_metal[name] + b'# changed after the review\n'},
                              'S2Arm engine source/license declaration changed since review: ' + name,
-                             hidden=[METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW])
+                             hidden=[METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW, HINOKI_REVIEW, MUPEN_METAL_REVIEW])
                 self.refused({name: (ROOT / name).read_bytes() + b'# changed after the review\n'},
                              'Metal engines/translation source/license declaration changed since review: ' + name)
             else:
@@ -376,7 +425,7 @@ class EngineReview(Gate, unittest.TestCase):
         # The engine review absent and pubspec.yaml without its two lines: the XeniOS playlist review's chain as it was.
         declarations = self.run_with({**pre_metal_podspecs(), 'pubspec.yaml': prior_pubspec()},
                                      hidden=[ENGINE_REVIEW, LEGAL_ASSETS_REVIEW, APP_VERSION_REVIEW,
-                                             METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW])
+                                             METAL_ENGINES_TRANSLATION_REVIEW, DESMUME_METAL_REVIEW, HINOKI_REVIEW, MUPEN_METAL_REVIEW])
         self.assertIsInstance(declarations, dict)
 
 

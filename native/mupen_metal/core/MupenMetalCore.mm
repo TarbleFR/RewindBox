@@ -61,6 +61,13 @@ extern "C" {
 #include "plugin/plugin.h"
 #include "unzip.h"
 
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
+
 #if defined(NEW_DYNAREC) && defined(REWINDBOX_LIBRETRO_JIT)
 #include "RewindBoxLibretroJit.h"
 int rewindbox_libretro_jit_install(const RewindBoxLibretroJitV1* jit);
@@ -909,7 +916,7 @@ EXPORT void CALL inputReadController(int Control, unsigned char* Command) {
 EXPORT int CALL inputRomOpen(void) { return 1; }
 EXPORT void CALL inputRomClosed(void) {}
 
-int egcvip_is_connected(void* opaque, enum pak_type* /*pak*/) {
+int egcvip_is_connected(void* opaque, int* /*pak*/) {
     const int ch = *static_cast<int*>(opaque);
     return (ch >= 0 && ch < 4) ? Controls[ch].Present : 0;
 }

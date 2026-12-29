@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "review_date": "2026-12-29",
+  "scope": "Standalone native Apple Metal 4 Nintendo 64 engine bridge (MupenMetalCore.framework, automatic Metal 3 fallback on iOS 18-25, GLideN64 Metal 4 RHI, AArch64 32 MiB W^X JIT / Cached Interpreter, MetalFX Spatial Upscaling, MetalFX Frame Interpolation on iOS 26+, CoreAudio sink, and AirPlay external display; coexists with Libretro Mupen64Plus-Next backup sharing canonical .srm saves). Adds one local workspace plugin (mupen_metal_internal_bridge) depending on Flutter and local workspace plugins (rewind_translation, achievement_translation, retro_achievements_session, external_display), one legal asset directory (assets/legal/mupen_metal/), and Apple system frameworks/libraries only. No external hosted packages added or removed; pubspec.lock is unchanged.",
+  "baseline_inventory": "docs/evidence/hinoki-declarations-2026-12-29.json",
+  "baseline_inventory_sha256": "17e11d3cfa6edbb182bbb88ddb1ea2c14c0ea225f902c66d3b1202f93df27110",
+  "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
+  "declarations": {
+    "pubspec.yaml": {
+      "before": "55a31747772b4a2e4f4ac3a0d2e08bd2aafebcffa1f8d589dfbd8443372ef9f6",
+      "after": "d30301d71a4085b68c1bc58815d0da323d03276bf3f2181a409d2c1254c7fa01"
+    },
+    "packages/mupen_metal_internal_bridge/pubspec.yaml": {
+      "before": null,
+      "after": "99e62aa4b7e6add455af7ddf2351604cb67451630b42e082c82af15d409c8a3a"
+    },
+    "packages/mupen_metal_internal_bridge/ios/mupen_metal_internal_bridge.podspec": {
+      "before": null,
+      "after": "7ef1f9191455b8ae6db364ca333398c30ce2c8df67e8f34b337c07cb9974d746"
+    }
+  },
+  "dependency_changes": {
+    "external_packages_added": [],
+    "external_packages_removed": [],
+    "local_plugins_added": [
+      "mupen_metal_internal_bridge"
+    ],
+    "assets_added": [
+      "assets/legal/mupen_metal/"
+    ],
+    "system_frameworks_added": {
+      "packages/mupen_metal_internal_bridge/ios/mupen_metal_internal_bridge.podspec": [
+        "UIKit",
+        "Foundation",
+        "GameController",
+        "QuartzCore",
+        "Security",
+        "CoreHaptics",
+        "AVFoundation",
+        "AudioToolbox",
+        "Metal",
+        "CoreGraphics",
+        "MetalFX"
+      ]
+    }
+  },
+  "host_license": "GPL-2.0-or-later (compatible with RewindBox GPL-3.0-or-later); no external hosted packages added.",
+  "complete_corresponding_source_attested": false
+}

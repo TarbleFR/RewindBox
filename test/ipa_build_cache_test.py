@@ -241,7 +241,10 @@ class Recipe(unittest.TestCase):
         # immediately after configure_neoplay_ios.py.
         # 29 December 2026: added conditional configure_hinoki_ios.py call in Configure release host (gated on
         # engine-present hinoki) and 'Hinoki-native-identity.json': ['HinokiJITHelper.appex'] in ENGINE_HELPERS.
-        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '87b1dc8f5f754575da26e26f8de3a8b9266bda20c1ac528bacb34b5ca7cd92a1')
+        # 29 December 2026: added 'MupenMetal-native-identity.json': [] in ENGINE_HELPERS for the pinned native
+        # Apple Metal 4 Nintendo 64 engine (MupenMetalCore.framework, handled automatically by prepare-engines /
+        # embed-engines when listed in a manifest).
+        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '2dce7805a96d74f6919a87dee6fdffa45cedcadef1c71db27b0eb9a41434b1ec')
         self.assertLess(workflow.index(names[3]), workflow.index('    - name: Compile Release device binary'))
         self.assertLess(workflow.index('neostation-fast-xcodebuild.log"\n', workflow.index('    - name: Compile Release device binary')),
                         workflow.index(names[4]))

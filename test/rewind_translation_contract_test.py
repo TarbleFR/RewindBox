@@ -29,6 +29,7 @@ ALL_ENGINE_PODS = (
     'xenia_internal_bridge',
     'beetle_metal_internal_bridge',
     'desmume_metal_internal_bridge',
+    'mupen_metal_internal_bridge',
 )
 
 EXPECTED_LOCALES = ('en', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'id', 'ja', 'ko', 'zh', 'zh_Hant')
@@ -119,6 +120,12 @@ class RewindTranslationContractTest(unittest.TestCase):
                 'onCloseAndResume',
             ),
             'packages/desmume_metal_internal_bridge/ios/Classes/DesmumeMetalInternalBridgePlugin.mm': (
+                'RBTranslationSessionHandle',
+                'RBTranslationMenuTitle',
+                'RBTranslationMenuSummary',
+                'onCloseAndResume',
+            ),
+            'packages/mupen_metal_internal_bridge/ios/Classes/MupenMetalInternalBridgePlugin.mm': (
                 'RBTranslationSessionHandle',
                 'RBTranslationMenuTitle',
                 'RBTranslationMenuSummary',

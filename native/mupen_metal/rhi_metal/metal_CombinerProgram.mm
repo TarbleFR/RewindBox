@@ -830,7 +830,7 @@ void MetalCombinerProgram::update(bool _force) {
                     tClamp[o + 1] = sH - 1.0f;
                     tClampEn[o + 0] = 1.0f;
                     tClampEn[o + 1] = 1.0f;
-                } else if (pTile->textureMode == TEXTUREMODE_NORMAL && !g_debugger.isDebugMode()) {
+                } else if (pTile->textureMode == TEXTUREMODE_NORMAL) {
                     tWrap[o + 0] = float(1 << pTile->masks) * pTex->hdRatioS;
                     tWrap[o + 1] = float(1 << pTile->maskt) * pTex->hdRatioT;
                     tClamp[o + 0] = float(pTile->lrs - pTile->uls + 1) * pTex->hdRatioS - 1.0f;

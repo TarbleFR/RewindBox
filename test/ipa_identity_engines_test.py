@@ -113,7 +113,11 @@ class IdentityEngines(unittest.TestCase):
             'Hinoki-native-identity.json': (
             {'HinokiJITHelper.appex': {'bundleSuffix': '.hinokijithelper', 'principalClass': 'HinokiJITRequestHandler',
                                        'marker': 'NeoStationHinokiJITHelper'}},
-            ('Frameworks/HinokiCore.framework/HinokiCore',))})
+            ('Frameworks/HinokiCore.framework/HinokiCore',)),
+            # Native Apple Metal 4 Nintendo 64 engine (MupenMetalCore.framework); reuses LibretroJITHelper.appex.
+            'MupenMetal-native-identity.json': (
+            {},
+            ('Frameworks/MupenMetalCore.framework/MupenMetalCore',))})
         helper = plistlib.loads((ROOT / 'native/xenia_internal_helper/Info.plist').read_bytes())
         contract = validator.XENIA_EXTENSIONS['XeniaJITHelper.appex']
         self.assertEqual(helper['NSExtension']['NSExtensionPrincipalClass'], contract['principalClass'])

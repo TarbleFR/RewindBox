@@ -49,6 +49,10 @@ AZAHAR_METAL_ENTRY = ", 'AzaharMetal-native-identity.json': []"
 BEETLE_METAL_ENTRY = ", 'BeetleMetal-native-identity.json': []"
 # Added the same way on 19 December 2026 (the pinned native Metal 4 Nintendo DS engine); also removed for the comparison.
 DESMUME_METAL_ENTRY = ", 'DesmumeMetal-native-identity.json': []"
+# Added the same way on 29 December 2026 (embedded Hinoki PS Vita engine); also removed for the comparison.
+HINOKI_ENTRY = ", 'Hinoki-native-identity.json': ['HinokiJITHelper.appex']"
+# Added the same way on 29 December 2026 (pinned native Metal 4 Nintendo 64 engine); also removed for the comparison.
+MUPEN_METAL_ENTRY = ", 'MupenMetal-native-identity.json': []"
 STEP = 'Verify final signed legal bundle and application and extension versions'
 OPEN, CLOSE = "python3 - <<'PYVERSION'\n", '\nPYVERSION\n'
 APP = 'Payload/NeoStation.app/'
@@ -75,14 +79,16 @@ def pre_change_text():
 
 
 def stripped_script(script):
-    """The step without the S2Arm, libretro JIT helper, Azahar Metal, Beetle Metal and DeSmuME Metal entries of its ENGINE_HELPERS table."""
+    """The step without the S2Arm, libretro JIT helper, Azahar Metal, Beetle Metal, DeSmuME Metal, Hinoki and Mupen64Plus Metal 4 entries of its ENGINE_HELPERS table."""
     if (script.count(ENTRY) != 1 or script.count(LIBRETRO_ENTRY) != 1 or
             script.count(AZAHAR_METAL_ENTRY) != 1 or script.count(BEETLE_METAL_ENTRY) != 1 or
-            script.count(DESMUME_METAL_ENTRY) != 1):
-        raise AssertionError('the step does not carry the S2Arm, libretro, Azahar Metal, Beetle Metal and DeSmuME Metal entries exactly once')
+            script.count(DESMUME_METAL_ENTRY) != 1 or script.count(HINOKI_ENTRY) != 1 or
+            script.count(MUPEN_METAL_ENTRY) != 1):
+        raise AssertionError('the step does not carry the expected identity-engine entries exactly once')
     return (script.replace(ENTRY, '').replace(LIBRETRO_ENTRY, '')
                   .replace(AZAHAR_METAL_ENTRY, '').replace(BEETLE_METAL_ENTRY, '')
-                  .replace(DESMUME_METAL_ENTRY, ''))
+                  .replace(DESMUME_METAL_ENTRY, '').replace(HINOKI_ENTRY, '')
+                  .replace(MUPEN_METAL_ENTRY, ''))
 
 
 def bundle(version=BUILD, marketing=VERSION, identifier='com.neogamelab.neostation'):
