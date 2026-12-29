@@ -142,7 +142,9 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         }
     }
 
-    private readonly ConcurrentQueue<Action> _urgentDemandQueue = new();
+    private readonly object _urgentDemandLock = new();
+    private readonly List<(UrgentDemandTicket Ticket, uint Seq, Action Work)> _urgentDemandList = new();
+    private uint _urgentDemandSeq;
     private readonly ConcurrentQueue<Action> _urgentComputeQueue = new();
     private readonly ConcurrentQueue<Action> _normalDemandQueue = new();
     private readonly SemaphoreSlim _demandSignal = new(0);
@@ -166,6 +168,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private readonly Func<ulong> _getDeviceAllocatedBytes;
     private volatile bool _disposed;
     private int _activeDemandWork;
+    private int _busyDemandWorkers;
     private int _busyFastHitWorkers;
     private int _fastHitPendingCount;
     private int _activeSyncCompiles;
@@ -180,6 +183,8 @@ internal sealed partial class MetalCompileScheduler : IDisposable
 
     public bool HasSyncCompile => Volatile.Read(ref _activeSyncCompiles) > 0;
     public int ActiveDemandWork => Volatile.Read(ref _activeDemandWork);
+    public int DemandWorkerCount => _demandThreads.Length;
+    public int BusyDemandWorkers => Volatile.Read(ref _busyDemandWorkers);
     public int BusyFastHitWorkers => Volatile.Read(ref _busyFastHitWorkers);
     public int FastHitPendingCount => Volatile.Read(ref _fastHitPendingCount);
 
@@ -270,7 +275,8 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 }
                 else if (urgent)
                 {
-                    _urgentDemandQueue.Enqueue(work);
+                    EnqueueUrgent(work);
+                    return;
                 }
                 else
                 {
@@ -285,6 +291,99 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         }
         catch (InvalidOperationException)
         {
+        }
+    }
+
+    public UrgentDemandTicket EnqueueUrgent(Action work, UrgentDemandTicket existingTicket = null)
+    {
+        UrgentDemandTicket ticket = existingTicket ?? new UrgentDemandTicket();
+        if (_disposed || work == null) return ticket;
+        uint seq = 0;
+        bool added = false;
+        try
+        {
+            Interlocked.Increment(ref _activeDemandWork);
+            lock (_urgentDemandLock)
+            {
+                seq = unchecked(_urgentDemandSeq++);
+                _urgentDemandList.Add((ticket, seq, work));
+                added = true;
+            }
+            _demandSignal.Release();
+        }
+        catch (InvalidOperationException)
+        {
+            if (added)
+            {
+                lock (_urgentDemandLock)
+                {
+                    for (int i = _urgentDemandList.Count - 1; i >= 0; i--)
+                    {
+                        if (_urgentDemandList[i].Seq == seq && ReferenceEquals(_urgentDemandList[i].Ticket, ticket))
+                        {
+                            _urgentDemandList[i] = _urgentDemandList[_urgentDemandList.Count - 1];
+                            _urgentDemandList.RemoveAt(_urgentDemandList.Count - 1);
+                            break;
+                        }
+                    }
+                }
+            }
+            Interlocked.Decrement(ref _activeDemandWork);
+        }
+        catch (ObjectDisposedException)
+        {
+            if (added)
+            {
+                lock (_urgentDemandLock)
+                {
+                    for (int i = _urgentDemandList.Count - 1; i >= 0; i--)
+                    {
+                        if (_urgentDemandList[i].Seq == seq && ReferenceEquals(_urgentDemandList[i].Ticket, ticket))
+                        {
+                            _urgentDemandList[i] = _urgentDemandList[_urgentDemandList.Count - 1];
+                            _urgentDemandList.RemoveAt(_urgentDemandList.Count - 1);
+                            break;
+                        }
+                    }
+                }
+            }
+            Interlocked.Decrement(ref _activeDemandWork);
+        }
+        return ticket;
+    }
+
+    private bool TryDequeueHighestHitUrgent(out Action work, out UrgentDemandTicket ticket)
+    {
+        lock (_urgentDemandLock)
+        {
+            int count = _urgentDemandList.Count;
+            if (count == 0)
+            {
+                work = null;
+                ticket = null;
+                return false;
+            }
+            int bestIdx = 0;
+            int bestHits = Volatile.Read(ref _urgentDemandList[0].Ticket.Hits);
+            uint bestSeq = _urgentDemandList[0].Seq;
+            for (int i = 1; i < count; i++)
+            {
+                var cur = _urgentDemandList[i];
+                int curHits = Volatile.Read(ref cur.Ticket.Hits);
+                if (curHits > bestHits || (curHits == bestHits && unchecked((int)(cur.Seq - bestSeq)) < 0))
+                {
+                    bestIdx = i;
+                    bestHits = curHits;
+                    bestSeq = cur.Seq;
+                }
+            }
+            var chosen = _urgentDemandList[bestIdx];
+            _urgentDemandList[bestIdx] = _urgentDemandList[count - 1];
+            _urgentDemandList.RemoveAt(count - 1);
+            ticket = chosen.Ticket;
+            Volatile.Write(ref ticket.Started, 1);
+            work = chosen.Work;
+            return true;
         }
     }
 
@@ -447,7 +546,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     urgentStreak = 0;
                     isNormal = true;
                 }
-                else if (_urgentDemandQueue.TryDequeue(out work))
+                else if (TryDequeueHighestHitUrgent(out work, out _))
                 {
                     urgentStreak++;
                 }
@@ -469,6 +568,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         // Avoid p47 -> p37 XPC priority inversion when RenderThread blocks on compute.
                         TrySetDarwinThreadQos(0x21); // QOS_CLASS_USER_INTERACTIVE
                     }
+                    Interlocked.Increment(ref _busyDemandWorkers);
                     try
                     {
                         work();
@@ -479,6 +579,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     }
                     finally
                     {
+                        Interlocked.Decrement(ref _busyDemandWorkers);
                         if (isUrgentCompute)
                         {
                             TrySetDarwinThreadQos(QosClassUserInitiated);
@@ -821,7 +922,10 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         _shutdownCts.Cancel();
         _backgroundQueue.CompleteAdding();
         while (_urgentComputeQueue.TryDequeue(out _)) { }
-        while (_urgentDemandQueue.TryDequeue(out _)) { }
+        lock (_urgentDemandLock)
+        {
+            _urgentDemandList.Clear();
+        }
         while (_normalDemandQueue.TryDequeue(out _)) { }
         lock (_fastHitDemandLock)
         {
@@ -2315,7 +2419,7 @@ internal sealed class MetalProgram : IProgram
     private GraphicsPipelineKey _lastPsoKey;
     private ulong _lastPsoHandle;
     private ConcurrentDictionary<GraphicsPipelineKey, byte> _failedGraphicsPipelines;
-    private ConcurrentDictionary<GraphicsPipelineKey, byte> _pendingGraphicsPipelines;
+    private ConcurrentDictionary<GraphicsPipelineKey, UrgentDemandTicket> _pendingGraphicsPipelines;
     private ConcurrentDictionary<GraphicsPipelineKey, byte> _archiveMissedPipelines;
     private UrgentDemandTicket _urgentProgramTicket;
 
@@ -2332,7 +2436,7 @@ internal sealed class MetalProgram : IProgram
         => Volatile.Read(ref _failedGraphicsPipelines) ?? LazyInitializer.EnsureInitialized(ref _failedGraphicsPipelines, static () => new());
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private ConcurrentDictionary<GraphicsPipelineKey, byte> GetOrCreatePendingGraphicsPipelines()
+    private ConcurrentDictionary<GraphicsPipelineKey, UrgentDemandTicket> GetOrCreatePendingGraphicsPipelines()
         => Volatile.Read(ref _pendingGraphicsPipelines) ?? LazyInitializer.EnsureInitialized(ref _pendingGraphicsPipelines, static () => new());
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3679,7 +3783,7 @@ internal sealed class MetalProgram : IProgram
         else
         {
             Volatile.Write(ref ticket.OnFastHit, 0);
-            _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: true);
+            _scheduler.EnqueueUrgent(RunDeferredClaimedCompile, ticket);
         }
     }
 
@@ -3711,19 +3815,23 @@ internal sealed class MetalProgram : IProgram
 
         if (!blocking)
         {
+            UrgentDemandTicket ticket = GetOrCreateUrgentProgramTicket();
             if (Volatile.Read(ref _compileClaimed) == 0 &&
                 Interlocked.CompareExchange(ref _demandEscalated, 1, 0) == 0)
             {
                 Volatile.Write(ref _deferredQueued, 1);
                 if (!_isCompute && _shaderCache != null && _shaderCache.StagePool.IsDiskBacked)
                 {
-                    UrgentDemandTicket ticket = GetOrCreateUrgentProgramTicket();
                     _scheduler.EnqueueFastHit(RunFastHitOrForwardDeferredCompile, ticket);
                 }
                 else
                 {
-                    _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: _isCompute, isUrgentCompute: _isCompute);
+                    _scheduler.EnqueueUrgent(RunDeferredClaimedCompile, ticket);
                 }
+            }
+            else
+            {
+                Interlocked.Increment(ref ticket.Hits);
             }
             return false;
         }
@@ -3772,6 +3880,7 @@ internal sealed class MetalProgram : IProgram
             return false;
         }
 
+        UrgentDemandTicket ticket = GetOrCreateUrgentProgramTicket();
         if (_isDeferredCache)
         {
             if (Volatile.Read(ref _compileClaimed) == 0 &&
@@ -3780,24 +3889,45 @@ internal sealed class MetalProgram : IProgram
                 Volatile.Write(ref _deferredQueued, 1);
                 if (!_isCompute && _shaderCache != null && _shaderCache.StagePool.IsDiskBacked)
                 {
-                    UrgentDemandTicket ticket = GetOrCreateUrgentProgramTicket();
                     _scheduler.EnqueueFastHit(RunFastHitOrForwardDeferredCompile, ticket);
                 }
                 else
                 {
-                    _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: true);
+                    _scheduler.EnqueueUrgent(RunDeferredClaimedCompile, ticket);
                 }
+            }
+            else
+            {
+                Interlocked.Add(ref ticket.Hits, timeoutMs > 0 ? 16 : 1);
             }
         }
         else if (Volatile.Read(ref _compileClaimed) == 0 &&
                  Interlocked.CompareExchange(ref _demandEscalated, 1, 0) == 0)
         {
-            _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: true);
+            _scheduler.EnqueueUrgent(RunClaimedCompile, ticket);
+        }
+        else
+        {
+            Interlocked.Add(ref ticket.Hits, timeoutMs > 0 ? 16 : 1);
         }
 
         if (timeoutMs <= 0)
         {
             return IsNativeReady;
+        }
+
+        if (Volatile.Read(ref _compileClaimed) == 0 &&
+            Volatile.Read(ref ticket.Started) == 0)
+        {
+            bool onFastHit = Volatile.Read(ref ticket.OnFastHit) != 0;
+            bool laneSaturated = onFastHit
+                ? (_scheduler.BusyFastHitWorkers > 0 && _scheduler.FastHitPendingCount >= 2)
+                : (_scheduler.BusyDemandWorkers >= _scheduler.DemandWorkerCount);
+            if (laneSaturated)
+            {
+                Interlocked.Add(ref ticket.Hits, 16);
+                return IsNativeReady;
+            }
         }
 
         long start = Stopwatch.GetTimestamp();
@@ -4123,9 +4253,24 @@ internal sealed class MetalProgram : IProgram
            (Volatile.Read(ref _failedGraphicsPipelines)?.ContainsKey(key) ?? false);
 
     internal bool ShouldSkipPendingGraphicsPipeline(in GraphicsPipelineKey key)
-        => (Volatile.Read(ref _failedGraphicsPipelines)?.ContainsKey(key) ?? false) ||
-           ((Volatile.Read(ref _pendingGraphicsPipelines)?.ContainsKey(key) ?? false) &&
-            (_shaderCache == null || _shaderCache.NativeHandle == 0 || (Volatile.Read(ref _archiveMissedPipelines)?.ContainsKey(key) ?? false)));
+    {
+        if (Volatile.Read(ref _failedGraphicsPipelines)?.ContainsKey(key) ?? false)
+        {
+            return true;
+        }
+        var pending = Volatile.Read(ref _pendingGraphicsPipelines);
+        if (pending != null &&
+            pending.TryGetValue(key, out UrgentDemandTicket pendingTicket) &&
+            (_shaderCache == null || _shaderCache.NativeHandle == 0 || (Volatile.Read(ref _archiveMissedPipelines)?.ContainsKey(key) ?? false)))
+        {
+            if (pendingTicket != null)
+            {
+                Interlocked.Increment(ref pendingTicket.Hits);
+            }
+            return true;
+        }
+        return false;
+    }
 
     internal bool TryGetCachedGraphicsPipeline(in GraphicsPipelineKey key, out ulong pso)
     {
@@ -4340,12 +4485,13 @@ internal sealed class MetalProgram : IProgram
         }
 
         var pending = GetOrCreatePendingGraphicsPipelines();
-        if (pending.TryAdd(key, 1))
+        UrgentDemandTicket ticket = new();
+        if (pending.TryAdd(key, ticket))
         {
             RbxMetalRenderPipelineDesc copyDesc = desc;
             copyDesc.ArchiveOnlyFastLookup = 0;
             GraphicsPipelineKey copyKey = key;
-            _scheduler.Enqueue(() =>
+            _scheduler.EnqueueUrgent(() =>
             {
                 try
                 {
@@ -4359,11 +4505,24 @@ internal sealed class MetalProgram : IProgram
                     pending.TryRemove(copyKey, out _);
                     SignalWaiters();
                 }
-            }, demand: true, urgent: true);
+            }, ticket);
+        }
+        else if (pending.TryGetValue(key, out ticket) && ticket != null)
+        {
+            Interlocked.Add(ref ticket.Hits, timeoutMs > 0 ? 16 : 1);
         }
 
         if (timeoutMs <= 0)
         {
+            var fastMap = Volatile.Read(ref _graphicsPipelines);
+            return fastMap != null && fastMap.TryGetValue(key, out ulong fastHit) ? fastHit : 0;
+        }
+
+        if (ticket != null &&
+            Volatile.Read(ref ticket.Started) == 0 &&
+            _scheduler.BusyDemandWorkers >= _scheduler.DemandWorkerCount)
+        {
+            Interlocked.Add(ref ticket.Hits, 16);
             var fastMap = Volatile.Read(ref _graphicsPipelines);
             return fastMap != null && fastMap.TryGetValue(key, out ulong fastHit) ? fastHit : 0;
         }
@@ -4445,7 +4604,7 @@ internal sealed class MetalProgram : IProgram
             return;
         }
         var pending = GetOrCreatePendingGraphicsPipelines();
-        if (!pending.TryAdd(key, 1))
+        if (!pending.TryAdd(key, new UrgentDemandTicket()))
         {
             return;
         }
@@ -4683,7 +4842,8 @@ internal sealed class MetalProgram : IProgram
                     if (fromWorker)
                     {
                         bool gameplayDemanded = _isGameplayActive?.Invoke() == true &&
-                                                Volatile.Read(ref _demandEscalated) != 0;
+                                                Volatile.Read(ref _demandEscalated) != 0 &&
+                                                _scheduler.ActiveDemandWork == 0;
                         TryEnqueueStatePrewarmLocked(initFlipVertY, initVsIdx, useDemandLane: gameplayDemanded);
                     }
                 }
@@ -4975,10 +5135,13 @@ internal sealed class MetalProgram : IProgram
 
                 if (allOk && fromWorker)
                 {
+                    bool gameplayDemanded = _isGameplayActive?.Invoke() == true &&
+                                            Volatile.Read(ref _demandEscalated) != 0 &&
+                                            _scheduler.ActiveDemandWork == 0;
                     TryEnqueueStatePrewarmLocked(
                         initFlipVertY,
                         initVsIdx,
-                        useDemandLane: _isGameplayActive?.Invoke() == true);
+                        useDemandLane: gameplayDemanded);
                 }
             }
             catch (Exception ex)
