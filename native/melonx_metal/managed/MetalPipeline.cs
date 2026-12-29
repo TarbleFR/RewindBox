@@ -2133,6 +2133,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         if (!_program.IsNativeReady)
         {
+            if (_program.IsNativeFailed)
+            {
+                _skipDrawProgWait++;
+                return;
+            }
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
             if (canSkipAsync)
             {
@@ -2147,17 +2152,32 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             else if (useBoundedHold && _program.IsAsyncCompileEnabled)
             {
-                int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
-                _asyncHeldDraws++;
-                long ht0 = Stopwatch.GetTimestamp();
-                bool ok = _program.TryWaitNativeReady(remMs);
-                double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
-                _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - hElapsed);
-                if (!ok)
+                if (_program.AreDemandWorkersSaturated)
                 {
-                    _currentPassHadSkippedDraw = true;
-                    _skipDrawProgWait++;
-                    return;
+                    if (!_program.TryWaitNativeReady(0))
+                    {
+                        _frameCriticalHoldBudgetMs = 0.0;
+                        _currentPassHadSkippedDraw = true;
+                        _skipDrawProgWait++;
+                        return;
+                    }
+                }
+                else
+                {
+                    int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
+                    _asyncHeldDraws++;
+                    long ht0 = Stopwatch.GetTimestamp();
+                    bool ok = _program.TryWaitNativeReady(remMs);
+                    double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
+                    _frameCriticalHoldBudgetMs = ok
+                        ? Math.Max(0.0, _frameCriticalHoldBudgetMs - hElapsed)
+                        : 0.0;
+                    if (!ok)
+                    {
+                        _currentPassHadSkippedDraw = true;
+                        _skipDrawProgWait++;
+                        return;
+                    }
                 }
             }
             else
@@ -2296,8 +2316,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     if (!_program.TryGetCachedGraphicsPipeline(in psoKey, out pso))
                     {
                         EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-                        if (canSkipAsync && _program.ShouldSkipPendingGraphicsPipeline(in psoKey))
+                        bool skipPending = (canSkipAsync || (useBoundedHold && _program.AreDemandWorkersSaturated)) &&
+                                           _program.ShouldSkipPendingGraphicsPipeline(in psoKey);
+                        if (skipPending)
                         {
+                            if (useBoundedHold)
+                            {
+                                _frameCriticalHoldBudgetMs = 0.0;
+                            }
                             _currentPassHadSkippedDraw = true;
                             _skipDrawNoPso++;
                             return;
@@ -2311,16 +2337,31 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         }
                         else if (useBoundedHold && _program.IsAsyncCompileEnabled)
                         {
-                            int remMs = _frameCriticalHoldBudgetMs > 0.5
-                                ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
-                                : 0;
-                            _asyncHeldDraws++;
-                            long pt0 = Stopwatch.GetTimestamp();
-                            pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, remMs);
-                            double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
-                            if (pElapsedMs > 0.1)
+                            if (_program.AreDemandWorkersSaturated)
                             {
-                                _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
+                                pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, 0);
+                                if (pso == 0)
+                                {
+                                    _frameCriticalHoldBudgetMs = 0.0;
+                                }
+                            }
+                            else
+                            {
+                                int remMs = _frameCriticalHoldBudgetMs > 0.5
+                                    ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
+                                    : 0;
+                                _asyncHeldDraws++;
+                                long pt0 = Stopwatch.GetTimestamp();
+                                pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, remMs);
+                                double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
+                                if (pso == 0)
+                                {
+                                    _frameCriticalHoldBudgetMs = 0.0;
+                                }
+                                else if (pElapsedMs > 0.1)
+                                {
+                                    _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
+                                }
                             }
                         }
                         else
@@ -2605,6 +2646,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         if (!_program.IsNativeReady)
         {
+            if (_program.IsNativeFailed)
+            {
+                _skipDrawProgWait++;
+                return false;
+            }
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
             if (canSkipAsync)
             {
@@ -2617,17 +2663,32 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             else if (useBoundedHold && _program.IsAsyncCompileEnabled)
             {
-                int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
-                _asyncHeldDraws++;
-                long ht0 = Stopwatch.GetTimestamp();
-                bool ok = _program.TryWaitNativeReady(remMs);
-                double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
-                _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - hElapsed);
-                if (!ok)
+                if (_program.AreDemandWorkersSaturated)
                 {
-                    _currentPassHadSkippedDraw = true;
-                    _skipDrawProgWait++;
-                    return false;
+                    if (!_program.TryWaitNativeReady(0))
+                    {
+                        _frameCriticalHoldBudgetMs = 0.0;
+                        _currentPassHadSkippedDraw = true;
+                        _skipDrawProgWait++;
+                        return false;
+                    }
+                }
+                else
+                {
+                    int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
+                    _asyncHeldDraws++;
+                    long ht0 = Stopwatch.GetTimestamp();
+                    bool ok = _program.TryWaitNativeReady(remMs);
+                    double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
+                    _frameCriticalHoldBudgetMs = ok
+                        ? Math.Max(0.0, _frameCriticalHoldBudgetMs - hElapsed)
+                        : 0.0;
+                    if (!ok)
+                    {
+                        _currentPassHadSkippedDraw = true;
+                        _skipDrawProgWait++;
+                        return false;
+                    }
                 }
             }
             else
@@ -2745,8 +2806,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     if (!_program.TryGetCachedGraphicsPipeline(in key, out pso))
                     {
                         EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-                        if (canSkipAsync && _program.ShouldSkipPendingGraphicsPipeline(in key))
+                        bool skipPending = (canSkipAsync || (useBoundedHold && _program.AreDemandWorkersSaturated)) &&
+                                           _program.ShouldSkipPendingGraphicsPipeline(in key);
+                        if (skipPending)
                         {
+                            if (useBoundedHold)
+                            {
+                                _frameCriticalHoldBudgetMs = 0.0;
+                            }
                             _currentPassHadSkippedDraw = true;
                             _skipDrawNoPso++;
                             return false;
@@ -2758,16 +2825,31 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         }
                         else if (useBoundedHold && _program.IsAsyncCompileEnabled)
                         {
-                            int remMs = _frameCriticalHoldBudgetMs > 0.5
-                                ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
-                                : 0;
-                            _asyncHeldDraws++;
-                            long pt0 = Stopwatch.GetTimestamp();
-                            pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, remMs);
-                            double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
-                            if (pElapsedMs > 0.1)
+                            if (_program.AreDemandWorkersSaturated)
                             {
-                                _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
+                                pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, 0);
+                                if (pso == 0)
+                                {
+                                    _frameCriticalHoldBudgetMs = 0.0;
+                                }
+                            }
+                            else
+                            {
+                                int remMs = _frameCriticalHoldBudgetMs > 0.5
+                                    ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
+                                    : 0;
+                                _asyncHeldDraws++;
+                                long pt0 = Stopwatch.GetTimestamp();
+                                pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, remMs);
+                                double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
+                                if (pso == 0)
+                                {
+                                    _frameCriticalHoldBudgetMs = 0.0;
+                                }
+                                else if (pElapsedMs > 0.1)
+                                {
+                                    _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
+                                }
                             }
                         }
                         else

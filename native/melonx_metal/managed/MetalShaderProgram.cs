@@ -112,7 +112,6 @@ internal sealed class UrgentDemandTicket
 {
     internal int Hits = 1;
     internal int Started;
-    internal int OnFastHit;
 }
 
 internal sealed partial class MetalCompileScheduler : IDisposable
@@ -148,10 +147,6 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private readonly ConcurrentQueue<Action> _urgentComputeQueue = new();
     private readonly ConcurrentQueue<Action> _normalDemandQueue = new();
     private readonly SemaphoreSlim _demandSignal = new(0);
-    private readonly object _fastHitDemandLock = new();
-    private readonly List<(UrgentDemandTicket Ticket, uint Seq, Action Work)> _fastHitDemandList = new();
-    private uint _fastHitDemandSeq;
-    private readonly SemaphoreSlim _fastHitSignal = new(0);
     private readonly BlockingCollection<Action> _backgroundQueue = new();
     private readonly object _aotManifestLock = new();
     private readonly List<(uint Order, uint Seq, Func<bool> Work)> _aotManifestQueue = new();
@@ -160,7 +155,6 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private readonly ConcurrentQueue<Func<bool>> _aotStageQueue = new();
     private readonly SemaphoreSlim _aotSignal = new(0);
     private readonly Thread[] _demandThreads;
-    private readonly Thread _fastHitThread;
     private readonly Thread[] _backgroundThreads;
     private readonly Thread[] _aotThreads;
     private readonly CancellationTokenSource _shutdownCts = new();
@@ -169,8 +163,6 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private volatile bool _disposed;
     private int _activeDemandWork;
     private int _busyDemandWorkers;
-    private int _busyFastHitWorkers;
-    private int _fastHitPendingCount;
     private int _activeSyncCompiles;
     private long _lastForegroundCompileTicks;
 
@@ -185,8 +177,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     public int ActiveDemandWork => Volatile.Read(ref _activeDemandWork);
     public int DemandWorkerCount => _demandThreads.Length;
     public int BusyDemandWorkers => Volatile.Read(ref _busyDemandWorkers);
-    public int BusyFastHitWorkers => Volatile.Read(ref _busyFastHitWorkers);
-    public int FastHitPendingCount => Volatile.Read(ref _fastHitPendingCount);
+    public bool AreDemandWorkersSaturated => Volatile.Read(ref _busyDemandWorkers) >= _demandThreads.Length;
 
     private bool HasHighPriorityCompile =>
         Volatile.Read(ref _activeSyncCompiles) > 0 || Volatile.Read(ref _activeDemandWork) > 0;
@@ -220,17 +211,6 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             };
             _demandThreads[i].Start();
         }
-
-        // Dedicated zero-XPC lane with hit-count priority so SSD-cached deferred shaders hydrate
-        // immediately (hot stage/skybox shaders first) without waiting behind cold XPC compiles on
-        // Metal.DemandCompile.0/1.
-        _fastHitThread = new Thread(RunFastHitLane, CompileWorkerStackBytes)
-        {
-            Name = "Metal.FastHitCompile.0",
-            IsBackground = true,
-            Priority = ThreadPriority.AboveNormal,
-        };
-        _fastHitThread.Start();
 
         // Keep speculative background and AOT preload to 1 yielding lane each so they never
         // saturate Apple's MTLCompilerService XPC daemon ahead of RenderThread / DemandCompile.
@@ -365,121 +345,6 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             Volatile.Write(ref ticket.Started, 1);
             work = chosen.Work;
             return true;
-        }
-    }
-
-    public UrgentDemandTicket EnqueueFastHit(Action work, UrgentDemandTicket existingTicket = null)
-    {
-        UrgentDemandTicket ticket = existingTicket ?? new UrgentDemandTicket();
-        if (_disposed || work == null) return ticket;
-        uint seq = 0;
-        bool added = false;
-        try
-        {
-            Interlocked.Increment(ref _activeDemandWork);
-            Interlocked.Increment(ref _fastHitPendingCount);
-            Volatile.Write(ref ticket.OnFastHit, 1);
-            lock (_fastHitDemandLock)
-            {
-                seq = unchecked(_fastHitDemandSeq++);
-                _fastHitDemandList.Add((ticket, seq, work));
-                added = true;
-            }
-            _fastHitSignal.Release();
-        }
-        catch (InvalidOperationException)
-        {
-            if (added)
-            {
-                lock (_fastHitDemandLock)
-                {
-                    for (int i = _fastHitDemandList.Count - 1; i >= 0; i--)
-                    {
-                        if (_fastHitDemandList[i].Seq == seq && ReferenceEquals(_fastHitDemandList[i].Ticket, ticket))
-                        {
-                            _fastHitDemandList[i] = _fastHitDemandList[_fastHitDemandList.Count - 1];
-                            _fastHitDemandList.RemoveAt(_fastHitDemandList.Count - 1);
-                            break;
-                        }
-                    }
-                }
-            }
-            Volatile.Write(ref ticket.OnFastHit, 0);
-            Interlocked.Decrement(ref _fastHitPendingCount);
-            Interlocked.Decrement(ref _activeDemandWork);
-        }
-        return ticket;
-    }
-
-    private bool TryDequeueHighestHitFastHit(out Action work, out UrgentDemandTicket ticket)
-    {
-        lock (_fastHitDemandLock)
-        {
-            int count = _fastHitDemandList.Count;
-            if (count == 0)
-            {
-                work = null;
-                ticket = null;
-                return false;
-            }
-            int bestIdx = 0;
-            int bestHits = Volatile.Read(ref _fastHitDemandList[0].Ticket.Hits);
-            uint bestSeq = _fastHitDemandList[0].Seq;
-            for (int i = 1; i < count; i++)
-            {
-                var cur = _fastHitDemandList[i];
-                int curHits = Volatile.Read(ref cur.Ticket.Hits);
-                if (curHits > bestHits || (curHits == bestHits && unchecked((int)(cur.Seq - bestSeq)) < 0))
-                {
-                    bestIdx = i;
-                    bestHits = curHits;
-                    bestSeq = cur.Seq;
-                }
-            }
-            var chosen = _fastHitDemandList[bestIdx];
-            _fastHitDemandList[bestIdx] = _fastHitDemandList[count - 1];
-            _fastHitDemandList.RemoveAt(count - 1);
-            Interlocked.Decrement(ref _fastHitPendingCount);
-            ticket = chosen.Ticket;
-            work = chosen.Work;
-            return true;
-        }
-    }
-
-    private void RunFastHitLane()
-    {
-        TrySetDarwinThreadQos(QosClassUserInitiated);
-        try
-        {
-            while (!_disposed && !_shutdownCts.IsCancellationRequested)
-            {
-                _fastHitSignal.Wait(_shutdownCts.Token);
-                if (_disposed || _shutdownCts.IsCancellationRequested) break;
-                if (TryDequeueHighestHitFastHit(out Action work, out _) && work != null)
-                {
-                    Interlocked.Increment(ref _busyFastHitWorkers);
-                    try
-                    {
-                        work();
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.Warning?.Print(LogClass.Gpu, $"[MetalCompileFastHit] Metal compile task error: {ex.Message}");
-                    }
-                    finally
-                    {
-                        Interlocked.Decrement(ref _busyFastHitWorkers);
-                        Volatile.Write(ref _lastForegroundCompileTicks, Stopwatch.GetTimestamp());
-                        Interlocked.Decrement(ref _activeDemandWork);
-                    }
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (ObjectDisposedException)
-        {
         }
     }
 
@@ -887,24 +752,17 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             _urgentDemandList.Clear();
         }
         while (_normalDemandQueue.TryDequeue(out _)) { }
-        lock (_fastHitDemandLock)
-        {
-            _fastHitDemandList.Clear();
-            Volatile.Write(ref _fastHitPendingCount, 0);
-        }
         ClearAotManifestQueue();
         while (_aotQueue.TryDequeue(out _)) { }
         while (_aotStageQueue.TryDequeue(out _)) { }
         while (_backgroundQueue.TryTake(out _)) { }
         bool allJoined = true;
         for (int i = 0; i < _demandThreads.Length; i++) allJoined &= _demandThreads[i].Join(millisecondsTimeout: 3000);
-        if (_fastHitThread != null) allJoined &= _fastHitThread.Join(millisecondsTimeout: 3000);
         for (int i = 0; i < _backgroundThreads.Length; i++) allJoined &= _backgroundThreads[i].Join(millisecondsTimeout: 3000);
         for (int i = 0; i < _aotThreads.Length; i++) allJoined &= _aotThreads[i].Join(millisecondsTimeout: 3000);
         if (allJoined)
         {
             _demandSignal.Dispose();
-            _fastHitSignal.Dispose();
             _backgroundQueue.Dispose();
             _aotSignal.Dispose();
         }
@@ -2443,6 +2301,8 @@ internal sealed class MetalProgram : IProgram
     public bool IsAsyncCompileEnabled => _info.EnableAsyncCompile && _info.AllowAsyncCompileSkip;
     internal bool IsDeferredCache => _isDeferredCache;
     public bool IsNativeReady => Volatile.Read(ref _nativeReady) != 0 && Volatile.Read(ref _disposed) == 0;
+    internal bool IsNativeFailed => Volatile.Read(ref _nativeFailed) != 0;
+    internal bool AreDemandWorkersSaturated => _scheduler.AreDemandWorkersSaturated;
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     internal void MarkUsed(long frame, long nowMs = 0)
@@ -3692,61 +3552,6 @@ internal sealed class MetalProgram : IProgram
         }
     }
 
-    private bool AreDeferredStagesDiskCached(bool flipVertY)
-    {
-        if (Volatile.Read(ref _disposed) != 0 || _shaderCache == null) return false;
-        DeferredStageRef[] stages = _deferredStages;
-        if (stages == null || stages.Length == 0) return false;
-        for (int i = 0; i < stages.Length; i++)
-        {
-            DeferredStageRef stRef = stages[i];
-            if (!_shaderCache.StagePool.TryRentStageBytes(stRef.Entry, out StageBytesLease lease))
-            {
-                return false;
-            }
-            try
-            {
-                bool cached = stRef.Stage switch
-                {
-                    ShaderStage.Vertex => TryProbeVertexStageCached(lease.Span, flipVertY, out _),
-                    ShaderStage.Fragment => TryProbeFragmentStageCached(lease.Span),
-                    _ => false,
-                };
-                if (!cached)
-                {
-                    return false;
-                }
-            }
-            finally
-            {
-                lease.Dispose();
-            }
-        }
-        return true;
-    }
-
-    private void RunFastHitOrForwardDeferredCompile()
-    {
-        if (Volatile.Read(ref _disposed) != 0 ||
-            Volatile.Read(ref _nativeReady) != 0 ||
-            Volatile.Read(ref _compileClaimed) != 0)
-        {
-            return;
-        }
-        bool flipVertY = Volatile.Read(ref _preferredFlipVertY) != 0;
-        UrgentDemandTicket ticket = GetOrCreateUrgentProgramTicket();
-        if (AreDeferredStagesDiskCached(flipVertY))
-        {
-            Volatile.Write(ref ticket.Started, 1);
-            RunDeferredClaimedCompile();
-        }
-        else
-        {
-            Volatile.Write(ref ticket.OnFastHit, 0);
-            _scheduler.EnqueueUrgent(RunDeferredClaimedCompile, ticket);
-        }
-    }
-
     private void RunDeferredClaimedCompile()
     {
         if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
@@ -3780,14 +3585,7 @@ internal sealed class MetalProgram : IProgram
                 Interlocked.CompareExchange(ref _demandEscalated, 1, 0) == 0)
             {
                 Volatile.Write(ref _deferredQueued, 1);
-                if (!_isCompute && _shaderCache != null && _shaderCache.StagePool.IsDiskBacked)
-                {
-                    _scheduler.EnqueueFastHit(RunFastHitOrForwardDeferredCompile, ticket);
-                }
-                else
-                {
-                    _scheduler.EnqueueUrgent(RunDeferredClaimedCompile, ticket);
-                }
+                _scheduler.EnqueueUrgent(RunDeferredClaimedCompile, ticket);
             }
             else
             {
@@ -3847,14 +3645,7 @@ internal sealed class MetalProgram : IProgram
                 Interlocked.CompareExchange(ref _demandEscalated, 1, 0) == 0)
             {
                 Volatile.Write(ref _deferredQueued, 1);
-                if (!_isCompute && _shaderCache != null && _shaderCache.StagePool.IsDiskBacked)
-                {
-                    _scheduler.EnqueueFastHit(RunFastHitOrForwardDeferredCompile, ticket);
-                }
-                else
-                {
-                    _scheduler.EnqueueUrgent(RunDeferredClaimedCompile, ticket);
-                }
+                _scheduler.EnqueueUrgent(RunDeferredClaimedCompile, ticket);
             }
             else
             {
@@ -3877,17 +3668,11 @@ internal sealed class MetalProgram : IProgram
         }
 
         if (Volatile.Read(ref _compileClaimed) == 0 &&
-            Volatile.Read(ref ticket.Started) == 0)
+            Volatile.Read(ref ticket.Started) == 0 &&
+            _scheduler.AreDemandWorkersSaturated)
         {
-            bool onFastHit = Volatile.Read(ref ticket.OnFastHit) != 0;
-            bool laneSaturated = onFastHit
-                ? (_scheduler.BusyFastHitWorkers > 0 && _scheduler.FastHitPendingCount >= 2)
-                : (_scheduler.BusyDemandWorkers >= _scheduler.DemandWorkerCount);
-            if (laneSaturated)
-            {
-                Interlocked.Add(ref ticket.Hits, 16);
-                return IsNativeReady;
-            }
+            Interlocked.Add(ref ticket.Hits, 16);
+            return IsNativeReady;
         }
 
         long start = Stopwatch.GetTimestamp();
