@@ -907,6 +907,10 @@ extern "C" void NeoHinokiNotifyGuestSwap(void) {
 extern "C" {
 
 void v3k_recover_audio(void) {}
+void v3k_audio_device_opened(void) {}
+void v3k_audio_device_closed(void) {}
+void v3k_pipeline_warmup_started(unsigned) {}
+void v3k_trophy_unlocked(const char *, const char *, int, const uint8_t *, uint32_t) {}
 
 bool v3k_ram_helpers_enabled(void) { return false; }
 bool v3k_ram_helpers_bundled(void) { return false; }
