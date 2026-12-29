@@ -137,6 +137,13 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
         (void)GetDepthBlitPipeline(MTLPixelFormatDepth32Float_Stencil8, true, true);
         (void)GetStencilBitPipeline(MTLPixelFormatDepth32Float_Stencil8, true);
         (void)GetPacked16Pipeline(MTLPixelFormatRGBA8Unorm);
+        if (instance.GetTraits(VideoCore::PixelFormat::RGB565).native ==
+            MTLPixelFormatB5G6R5Unorm) {
+            (void)GetColorBlitPipeline(MTLPixelFormatB5G6R5Unorm, false);
+            (void)GetColorBlitPipeline(MTLPixelFormatB5G6R5Unorm, true);
+            (void)GetClearColorPipeline(MTLPixelFormatB5G6R5Unorm);
+            (void)GetPacked16Pipeline(MTLPixelFormatB5G6R5Unorm);
+        }
     }
 }
 

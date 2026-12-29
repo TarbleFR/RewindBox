@@ -1317,10 +1317,16 @@ TextureRuntime::PinnedTexture::~PinnedTexture() {
 }
 
 bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_level, u32 src_layer) {
+    const auto is_rgb_only = [](PixelFormat pf) noexcept {
+        return pf == PixelFormat::RGB565 || pf == PixelFormat::RGB8;
+    };
+    const bool format_compat =
+        (source.traits.native == dest.traits.native) ||
+        (is_rgb_only(source.pixel_format) && is_rgb_only(dest.pixel_format));
     if (!source.HasPendingClear() || &source == &dest || src_level != 0 || src_layer != 0 ||
         source.sample_count != 1 || dest.sample_count != 1 || source.IsCustom() ||
         dest.IsCustom() || source.type != SurfaceType::Color || dest.type != SurfaceType::Color ||
-        source.traits.native != dest.traits.native || dest.levels != 1 ||
+        !format_compat || dest.levels != 1 ||
         dest.texture_type != TextureType::Texture2D) {
         return false;
     }
@@ -2025,11 +2031,17 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         src_w == dst_w && src_h == dst_h &&
         std::max(src.left, src.right) <= source.GetScaledWidth() &&
         std::max(src.bottom, src.top) <= source.GetScaledHeight();
-    if (exact_color_copy && whole_dest && source.traits.native == dest.traits.native &&
+    const auto is_rgb_only = [](PixelFormat pf) noexcept {
+        return pf == PixelFormat::RGB565 || pf == PixelFormat::RGB8;
+    };
+    const bool format_compat =
+        (source.traits.native == dest.traits.native) ||
+        (is_rgb_only(source.pixel_format) && is_rgb_only(dest.pixel_format));
+    if (exact_color_copy && whole_dest && format_compat &&
         source.levels == 1) {
         source.awaiting_first_write_after_blit = true;
     }
-    if (exact_color_copy && whole_dest && source.traits.native == dest.traits.native &&
+    if (exact_color_copy && whole_dest && format_compat &&
         source.levels == 1 && source.partial_detach_streak < 2u) {
         source.EnsureMaterialized();
         id<MTLTexture> src_tex = source.Texture();
@@ -3444,6 +3456,37 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                 return;
             }
         } else if (pixel_format != PixelFormat::D24S8 &&
+                   traits.native == MTLPixelFormatB5G6R5Unorm && px_count > 0 &&
+                   staging.size >= px_count * 2ULL) {
+            const u8* ptr = staging.mapped.data();
+            u16 first = 0;
+            std::memcpy(&first, ptr, 2);
+            bool uniform = true;
+            for (u64 i = 1; i < px_count; ++i) {
+                u16 v = 0;
+                std::memcpy(&v, ptr + i * 2ULL, 2);
+                if (v != first) {
+                    uniform = false;
+                    break;
+                }
+            }
+            if (uniform) {
+                has_upper_pad_write = false;
+                const u32 r5 = (first >> 11u) & 0x1Fu;
+                const u32 g6 = (first >> 5u) & 0x3Fu;
+                const u32 b5 = first & 0x1Fu;
+                VideoCore::ClearValue cv{};
+                cv.color = {
+                    static_cast<f32>(r5) / 31.0f,
+                    static_cast<f32>(g6) / 63.0f,
+                    static_cast<f32>(b5) / 31.0f,
+                    1.0f,
+                };
+                InvalidateUploadedAlpha();
+                SetPendingClear(cv);
+                return;
+            }
+        } else if (pixel_format != PixelFormat::D24S8 &&
                    traits.native == MTLPixelFormatRGBA8Unorm && px_count > 0 &&
                    staging.size >= px_count * 4ULL) {
             const u8* ptr = staging.mapped.data();
@@ -3524,7 +3567,8 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     if (IsDepthFormat(traits.native) || IsCustom() || texture_type != TextureType::Texture2D ||
         upload.texture_level >= Surface::kMaxTrackedAlphaLevels) {
         InvalidateUploadedAlpha();
-    } else if (traits.native == MTLPixelFormatRGBA8Unorm && GetInternalBytesPerPixel() == 4u) {
+    } else if ((traits.native == MTLPixelFormatRGBA8Unorm && GetInternalBytesPerPixel() == 4u) ||
+               (traits.native == MTLPixelFormatB5G6R5Unorm && GetInternalBytesPerPixel() == 2u)) {
         const bool is_opaque_fmt =
             pixel_format == PixelFormat::RGB8 || pixel_format == PixelFormat::RGB565 ||
             pixel_format == PixelFormat::ETC1 || pixel_format == PixelFormat::RG8 ||
@@ -3931,6 +3975,25 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
             const u32 packed = s | (d24 << 8u);
             auto* dst32 = reinterpret_cast<u32*>(staging.mapped.data());
             std::fill(dst32, dst32 + px_count, packed);
+            runtime.download_buffer.Commit(staging.size);
+            return;
+        }
+        if (traits.native == MTLPixelFormatB5G6R5Unorm && staging.size >= px_count * 2u) {
+            const u16 r5 = static_cast<u16>(std::clamp<s32>(
+                static_cast<s32>(std::lround(std::clamp(pending_clear_value.color[0], 0.0f, 1.0f) *
+                                             31.0f)),
+                0, 31));
+            const u16 g6 = static_cast<u16>(std::clamp<s32>(
+                static_cast<s32>(std::lround(std::clamp(pending_clear_value.color[1], 0.0f, 1.0f) *
+                                             63.0f)),
+                0, 63));
+            const u16 b5 = static_cast<u16>(std::clamp<s32>(
+                static_cast<s32>(std::lround(std::clamp(pending_clear_value.color[2], 0.0f, 1.0f) *
+                                             31.0f)),
+                0, 31));
+            const u16 packed = static_cast<u16>((r5 << 11u) | (g6 << 5u) | b5);
+            auto* dst16 = reinterpret_cast<u16*>(staging.mapped.data());
+            std::fill(dst16, dst16 + px_count, packed);
             runtime.download_buffer.Commit(staging.size);
             return;
         }

@@ -1021,6 +1021,15 @@ void PipelineCache::PrewarmFromManifest() {
         r.st.is_trivial_vs = (flags & 1u) != 0;
         r.st.is_shadow_rendering = (flags & 2u) != 0;
         r.in_archive = (flags & 4u) != 0;
+        if (!r.st.is_shadow_rendering &&
+            r.st.attachments.color != VideoCore::PixelFormat::Invalid) {
+            const u32 expected_color_fmt =
+                static_cast<u32>(instance.GetTraits(r.st.attachments.color).native);
+            if (expected_color_fmt != static_cast<u32>(MTLPixelFormatInvalid) &&
+                r.color_fmt != expected_color_fmt) {
+                continue;
+            }
+        }
         const bool is_m4 = instance.IsMetal4Active();
         if (is_m4) {
             r.st.attachments.depth = VideoCore::PixelFormat::Invalid;
