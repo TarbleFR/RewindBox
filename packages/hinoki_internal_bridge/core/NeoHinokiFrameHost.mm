@@ -84,7 +84,7 @@ VkSurfaceKHR NeoHinokiFrameHost::create_surface(VkInstance instance) const {
         return VK_NULL_HANDLE;
     VkMetalSurfaceCreateInfoEXT info{};
     info.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
-    info.pLayer = reinterpret_cast<const CAMetalLayer *>(layer_);
+    info.pLayer = (__bridge CAMetalLayer *)layer_;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     if (fn(instance, &info, nullptr, &surface) != VK_SUCCESS)
         return VK_NULL_HANDLE;
