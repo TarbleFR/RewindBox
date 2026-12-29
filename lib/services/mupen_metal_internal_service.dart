@@ -21,22 +21,22 @@ import 'retro_achievements_session_service.dart';
 
 /// Nintendo 64 emulation engine selection.
 ///
-/// [metalNative] is the default engine (`MupenMetalCore.framework`, native
-/// Apple Metal 4 on iOS 26+ with Metal 3 fallback on iOS 18–25).
-/// [libretro] keeps the existing embedded Libretro `mupen64plus_next` core
-/// intact as a user-selectable backup sharing canonical `.srm` saves.
+/// [libretro] is the default engine (embedded Libretro `mupen64plus_next` core).
+/// [metalNative] offers the standalone native Apple Metal 4 engine
+/// (`MupenMetalCore.framework`, automatic Metal 3 fallback on iOS 18–25) as a
+/// user-selectable second choice sharing canonical `.srm` saves.
 enum N64EngineBackend {
-  /// Standalone Apple Metal 4 native Nintendo 64 engine (default).
-  metalNative,
-
-  /// Existing embedded Libretro Mupen64Plus-Next core (user-selectable backup).
+  /// Existing embedded Libretro Mupen64Plus-Next core (default).
   libretro,
+
+  /// Standalone Apple Metal 4 native Nintendo 64 engine (opt-in second choice).
+  metalNative,
 }
 
 /// Complete persisted settings for RewindBox's Mupen64Plus Metal 4 Native N64 engine.
 class MupenMetalSettings {
   const MupenMetalSettings({
-    this.backend = N64EngineBackend.metalNative,
+    this.backend = N64EngineBackend.libretro,
     this.resolutionScale = 4, // 1..12 (default 4x = 1280x960)
     this.aspectMode = 0, // 0=4:3, 1=16:9 Adjusted, 2=16:9 Stretch, 3=Full, 4=Integer
     this.msaaSamples = 0, // 0=Off, 2=2x, 4=4x
@@ -128,8 +128,10 @@ class MupenMetalSettings {
   factory MupenMetalSettings.fromJson(Map<String, dynamic> j) {
     N64EngineBackend parseBackend(Object? v) {
       final s = v?.toString() ?? '';
-      if (s == N64EngineBackend.libretro.name) return N64EngineBackend.libretro;
-      return N64EngineBackend.metalNative;
+      if (s == N64EngineBackend.metalNative.name) {
+        return N64EngineBackend.metalNative;
+      }
+      return N64EngineBackend.libretro;
     }
 
     int i(String k, int d) => (j[k] as num?)?.toInt() ?? d;
@@ -260,12 +262,14 @@ class MupenMetalLaunchOutcome {
 }
 
 /// Manages RewindBox's standalone native Apple Metal 4 Nintendo 64 engine
-/// (`MupenMetalCore.framework`), default engine for Nintendo 64 while keeping
-/// embedded Libretro `mupen64plus_next` intact as a user-selectable backup
+/// (`MupenMetalCore.framework`), available as an opt-in second choice while
+/// embedded Libretro `mupen64plus_next` remains the default Nintendo 64 engine
 /// sharing canonical `.srm` saves (`Documents/Libretro/Saves`).
 abstract final class MupenMetalInternalService {
   static const String sessionExecutable = 'ios_mupen_metal_internal';
   static const String _prefSettingsJson = 'n64_mupen_metal_settings_v1';
+  static const String _prefDefaultLibretroMigrated =
+      'n64_mupen_metal_default_libretro_v2';
   static const int _jitArenaBytes = 32 * 1024 * 1024;
   static final _log = LoggerService.instance;
   static StreamSubscription<Map<String, dynamic>>? _livePersistSub;
@@ -358,11 +362,28 @@ abstract final class MupenMetalInternalService {
   static Future<MupenMetalSettings> loadSettings() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final migrated = prefs.getBool(_prefDefaultLibretroMigrated) ?? false;
       final raw = prefs.getString(_prefSettingsJson);
-      if (raw == null || raw.isEmpty) return MupenMetalSettings.defaults;
+      if (raw == null || raw.isEmpty) {
+        if (!migrated) {
+          await prefs.setBool(_prefDefaultLibretroMigrated, true);
+        }
+        return MupenMetalSettings.defaults;
+      }
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic>) {
-        return MupenMetalSettings.fromJson(decoded);
+        var settings = MupenMetalSettings.fromJson(decoded);
+        if (!migrated) {
+          if (settings.backend != N64EngineBackend.libretro) {
+            settings = settings.copyWith(backend: N64EngineBackend.libretro);
+            await prefs.setString(
+              _prefSettingsJson,
+              jsonEncode(settings.toJson()),
+            );
+          }
+          await prefs.setBool(_prefDefaultLibretroMigrated, true);
+        }
+        return settings;
       }
       return MupenMetalSettings.defaults;
     } catch (_) {
@@ -373,11 +394,12 @@ abstract final class MupenMetalInternalService {
   static Future<void> saveSettings(MupenMetalSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefSettingsJson, jsonEncode(settings.toJson()));
+    await prefs.setBool(_prefDefaultLibretroMigrated, true);
   }
 
-  /// True when Metal 4 Native is selected (default) AND `MupenMetalCore.framework`
-  /// is bundled on this iOS build. Otherwise returns false so launch falls through
-  /// cleanly to the Libretro `mupen64plus_next` backup core.
+  /// True only when Metal 4 Native is explicitly chosen (second choice) AND
+  /// `MupenMetalCore.framework` is bundled on this iOS build. Otherwise returns
+  /// false so launch uses the default Libretro `mupen64plus_next` core.
   static Future<bool> shouldLaunchMetalNative(SystemModel system) async {
     if (!Platform.isIOS || !isNintendo64System(system)) return false;
     final settings = await loadSettings();

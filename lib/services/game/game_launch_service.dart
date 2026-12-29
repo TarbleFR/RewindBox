@@ -817,8 +817,8 @@ class GameLaunchService {
         // DESMUME_METAL_INTERNAL_END: embedded_nds_metal_route
 
         // MUPEN_METAL_INTERNAL_BEGIN: embedded_n64_metal_route
-        // Standalone Apple Metal 4 Nintendo 64 engine (default for Nintendo 64;
-        // coexists with Libretro Mupen64Plus-Next backup sharing canonical .srm saves).
+        // Standalone Apple Metal 4 Nintendo 64 engine (opt-in second choice;
+        // default Nintendo 64 route uses Libretro Mupen64Plus-Next below, sharing canonical .srm saves).
         if (MupenMetalInternalService.isNintendo64System(system) &&
             await EmbeddedEnginePolicy.instance.allowsSystem(system) &&
             await MupenMetalInternalService.shouldLaunchMetalNative(system)) {

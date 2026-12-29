@@ -126,7 +126,7 @@ class _LibretroN64MetalSettingsScreenState
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          // 1. Engine selector: Metal 4 Native (default) vs Libretro Mupen64Plus-Next (backup)
+          // 1. Engine selector: Libretro Mupen64Plus-Next (default) vs Metal 4 Native (second choice)
           _sectionCard(theme, _tr('Moteur Nintendo 64', 'Nintendo 64 Engine'), [
             ListTile(
               contentPadding: EdgeInsets.zero,
@@ -135,28 +135,34 @@ class _LibretroN64MetalSettingsScreenState
                 _avail.available
                     ? '${_avail.metal4Supported ? 'Metal 4' : 'Metal 3'} : ${_avail.metalDevice} (ABI v${_avail.abiVersion})'
                     : _tr(
-                        'MupenMetalCore.framework non embarqué dans cette build — bascule automatique sur Mupen64Plus-Next Libretro.',
-                        'MupenMetalCore.framework not bundled in this build — automatically falls back to Mupen64Plus-Next Libretro.',
+                        'MupenMetalCore.framework non embarqué dans cette build — Mupen64Plus-Next Libretro reste utilisé.',
+                        'MupenMetalCore.framework not bundled in this build — Mupen64Plus-Next Libretro remains active.',
                       ),
               ),
             ),
             SegmentedButton<N64EngineBackend>(
               segments: [
                 ButtonSegment(
-                  value: N64EngineBackend.metalNative,
-                  label: Text(
-                    _avail.metal4Supported
-                        ? _tr('Metal 4 Natif (Défaut)', 'Metal 4 Native (Default)')
-                        : _tr('Metal Natif (Défaut)', 'Metal Native (Default)'),
-                  ),
-                ),
-                ButtonSegment(
                   value: N64EngineBackend.libretro,
                   label: Text(
                     _tr(
-                      'Mupen64Plus Libretro (Backup)',
-                      'Mupen64Plus Libretro (Backup)',
+                      'Mupen64Plus Libretro (Défaut)',
+                      'Mupen64Plus Libretro (Default)',
                     ),
+                  ),
+                ),
+                ButtonSegment(
+                  value: N64EngineBackend.metalNative,
+                  label: Text(
+                    _avail.metal4Supported
+                        ? _tr(
+                            'Metal 4 Natif (Second choix)',
+                            'Metal 4 Native (Second choice)',
+                          )
+                        : _tr(
+                            'Metal Natif (Second choix)',
+                            'Metal Native (Second choice)',
+                          ),
                   ),
                 ),
               ],
@@ -167,8 +173,8 @@ class _LibretroN64MetalSettingsScreenState
             const SizedBox(height: 10),
             Text(
               _tr(
-                'Le moteur natif Apple Metal 4 (GLideN64 Metal 4, sans OpenGL ES ni Vulkan) remplace Mupen64Plus-Next Libretro par défaut. Vous pouvez repasser sur l’ancien moteur Libretro en secours à tout moment : les sauvegardes (.srm) restent partagées.',
-                'The native Apple Metal 4 engine (GLideN64 Metal 4, zero OpenGL ES or Vulkan) replaces Mupen64Plus-Next Libretro by default. You can switch back to the Libretro backup engine at any time: saves (.srm) remain shared.',
+                'Mupen64Plus-Next Libretro est le moteur Nintendo 64 par défaut. Le moteur natif Apple Metal 4 (GLideN64 Metal 4, sans OpenGL ES ni Vulkan) reste sélectionnable en second choix pendant sa mise au point : les sauvegardes (.srm) restent partagées.',
+                'Mupen64Plus-Next Libretro is the default Nintendo 64 engine. The native Apple Metal 4 engine (GLideN64 Metal 4, zero OpenGL ES or Vulkan) remains selectable as a second choice while under development: saves (.srm) remain shared.',
               ),
               style: theme.textTheme.bodySmall,
             ),
