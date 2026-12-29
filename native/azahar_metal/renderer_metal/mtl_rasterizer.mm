@@ -1262,9 +1262,9 @@ bool RasterizerMetal::TickFrame() {
     const u32 avail_mb = instance.Metrics().last_avail_ram_mb.load(std::memory_order_relaxed);
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
     const bool need_inter_scene_trim =
-        (avail_mb > 0u && avail_mb < 1600u) || (ram_x10 >= 24000u);
-    if (consecutive_zero_draw_frames == 20u && need_inter_scene_trim &&
-        frame_counter >= last_inter_race_trim_frame + 180u) {
+        (avail_mb > 0u) ? (avail_mb < 1800u || ram_x10 >= 32000u) : (ram_x10 >= 24000u);
+    if (consecutive_zero_draw_frames == 45u && need_inter_scene_trim &&
+        frame_counter >= last_inter_race_trim_frame + 600u) {
         last_inter_race_trim_frame = frame_counter;
         LOG_INFO(Render,
                  "Metal: proactive inter-scene RAM trim (footprint={:.1f} MiB, avail={} MiB)",
