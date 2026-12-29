@@ -179,7 +179,6 @@ bool LayerMatchesConfiguration(CAMetalLayer* layer, id<MTLDevice> device, MTLPix
 void ConfigureLayer(CAMetalLayer* layer, id<MTLDevice> device, MTLPixelFormat format,
                     CGSize drawable_size);
 MRCOwned<id<CAMetalDrawable>> NextDrawable(CAMetalLayer* layer);
-bool Metal4ShouldFlushBeforeDrawable();
 
 // Thread-safe background submission gate & GPU drain: prevents iOS
 // kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted kills when
@@ -1238,7 +1237,6 @@ struct Metal4ContextState
   std::atomic<u64> stats_self_heal_splits{0};
   std::atomic<u64> stats_next_drawable_us{0};
   std::atomic<u64> stats_next_drawable_calls{0};
-  std::atomic<u64> last_next_drawable_us{0};
   std::atomic<u64> stats_last_gpu_us{0};
   u32 gpu_sample_counter = 0;
   // Passive breakdown telemetry (zero locks, zero hot-path allocations):
@@ -2088,7 +2086,6 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.stats_self_heal_splits.store(0, std::memory_order_relaxed);
       ctx.stats_next_drawable_us.store(0, std::memory_order_relaxed);
       ctx.stats_next_drawable_calls.store(0, std::memory_order_relaxed);
-      ctx.last_next_drawable_us.store(0, std::memory_order_relaxed);
       ctx.stats_last_gpu_us.store(0, std::memory_order_relaxed);
       ctx.gpu_sample_counter = 0;
       ctx.stats_gpu_offscreen_us.store(0, std::memory_order_relaxed);
@@ -2325,7 +2322,6 @@ void Metal::Metal4Shutdown()
     ctx.timeline_seq.store(0, std::memory_order_release);
     ctx.completed_tick.store(0, std::memory_order_release);
     ctx.inflight_feedbacks.store(0, std::memory_order_release);
-    ctx.last_next_drawable_us.store(0, std::memory_order_relaxed);
   }
 }
 
@@ -3335,25 +3331,11 @@ MRCOwned<id<CAMetalDrawable>> Metal::NextDrawable(CAMetalLayer* layer)
     id<CAMetalDrawable> drawable = [layer nextDrawable];
     const double dt = CACurrentMediaTime() - t0;
     auto& ctx = GetMetal4();
-    u64 wait_us = 0;
     if (dt >= 0.0 && dt < 1.0)
-    {
-      wait_us = static_cast<u64>(dt * 1e6);
-      ctx.stats_next_drawable_us.fetch_add(wait_us, std::memory_order_relaxed);
-    }
-    else if (dt >= 1.0)
-    {
-      wait_us = 1000000u;
-    }
-    ctx.last_next_drawable_us.store(wait_us, std::memory_order_relaxed);
+      ctx.stats_next_drawable_us.fetch_add(static_cast<u64>(dt * 1e6), std::memory_order_relaxed);
     ctx.stats_next_drawable_calls.fetch_add(1, std::memory_order_relaxed);
     return drawable ? MRCRetain(drawable) : nullptr;
   }
-}
-
-bool Metal::Metal4ShouldFlushBeforeDrawable()
-{
-  return GetMetal4().last_next_drawable_us.load(std::memory_order_relaxed) >= 2000u;
 }
 
 namespace

@@ -14029,8 +14029,6 @@ def patch_metal_modernization(root: Path) -> None:
           '    // Keep native EFB + XFB + Present in ONE single Metal 4 command buffer and commit\n'
           '    // (eliminates 2nd [q4 commit:], feedback block, signalEvent, and inter-commit GPU gap).\n'
           '    m_offscreen_flushed_this_frame = false;\n'
-          '    if (Metal::Metal4ShouldFlushBeforeDrawable() && g_state_tracker->HasUnflushedData())\n'
-          '      m_offscreen_flushed_this_frame = g_state_tracker->FlushEncodersOffscreen4();\n'
           '    m_drawable = NextDrawable(m_layer);\n'
           '    if (!m_drawable)\n'
           '    {\n'
