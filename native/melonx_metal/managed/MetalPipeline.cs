@@ -617,14 +617,26 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (_renderPassActive)
         {
             CompleteCurrentPassAsyncState();
+            bool urgentFlush = Interlocked.Exchange(ref _urgentFlushOnPassEnd, 0) != 0;
             MetalRhiNative.CmdEndRenderPass(_device);
             _renderPassActive = false;
+            if (urgentFlush)
+            {
+                MetalRhiNative.CmdFlush(_device, waitCompleted: 0);
+                NotifyCommandBufferCommitted();
+            }
         }
         BeginRenderPassInternal(allowAttachmentless: false);
         if (_renderPassActive)
         {
+            bool urgentFlush = Interlocked.Exchange(ref _urgentFlushOnPassEnd, 0) != 0;
             MetalRhiNative.CmdEndRenderPass(_device);
             _renderPassActive = false;
+            if (urgentFlush)
+            {
+                MetalRhiNative.CmdFlush(_device, waitCompleted: 0);
+                NotifyCommandBufferCommitted();
+            }
         }
     }
 
@@ -639,8 +651,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _boundVbFirstSlot = uint.MaxValue;
             if (urgentFlush)
             {
+                MetalRhiNative.CmdFlush(_device, waitCompleted: 0);
                 NotifyCommandBufferCommitted();
-                return;
             }
             InvalidateComputeStageCache();
             return;

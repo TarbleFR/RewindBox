@@ -3220,6 +3220,7 @@ static inline void PrepareM4RenderDrawLocked(
 
 rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool waitCompleted) {
     EndActiveEncodersLocked(ctx);
+    ctx->urgentFlushRequested.store(false, std::memory_order_release);
     if (ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire)) {
         if (ctx->pendingPreloadBlit) {
             [ctx->pendingPreloadBlit endEncoding];
