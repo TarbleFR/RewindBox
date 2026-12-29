@@ -4060,7 +4060,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 }
             }
             AlphaRange primary_alpha = AlphaRange::Full();
-            if (accelerate) {
+            {
                 using Src = Pica::TexturingRegs::TevStageConfig::Source;
                 using Op = Pica::TexturingRegs::TevStageConfig::Operation;
                 const auto tev_stages = regs.texturing.GetTevStages();
@@ -4082,10 +4082,36 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                     }
                 }
                 if (alpha_reads_primary) {
-                    u8 pa_lo = 0u;
-                    u8 pa_hi = 255u;
-                    if (ResolvePrimaryColorAlpha(accelerate, pa_lo, pa_hi)) {
-                        primary_alpha = AlphaRange{pa_lo, pa_hi};
+                    if (accelerate) {
+                        u8 pa_lo = 0u;
+                        u8 pa_hi = 255u;
+                        if (ResolvePrimaryColorAlpha(accelerate, pa_lo, pa_hi)) {
+                            primary_alpha = AlphaRange{pa_lo, pa_hi};
+                        }
+                    } else if (!vertex_batch.empty() && vertex_batch.size() <= 256u) {
+                        u8 lo = 255u;
+                        u8 hi = 0u;
+                        bool ok = true;
+                        for (const auto& hv : vertex_batch) {
+                            if (!std::isfinite(hv.color.w)) {
+                                ok = false;
+                                break;
+                            }
+                            const f32 c = std::clamp(hv.color.w, 0.0f, 1.0f);
+                            const f32 scaled = c * 255.0f;
+                            const u8 rounded = RoundUnitToU8(c);
+                            u8 v_lo = rounded;
+                            u8 v_hi = rounded;
+                            if (std::fabs(scaled - std::round(scaled)) > 0.45f) {
+                                v_lo = (rounded > 0u) ? static_cast<u8>(rounded - 1u) : u8{0};
+                                v_hi = (rounded < 255u) ? static_cast<u8>(rounded + 1u) : u8{255};
+                            }
+                            lo = std::min(lo, v_lo);
+                            hi = std::max(hi, v_hi);
+                        }
+                        if (ok && lo <= hi) {
+                            primary_alpha = AlphaRange{lo, hi};
+                        }
                     }
                 }
             }
