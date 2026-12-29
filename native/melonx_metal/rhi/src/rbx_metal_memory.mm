@@ -4146,15 +4146,71 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
         }
 
         id<MTLTexture> dstTex = it->second.texture;
+        const void *preloadRootKey = it->second.rootKey
+            ? it->second.rootKey
+            : (it->second.parentTexKey
+                ? it->second.parentTexKey
+                : (it->second.texKey ? it->second.texKey : (__bridge const void *)dstTex));
+        const uint32_t absPreloadLevel = it->second.absBaseLevel + mip_level;
+        const uint32_t absPreloadSlice = it->second.absBaseSlice + slice;
         auto flushSameTexPreloadIfNeeded = [&]() -> bool {
-            if (rbx_metal::HasPendingPreloadLocked(ctx) &&
-                it->second.lastPreloadTag == ctx->pendingPreloadTag) {
+            if (!rbx_metal::HasPendingPreloadLocked(ctx)) {
+                return true;
+            }
+            bool needsFlush = (it->second.lastPreloadTag == ctx->pendingPreloadTag);
+            if (!needsFlush) {
+                for (const auto &e : ctx->m4PendingPreloadTexSubres) {
+                    if (e.rootTexKey == preloadRootKey) {
+                        needsFlush = true;
+                        break;
+                    }
+                }
+            }
+            if (needsFlush) {
                 rbx_metal::FlushPendingPreloadLocked(ctx, false);
                 it = ctx->textures.find(texture);
                 if (it == ctx->textures.end() || !it->second.texture) {
                     return false;
                 }
                 dstTex = it->second.texture;
+                preloadRootKey = it->second.rootKey
+                    ? it->second.rootKey
+                    : (it->second.parentTexKey
+                        ? it->second.parentTexKey
+                        : (it->second.texKey ? it->second.texKey : (__bridge const void *)dstTex));
+            }
+            return true;
+        };
+        auto flushPreloadIfColliding = [&](uint8_t uploadKind) -> bool {
+            if (!rbx_metal::HasPendingPreloadLocked(ctx)) {
+                return true;
+            }
+            bool foundSameRoot = false;
+            bool collisionOrMix = (ctx->m4PendingPreloadTexSubres.size() >= 256u);
+            for (const auto &e : ctx->m4PendingPreloadTexSubres) {
+                if (e.rootTexKey == preloadRootKey) {
+                    foundSameRoot = true;
+                    if (e.kind != uploadKind || (e.absLevel == absPreloadLevel && e.absSlice == absPreloadSlice)) {
+                        collisionOrMix = true;
+                        break;
+                    }
+                }
+            }
+            if (!collisionOrMix && !foundSameRoot && it->second.lastPreloadTag == ctx->pendingPreloadTag) {
+                collisionOrMix = true;
+            }
+            if (collisionOrMix) {
+                rbx_metal::FlushPendingPreloadLocked(ctx, false);
+                it = ctx->textures.find(texture);
+                if (it == ctx->textures.end() || !it->second.texture) {
+                    return false;
+                }
+                dstTex = it->second.texture;
+                preloadRootKey = it->second.rootKey
+                    ? it->second.rootKey
+                    : (it->second.parentTexKey
+                        ? it->second.parentTexKey
+                        : (it->second.texKey ? it->second.texKey : (__bridge const void *)dstTex));
             }
             return true;
         };
@@ -4266,10 +4322,16 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             return RBX_METAL_ERR_INVALID_ARG;
         }
         MTLPixelFormat mtlFmt = [dstTex pixelFormat];
-        if (!is1D &&
+        const bool isSplitDepthStencilUpload =
+            !is1D &&
             (it->second.pixelFormat == RBX_METAL_FMT_D24_UNORM_S8 ||
              it->second.pixelFormat == RBX_METAL_FMT_D32_FLOAT_S8) &&
-            mtlFmt == MTLPixelFormatDepth32Float_Stencil8) {
+            mtlFmt == MTLPixelFormatDepth32Float_Stencil8;
+        const uint8_t preloadUploadKind = isEmulatedBc ? 2u : (isSplitDepthStencilUpload ? 3u : 1u);
+        if (canPreload && !flushPreloadIfColliding(preloadUploadKind)) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
+        if (isSplitDepthStencilUpload) {
             bool isD24 = (it->second.pixelFormat == RBX_METAL_FMT_D24_UNORM_S8);
             uint64_t srcTexelBytes = isD24 ? 4ull : 8ull;
             uint64_t srcRowBytes = std::max<uint64_t>(bytes_per_row, static_cast<uint64_t>(width) * srcTexelBytes);
@@ -4389,6 +4451,8 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             if (usedPreloadDs) {
                 it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
                 it->second.lastPreloadTag = ctx->pendingPreloadTag;
+                ctx->m4PendingPreloadTexSubres.push_back(
+                    rbx_metal::PendingPreloadTexSubres{preloadRootKey, absPreloadLevel, absPreloadSlice, preloadUploadKind});
                 rbx_metal::MarkTextureGpuWrittenLocked(ctx, texture, boundSeq);
             } else {
                 it->second.lastActiveCmdTag = ctx->activeCmdTag;
@@ -4546,6 +4610,8 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             if (usedPreloadBc) {
                 it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
                 it->second.lastPreloadTag = ctx->pendingPreloadTag;
+                ctx->m4PendingPreloadTexSubres.push_back(
+                    rbx_metal::PendingPreloadTexSubres{preloadRootKey, absPreloadLevel, absPreloadSlice, preloadUploadKind});
                 rbx_metal::MarkTextureGpuWrittenLocked(ctx, texture, boundSeq);
             } else {
                 it->second.lastActiveCmdTag = ctx->activeCmdTag;
@@ -4597,6 +4663,8 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
         if (usedPreload) {
             it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
             it->second.lastPreloadTag = ctx->pendingPreloadTag;
+            ctx->m4PendingPreloadTexSubres.push_back(
+                rbx_metal::PendingPreloadTexSubres{preloadRootKey, absPreloadLevel, absPreloadSlice, preloadUploadKind});
             rbx_metal::MarkTextureGpuWrittenLocked(ctx, texture, boundSeq);
         } else {
             it->second.lastActiveCmdTag = ctx->activeCmdTag;

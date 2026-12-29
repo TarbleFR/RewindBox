@@ -361,6 +361,13 @@ struct PendingBcTexCopy {
     bool dstInBindless = true;
 };
 
+struct PendingPreloadTexSubres {
+    const void *rootTexKey = nullptr;
+    uint32_t absLevel = 0u;
+    uint32_t absSlice = 0u;
+    uint8_t kind = 0u; // 1 = blit, 2 = bc, 3 = ds
+};
+
 enum class HeapClass : uint8_t {
     SmallSharedBuffer = 0,
     SmallPrivateTexture = 1,
@@ -1051,6 +1058,7 @@ struct DeviceContext {
     bool m4PreloadDispatchOverflow = false;
     std::vector<PendingBcTexCopy> m4PendingBcCopies;
     std::vector<PendingBcTexCopy> m4PendingPreloadBcCopies;
+    std::vector<PendingPreloadTexSubres> m4PendingPreloadTexSubres;
     bool m4FlushingBcCopies = false;
     std::vector<M4BlitRange> m4ComputeDispatchWrittenRanges;
     std::vector<M4BlitRange> m4ComputeDispatchReadRanges;

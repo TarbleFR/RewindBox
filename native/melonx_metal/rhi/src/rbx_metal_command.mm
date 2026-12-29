@@ -1706,6 +1706,7 @@ static void ResetMetal4BarrierTrackingLocked(DeviceContext *ctx, bool clearCommi
     ctx->m4PreloadDispatchOverflow = false;
     ctx->m4PendingBcCopies.clear();
     ctx->m4PendingPreloadBcCopies.clear();
+    ctx->m4PendingPreloadTexSubres.clear();
     ctx->m4ComputeDispatchWrittenRanges.clear();
     ctx->m4ComputeDispatchReadRanges.clear();
     ctx->m4ComputeDispatchOpaque = false;
@@ -1900,6 +1901,7 @@ void DiscardActiveMetal4CmdsLocked(DeviceContext *ctx) {
             ctx->pendingPreloadEnc4 = nil;
         }
         ctx->m4PendingPreloadBcCopies.clear();
+        ctx->m4PendingPreloadTexSubres.clear();
         ctx->m4PendingBcCopies.clear();
         if (ctx->preloadM4Slot >= 0) {
             DiscardMetal4SlotLocked(ctx, ctx->preloadM4Slot);
@@ -3225,6 +3227,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
         }
         ctx->pendingPreloadCmd = nil;
         DiscardActiveMetal4CmdsLocked(ctx);
+        ctx->m4PendingPreloadTexSubres.clear();
         ctx->argRingActiveDirty = false;
         ctx->uploadRingActiveDirty = false;
         ctx->privateScratchRingActiveDirty = false;
@@ -3260,6 +3263,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             ctx->m4PreloadDispatchWrittenRanges.clear();
             ctx->m4PreloadDispatchReadRanges.clear();
             ctx->m4PreloadDispatchOverflow = false;
+            ctx->m4PendingPreloadTexSubres.clear();
             coalescedPreloadSlotIdx = ctx->preloadM4Slot;
             coalescedPreloadCb4 = ctx->pendingPreloadCmd4;
             ctx->preloadM4Slot = -1;
@@ -3564,6 +3568,7 @@ void FlushPendingPreloadLocked(DeviceContext *ctx, bool attachFenceBeforeActive)
             ctx->m4PreloadDispatchWrittenRanges.clear();
             ctx->m4PreloadDispatchReadRanges.clear();
             ctx->m4PreloadDispatchOverflow = false;
+            ctx->m4PendingPreloadTexSubres.clear();
             uint32_t preStages = ctx->m4PreloadHadDispatch ? (kM4StageBlit | kM4StageDispatch) : kM4StageBlit;
             ctx->m4PreloadHadDispatch = false;
             if (ctx->pendingPreloadCmd4) {
@@ -3604,6 +3609,7 @@ void FlushPendingPreloadLocked(DeviceContext *ctx, bool attachFenceBeforeActive)
     if (ctx->pendingPreloadCmd) {
         id<MTLCommandBuffer> preloadCmd = ctx->pendingPreloadCmd;
         ctx->pendingPreloadCmd = nil;
+        ctx->m4PendingPreloadTexSubres.clear();
         uint64_t flushedTag = ctx->pendingPreloadTag;
         if (++ctx->pendingPreloadTag == 0ull) {
             ctx->pendingPreloadTag = 1ull;
