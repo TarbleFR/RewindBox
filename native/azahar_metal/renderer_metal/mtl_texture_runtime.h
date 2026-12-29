@@ -235,6 +235,7 @@ public:
 
     void DetachAndCopyForPartialWrite(Surface& surface);
     bool PropagateClear(Surface& source, Surface& dest, u32 src_level, u32 src_layer);
+    bool TryZeroCopyIdentityPin(Surface& source, Surface& dest);
 
 #ifdef __OBJC__
     void RetireTexture(id<MTLTexture> tex);
@@ -732,6 +733,8 @@ public:
     u64 last_full_clear_discard_frame{0};
     bool has_upper_pad_write{false};
     u32 partial_detach_streak{0};
+    u64 last_identity_pin_frame{0};
+    u32 identity_pin_detach_streak{0};
     u64 last_render_frame{~u64{0}};
     u32 render_frame_count{0};
     static constexpr u32 kMaxTrackedAlphaLevels = 12u;

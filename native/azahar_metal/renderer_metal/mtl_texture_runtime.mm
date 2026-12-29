@@ -1090,7 +1090,10 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
         for (Surface* s : live_surfaces) {
             if (!s) continue;
             const bool is_idle = (frame_number >= s->last_used_frame + idle_frames);
-            const bool bypass_tier2 = (s->partial_detach_streak >= 2u);
+            const bool active_identity_pin =
+                (s->last_identity_pin_frame != 0u &&
+                 frame_number <= s->last_identity_pin_frame + 60u);
+            const bool bypass_tier2 = (s->partial_detach_streak >= 2u) && !active_identity_pin;
             const bool trim_extra_slots =
                 is_idle || bypass_tier2 ||
                 (frame_number >= s->last_slot_alloc_frame + extra_slot_frames);
@@ -1336,12 +1339,79 @@ bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_leve
     return true;
 }
 
+bool TextureRuntime::TryZeroCopyIdentityPin(Surface& source, Surface& dest) {
+    if (&source == &dest) {
+        return false;
+    }
+    source.EnsureMaterialized();
+    id<MTLTexture> src_tex = source.Texture();
+    if (!src_tex) {
+        return false;
+    }
+    const u32 sw = source.GetScaledWidth();
+    const u32 sh = source.GetScaledHeight();
+    if (sw == 0u || sh == 0u || sw != dest.GetScaledWidth() || sh != dest.GetScaledHeight()) {
+        return false;
+    }
+    if (renderpass_cache.UsesTexture(src_tex)) {
+        renderpass_cache.EndRenderingAndFlushIfMajor();
+    } else if (id<MTLTexture> dst_tex = dest.Texture();
+               dst_tex && renderpass_cache.UsesTexture(dst_tex)) {
+        renderpass_cache.EndRendering();
+    }
+    dest.ClearPreStagedDepth();
+    dest.populated_by_copy = false;
+    dest.has_pending_clear = false;
+    dest.pending_clear_w = 0u;
+    dest.pending_clear_h = 0u;
+    dest.ClearDeferredBlit();
+    dest.InvalidateUniformClear();
+    dest.InvalidateOuterPadClear();
+    dest.InvalidateUploadedAlpha();
+    dest.MarkCopyViewDirty();
+    if (dest.IsPinned()) {
+        dest.RotateSlot();
+    }
+    if (dest.width == 256u && dest.height == 512u && source.width == 256u &&
+        source.height == 512u) {
+        dest.has_upper_pad_write = source.has_upper_pad_write;
+    } else if (dest.width == 128u && dest.height == 256u && source.width == 128u &&
+               source.height == 256u) {
+        dest.has_upper_pad_write = source.has_upper_pad_write;
+    }
+    if (!source.current_pin || source.current_pin->texture != src_tex ||
+        source.current_pin->detached) {
+        source.current_pin = std::make_shared<PinnedTexture>();
+        source.current_pin->runtime = this;
+        source.current_pin->texture = src_tex;
+        source.current_pin->width = sw;
+        source.current_pin->height = sh;
+        source.current_pin->create_tick = GetResourceTick();
+        instance.RegisterAllocation(src_tex);
+    }
+    source.last_identity_pin_frame = current_frame;
+    source.last_used_frame = current_frame;
+    dest.last_used_frame = current_frame;
+    const Common::Rectangle<u32> full_rect{0u, sh, sw, 0u};
+    dest.deferred_blit = Surface::DeferredBlit{
+        .pin = source.current_pin,
+        .src_rect = full_rect,
+        .dst_rect = full_rect,
+    };
+    return true;
+}
+
 void TextureRuntime::DetachAndCopyForPartialWrite(Surface& surface) {
     if (!surface.IsPinned()) {
         return;
     }
     if (surface.partial_detach_streak < 16u) {
         ++surface.partial_detach_streak;
+    }
+    if (surface.last_identity_pin_frame != 0u &&
+        current_frame <= surface.last_identity_pin_frame + 2u &&
+        surface.identity_pin_detach_streak < 16u) {
+        ++surface.identity_pin_detach_streak;
     }
     auto old_pin = surface.current_pin;
     surface.RotateSlot();
@@ -2251,6 +2321,8 @@ Surface::Surface(Surface&& other) noexcept
       last_full_clear_discard_frame{std::exchange(other.last_full_clear_discard_frame, 0)},
       has_upper_pad_write{std::exchange(other.has_upper_pad_write, false)},
       partial_detach_streak{std::exchange(other.partial_detach_streak, 0)},
+      last_identity_pin_frame{std::exchange(other.last_identity_pin_frame, 0u)},
+      identity_pin_detach_streak{std::exchange(other.identity_pin_detach_streak, 0u)},
       last_render_frame{std::exchange(other.last_render_frame, ~u64{0})},
       render_frame_count{std::exchange(other.render_frame_count, 0u)},
       level_min_alpha{other.level_min_alpha},
@@ -2649,6 +2721,8 @@ void Surface::PrepareForRecycle() noexcept {
     last_full_clear_discard_frame = 0u;
     has_upper_pad_write = false;
     partial_detach_streak = 0;
+    last_identity_pin_frame = 0u;
+    identity_pin_detach_streak = 0u;
     last_render_frame = ~u64{0};
     render_frame_count = 0u;
     InvalidateUploadedAlpha();
@@ -3023,6 +3097,26 @@ id<MTLTexture> Surface::SampleView(Type view_type) noexcept {
         runtime.MarkFullClearDepthRead(addr, width, height, 300u);
         single_pass_clear_streak = 0;
         ResetFullClearDeadStoreStreaks();
+    } else if (view_type != Type::Base && deferred_blit.pin && deferred_blit.pin->texture &&
+               !HasPendingClear() && current == Type::Scaled && levels == 1 &&
+               texture_type == TextureType::Texture2D) {
+        const u32 sw = GetScaledWidth();
+        const u32 sh = GetScaledHeight();
+        const auto& db = deferred_blit;
+        const bool exact_full_pin =
+            sw > 0u && sh > 0u && db.pin->width == sw && db.pin->height == sh &&
+            static_cast<u32>(db.pin->texture.width) == sw &&
+            static_cast<u32>(db.pin->texture.height) == sh &&
+            db.pin->texture.pixelFormat == traits.native &&
+            db.src_rect.left == 0u && db.src_rect.bottom == 0u &&
+            db.src_rect.right == sw && db.src_rect.top == sh &&
+            db.dst_rect.left == 0u && db.dst_rect.bottom == 0u &&
+            db.dst_rect.right == sw && db.dst_rect.top == sh;
+        if (exact_full_pin) {
+            db.pin->last_read_tick = scheduler.CurrentTick();
+            runtime.FlushDeferredDepthCopiesForTexture(db.pin->texture);
+            return db.pin->texture;
+        }
     }
     EnsureMaterialized();
     if (view_type == Type::Base) {

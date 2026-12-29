@@ -1107,6 +1107,228 @@ bool EvaluateConstantTevColor(const Pica::RegsInternal& regs,
     return true;
 }
 
+bool EvaluateIdentityTex0Copy(const Pica::RegsInternal& regs,
+                              Pica::FramebufferRegs::LogicOp logic_op,
+                              bool alpha_unused) noexcept {
+    using TexturingRegs = Pica::TexturingRegs;
+    using Op = TexturingRegs::TevStageConfig::Operation;
+    using Src = TexturingRegs::TevStageConfig::Source;
+    using CMod = TexturingRegs::TevStageConfig::ColorModifier;
+    using AMod = TexturingRegs::TevStageConfig::AlphaModifier;
+    using LO = Pica::FramebufferRegs::LogicOp;
+
+    if (regs.texturing.fog_mode != TexturingRegs::FogMode::None || logic_op != LO::Copy) {
+        return false;
+    }
+
+    enum class Sym : u8 {
+        Zero,
+        One,
+        Tex0R,
+        Tex0G,
+        Tex0B,
+        Tex0A,
+        Other,
+    };
+    using Sym4 = std::array<Sym, 4>;
+    using Sym3 = std::array<Sym, 3>;
+
+    const auto inv_sym = [](Sym s) noexcept -> Sym {
+        if (s == Sym::Zero) return Sym::One;
+        if (s == Sym::One) return Sym::Zero;
+        return Sym::Other;
+    };
+    const auto const_sym = [](u32 v) noexcept -> Sym {
+        if (v == 0u) return Sym::Zero;
+        if (v == 255u) return Sym::One;
+        return Sym::Other;
+    };
+    const auto mul_sym = [](Sym a, Sym b) noexcept -> Sym {
+        if (a == Sym::Zero || b == Sym::Zero) return Sym::Zero;
+        if (a == Sym::One) return b;
+        if (b == Sym::One) return a;
+        return Sym::Other;
+    };
+    const auto add_sym = [](Sym a, Sym b) noexcept -> Sym {
+        if (a == Sym::Zero) return b;
+        if (b == Sym::Zero) return a;
+        if (a == Sym::One || b == Sym::One) return Sym::One;
+        return Sym::Other;
+    };
+    const auto sub_sym = [](Sym a, Sym b) noexcept -> Sym {
+        if (b == Sym::Zero) return a;
+        if (a == Sym::Zero) return Sym::Zero;
+        return Sym::Other;
+    };
+    const auto lerp_sym = [](Sym a, Sym b, Sym t) noexcept -> Sym {
+        if (t == Sym::One) return a;
+        if (t == Sym::Zero) return b;
+        if (a == b && a != Sym::Other) return a;
+        return Sym::Other;
+    };
+    const auto scale_sym = [](Sym s, u32 mult) noexcept -> Sym {
+        if (mult == 1u) return s;
+        if (s == Sym::Zero) return Sym::Zero;
+        if (s == Sym::One) return Sym::One;
+        return Sym::Other;
+    };
+    const auto op_operands = [](Op op) noexcept -> u32 {
+        switch (op) {
+        case Op::Replace:
+            return 1u;
+        case Op::Lerp:
+        case Op::MultiplyThenAdd:
+        case Op::AddThenMultiply:
+            return 3u;
+        default:
+            return 2u;
+        }
+    };
+
+    const u32 buf_raw = regs.texturing.tev_combiner_buffer_color.raw;
+    Sym4 cur{Sym::Zero, Sym::Zero, Sym::Zero, Sym::Zero};
+    Sym4 buf{Sym::Zero, Sym::Zero, Sym::Zero, Sym::Zero};
+    Sym4 next_buf{
+        const_sym(buf_raw & 0xFFu),
+        const_sym((buf_raw >> 8u) & 0xFFu),
+        const_sym((buf_raw >> 16u) & 0xFFu),
+        const_sym((buf_raw >> 24u) & 0xFFu),
+    };
+
+    const auto tev_stages = regs.texturing.GetTevStages();
+    for (u32 i = 0; i < 6 && i < tev_stages.size(); ++i) {
+        const auto& stage = tev_stages[i];
+        const Sym4 cconst{
+            const_sym(stage.const_r),
+            const_sym(stage.const_g),
+            const_sym(stage.const_b),
+            const_sym(stage.const_a),
+        };
+        const auto read_src = [&](Src eff) noexcept -> Sym4 {
+            switch (eff) {
+            case Src::Texture0:
+                return {Sym::Tex0R, Sym::Tex0G, Sym::Tex0B, Sym::Tex0A};
+            case Src::Constant:
+                return cconst;
+            case Src::Previous:
+                return cur;
+            case Src::PreviousBuffer:
+                return buf;
+            default:
+                return {Sym::Other, Sym::Other, Sym::Other, Sym::Other};
+            }
+        };
+        const auto eval_cmod = [&](Src raw, CMod mod) noexcept -> Sym3 {
+            const Src eff = (i == 0 && raw == Src::Previous) ? stage.color_source3.Value() : raw;
+            const Sym4 s = read_src(eff);
+            switch (mod) {
+            case CMod::SourceColor: return {s[0], s[1], s[2]};
+            case CMod::OneMinusSourceColor: return {inv_sym(s[0]), inv_sym(s[1]), inv_sym(s[2])};
+            case CMod::SourceAlpha: return {s[3], s[3], s[3]};
+            case CMod::OneMinusSourceAlpha: {
+                const Sym ia = inv_sym(s[3]);
+                return {ia, ia, ia};
+            }
+            case CMod::SourceRed: return {s[0], s[0], s[0]};
+            case CMod::OneMinusSourceRed: {
+                const Sym ir = inv_sym(s[0]);
+                return {ir, ir, ir};
+            }
+            case CMod::SourceGreen: return {s[1], s[1], s[1]};
+            case CMod::OneMinusSourceGreen: {
+                const Sym ig = inv_sym(s[1]);
+                return {ig, ig, ig};
+            }
+            case CMod::SourceBlue: return {s[2], s[2], s[2]};
+            case CMod::OneMinusSourceBlue: {
+                const Sym ib = inv_sym(s[2]);
+                return {ib, ib, ib};
+            }
+            default:
+                return {Sym::Other, Sym::Other, Sym::Other};
+            }
+        };
+        const auto eval_amod = [&](Src raw, AMod mod) noexcept -> Sym {
+            const Src eff = (i == 0 && raw == Src::Previous) ? stage.alpha_source3.Value() : raw;
+            const Sym4 s = read_src(eff);
+            switch (mod) {
+            case AMod::SourceAlpha: return s[3];
+            case AMod::OneMinusSourceAlpha: return inv_sym(s[3]);
+            case AMod::SourceRed: return s[0];
+            case AMod::OneMinusSourceRed: return inv_sym(s[0]);
+            case AMod::SourceGreen: return s[1];
+            case AMod::OneMinusSourceGreen: return inv_sym(s[1]);
+            case AMod::SourceBlue: return s[2];
+            case AMod::OneMinusSourceBlue: return inv_sym(s[2]);
+            default:
+                return Sym::Other;
+            }
+        };
+
+        const u32 cn = op_operands(stage.color_op);
+        const Sym3 c1 = eval_cmod(stage.color_source1, stage.color_modifier1);
+        const Sym3 c2 = (cn >= 2u) ? eval_cmod(stage.color_source2, stage.color_modifier2)
+                                   : Sym3{Sym::Zero, Sym::Zero, Sym::Zero};
+        const Sym3 c3 = (cn >= 3u) ? eval_cmod(stage.color_source3, stage.color_modifier3)
+                                   : Sym3{Sym::Zero, Sym::Zero, Sym::Zero};
+        Sym3 co{Sym::Other, Sym::Other, Sym::Other};
+        const auto combine = [&](Sym a, Sym b, Sym c, Op op) noexcept -> Sym {
+            switch (op) {
+            case Op::Replace: return a;
+            case Op::Modulate: return mul_sym(a, b);
+            case Op::Add: return add_sym(a, b);
+            case Op::Subtract: return sub_sym(a, b);
+            case Op::Lerp: return lerp_sym(a, b, c);
+            case Op::MultiplyThenAdd: return add_sym(mul_sym(a, b), c);
+            case Op::AddThenMultiply: return mul_sym(add_sym(a, b), c);
+            default: return Sym::Other;
+            }
+        };
+        for (int ch = 0; ch < 3; ++ch) {
+            co[ch] = combine(c1[ch], c2[ch], c3[ch], stage.color_op);
+        }
+        const u32 cmul = static_cast<u32>(stage.GetColorMultiplier());
+        const u32 amul = static_cast<u32>(stage.GetAlphaMultiplier());
+        const Sym3 new_rgb{
+            scale_sym(co[0], cmul),
+            scale_sym(co[1], cmul),
+            scale_sym(co[2], cmul),
+        };
+
+        Sym new_a = Sym::Other;
+        if (stage.color_op != Op::Dot3_RGBA) {
+            const u32 an = op_operands(stage.alpha_op);
+            const Sym a1 = eval_amod(stage.alpha_source1, stage.alpha_modifier1);
+            const Sym a2 = (an >= 2u) ? eval_amod(stage.alpha_source2, stage.alpha_modifier2)
+                                      : Sym::Zero;
+            const Sym a3 = (an >= 3u) ? eval_amod(stage.alpha_source3, stage.alpha_modifier3)
+                                      : Sym::Zero;
+            new_a = scale_sym(combine(a1, a2, a3, stage.alpha_op), amul);
+        }
+
+        cur = {new_rgb[0], new_rgb[1], new_rgb[2], new_a};
+        buf = next_buf;
+        if (i <= 3u) {
+            if (regs.texturing.tev_combiner_buffer_input.TevStageUpdatesCombinerBufferColor(i)) {
+                next_buf[0] = cur[0];
+                next_buf[1] = cur[1];
+                next_buf[2] = cur[2];
+            }
+            if (regs.texturing.tev_combiner_buffer_input.TevStageUpdatesCombinerBufferAlpha(i)) {
+                next_buf[3] = cur[3];
+            }
+        }
+    }
+
+    if (cur[0] != Sym::Tex0R || cur[1] != Sym::Tex0G || cur[2] != Sym::Tex0B) {
+        return false;
+    }
+    if (!alpha_unused && cur[3] != Sym::Tex0A) {
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& pica_,
@@ -4330,6 +4552,82 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             write_color_fb && bl.blend_enable == 0 && logic_op_overwrite &&
             (bl.color_write_mask & full_color_mask) == full_color_mask &&
             depth_always && stencil_always;
+    }
+
+    if (accelerate && !shadow_rendering && using_color_fb && !write_depth_fb &&
+        !write_stencil_fb && color_overwrite_eligible && !tex0_fb_fetch &&
+        framebuffer->color_id && framebuffer->ColorLevel() == 0u &&
+        regs.pipeline.num_vertices > 0u && regs.pipeline.num_vertices <= 6u &&
+        !Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs) &&
+        alpha_always_draw &&
+        regs.texturing.fog_mode == Pica::TexturingRegs::FogMode::None &&
+        (pipeline_cache.CurrentFSDiagBits() & PicaFsDiagBit::ProcTex) == 0u &&
+        !pipeline_cache.CurrentFSUsesFramebufferFetch() &&
+        pipeline_cache.CurrentFSUsedTexMask() == 0x01u &&
+        pipeline_info.state.blending.logic_op == Pica::FramebufferRegs::LogicOp::Copy &&
+        pipeline_info.state.blending.rgb_blend_emulation == 0 &&
+        pipeline_info.state.blending.alpha_blend_emulation == 0 &&
+        scissor_mode != Pica::RasterizerRegs::ScissorMode::Exclude &&
+        regs.texturing.main_config.texture0_enable != 0 &&
+        pica_textures_all[0].enabled &&
+        regs.texturing.texture0.type.Value() ==
+            Pica::TexturingRegs::TextureConfig::TextureType::Texture2D) {
+        using WrapMode = Pica::TexturingRegs::TextureConfig::WrapMode;
+        const PAddr t0_addr = pica_textures_all[0].config.GetPhysicalAddress();
+        const auto ws0 = pica_textures_all[0].config.wrap_s.Value();
+        const auto wt0 = pica_textures_all[0].config.wrap_t.Value();
+        const bool uses_border0 =
+            (ws0 == WrapMode::ClampToBorder || ws0 == WrapMode::ClampToBorder2 ||
+             wt0 == WrapMode::ClampToBorder || wt0 == WrapMode::ClampToBorder2);
+        const bool alpha_unused =
+            (fs_overrides & Pica::Shader::FSOverride::AlphaOutUnused) != 0u;
+        if (!uses_border0 && t0_addr != 0u && t0_addr != fb_color_addr &&
+            t0_addr != fb_depth_addr &&
+            EvaluateIdentityTex0Copy(regs, pipeline_info.state.blending.logic_op, alpha_unused)) {
+            // Look up source texture FIRST so SlotVector::Reserve() cannot dangle dst_surf.
+            const VideoCore::SurfaceId dst_color_id = framebuffer->color_id;
+            Surface& src_surf = res_cache.GetTextureSurface(pica_textures_all[0]);
+            Surface& dst_surf = res_cache.GetSurface(dst_color_id);
+            const u32 sw = src_surf.GetScaledWidth();
+            const u32 sh = src_surf.GetScaledHeight();
+            const bool compat =
+                &src_surf != &dst_surf && src_surf.addr != 0u &&
+                src_surf.sample_count == 1u && dst_surf.sample_count == 1u &&
+                !src_surf.IsCustom() && !dst_surf.IsCustom() &&
+                (src_surf.type == VideoCore::SurfaceType::Color ||
+                 src_surf.type == VideoCore::SurfaceType::Texture) &&
+                dst_surf.type == VideoCore::SurfaceType::Color &&
+                src_surf.pixel_format == dst_surf.pixel_format &&
+                src_surf.traits.native == dst_surf.traits.native &&
+                src_surf.width == dst_surf.width && src_surf.height == dst_surf.height &&
+                src_surf.res_scale == dst_surf.res_scale &&
+                pica_textures_all[0].config.width == src_surf.width &&
+                pica_textures_all[0].config.height == src_surf.height &&
+                src_surf.current == Type::Scaled && dst_surf.current == Type::Scaled &&
+                src_surf.levels == 1u && dst_surf.levels == 1u &&
+                src_surf.texture_type == VideoCore::TextureType::Texture2D &&
+                dst_surf.texture_type == VideoCore::TextureType::Texture2D &&
+                !src_surf.HasPendingClear() && !src_surf.HasDeferredBlit() &&
+                src_surf.identity_pin_detach_streak < 2u &&
+                (static_cast<u64>(sw) * static_cast<u64>(sh) >= 1'500'000ULL);
+            if (compat) {
+                u32 req_w = 0u;
+                u32 req_h = 0u;
+                if (GetRequiredClearExtent(&dst_surf, 0u, req_w, req_h) &&
+                    scissor.left == 0u && scissor.bottom == 0u &&
+                    scissor.right >= req_w && scissor.top >= req_h) {
+                    Tex0IdentityQuery id_q{static_cast<f32>(sw), static_cast<f32>(sh), false};
+                    const bool cov = EvaluateFullscreenQuadCoverage(
+                        is_indexed, req_w, req_h, pipeline_info.dynamic_info.depth_clamp,
+                        nullptr, &id_q);
+                    if (cov && id_q.is_identity &&
+                        runtime.TryZeroCopyIdentityPin(src_surf, dst_surf)) {
+                        vertex_batch.clear();
+                        return true;
+                    }
+                }
+            }
+        }
     }
 
     bool allow_feedback_swap = false;
