@@ -17953,7 +17953,7 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
     extractor_code = (
         'static bool TryExtractAdditiveTexQuadTap(\n'
         '    const u8* verts, size_t vert_bytes, u32 vertex_stride, u32 num_verts, u32 index_size,\n'
-        '    PrimitiveType prim_type, std::span<const SubmittedSampledTexture> sampled_textures,\n'
+        '    PrimitiveType prim_type, std::span<const VertexManagerBase::SubmittedSampledTexture> sampled_textures,\n'
         '    const PixelShaderConstants& ps_const, const VertexShaderConstants& vs_const,\n'
         '    AbstractGfx::AdditiveTexQuadTap* out_tap)\n'
         '{\n'
@@ -17968,15 +17968,15 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
         '      g_framebuffer_manager->GetEFBLayers() != 1u ||\n'
         '      g_gfx->GetCurrentFramebuffer() != g_framebuffer_manager->GetEFBFramebuffer())\n'
         '    return false;\n'
-        '  if (bpmem.genMode.cullmode != CullMode::None ||\n'
+        '  if (bpmem.genMode.cull_mode != CullMode::None ||\n'
         '      bpmem.zmode.test_enable || bpmem.zmode.update_enable)\n'
         '    return false;\n'
         '  if (!bpmem.blendmode.blend_enable || bpmem.blendmode.UseLogicOp() ||\n'
         '      bpmem.blendmode.subtract || !bpmem.blendmode.color_update ||\n'
         '      bpmem.blendmode.alpha_update ||\n'
-        '      bpmem.blendmode.dstfactor != DstBlendFactor::One ||\n'
-        '      (bpmem.blendmode.srcfactor != SrcBlendFactor::One &&\n'
-        '       bpmem.blendmode.srcfactor != SrcBlendFactor::SrcAlpha))\n'
+        '      bpmem.blendmode.dst_factor != DstBlendFactor::One ||\n'
+        '      (bpmem.blendmode.src_factor != SrcBlendFactor::One &&\n'
+        '       bpmem.blendmode.src_factor != SrcBlendFactor::SrcAlpha))\n'
         '    return false;\n'
         '  if (bpmem.blendmode.dither ||\n'
         '      (bpmem.zcontrol.pixel_format == PixelFormat::RGBA6_Z24 && !g_ActiveConfig.bForceTrueColor))\n'
@@ -18212,7 +18212,7 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
         '    out_w[ch] = cregs[0].tex;\n'
         '    out_b[ch] = cregs[0].cst * (1.0f / 255.0f);\n'
         '  }\n'
-        '  if (bpmem.blendmode.srcfactor == SrcBlendFactor::SrcAlpha)\n'
+        '  if (bpmem.blendmode.src_factor == SrcBlendFactor::SrcAlpha)\n'
         '  {\n'
         '    std::array<Aff, 4> aregs{};\n'
         '    for (u32 r = 0; r < 4u; ++r)\n'
@@ -18459,7 +18459,7 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
         '    cfg.blending_state.alpha_update = false;\n'
         '    cfg.blending_state.src_factor = SrcBlendFactor::One;\n'
         '    cfg.blending_state.dst_factor = DstBlendFactor::One;\n'
-        '    cfg.usage = AbstractPipelineUsage::GX;\n'
+        '    cfg.usage = AbstractPipelineUsage::Utility;\n'
         '    PipelineReflection refl;\n'
         '    refl.textures = 1u;\n'
         '    refl.samplers = 1u;\n'
@@ -18467,7 +18467,7 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
         '    refl.fragment_buffers = 0u;\n'
         '    auto pipe = std::make_unique<Pipeline>(\n'
         '        cfg, std::move(pso_depth), refl, MTLPrimitiveTypeTriangle, MTLCullModeNone,\n'
-        '        cfg.depth_state, AbstractPipelineUsage::GX, std::move(df_slot));\n'
+        '        cfg.depth_state, AbstractPipelineUsage::Utility, std::move(df_slot));\n'
         '    pipe->SetTraceBloom2D();\n'
         '    Pipeline* raw = pipe.get();\n'
         '    m_additive_quad_pipelines.push_back({key, std::move(pipe)});\n'
@@ -18681,6 +18681,18 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
           'bool Metal::StateTracker::FlushEncodersOffscreen4()\n{\n' + flush_stmt,
           'flush additive quad batch in FlushEncodersOffscreen4')
     patch(st_mm,
+          'bool Metal::StateTracker::FlushEncodersAndSignal4(id shared_event, u64 signal_value)\n{\n',
+          'bool Metal::StateTracker::FlushEncodersAndSignal4(id shared_event, u64 signal_value)\n{\n' + flush_stmt,
+          'flush additive quad batch in FlushEncodersAndSignal4')
+    patch(st_mm,
+          'bool Metal::StateTracker::FlushEncodersAndPresent(id<MTLDrawable> drawable,\n'
+          '                                                  bool use_present_drawable,\n'
+          '                                                  bool sample_gpu)\n{\n',
+          'bool Metal::StateTracker::FlushEncodersAndPresent(id<MTLDrawable> drawable,\n'
+          '                                                  bool use_present_drawable,\n'
+          '                                                  bool sample_gpu)\n{\n' + flush_stmt,
+          'flush additive quad batch in FlushEncodersAndPresent')
+    patch(st_mm,
           'void Metal::StateTracker::ResolveTexture(id<MTLTexture> src, id<MTLTexture> dst, u32 layer,\n'
           '                                         u32 level)\n{\n',
           'void Metal::StateTracker::ResolveTexture(id<MTLTexture> src, id<MTLTexture> dst, u32 layer,\n'
@@ -18696,14 +18708,21 @@ def patch_metal_additive_quad_batch(root: Path) -> None:
           'flush additive quad batch in SetCurrentFramebuffer')
     patch(st_mm,
           'void Metal::StateTracker::SetScissor(const MathUtil::Rectangle<int>& rect)\n{\n',
-          'void Metal::StateTracker::SetScissor(const MathUtil::Rectangle<int>& rect)\n{\n' + flush_stmt,
-          'flush additive quad batch in SetScissor')
+          'void Metal::StateTracker::SetScissor(const MathUtil::Rectangle<int>& rect)\n{\n'
+          '  if (m_additive_batch.count > 0u && !m_additive_batch.flushing &&\n'
+          '      rect != m_state.scissor_rect)\n'
+          '    FlushAdditiveQuadBatch();\n',
+          'flush additive quad batch in SetScissor when rect changes')
     patch(st_mm,
           'void Metal::StateTracker::SetViewport(float x, float y, float width, float height, float near_depth,\n'
           '                                      float far_depth)\n{\n',
           'void Metal::StateTracker::SetViewport(float x, float y, float width, float height, float near_depth,\n'
-          '                                      float far_depth)\n{\n' + flush_stmt,
-          'flush additive quad batch in SetViewport')
+          '                                      float far_depth)\n{\n'
+          '  const Util::Viewport next_vp{x, y, width, height, near_depth, far_depth};\n'
+          '  if (m_additive_batch.count > 0u && !m_additive_batch.flushing &&\n'
+          '      0 != memcmp(&next_vp, &m_state.viewport, sizeof(next_vp)))\n'
+          '    FlushAdditiveQuadBatch();\n',
+          'flush additive quad batch in SetViewport when viewport changes')
     patch(st_mm,
           'void Metal::StateTracker::BeginClearRenderPass(MTLClearColor color, float depth)\n{\n',
           'void Metal::StateTracker::BeginClearRenderPass(MTLClearColor color, float depth)\n{\n' + flush_stmt,
