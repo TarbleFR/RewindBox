@@ -1,0 +1,51 @@
+{
+  "status": "verified",
+  "source": "32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd",
+  "release": "3.0.0",
+  "run": 52586500241,
+  "job": 162716640022,
+  "attempt": 1,
+  "workflow": ".github/workflows/hinoki-core.yml",
+  "artifact": 18171024414,
+  "name": "HinokiCore-a63f7ded745ad0cc9556c39d98222e6cdc7eedb9",
+  "bytes": 13513574,
+  "sha256": "6a90e86cca5d05a5ed1d33ada9f9123fd61fcac31d04b54898570c34ca7382e7",
+  "expiresAt": "2027-01-12T18:41:47Z",
+  "image": "Frameworks/HinokiCore.framework/HinokiCore",
+  "binaries": {
+    "ios-arm64": {
+      "sha256": "b3b7e1b7b74d9656dc4f3db4ee5c56f65a9d910b559a333270d99a681ba80696",
+      "bytes": 44302056
+    }
+  },
+  "packagedFingerprint": "943b7720894acd06bc931a535cfd044fc5b64fa256389da7f6357e4d74e82d1a",
+  "minimumOS": "18.0.0",
+  "sdk": "26.5.0",
+  "dependencies": [
+    "/usr/lib/libSystem.B.dylib",
+    "/System/Library/Frameworks/Foundation.framework/Foundation",
+    "/System/Library/Frameworks/UIKit.framework/UIKit",
+    "/System/Library/Frameworks/Metal.framework/Metal",
+    "/System/Library/Frameworks/MetalFX.framework/MetalFX",
+    "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
+    "/System/Library/Frameworks/IOSurface.framework/IOSurface",
+    "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+    "/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+    "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
+    "/System/Library/Frameworks/CoreAudio.framework/CoreAudio",
+    "/System/Library/Frameworks/CoreMedia.framework/CoreMedia",
+    "/System/Library/Frameworks/CoreVideo.framework/CoreVideo",
+    "/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox",
+    "/System/Library/Frameworks/CoreMotion.framework/CoreMotion",
+    "/System/Library/Frameworks/GameController.framework/GameController",
+    "/System/Library/Frameworks/Security.framework/Security",
+    "/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration",
+    "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+    "/usr/lib/libcompression.dylib",
+    "/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth",
+    "/System/Library/Frameworks/OpenGLES.framework/OpenGLES",
+    "/usr/lib/libc++.1.dylib",
+    "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
+    "/usr/lib/libobjc.A.dylib"
+  ]
+}
