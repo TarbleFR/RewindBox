@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "982ff47ed100ce79e75b7e1c9871ff846bd2aff9",
-  "run": 52424948371,
-  "job": 162170006924,
+  "source": "f2e5cfacbf1d021911c2b5b68efacd365f918fc7",
+  "run": 52564993653,
+  "job": 162641777995,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18103783963,
-  "name": "MeloNX-engine-982ff47ed100ce79e75b7e1c9871ff846bd2aff9",
-  "bytes": 105855136,
-  "sha256": "9d26bf266ac6272b0b2cb46bec72eccb93d1cb155b6883d30e8a9cea79a72d01",
-  "expiresAt": "2027-03-29T01:25:19Z",
+  "artifact": 18165385476,
+  "name": "MeloNX-engine-f2e5cfacbf1d021911c2b5b68efacd365f918fc7",
+  "bytes": 105850852,
+  "sha256": "6501e5d2001c8f1c37be2402d42dbd83478137ed88f9e733ca89c447f2b11025",
+  "expiresAt": "2027-03-29T16:34:18Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "8668434966def86d0a5d0c141a3a4895f2851c5fae6273d8a4187e11e800514d",
-      "bytes": 43221816
+      "sha256": "56874fb9be1101fa9a508a07e455d3cd1f8559e97ad75767f097e355e4afaecf",
+      "bytes": 43221792
     },
     "iossimulator-arm64": {
-      "sha256": "afeb4d3ae9e0bffcdfd1ce101b2986dc261f64c571ac01ab6900242b9016196f",
-      "bytes": 43458872
+      "sha256": "5f32a1fc1b09a3dfa81e7e48a866ea882a7cff3c8a7ee71ff6d17b24e00d470f",
+      "bytes": 43458856
     }
   },
   "identities": {
-    "ios-arm64": "62df8b93afa182d25bab83e76f2b43029c0c9c1dc76c84f5d7919557c15f3b48",
-    "iossimulator-arm64": "d02a4b919b55a0e2f4853bfcc939940da7f2d8f9be06fd0591b774b4f73f8377"
+    "ios-arm64": "e98a1af625bf8230fe66bd3109b82f2178aacebb7ea369441a26d683a95889b3",
+    "iossimulator-arm64": "eb4a91917206b17647276dbe9cbd7c5962b4da7b73650631ab443f8acbe102bf"
   },
-  "contractSha256": "20aab3e2c512f1bd53692fe2c7fc6894fbb2c1e10c3cc044fa1cc4483a5ce3b9",
-  "resultSha256": "55f191e4adf2330bfef7199826f6fd6cacf09be6a2bb2f709e392479b5c075ae",
-  "packagedFingerprint": "1a52600fd3b383af228dbb4c4635b317117e7d4d7c74b2f5c3c6a83f9f5f1d55",
+  "contractSha256": "2424d730713bee5afc53d459a715614812a3a6b37fa30197f0168724af863063",
+  "resultSha256": "867aed1420b613252d4f0610d674418d0d1412beee7554bad5b2c7dd50423050",
+  "packagedFingerprint": "9ff935377fbcf715b57d59a2584645772cd73935092f9a144a40872ee471071d",
   "replaces": {
-    "source": "c205068f39c2ce034f1023520e3de25197f01ac5",
-    "run": 52367667391,
-    "artifact": 18080672890,
-    "packagedFingerprint": "72c25feda8cf2d59054274095b44f504259d74acd32c93b81180e1cd4459692b",
-    "reason": "Segment 96 lot on SSBU 01006A800016E000 Northern Cave (IPA 995 c205068f39c2, th=1 fair / P-core 1.68-1.72 GHz < 2.5 GHz non-comparable to Nominal; active median 53.0 FPS, p10 36.6, p90 60.0, >50 ms 1.7%, >100 ms 0.2%, fp 3040 MiB, 0 crash). Cross-audit of 3 MP4s + Seg 95 contact sheets proved the 24s whiteout / missing stage+skybox (and 4s Lifestream whiteout) is already present on Golden Baseline c205068f39c2 and caused by deferred shader starvation (skip[2]=76871, skip[5]=42742, held=293, +0 archiveHit for 10s then +104), NOT Metal 4 barriers. 6 isolated reversible commits + CS0160 fix: (1) d603ac402 tracks session baseline VRAM so prior-process Metal allocations do not kill AOT preload; (2) 352030049 adds dedicated zero-XPC Metal.FastHitCompile.0 lane with hit-count priority for SSD-cached deferred shaders; (3) 1ee0f9bdf adds hit-count priority across all urgent skips (EnsureNativeReady/TryWaitNativeReady/TryGetOrEnqueueGraphicsPipeline/ShouldSkipPendingGraphicsPipeline), skips sleeping on unstarted tickets when workers are saturated (BusyDemandWorkers >= DemandWorkerCount or BusyFastHitWorkers>0 && FastHitPendingCount>=2), and gates post-compile state prewarm on ActiveDemandWork==0; (4) 045073b77 decouples _lastComputeWriteCommitTicks from 3D commits (1 ms pacing) to cut NoteGuestFlushWaits (2419 ms/5s on 0x114f6cc000 / 0x1182af4000); (5) 23e401aeb clears stale m4DirtyRenderTexKeys/Overflow on deferred M4 queue barrier via m4PendingPassTexKeys swap without dropping overflow-pass attachments (RecordRenderPassAttachmentsDirtyLocked guard); (6) e985635ec halves new MTLHeap capacity under pressure (memWarn or dev>=900 MiB, floor 1 MiB) and drains deferred retirements before trim; (7) ad78f058a + 982ff47ed removes redundant ObjectDisposedException catches (CS0160) and syncs dma-core-contract.json (LF). Keeps MTLMathModeSafe, MoltenVK vulkan default/fallback, and 94 C-ABI exports intact. Verified CI runs 52424948356 (MeloNX Metal RHI checks, 6m53s, incl. macOS GPU probe Phases 0-4) and 52424948371 (MeloNX embedded engine, 13m38s, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone. Note: com.apple.developer.sustained-execution=True in build-utils/configure_rpcs3_ios_v2.py:53 remains untouched (non-MeloNX file)."
+    "source": "982ff47ed100ce79e75b7e1c9871ff846bd2aff9",
+    "run": 52424948371,
+    "artifact": 18103783963,
+    "packagedFingerprint": "1a52600fd3b383af228dbb4c4635b317117e7d4d7c74b2f5c3c6a83f9f5f1d55",
+    "reason": "Segment 97 lot on SSBU 01006A800016E000 Mishima Dojo (IPA 996 982ff47ed100, th=0 Nominal, P-core med 1.62 GHz / pc=29%, active median 56.7 FPS, p10 45.7, p90 60.0, >50 ms 1.1%, >100 ms 0.2%, fp 3133 MiB, device min 15-16%, 0 crash, 0 visual defect across 3 MP4s). Confirmed 4 Seg 96 wins (d603ac402 session VRAM baseline, e985635ec MTLHeap/2 + drain, 23e401aeb M4 dirty render tex keys, 045073b77 decoupled Compute+StorageWrite sync) and identified/repaired 2 regressions (352030049 1-thread FastHitCompile.0 serializing MSL-only StageDiskCache hits with dsk2=33419, and 1ee0f9bdf saturated early-return not draining _frameCriticalHoldBudgetMs so held grew 8x 293->2337). 4 isolated reversible commits + contract sync: (1) 8db9f41a6 gates selectiveLohGap blocking compaction on device pressure and reclaimable LOH (eliminates pointless 403.2 ms fullBlocking GC + 5248/s VM decompression spike + 1000.1 ms gap in SSBU while preserving Hogwarts Legacy); (2) 48e612c63 removes single-thread FastHitCompile.0 to restore 2-worker parallel demand compiles, adds IsNativeFailed fast-skip, checks ShouldSkipPendingGraphicsPipeline on saturated bounded-hold, and drains _frameCriticalHoldBudgetMs on unready/saturated return; (3) 6870d1a4d defers Compute+StorageWrite sync commit (flush_now==2) to render-pass end without splitting TBDR passes, paces !strict HasPendingComputeWrite at 0.5 ms, and restores 1 ms pendingRenderPassGrace in rbx_metal_sync_wait; (4) 9d2eb840a batches multi-mip preload texture uploads into one Metal 4 preload command buffer to stop m4SlotW 190/89.4 ms 64-slot exhaustion; (5) f2e5cfacb syncs dma-core-contract.json (LF). Keeps MTLMathModeSafe, MoltenVK vulkan default/fallback, and 94 C-ABI exports intact. Verified CI runs 52564993925 (MeloNX Metal RHI checks, 7m43s, incl. macOS GPU probe Phases 0-4) and 52564993653 (MeloNX embedded engine, 13m44s, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
