@@ -10,6 +10,11 @@ DIST="$ROOT/dist/hinoki"
 REVISION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["revision"])' "$ROOT/build-utils/hinoki/source.json")"
 MIN_IOS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["minimum_ios"])' "$ROOT/build-utils/hinoki/source.json")"
 VCPKG_ROOT="${VCPKG_ROOT:?VCPKG_ROOT must be set}"
+VCPKG_ROOT_REAL="$(cd "$VCPKG_ROOT" && pwd -P)"
+# Neutral installed prefix outside /Users/runner/ so OpenSSL's ENGINESDIR/MODULESDIR
+# compile-time macros never embed CI runner paths.
+VCPKG_INSTALLED="/tmp/hinoki-vcpkg-installed"
+rm -rf "$VCPKG_INSTALLED"
 
 mkdir -p "$BUILD" "$DIST" "$BUILD/triplets"
 
@@ -30,6 +35,8 @@ if [[ -d "$FG_DIR" ]] && command -v glslangValidator >/dev/null 2>&1; then
 fi
 
 # Overlay triplet matching RewindBox's iOS 18.0 deployment target.
+# Strip __FILE__ paths in non-OpenSSL ports (e.g. curl); skip OpenSSL because
+# mkbuildinf.pl embeds CFLAGS verbatim into compiler_flags[].
 cat > "$BUILD/triplets/arm64-ios.cmake" <<EOF
 set(VCPKG_TARGET_ARCHITECTURE arm64)
 set(VCPKG_CRT_LINKAGE dynamic)
@@ -37,6 +44,10 @@ set(VCPKG_LIBRARY_LINKAGE static)
 set(VCPKG_CMAKE_SYSTEM_NAME iOS)
 set(VCPKG_OSX_ARCHITECTURES arm64)
 set(VCPKG_OSX_DEPLOYMENT_TARGET ${MIN_IOS})
+if(NOT PORT STREQUAL "openssl")
+  set(VCPKG_C_FLAGS "-ffile-prefix-map=${VCPKG_ROOT}=/vcpkg -ffile-prefix-map=${VCPKG_ROOT_REAL}=/vcpkg -fdebug-prefix-map=${VCPKG_ROOT}=/vcpkg -fdebug-prefix-map=${VCPKG_ROOT_REAL}=/vcpkg")
+  set(VCPKG_CXX_FLAGS "-ffile-prefix-map=${VCPKG_ROOT}=/vcpkg -ffile-prefix-map=${VCPKG_ROOT_REAL}=/vcpkg -fdebug-prefix-map=${VCPKG_ROOT}=/vcpkg -fdebug-prefix-map=${VCPKG_ROOT_REAL}=/vcpkg")
+endif()
 EOF
 
 PREFIX_MAP="-ffile-prefix-map=$ROOT=/rewindbox -ffile-prefix-map=$SOURCE=/hinoki -ffile-prefix-map=$BUILD=/build -fdebug-prefix-map=$ROOT=/rewindbox -fdebug-prefix-map=$SOURCE=/hinoki -fdebug-prefix-map=$BUILD=/build"
@@ -60,6 +71,7 @@ cmake -S "$SOURCE" -B "$BUILD/ios" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
   -DVCPKG_TARGET_TRIPLET=arm64-ios \
   -DVCPKG_OVERLAY_TRIPLETS="$BUILD/triplets" \
+  -DVCPKG_INSTALLED_DIR="$VCPKG_INSTALLED" \
   -DCMAKE_C_FLAGS="$PREFIX_MAP" \
   -DCMAKE_CXX_FLAGS="$PREFIX_MAP" \
   -DCMAKE_OBJC_FLAGS="$PREFIX_MAP" \

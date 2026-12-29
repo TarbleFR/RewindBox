@@ -98,8 +98,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vcpkg-binary-cache
-          key: hinoki-vcpkg-ios-18-${{ steps.vcpkg.outputs.hash }}
-          restore-keys: hinoki-vcpkg-ios-18-
+          key: hinoki-vcpkg-ios-18-v2-${{ steps.vcpkg.outputs.hash }}
+          restore-keys: hinoki-vcpkg-ios-18-v2-
       - name: Configure compiler cache
         id: ccache
         run: |
@@ -166,6 +166,7 @@ jobs:
           @end
           @interface FlutterMethodChannel : NSObject
           + (instancetype)methodChannelWithName:(NSString *)name binaryMessenger:(NSObject<FlutterBinaryMessenger> *)messenger;
+          - (void)invokeMethod:(NSString *)method arguments:(id _Nullable)arguments;
           - (void)invokeMethod:(NSString *)method arguments:(id _Nullable)arguments result:(FlutterResult _Nullable)callback;
           @end
           @interface FlutterEventChannel : NSObject
