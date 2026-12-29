@@ -16,6 +16,7 @@ import '../services/texture_catalog_service.dart';
 import '../models/game_model.dart';
 import '../models/system_model.dart';
 import '../screens/libretro/libretro_library_actions.dart';
+import '../screens/libretro/libretro_n64_metal_settings_screen.dart';
 import '../screens/libretro/libretro_netplay_screen.dart';
 import '../screens/libretro/libretro_skin_manager_screen.dart';
 import '../services/libretro_core_catalog.dart';
@@ -25,6 +26,7 @@ import 'libretro_3ds_import_route.dart';
 /// Embedded console whose system data has its own import
 /// ([openLibretro3dsImport]).
 const String _console3ds = '3ds';
+const String _consoleN64 = 'n64';
 const String _miiMakerDisplayName = 'Mii Maker';
 
 /// Import button of the playlists run by the embedded libretro engine: the
@@ -114,6 +116,20 @@ class _LibretroInternalPlaylistActionsState
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => LibretroSkinManagerScreen(console: console),
+        ),
+      );
+    } finally {
+      if (mounted) _interaction(false);
+    }
+  }
+
+  Future<void> _openN64MetalSettings() async {
+    if (_console != _consoleN64) return;
+    _interaction(true);
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const LibretroN64MetalSettingsScreen(),
         ),
       );
     } finally {
@@ -312,6 +328,10 @@ class _LibretroInternalPlaylistActionsState
       await _openSkins();
       return;
     }
+    if (action == 'metalN64') {
+      await _openN64MetalSettings();
+      return;
+    }
     if (action == 'system3ds') {
       await _open3dsImport();
       return;
@@ -421,6 +441,8 @@ class _LibretroInternalPlaylistActionsState
           ),
         if (_console != null)
           PopupMenuItem(value: 'skins', child: Text(_t('skins'))),
+        if (_console == _consoleN64)
+          PopupMenuItem(value: 'metalN64', child: Text(_t('engineN64Metal'))),
         if (TextureCatalogService.supports(widget.systemFolder))
           PopupMenuItem(
             value: 'textures',

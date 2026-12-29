@@ -345,67 +345,70 @@ class _LibretroResolutionScreenState extends State<LibretroResolutionScreen>
                       child: Center(child: CircularProgressIndicator()),
                     ),
                   if (cores != null) ...[
-                    Card(
-                      key: const ValueKey('libretro-resolution-video-metal'),
-                      margin: const EdgeInsets.only(bottom: 12),
-                      child: ListTile(
-                        leading: Icon(Icons.display_settings_rounded, color: theme.colorScheme.primary),
-                        title: Text(_t('videoMetalPage')),
-                        subtitle: Text(
-                          _t(
-                            LibretroVideoSettings.isGbaConsole(widget.console)
-                                ? 'videoMetalCardSubtitle'
-                                : 'videoMetalCardSubtitleGeneral',
+                    LibretroFocusRing(
+                      radius: 14,
+                      child: Card(
+                        key: const ValueKey('libretro-resolution-video-metal'),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        child: ListTile(
+                          leading: Icon(Icons.display_settings_rounded, color: theme.colorScheme.primary),
+                          title: Text(_t('videoMetalPage')),
+                          subtitle: Text(
+                            _t(
+                              LibretroVideoSettings.isGbaConsole(widget.console)
+                                  ? 'videoMetalCardSubtitle'
+                                  : 'videoMetalCardSubtitleGeneral',
+                            ),
                           ),
-                        ),
-                        trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: () => Navigator.of(context).push<void>(
-                          MaterialPageRoute<void>(
-                            builder: (_) => LibretroVideoMetalSettingsScreen(console: widget.console),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: () => Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => LibretroVideoMetalSettingsScreen(console: widget.console),
+                            ),
                           ),
                         ),
                       ),
                     ),
                     if (widget.console == 'nds')
-                      Card(
-                        key: const ValueKey('libretro-resolution-nds-metal4'),
-                        margin: const EdgeInsets.only(bottom: 12),
-                        child: ListTile(
-                          leading: Icon(Icons.auto_awesome_outlined, color: theme.colorScheme.primary),
-                          title: Text(
-                            MetalFxInterpolationLocale.text(context, 'dsCardTitle'),
-                          ),
-                          subtitle: Text(
-                            MetalFxInterpolationLocale.text(context, 'dsCardSubtitle'),
-                          ),
-                          trailing: const Icon(Icons.chevron_right_rounded),
-                          onTap: () => Navigator.of(context).push<void>(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const LibretroDsMetalSettingsScreen(),
+                      LibretroFocusRing(
+                        radius: 14,
+                        child: Card(
+                          key: const ValueKey('libretro-resolution-nds-metal4'),
+                          margin: const EdgeInsets.only(bottom: 12),
+                          child: ListTile(
+                            leading: Icon(Icons.auto_awesome_outlined, color: theme.colorScheme.primary),
+                            title: Text(
+                              MetalFxInterpolationLocale.text(context, 'dsCardTitle'),
+                            ),
+                            subtitle: Text(
+                              MetalFxInterpolationLocale.text(context, 'dsCardSubtitle'),
+                            ),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            onTap: () => Navigator.of(context).push<void>(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const LibretroDsMetalSettingsScreen(),
+                              ),
                             ),
                           ),
                         ),
                       ),
                     if (widget.console == 'n64')
-                      Card(
-                        key: const ValueKey('libretro-resolution-n64-metal4'),
-                        margin: const EdgeInsets.only(bottom: 12),
-                        child: ListTile(
-                          leading: Icon(Icons.auto_awesome_outlined, color: theme.colorScheme.primary),
-                          title: Text(
-                            Localizations.localeOf(context).languageCode.toLowerCase().startsWith('fr')
-                                ? 'Mupen64Plus Libretro (Défaut) & Metal 4'
-                                : 'Mupen64Plus Libretro (Default) & Metal 4',
-                          ),
-                          subtitle: Text(
-                            Localizations.localeOf(context).languageCode.toLowerCase().startsWith('fr')
-                                ? 'Moteur Mupen64Plus-Next Libretro par défaut ; moteur Metal 4 natif en second choix (1×–12×, MetalFX).'
-                                : 'Mupen64Plus-Next Libretro engine by default; native Metal 4 engine as second choice (1×–12×, MetalFX).',
-                          ),
-                          trailing: const Icon(Icons.chevron_right_rounded),
-                          onTap: () => Navigator.of(context).push<void>(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const LibretroN64MetalSettingsScreen(),
+                      LibretroFocusRing(
+                        radius: 14,
+                        child: Card(
+                          key: const ValueKey('libretro-resolution-n64-metal4'),
+                          margin: const EdgeInsets.only(bottom: 12),
+                          child: ListTile(
+                            leading: Icon(Icons.auto_awesome_outlined, color: theme.colorScheme.primary),
+                            title: Text(_t('engineN64Metal')),
+                            subtitle: Text(
+                              _f('engineN64MetalSubtitle', {'console': _consoleName}),
+                            ),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            onTap: () => Navigator.of(context).push<void>(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const LibretroN64MetalSettingsScreen(),
+                              ),
                             ),
                           ),
                         ),

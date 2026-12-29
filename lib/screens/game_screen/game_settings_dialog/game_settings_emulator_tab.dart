@@ -21,6 +21,8 @@ import 'package:neostation/l10n/libretro_locale.dart';
 import 'package:neostation/services/libretro_core_catalog.dart';
 import 'package:neostation/services/libretro_engine_choices.dart';
 import 'package:neostation/services/libretro_internal_service.dart';
+import 'package:neostation/screens/libretro/libretro_n64_metal_settings_screen.dart';
+import 'package:neostation/services/mupen_metal_internal_service.dart';
 import 'package:neostation/widgets/libretro_engine_panel.dart';
 import 'package:neostation/widgets/armsx2_texture_panel.dart';
 import 'package:neostation/screens/armsx2/armsx2_metal_settings_screen.dart';
@@ -104,6 +106,15 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
   /// RetroArch app's library): it opens the RetroArch app, so the engine
   /// identity shows no embedded check for it.
   bool _libretroRomReadable = true;
+  MupenMetalSettings _n64MetalSettings = MupenMetalSettings.defaults;
+  bool _n64MetalAvailable = true;
+
+  bool get _hasN64MetalEngine => Platform.isIOS && _libretroSystemKey == 'n64';
+
+  bool get _n64MetalSelected =>
+      _hasN64MetalEngine &&
+      _n64MetalAvailable &&
+      _n64MetalSettings.backend == N64EngineBackend.metalNative;
 
   /// The list is computed once per visit: after a game leaves the earlier
   /// RetroArch setting, its row stays until the tab is reopened, so the
@@ -122,14 +133,76 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
     });
   }
 
+  Future<void> _loadN64MetalState() async {
+    if (!_hasN64MetalEngine) return;
+    try {
+      final settings = await MupenMetalInternalService.loadSettings();
+      final avail = await MupenMetalInternalService.availability();
+      if (!mounted) return;
+      setState(() {
+        _n64MetalSettings = settings;
+        _n64MetalAvailable = avail.available;
+      });
+    } catch (e) {
+      _log.w('N64 Metal 4 state load failed: $e');
+    }
+  }
+
+  Future<void> _selectN64MetalEngine() async {
+    if (!_hasN64MetalEngine || !_n64MetalAvailable) return;
+    final next = _n64MetalSettings.copyWith(
+      backend: N64EngineBackend.metalNative,
+    );
+    setState(() {
+      _selectedIndex = _libretroChoices.length;
+      _n64MetalSettings = next;
+    });
+    try {
+      await MupenMetalInternalService.saveSettings(next);
+      widget.onGameUpdated?.call();
+    } catch (e) {
+      _log.e('N64 Metal 4 selection persistence failed: $e');
+    }
+  }
+
+  Future<void> _openN64MetalSettings() async {
+    if (!_hasN64MetalEngine) return;
+    setState(() => _selectedIndex = _libretroChoices.length + 1);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => const LibretroN64MetalSettingsScreen(),
+      ),
+    );
+    await _loadN64MetalState();
+  }
+
   Future<void> _setLibretroChoice(int index) async {
+    if (_hasN64MetalEngine) {
+      if (index == _libretroChoices.length) {
+        await _selectN64MetalEngine();
+        return;
+      }
+      if (index == _libretroChoices.length + 1) {
+        await _openN64MetalSettings();
+        return;
+      }
+    }
     if (index < 0 || index >= _libretroChoices.length) return;
     final stored = index == 0 ? null : _libretroChoices[index];
+    final nextMetal =
+        _hasN64MetalEngine &&
+            _n64MetalSettings.backend != N64EngineBackend.libretro
+        ? _n64MetalSettings.copyWith(backend: N64EngineBackend.libretro)
+        : null;
     setState(() {
       _selectedIndex = index;
       _libretroChoice = stored;
+      if (nextMetal != null) _n64MetalSettings = nextMetal;
     });
     try {
+      if (nextMetal != null) {
+        await MupenMetalInternalService.saveSettings(nextMetal);
+      }
       await LibretroInternalService.setCoreChoice(
         _libretroSystemKey,
         widget.game.romname,
@@ -153,6 +226,7 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
   }
 
   bool _libretroActive(int index) {
+    if (_n64MetalSelected) return false;
     if (index == 0) {
       return _libretroChoice == null ||
           !_libretroChoices.contains(_libretroChoice);
@@ -200,6 +274,31 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
                 _setLibretroChoice(index);
               },
             ),
+          if (_hasN64MetalEngine) ...[
+            EmulatorRow(
+              key: _itemKey(_libretroChoices.length),
+              isSelected: _selectedIndex == _libretroChoices.length,
+              label: LibretroLocale.text(
+                context,
+                _n64MetalAvailable ? 'n64MetalChoice' : 'n64MetalUnavailable',
+              ),
+              isActive: _n64MetalSelected,
+              onTap: () {
+                SfxService().playNavSound();
+                _selectN64MetalEngine();
+              },
+            ),
+            EmulatorRow(
+              key: _itemKey(_libretroChoices.length + 1),
+              isSelected: _selectedIndex == _libretroChoices.length + 1,
+              label: LibretroLocale.text(context, 'engineN64Metal'),
+              isActive: false,
+              onTap: () {
+                SfxService().playNavSound();
+                _openN64MetalSettings();
+              },
+            ),
+          ],
         ],
       ),
     );
@@ -282,7 +381,9 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
     if (_hasArmsx2MetalSettings) {
       return 1 + (_hasTexturePanel ? _textureRows : 0);
     }
-    if (_isLibretroSystem) return _libretroChoices.length;
+    if (_isLibretroSystem) {
+      return _libretroChoices.length + (_hasN64MetalEngine ? 2 : 0);
+    }
     if (_availableEmulators.isEmpty) return 0;
     // iOS exposes exactly one supported external emulator app per system
     // (RetroArch, MeloNX or ARMSX2). Do not add the desktop-style
@@ -310,6 +411,7 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
     // DOLPHIN_ISOLATION_END: embedded_emulator_availability
     if (_isLibretroSystem) {
       await _loadLibretroChoices();
+      await _loadN64MetalState();
       return;
     }
     final emulators = await loadEmulatorsForSystem(widget.system);

@@ -8,6 +8,7 @@ import '../l10n/embedded_emulator_locale.dart';
 import '../l10n/libretro_locale.dart';
 import '../screens/libretro/libretro_3ds_system_screen.dart';
 import '../screens/libretro/libretro_bios_checker_screen.dart';
+import '../screens/libretro/libretro_n64_metal_settings_screen.dart';
 import '../screens/libretro/libretro_resolution_screen.dart';
 import '../screens/libretro/libretro_skin_manager_screen.dart';
 import '../services/libretro_core_build_info.dart';
@@ -19,10 +20,19 @@ import '../themes/corner_radii.dart';
 /// Nintendo 3DS system settings and data, Build 447) exists for the `3ds`
 /// console only; [resolution] (internal resolution of the console's cores,
 /// Build 455) for every console.
-enum LibretroEnginePage { skins, resolution, systemData3ds, biosChecker }
+enum LibretroEnginePage {
+  skins,
+  resolution,
+  systemData3ds,
+  metalN64,
+  biosChecker,
+}
 
 /// Console whose Emulators tab offers the Nintendo 3DS system page.
 const String _console3ds = '3ds';
+
+/// Console whose Emulators tab offers the Nintendo 64 Metal 4 engine selector.
+const String _consoleN64 = 'n64';
 
 /// Opens [page] for [console] (a key of [LibretroCoreCatalog.consoles], null
 /// when the system has none) and completes when the page is closed.
@@ -151,6 +161,7 @@ class LibretroEngineSettingsPanel extends StatefulWidget {
         LibretroEnginePage.systemData3ds => const Libretro3dsSystemScreen(
           languageNames: AppLocale.supportedLanguages,
         ),
+        LibretroEnginePage.metalN64 => const LibretroN64MetalSettingsScreen(),
         LibretroEnginePage.biosChecker => LibretroBiosCheckerScreen(
           console: console,
         ),
@@ -200,6 +211,7 @@ class LibretroEngineSettingsPanelState
     if (_console != null) LibretroEnginePage.skins,
     if (_console != null) LibretroEnginePage.resolution,
     if (_console?.id == _console3ds) LibretroEnginePage.systemData3ds,
+    if (_console?.id == _consoleN64) LibretroEnginePage.metalN64,
     LibretroEnginePage.biosChecker,
   ];
 
@@ -292,6 +304,15 @@ class LibretroEngineSettingsPanelState
         subtitle: LibretroLocale.formatContext(
           context,
           'engine3dsSystemSubtitle',
+          {'console': consoleName},
+        ),
+      ),
+      LibretroEnginePage.metalN64 => (
+        icon: Symbols.auto_awesome_rounded,
+        title: LibretroLocale.text(context, 'engineN64Metal'),
+        subtitle: LibretroLocale.formatContext(
+          context,
+          'engineN64MetalSubtitle',
           {'console': consoleName},
         ),
       ),

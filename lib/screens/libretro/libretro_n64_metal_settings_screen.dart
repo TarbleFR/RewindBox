@@ -20,9 +20,11 @@ class LibretroN64MetalSettingsScreen extends StatefulWidget {
 }
 
 class _LibretroN64MetalSettingsScreenState
-    extends State<LibretroN64MetalSettingsScreen> {
+    extends State<LibretroN64MetalSettingsScreen>
+    with LibretroPageNavigation<LibretroN64MetalSettingsScreen> {
   MupenMetalSettings _s = MupenMetalSettings.defaults;
   MupenMetalAvailability _avail = MupenMetalAvailability.unavailable;
+  bool _availLoaded = false;
   bool _supports120Hz = true;
   StreamSubscription<Map<String, dynamic>>? _sub;
 
@@ -58,6 +60,7 @@ class _LibretroN64MetalSettingsScreenState
     setState(() {
       _s = s;
       _avail = a;
+      _availLoaded = true;
       _supports120Hz = supports120;
     });
   }
@@ -114,71 +117,88 @@ class _LibretroN64MetalSettingsScreenState
       2: 'Rumble Pak',
     };
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
+    final canSelectMetal = !_availLoaded || _avail.available;
+
+    return libretroPage(
+      Scaffold(
+        appBar: libretroPageAppBar(
+          context,
           _tr(
             'Nintendo 64 — Moteur Metal 4 & Graphismes',
             'Nintendo 64 — Metal 4 Engine & Graphics',
           ),
         ),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          // 1. Engine selector: Libretro Mupen64Plus-Next (default) vs Metal 4 Native (second choice)
-          _sectionCard(theme, _tr('Moteur Nintendo 64', 'Nintendo 64 Engine'), [
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(_tr('Moteur actif', 'Active Engine')),
-              subtitle: Text(
-                _avail.available
-                    ? '${_avail.metal4Supported ? 'Metal 4' : 'Metal 3'} : ${_avail.metalDevice} (ABI v${_avail.abiVersion})'
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            // 1. Engine selector: Libretro Mupen64Plus-Next (default) vs Metal 4 Native (second choice)
+            _sectionCard(theme, _tr('Moteur Nintendo 64', 'Nintendo 64 Engine'), [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(_tr('Moteur actif', 'Active Engine')),
+                subtitle: Text(
+                  !_availLoaded
+                      ? _tr(
+                          'Vérification du moteur Metal 4…',
+                          'Checking Metal 4 engine availability…',
+                        )
+                      : _avail.available
+                      ? '${_avail.metal4Supported ? 'Metal 4' : 'Metal 3'} : ${_avail.metalDevice} (ABI v${_avail.abiVersion})'
+                      : _tr(
+                          'MupenMetalCore.framework non embarqué dans cette build — Mupen64Plus-Next Libretro reste utilisé.',
+                          'MupenMetalCore.framework not bundled in this build — Mupen64Plus-Next Libretro remains active.',
+                        ),
+                ),
+              ),
+              _engineOptionRow(
+                theme,
+                key: const ValueKey('n64-engine-libretro'),
+                selected: _s.backend == N64EngineBackend.libretro,
+                title: _tr(
+                  'Mupen64Plus-Next Libretro (Défaut)',
+                  'Mupen64Plus-Next Libretro (Default)',
+                ),
+                subtitle: _tr(
+                  'Moteur Nintendo 64 stable par défaut (JIT + présentateur Metal 4).',
+                  'Default stable Nintendo 64 engine (JIT + Metal 4 presenter).',
+                ),
+                onTap: () =>
+                    _update(_s.copyWith(backend: N64EngineBackend.libretro)),
+              ),
+              const SizedBox(height: 6),
+              _engineOptionRow(
+                theme,
+                key: const ValueKey('n64-engine-metal4'),
+                selected: _s.backend == N64EngineBackend.metalNative,
+                enabled: canSelectMetal,
+                title: _avail.metal4Supported || !_availLoaded
+                    ? _tr(
+                        'Mupen64Plus Metal 4 Natif (Second choix)',
+                        'Mupen64Plus Metal 4 Native (Second choice)',
+                      )
                     : _tr(
-                        'MupenMetalCore.framework non embarqué dans cette build — Mupen64Plus-Next Libretro reste utilisé.',
-                        'MupenMetalCore.framework not bundled in this build — Mupen64Plus-Next Libretro remains active.',
+                        'Mupen64Plus Metal Natif (Second choix)',
+                        'Mupen64Plus Metal Native (Second choice)',
                       ),
-              ),
-            ),
-            SegmentedButton<N64EngineBackend>(
-              segments: [
-                ButtonSegment(
-                  value: N64EngineBackend.libretro,
-                  label: Text(
-                    _tr(
-                      'Mupen64Plus Libretro (Défaut)',
-                      'Mupen64Plus Libretro (Default)',
-                    ),
-                  ),
+                subtitle: _tr(
+                  'Moteur autonome GLideN64 Metal 4 en mise au point — sauvegardes (.srm) partagées.',
+                  'Standalone GLideN64 Metal 4 engine under development — shared (.srm) saves.',
                 ),
-                ButtonSegment(
-                  value: N64EngineBackend.metalNative,
-                  label: Text(
-                    _avail.metal4Supported
-                        ? _tr(
-                            'Metal 4 Natif (Second choix)',
-                            'Metal 4 Native (Second choice)',
-                          )
-                        : _tr(
-                            'Metal Natif (Second choix)',
-                            'Metal Native (Second choice)',
-                          ),
-                  ),
-                ),
-              ],
-              selected: {_s.backend},
-              onSelectionChanged: (v) =>
-                  _update(_s.copyWith(backend: v.first)),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              _tr(
-                'Mupen64Plus-Next Libretro est le moteur Nintendo 64 par défaut. Le moteur natif Apple Metal 4 (GLideN64 Metal 4, sans OpenGL ES ni Vulkan) reste sélectionnable en second choix pendant sa mise au point : les sauvegardes (.srm) restent partagées.',
-                'Mupen64Plus-Next Libretro is the default Nintendo 64 engine. The native Apple Metal 4 engine (GLideN64 Metal 4, zero OpenGL ES or Vulkan) remains selectable as a second choice while under development: saves (.srm) remain shared.',
+                onTap: canSelectMetal
+                    ? () => _update(
+                        _s.copyWith(backend: N64EngineBackend.metalNative),
+                      )
+                    : null,
               ),
-              style: theme.textTheme.bodySmall,
-            ),
-          ]),
+              const SizedBox(height: 10),
+              Text(
+                _tr(
+                  'Mupen64Plus-Next Libretro est le moteur Nintendo 64 par défaut. Le moteur natif Apple Metal 4 (GLideN64 Metal 4, sans OpenGL ES ni Vulkan) reste sélectionnable en second choix pendant sa mise au point : les sauvegardes (.srm) restent partagées.',
+                  'Mupen64Plus-Next Libretro is the default Nintendo 64 engine. The native Apple Metal 4 engine (GLideN64 Metal 4, zero OpenGL ES or Vulkan) remains selectable as a second choice while under development: saves (.srm) remain shared.',
+                ),
+                style: theme.textTheme.bodySmall,
+              ),
+            ]),
 
           // 2. MetalFX & Frame Interpolation
           _sectionCard(theme, _mfx('dsSectionTitle'), [
@@ -508,26 +528,68 @@ class _LibretroN64MetalSettingsScreenState
                 onChanged: (v) => _update(_s.copyWith(expansionPak: v)),
               ),
               const Divider(),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.palette_outlined),
-                title: Text(
-                  _tr(
-                    'Skins de manette Nintendo 64',
-                    'Nintendo 64 Controller Skins',
+              LibretroFocusRing(
+                radius: 12,
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.palette_outlined),
+                  title: Text(
+                    _tr(
+                      'Skins de manette Nintendo 64',
+                      'Nintendo 64 Controller Skins',
+                    ),
                   ),
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.of(context).push<void>(
-                  MaterialPageRoute<void>(
-                    builder: (_) =>
-                        const LibretroSkinManagerScreen(console: 'n64'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          const LibretroSkinManagerScreen(console: 'n64'),
+                    ),
                   ),
                 ),
               ),
             ],
           ),
         ],
+      ),
+    ),
+    );
+  }
+
+  Widget _engineOptionRow(
+    ThemeData theme, {
+    required Key key,
+    required bool selected,
+    required String title,
+    required String subtitle,
+    bool enabled = true,
+    VoidCallback? onTap,
+  }) {
+    final radius = BorderRadius.circular(12);
+    return LibretroFocusRing(
+      radius: 14,
+      child: Material(
+        color: selected
+            ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
+            : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+        borderRadius: radius,
+        child: ListTile(
+          key: key,
+          shape: RoundedRectangleBorder(borderRadius: radius),
+          enabled: enabled,
+          selected: selected,
+          leading: Icon(
+            selected
+                ? Icons.radio_button_checked
+                : Icons.radio_button_unchecked,
+            color: selected
+                ? theme.colorScheme.primary
+                : theme.colorScheme.onSurfaceVariant,
+          ),
+          title: Text(title),
+          subtitle: Text(subtitle),
+          onTap: enabled ? onTap : null,
+        ),
       ),
     );
   }
