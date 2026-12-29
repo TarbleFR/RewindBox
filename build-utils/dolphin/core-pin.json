@@ -9,32 +9,32 @@
   ],
   "legalFolder": "Dolphin",
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
-  "payloadFingerprint": "a8d8732a3d6bb44fbc9b4aef6eaa98e6eb5514df84441ca7e89d0dd4aec4b76c",
+  "payloadFingerprint": "e5d6ce8b1cbef6c79d8f03f86ca861be62446130efd35b3fc29d6b79dd896449",
   "origin": {
-    "run": 52566080679,
+    "run": 52623294309,
     "attempt": 1,
-    "artifact": 18164336668,
-    "name": "DolphinCore-AchievementTranslation-24e47e908db6c196f5abb06ff039e97b4a284672",
-    "bytes": 10389660,
-    "sha256": "f83ae00eb9976e5a4a48e813a89a22b9062880f5e3481818cbe018c2e89a91b2",
-    "expiresAt": "2027-01-12T16:47:41Z",
+    "artifact": 18187991953,
+    "name": "DolphinCore-AchievementTranslation-abeccf8e56c1049cc85eb09f581ccd71e5d86244",
+    "bytes": 10386292,
+    "sha256": "3a3f29b897915c44227919832fec8f29475d7dee08fbd4a0522ce5942333662d",
+    "expiresAt": "2027-01-12T22:09:53Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 162645607311,
+    "job": 162843006508,
     "jobName": "Build Dolphin Core arm64",
-    "source": "24e47e908db6c196f5abb06ff039e97b4a284672",
-    "tree": "70021690d82dd33362d4cf115d9b6579edb7db25"
+    "source": "abeccf8e56c1049cc85eb09f581ccd71e5d86244",
+    "tree": "626b6cf5a73f9fe4abb93bbac0cf86f284003492"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17849504,
-    "sha256": "2bacabf0b8bbb3d894990e1d9fb8dd1439fd15e52fcc5923d7f1166bb83ac1a3",
+    "bytes": 17848920,
+    "sha256": "c089baa0820693f5baba48791d646648682d66ff886dbe0fe0a3b17c25173733",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ]
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "85b7051b260d12ced4f42254785e6a265023ed58f69ab98d3889642f39bfdd07",
+    "build-utils/patch_dolphin_internal_core_v2.py": "a152a332f0e0133e5932e545a0fe54b1ae48d374137ee24212694a095971366a",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "5ac165e4bd027155b708bfba3a715f06be7fdd59570c6fa805d873a700b9a730",
     "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "50b090805aed3881d82bbf740d8d6f440f443abcee5a551eeccbf1c39717fb62",
@@ -53,10 +53,10 @@
     "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "ecd1f7da9edb9d88398321f9566728527d5d6be4ae9e1636bf62353e969ce765"
   },
   "replaces": {
-    "source": "ed4e35f760481072b41afe8868c336ac0e93c00b",
-    "run": 52427751450,
-    "artifact": 18106046302,
-    "payloadFingerprint": "b4fdcd919dc2b9fac9f0cbac3841212baef292806c38f93381e2ba4c37a6ac53"
+    "source": "24e47e908db6c196f5abb06ff039e97b4a284672",
+    "run": 52566080679,
+    "artifact": 18164336668,
+    "payloadFingerprint": "a8d8732a3d6bb44fbc9b4aef6eaa98e6eb5514df84441ca7e89d0dd4aec4b76c"
   },
-  "note": "Verified standalone arm64 Dolphin Core (run 52566080679, source 24e47e908): Seg 91 repair batch keeping -m4shv7/Metal-BinArchive-v7 warm and CIR+ untouched (Cluster 0 157.87 KiB): (1) repair BTCH 2D additive quad batching for Metal PrimitiveType::TriangleStrip quads, effective alpha_update on RGB8_Z24, uniform posmtx, ABC1/STQ, culling winding check, constant RasColor/RasAlpha & alpha->color regs, and one-shot BTCH_REJ trace (a524a7099); (2) repair OPQ_AT opaque-texture alpha-test proof for cropped CMPR/RGB5A3/RGBA8/IA8/IA4/C4/C8 mips, is_from_tmem except RGBA8, constant RasAlpha via MatColorRegister/AmbColorRegister, all_alpha_fail_reason + GetBoundTex0Debug, and enriched OPQ_AT trace with t0fmt/t0lv/t0fail (24e47e908). Binary 17849504 B, payloadFingerprint a8d8732a3d6bb44fbc9b4aef6eaa98e6eb5514df84441ca7e89d0dd4aec4b76c. NOT YET MEASURED on physical iPhone."
+  "note": "Verified standalone arm64 Dolphin Core (run 52623294309, source abeccf8e5): Seg 92 fix batch keeping -m4shv7/Metal-BinArchive-v7 and CIR+ untouched (Cluster 0 155.82 KiB): (1) revert OPQ_AT completely after 0/129 hits across 2 IPAs (IPA 996 + IPA 997) and Seg 92 menu magenta glyph corruption (8a5512586); (2) repair BTCH to read real Metal IndexGenerator::GetBasePointer() instead of unused m_cpu_index_buffer, reset m_index_generator on early return, add [0,1] saturation guard, MarkTextureUsedInRender, reset m_m4_fs_addrs[0] & m_current.fragment_buffers[0], and fix -Wsign-compare warnings in VertexManagerBase.cpp (abeccf8e5). Binary 17848920 B, payloadFingerprint e5d6ce8b1cbef6c79d8f03f86ca861be62446130efd35b3fc29d6b79dd896449. NOT YET MEASURED on physical iPhone."
 }
