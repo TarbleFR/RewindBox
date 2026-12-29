@@ -108,7 +108,12 @@ class IdentityEngines(unittest.TestCase):
             # Native Apple Metal 4 Nintendo DS engine (DesmumeMetalCore.framework); reuses LibretroJITHelper.appex.
             'DesmumeMetal-native-identity.json': (
             {},
-            ('Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore',))})
+            ('Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore',)),
+            # Embedded Hinoki (Vita3K) PlayStation Vita engine (HinokiCore.framework + HinokiJITHelper.appex).
+            'Hinoki-native-identity.json': (
+            {'HinokiJITHelper.appex': {'bundleSuffix': '.hinokijithelper', 'principalClass': 'HinokiJITRequestHandler',
+                                       'marker': 'NeoStationHinokiJITHelper'}},
+            ('Frameworks/HinokiCore.framework/HinokiCore',))})
         helper = plistlib.loads((ROOT / 'native/xenia_internal_helper/Info.plist').read_bytes())
         contract = validator.XENIA_EXTENSIONS['XeniaJITHelper.appex']
         self.assertEqual(helper['NSExtension']['NSExtensionPrincipalClass'], contract['principalClass'])

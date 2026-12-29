@@ -21,6 +21,9 @@ import '../../services/logger_service.dart';
 import '../../services/melonx_internal_service.dart';
 import '../../services/xenia_internal_service.dart';
 import '../../l10n/xenia_locale.dart';
+import '../../services/hinoki_internal_service.dart';
+import '../../l10n/hinoki_locale.dart';
+import 'package:hinoki_internal_bridge/hinoki_internal_bridge.dart';
 import '../../l10n/s2arm_engine_locale.dart';
 import '../../l10n/switch2_library_locale.dart';
 import '../../services/s2arm_internal_service.dart';
@@ -112,6 +115,9 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
   /// XeniOS on this device and build; null until known.
   XeniaRuntimeAvailability? _xenia;
 
+  /// Hinoki (PS Vita) on this device and build; null until known.
+  HinokiRuntimeAvailability? _hinoki;
+
   /// S2Arm (Switch 2) on this device and build; null until known.
   S2ArmRuntimeAvailability? _s2arm;
 
@@ -163,6 +169,9 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     });
     XeniaInternalService.availability().then((availability) {
       if (mounted) setState(() => _xenia = availability);
+    });
+    HinokiInternalService.availability().then((availability) {
+      if (mounted) setState(() => _hinoki = availability);
     });
     S2ArmInternalService.availability().then((availability) {
       if (mounted) setState(() => _s2arm = availability);
@@ -216,6 +225,7 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     if (entry.engine == ConsoleEngine.melonx) return !_melonxAvailable;
     if (entry.engine == ConsoleEngine.xenia) return !(_xenia?.ready ?? false);
     if (entry.engine == ConsoleEngine.s2arm) return !(_s2arm?.ready ?? false);
+    if (entry.engine == ConsoleEngine.hinoki) return !(_hinoki?.ready ?? false);
     final bundled = _bundled;
     if (bundled == null || entry.engine != ConsoleEngine.libretro) return false;
     final console = entry.libretro;
@@ -237,6 +247,15 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
   /// Consoles of this tab, grouped by application.
   List<ConsoleEntry> get _listed =>
       ConsoleCatalog.listed(isMissing: _knownMissing);
+
+  /// Why the Hinoki engine cannot run, for the PS Vita row.
+  String _hinokiUnavailableLine() =>
+      HinokiLocale.forLocale(_locale, switch (_hinoki?.state) {
+        HinokiRuntimeState.abiMismatch => 'abiMismatch',
+        HinokiRuntimeState.coreLoadFailed => 'coreLoadFailed',
+        HinokiRuntimeState.unsupportedPlatform => 'unsupportedPlatform',
+        _ => 'engineMissing',
+      });
 
   /// Why the XeniOS engine cannot run, for the Xbox 360 row.
   String _xeniaUnavailableLine() =>
@@ -604,7 +623,8 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
     final missing = <ConsoleEntry>[
       for (final entry in _listed)
         if (((entry.engine != ConsoleEngine.xenia &&
-                    entry.engine != ConsoleEngine.s2arm) ||
+                    entry.engine != ConsoleEngine.s2arm &&
+                    entry.engine != ConsoleEngine.hinoki) ||
                 (_policy.isConsoleEnabled(entry.id) && !_unavailable(entry))) &&
             !LibretroMainMenu.stateOfEntry(
               entry,
@@ -953,6 +973,8 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
         return _cf(ConsoleManagerLocale.engineBuiltIn, {'engine': 'RSwitch'});
       case ConsoleEngine.xenia:
         return _cf(ConsoleManagerLocale.engineBuiltIn, {'engine': 'XeniOS'});
+      case ConsoleEngine.hinoki:
+        return _cf(ConsoleManagerLocale.engineBuiltIn, {'engine': 'Hinoki'});
       case ConsoleEngine.s2arm:
         return _cf(ConsoleManagerLocale.engineBuiltIn, {'engine': 'S2Arm'});
       case ConsoleEngine.retroarch:
@@ -1092,6 +1114,8 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
               ? _xeniaUnavailableLine()
               : entry.engine == ConsoleEngine.s2arm
               ? _s2armUnavailableLine()
+              : entry.engine == ConsoleEngine.hinoki
+              ? _hinokiUnavailableLine()
               : _c(ConsoleManagerLocale.unavailable),
           key: ValueKey('console-unavailable-${entry.id}'),
         )

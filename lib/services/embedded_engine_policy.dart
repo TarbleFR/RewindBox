@@ -38,6 +38,7 @@ class EmbeddedEnginePolicy extends ChangeNotifier {
   static const Set<String> defaultDisabledConsoles = <String>{
     'xbox360',
     'switch2',
+    'vita',
   };
 
   /// Embedded engines exist in the iOS app only.

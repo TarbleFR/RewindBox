@@ -52,6 +52,10 @@ class ConfigService {
   /// from S2ArmInternalService.gamesDirectory().
   static String? linkedS2ArmGameFolderPath;
 
+  /// RewindBox's `Documents/Hinoki/Games` (PS Vita playlist), set at startup
+  /// from HinokiInternalService.ensureLayout().
+  static String? linkedHinokiGameFolderPath;
+
   /// Determines the base execution path for Windows installations.
   ///
   /// In development mode (`flutter run`), it targets the project root.

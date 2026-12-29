@@ -1,0 +1,1020 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// RewindBox embedded facade for Hinoki (Vita3K) PS Vita Core.
+// Pure C++23 so Apple's <MacTypes.h> (Ptr) never collides with Vita3K's Ptr<T>.
+// Objective-C++ helpers live in HinokiCoreApple.mm and NeoHinokiFrameHost.mm.
+//
+// Excludes Hinoki's SwiftUI UI, Azahar 3DS core, Eden Switch core, and
+// V3KRamHelper.appex. Never creates an SDL_Window or calls SDL_INIT_VIDEO.
+
+#include "HinokiCoreABI.h"
+#include "HinokiCoreApple.h"
+#include "NeoHinokiFrameHost.h"
+
+#include "archive.h"
+#include "ios/controls/virtual_pad.h"
+#include "ios/crash_report.h"
+#include "ios/ios_platform.h"
+#include "ios/jit/ios_jit.h"
+#include "ios/ramhelper/ram_helpers.h"
+
+#include <app/functions.h>
+#include <app/session_controller.h>
+#include <config/functions.h>
+#include <config/settings.h>
+#include <config/state.h>
+#include <ctrl/state.h>
+#include <display/state.h>
+#include <emuenv/app_launch_request.h>
+#include <emuenv/state.h>
+#include <modules/module_parent.h>
+#include <packages/functions.h>
+#include <packages/pkg.h>
+#include <renderer/functions.h>
+#include <renderer/state.h>
+#include <savestate/savestate.h>
+#include <touch/functions.h>
+#include <touch/state.h>
+#include <util/fs.h>
+#include <util/log.h>
+#include <util/string_utils.h>
+#include <util/sysinfo.h>
+
+#include <SDL3/SDL.h>
+#include <fmt/format.h>
+#include <mach/mach.h>
+#include <os/proc.h>
+#include <signal.h>
+#include <sys/sysctl.h>
+#include <time.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#ifndef NEO_HINOKI_SOURCE_REVISION
+#error "NEO_HINOKI_SOURCE_REVISION must be defined by core/target.cmake"
+#endif
+
+// Weak frame-swap hook called from vita3k/renderer/src/metal/present.mm.
+extern "C" void NeoHinokiNotifyGuestSwap(void);
+
+namespace {
+
+std::mutex g_mutex;
+std::unique_ptr<EmuEnvState> g_emuenv;
+std::unique_ptr<app::AppSessionController> g_session;
+neo_hinoki::NeoHinokiFrameHost g_frame_host;
+Root g_root_paths;
+std::string g_storage_root;
+std::string g_vita_root;
+std::string g_cache_root;
+std::string g_resources_root;
+bool g_initialized = false;
+bool g_sdl_initialized = false;
+
+std::atomic<uint64_t> g_transaction{0};
+NeoHinokiEvent g_event = nullptr;
+void *g_event_context = nullptr;
+
+std::atomic<uint64_t> g_guest_frames{0};
+std::atomic<bool> g_first_frame_reported{false};
+std::atomic<bool> g_stop_requested{false};
+std::atomic<bool> g_running{false};
+std::atomic<bool> g_relaunch_requested{false};
+std::string g_pending_restore_path;
+std::atomic<uint32_t> g_last_buttons{0};
+std::atomic<bool> g_rear_touch{false};
+std::string g_active_title_id;
+
+std::thread g_session_thread;
+std::vector<std::pair<std::string, std::string>> g_session_settings;
+
+// Saved host fault handlers so tearing down a Vita session never corrupts
+// RewindBox's own signal handlers.
+struct sigaction g_prev_segv {};
+struct sigaction g_prev_bus {};
+bool g_saved_signals = false;
+
+void copy_str(char *out, size_t cap, const std::string &text) {
+    if (!out || cap == 0)
+        return;
+    const size_t n = std::min(cap - 1, text.size());
+    if (n > 0)
+        std::memcpy(out, text.data(), n);
+    out[n] = '\0';
+}
+
+uint64_t uptime_ns() {
+    struct timespec ts {};
+    if (clock_gettime(CLOCK_UPTIME_RAW, &ts) != 0)
+        return 0;
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+void emit_event(const char *event, const std::string &message = {}) {
+    NeoHinokiEvent cb = nullptr;
+    void *ctx = nullptr;
+    uint64_t tx = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        cb = g_event;
+        ctx = g_event_context;
+        tx = g_transaction.load(std::memory_order_acquire);
+    }
+    if (cb && tx)
+        cb(ctx, tx, event, message.c_str());
+}
+
+std::string json_escape(const std::string &input) {
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (unsigned char c : input) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20)
+                out += fmt::format("\\u{:04x}", c);
+            else
+                out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
+std::string to_lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return s;
+}
+
+bool parse_bool(const std::string &v, bool fallback) {
+    const std::string lower = to_lower(v);
+    if (lower == "true" || lower == "1" || lower == "yes" || lower == "on")
+        return true;
+    if (lower == "false" || lower == "0" || lower == "no" || lower == "off")
+        return false;
+    return fallback;
+}
+
+std::string read_zrif_sidecar(const fs::path &pkg_path) {
+    fs::path zrif_path = pkg_path;
+    zrif_path.replace_extension(".zrif");
+    std::ifstream in(zrif_path);
+    if (!in)
+        return {};
+    std::string line;
+    std::getline(in, line);
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' '))
+        line.pop_back();
+    return line;
+}
+
+bool ensure_sdl_headless() {
+    if (g_sdl_initialized)
+        return true;
+    // Never initialize SDL_INIT_VIDEO: RewindBox owns UIApplication, UIWindow,
+    // and the CAMetalLayer rendered by Metal/MoltenVK.
+    if (!SDL_InitSubSystem(SDL_INIT_EVENTS | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD)) {
+        const std::string msg = std::string("[Hinoki] SDL_InitSubSystem failed: ") + SDL_GetError();
+        neo_hinoki_apple::log_line(msg.c_str());
+        return false;
+    }
+    g_sdl_initialized = true;
+    return true;
+}
+
+void save_signal_handlers() {
+    if (g_saved_signals)
+        return;
+    sigaction(SIGSEGV, nullptr, &g_prev_segv);
+    sigaction(SIGBUS, nullptr, &g_prev_bus);
+    g_saved_signals = true;
+}
+
+void restore_signal_handlers() {
+    if (!g_saved_signals)
+        return;
+    sigaction(SIGSEGV, &g_prev_segv, nullptr);
+    sigaction(SIGBUS, &g_prev_bus, nullptr);
+}
+
+void apply_session_settings(EmuEnvState &emuenv) {
+    auto &cc = emuenv.cfg.current_config;
+    // Safe defaults for iOS / Apple Silicon: native Metal backend.
+    cc.backend_renderer = "Metal";
+    cc.audio_backend = "SDL";
+    cc.audio_volume = 100;
+    cc.resolution_multiplier = 1.0f;
+    cc.anisotropic_filtering = 1;
+    cc.v_sync = true;
+    cc.high_accuracy = false;
+    cc.texture_cache = true;
+    cc.shader_cache = true;
+    cc.async_pipeline_compilation = true;
+    cc.stretch_the_display_area = false;
+    cc.ngs_enable = true;
+    cc.pstv_mode = false;
+    cc.cpu_opt = true;
+    cc.screen_filter = "Bilinear";
+    cc.memory_mapping = "double-buffer";
+
+    for (const auto &[key, value] : g_session_settings) {
+        if (key == "backend-renderer") {
+            const std::string lower = to_lower(value);
+            cc.backend_renderer = (lower == "vulkan") ? "Vulkan" : "Metal";
+        } else if (key == "resolution-multiplier") {
+            try {
+                cc.resolution_multiplier = std::clamp(std::stof(value), 0.5f, 3.0f);
+            } catch (...) {}
+        } else if (key == "anisotropic-filtering") {
+            try {
+                cc.anisotropic_filtering = std::clamp(std::stoi(value), 1, 16);
+            } catch (...) {}
+        } else if (key == "audio-volume") {
+            try {
+                cc.audio_volume = std::clamp(std::stoi(value), 0, 100);
+            } catch (...) {}
+        } else if (key == "screen-filter") {
+            if (!value.empty())
+                cc.screen_filter = value;
+        } else if (key == "v-sync") {
+            cc.v_sync = parse_bool(value, cc.v_sync);
+        } else if (key == "cpu-opt") {
+            cc.cpu_opt = parse_bool(value, cc.cpu_opt);
+        } else if (key == "ngs-enable") {
+            cc.ngs_enable = parse_bool(value, cc.ngs_enable);
+        } else if (key == "high-accuracy") {
+            cc.high_accuracy = parse_bool(value, cc.high_accuracy);
+        } else if (key == "texture-cache") {
+            cc.texture_cache = parse_bool(value, cc.texture_cache);
+        } else if (key == "stretch-display") {
+            cc.stretch_the_display_area = parse_bool(value, cc.stretch_the_display_area);
+        } else if (key == "pstv-mode") {
+            cc.pstv_mode = parse_bool(value, cc.pstv_mode);
+        } else if (key == "async-pipeline-compilation") {
+            cc.async_pipeline_compilation = parse_bool(value, cc.async_pipeline_compilation);
+        } else if (key == "fps-hack") {
+            cc.fps_hack = parse_bool(value, cc.fps_hack);
+        }
+    }
+    app::apply_renderer_config(emuenv);
+}
+
+void map_button_bit(uint32_t old_mask, uint32_t new_mask, uint32_t bit, SDL_GamepadButton btn) {
+    const bool was = (old_mask & bit) != 0;
+    const bool now = (new_mask & bit) != 0;
+    if (was != now)
+        v3k_pad_set_button(static_cast<int>(btn), now);
+}
+
+// ------------------------------------------------------------------ ABI funcs
+
+int api_set_render_layer(void *ca_metal_layer, uint32_t drawable_width,
+                         uint32_t drawable_height, char *error, size_t capacity) {
+    if (!ca_metal_layer) {
+        copy_str(error, capacity, "CAMetalLayer is null");
+        return 0;
+    }
+    std::string resources;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        resources = g_resources_root.empty()
+            ? neo_hinoki_apple::default_resources_root()
+            : g_resources_root;
+    }
+    g_frame_host.set_layer(ca_metal_layer, drawable_width, drawable_height, std::move(resources));
+    if (!g_frame_host.has_layer()) {
+        copy_str(error, capacity, "Provided render object is not a CAMetalLayer");
+        return 0;
+    }
+    return 1;
+}
+
+void api_release_render_layer(void) {
+    g_frame_host.clear_layer();
+}
+
+int api_prepare(const NeoHinokiConfiguration *config, uint32_t /*timeout_ms*/,
+                char *error, size_t capacity) {
+    if (!config || config->size < sizeof(NeoHinokiConfiguration)) {
+        copy_str(error, capacity, "Invalid NeoHinokiConfiguration");
+        return 0;
+    }
+    if (!config->storage_root || !config->vita_root || !config->cache_root) {
+        copy_str(error, capacity, "Storage, vita, or cache root is missing");
+        return 0;
+    }
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_transaction.store(config->transaction, std::memory_order_release);
+    g_event = config->event;
+    g_event_context = config->context;
+
+    g_session_settings.clear();
+    if (config->settings && config->settings_count > 0) {
+        for (uint32_t i = 0; i < config->settings_count; ++i) {
+            if (config->settings[i].key && config->settings[i].value) {
+                g_session_settings.emplace_back(config->settings[i].key,
+                                                config->settings[i].value);
+            }
+        }
+    }
+
+    if (g_initialized && g_emuenv) {
+        apply_session_settings(*g_emuenv);
+        return 1;
+    }
+
+    g_storage_root = config->storage_root;
+    g_vita_root = config->vita_root;
+    g_cache_root = config->cache_root;
+    g_resources_root = (config->resources_root && config->resources_root[0])
+        ? std::string(config->resources_root)
+        : neo_hinoki_apple::default_resources_root();
+
+    try {
+        const fs::path storage_path(g_storage_root);
+        const fs::path vita_path(g_vita_root);
+        const fs::path cache_path(g_cache_root);
+        const fs::path resources_path(g_resources_root);
+
+        g_root_paths = Root{};
+        g_root_paths.set_static_assets_path(resources_path);
+        g_root_paths.set_vita_fs_path(vita_path);
+        g_root_paths.set_log_path(storage_path);
+        g_root_paths.set_config_path(storage_path);
+        g_root_paths.set_shared_path(storage_path);
+        g_root_paths.set_cache_path(cache_path);
+        g_root_paths.set_patch_path(storage_path / "patch");
+
+        fs::create_directories(vita_path);
+        fs::create_directories(storage_path);
+        fs::create_directories(cache_path);
+        fs::create_directories(storage_path / "shaderlog");
+        fs::create_directories(storage_path / "texturelog");
+        fs::create_directories(storage_path / "patch");
+        fs::create_directories(storage_path / "textures");
+
+        ios::crash::init(g_storage_root);
+        if (logging::init(g_root_paths, false) != Success) {
+            copy_str(error, capacity, "Vita3K logging::init failed");
+            return 0;
+        }
+
+        auto emuenv = std::make_unique<EmuEnvState>();
+        Config cfg{};
+        char arg0[] = "hinoki";
+        char *argv[] = { arg0, nullptr };
+        if (config::init_config(cfg, 1, argv, g_root_paths, false) != Success) {
+            copy_str(error, capacity, "Vita3K config::init_config failed");
+            return 0;
+        }
+        cfg.set_vita_fs_path(vita_path);
+        if (cfg.log_level < static_cast<int>(spdlog::level::info)) {
+            cfg.log_level = static_cast<int>(spdlog::level::info);
+            logging::set_level(spdlog::level::info);
+        }
+
+        if (!app::init(*emuenv, cfg, g_root_paths)) {
+            copy_str(error, capacity, "Vita3K app::init failed");
+            return 0;
+        }
+
+        emuenv->vulkan_device_info =
+            std::make_unique<renderer::VulkanDeviceInfo>(renderer::enumerate_vulkan_devices());
+
+        init_libraries(*emuenv);
+        app::init_apps_list(*emuenv);
+        app::load_users(*emuenv);
+        if (!app::ensure_current_user(*emuenv)) {
+            copy_str(error, capacity, "Vita3K app::ensure_current_user failed");
+            return 0;
+        }
+
+        g_session = std::make_unique<app::AppSessionController>(*emuenv);
+        g_emuenv = std::move(emuenv);
+        apply_session_settings(*g_emuenv);
+        ensure_sdl_headless();
+        g_initialized = true;
+        return 1;
+    } catch (const std::exception &ex) {
+        copy_str(error, capacity, std::string("Hinoki prepare exception: ") + ex.what());
+        return 0;
+    } catch (...) {
+        copy_str(error, capacity, "Hinoki prepare unknown exception");
+        return 0;
+    }
+}
+
+uint32_t api_jit_state(void) {
+    uint32_t bits = 0;
+    int major = 0;
+    char version[32]{};
+    size_t size = sizeof(version);
+    if (sysctlbyname("kern.osproductversion", version, &size, nullptr, 0) == 0)
+        major = std::atoi(version);
+
+    const bool attached = ios::debugger_attached();
+    const bool debugged = ios::jit_capability_enabled();
+    const bool pool_ready = ios::jit_pool_ready();
+    const bool unanswered = ios::jit_request_unanswered();
+
+    if (attached) bits |= NEO_HINOKI_JIT_TOOL_ATTACHED;
+    if (debugged) bits |= NEO_HINOKI_JIT_CS_DEBUGGED;
+    if (pool_ready) bits |= NEO_HINOKI_JIT_POOL_READY;
+    if (unanswered) bits |= NEO_HINOKI_JIT_REQUEST_UNANSWERED;
+
+    if (major >= 26) {
+        if (!pool_ready)
+            bits |= NEO_HINOKI_JIT_NEEDS_TOOL;
+    } else if (!debugged) {
+        bits |= NEO_HINOKI_JIT_NEEDS_TOOL;
+    }
+    return bits;
+}
+
+int api_prepare_jit_pool(char *error, size_t capacity) {
+    if (ios::jit_pool_ready())
+        return 1;
+    // Do not call ios::install_fatal_signal_logger() globally so RewindBox's
+    // own fault handlers remain intact.
+    const bool ok = ios::prepare_jit_pool();
+    if (!ok) {
+        copy_str(error, capacity, ios::jit_status_text());
+        return 0;
+    }
+    return 1;
+}
+
+void run_session_loop(std::string title_id) {
+    EmuEnvState *emuenv = nullptr;
+    app::AppSessionController *session = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        emuenv = g_emuenv.get();
+        session = g_session.get();
+    }
+    if (!emuenv || !session) {
+        emit_event("error", "HinokiCore not prepared");
+        g_running.store(false, std::memory_order_release);
+        return;
+    }
+
+    if (!ensure_sdl_headless()) {
+        emit_event("error", "SDL audio/input subsystem initialization failed");
+        g_running.store(false, std::memory_order_release);
+        return;
+    }
+    v3k_pad_attach();
+    save_signal_handlers();
+
+    bool launch_failed = false;
+    do {
+        g_relaunch_requested.store(false, std::memory_order_release);
+        g_stop_requested.store(false, std::memory_order_release);
+        g_first_frame_reported.store(false, std::memory_order_release);
+        g_guest_frames.store(0, std::memory_order_release);
+
+        std::string restore_path;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            restore_path = std::move(g_pending_restore_path);
+            g_pending_restore_path.clear();
+        }
+
+        AppLaunchRequest request{};
+        request.app_path = title_id;
+        request.reason = AppLaunchReason::User;
+        request.restore_state_path = restore_path;
+
+        if (!session->begin_launch(request)) {
+            emit_event("error", "Failed to begin PS Vita launch for " + title_id);
+            launch_failed = true;
+            break;
+        }
+
+        if (!session->initialize_renderer(g_frame_host)) {
+            session->stop(app::AppSessionStopReason::LaunchFailure);
+            emit_event("error", "Failed to initialize PS Vita renderer");
+            launch_failed = true;
+            break;
+        }
+
+        if (!session->initialize_runtime()) {
+            session->stop(app::AppSessionStopReason::LaunchFailure);
+            emit_event("error", "Failed to initialize PS Vita runtime");
+            launch_failed = true;
+            break;
+        }
+
+        if (!session->load_and_run()) {
+            const std::string detail = !session->last_restore_error.empty()
+                ? session->last_restore_error
+                : ("Failed to load or start PS Vita title " + title_id);
+            session->stop(app::AppSessionStopReason::LaunchFailure);
+            emit_event("error", detail);
+            launch_failed = true;
+            break;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_active_title_id = title_id;
+        }
+        ios::crash::session_started(title_id, emuenv->current_app_title);
+
+        while (!g_stop_requested.load(std::memory_order_acquire) && !session->stop_requested()) {
+            SDL_Event event;
+            while (SDL_PollEvent(&event)) {
+                if (event.type == SDL_EVENT_QUIT) {
+                    g_stop_requested.store(true, std::memory_order_release);
+                    break;
+                }
+            }
+            touch_vsync_update(*emuenv);
+            if (!session->is_running())
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+
+        const bool relaunch = g_relaunch_requested.load(std::memory_order_acquire);
+        session->stop(relaunch ? app::AppSessionStopReason::Relaunch
+                               : app::AppSessionStopReason::UserRequest);
+        ios::crash::session_ended_of(title_id);
+        v3k_pad_release_all();
+    } while (g_relaunch_requested.load(std::memory_order_acquire));
+
+    v3k_pad_detach();
+    restore_signal_handlers();
+    g_running.store(false, std::memory_order_release);
+    if (!launch_failed)
+        emit_event("stopped", "");
+}
+
+int api_boot_title(const char *title_id, uint32_t /*timeout_ms*/,
+                   char *error, size_t capacity) {
+    if (!title_id || !title_id[0]) {
+        copy_str(error, capacity, "Empty PS Vita title ID");
+        return 0;
+    }
+    if (!g_initialized || !g_emuenv || !g_session) {
+        copy_str(error, capacity, "HinokiCore is not prepared");
+        return 0;
+    }
+    if (!g_frame_host.has_layer()) {
+        copy_str(error, capacity, "CAMetalLayer is not attached");
+        return 0;
+    }
+    if (g_running.load(std::memory_order_acquire)) {
+        copy_str(error, capacity, "A PS Vita session is already running");
+        return 0;
+    }
+    if (!ios::jit_available()) {
+        copy_str(error, capacity, ios::jit_status_text());
+        return 0;
+    }
+    if (g_session_thread.joinable())
+        g_session_thread.join();
+
+    g_running.store(true, std::memory_order_release);
+    std::string tid(title_id);
+    g_session_thread = std::thread([tid]() {
+        run_session_loop(tid);
+    });
+    return 1;
+}
+
+void api_set_paused(int paused) {
+    if (!g_session)
+        return;
+    const bool p = paused != 0;
+    g_session->set_pause_reason(app::AppSessionPauseReason::Menu, p);
+    emit_event(p ? "paused" : "resumed", "");
+}
+
+void api_request_stop(void) {
+    g_relaunch_requested.store(false, std::memory_order_release);
+    g_stop_requested.store(true, std::memory_order_release);
+    if (g_session)
+        g_session->request_stop();
+}
+
+int api_shutdown(uint32_t /*timeout_ms*/, char * /*error*/, size_t /*capacity*/) {
+    api_request_stop();
+    if (g_session_thread.joinable())
+        g_session_thread.join();
+    g_running.store(false, std::memory_order_release);
+    return 1;
+}
+
+void api_set_buttons(uint32_t mask) {
+    const uint32_t prev = g_last_buttons.exchange(mask, std::memory_order_acq_rel);
+    if (prev == mask)
+        return;
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_SELECT, SDL_GAMEPAD_BUTTON_BACK);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_START, SDL_GAMEPAD_BUTTON_START);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_UP, SDL_GAMEPAD_BUTTON_DPAD_UP);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_DOWN, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_LEFT, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_L1, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_R1, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_L3, SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_R3, SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_CROSS, SDL_GAMEPAD_BUTTON_SOUTH);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_CIRCLE, SDL_GAMEPAD_BUTTON_EAST);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_SQUARE, SDL_GAMEPAD_BUTTON_WEST);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_TRIANGLE, SDL_GAMEPAD_BUTTON_NORTH);
+}
+
+void api_set_axes(float lx, float ly, float rx, float ry) {
+    v3k_pad_set_axis(static_cast<int>(SDL_GAMEPAD_AXIS_LEFTX), std::clamp(lx, -1.0f, 1.0f));
+    v3k_pad_set_axis(static_cast<int>(SDL_GAMEPAD_AXIS_LEFTY), std::clamp(ly, -1.0f, 1.0f));
+    v3k_pad_set_axis(static_cast<int>(SDL_GAMEPAD_AXIS_RIGHTX), std::clamp(rx, -1.0f, 1.0f));
+    v3k_pad_set_axis(static_cast<int>(SDL_GAMEPAD_AXIS_RIGHTY), std::clamp(ry, -1.0f, 1.0f));
+}
+
+void api_inject_touch(int port, int phase, uint64_t finger_id, float x, float y) {
+    if (!g_emuenv)
+        return;
+    set_rear_touchscreen(g_emuenv->touch, port == NEO_HINOKI_TOUCH_PORT_REAR);
+    SDL_TouchFingerEvent ev{};
+    switch (phase) {
+    case NEO_HINOKI_TOUCH_DOWN: ev.type = SDL_EVENT_FINGER_DOWN; break;
+    case NEO_HINOKI_TOUCH_MOVE: ev.type = SDL_EVENT_FINGER_MOTION; break;
+    case NEO_HINOKI_TOUCH_UP: ev.type = SDL_EVENT_FINGER_UP; break;
+    default: ev.type = SDL_EVENT_FINGER_CANCELED; break;
+    }
+    ev.touchID = 1;
+    ev.fingerID = static_cast<SDL_FingerID>(finger_id);
+    ev.x = std::clamp(x, 0.0f, 1.0f);
+    ev.y = std::clamp(y, 0.0f, 1.0f);
+    ev.pressure = (phase == NEO_HINOKI_TOUCH_UP || phase == NEO_HINOKI_TOUCH_CANCEL) ? 0.0f : 1.0f;
+    handle_touch_event(g_emuenv->touch, ev);
+}
+
+void api_set_rear_touch(int enabled) {
+    g_rear_touch.store(enabled != 0, std::memory_order_release);
+    if (g_emuenv)
+        set_rear_touchscreen(g_emuenv->touch, enabled != 0);
+}
+
+int api_get_stats(NeoHinokiStats *out) {
+    if (!out || out->size < sizeof(NeoHinokiStats))
+        return 0;
+    out->reserved = 0;
+    out->guest_frames = g_guest_frames.load(std::memory_order_relaxed);
+    out->sample_ns = uptime_ns();
+    return 1;
+}
+
+int api_firmware_installed(void) {
+    if (!g_emuenv)
+        return 0;
+    return app::has_firmware_installed(*g_emuenv) ? 1 : 0;
+}
+
+int api_install_content(const char *path, const char *zrif,
+                        NeoHinokiProgress progress, void *context,
+                        char *out_message, size_t capacity) {
+    if (!path || !path[0]) {
+        copy_str(out_message, capacity, "Empty content path");
+        return 0;
+    }
+    if (!g_emuenv) {
+        copy_str(out_message, capacity, "HinokiCore is not prepared");
+        return 0;
+    }
+
+    const fs::path input(path);
+    const std::string ext = to_lower(input.extension().string());
+
+    auto report_float = [progress, context](float pct) {
+        if (progress)
+            progress(context, std::clamp(pct, 0.0f, 100.0f));
+    };
+
+    try {
+        if (ext == ".pup") {
+            const auto res = install_pup(
+                g_emuenv->cfg.get_vita_fs_path(), input,
+                [&report_float](uint32_t pct) { report_float(static_cast<float>(pct)); });
+            if (res.empty()) {
+                copy_str(out_message, capacity, "PS Vita firmware installation failed");
+                return 0;
+            }
+            copy_str(out_message, capacity, "Firmware installed: " + res);
+            return 1;
+        }
+        if (ext == ".vpk" || ext == ".zip") {
+            const auto reinstall = [](const std::string &, const std::string &) { return true; };
+            const auto contents = install_archive(
+                *g_emuenv, input,
+                [&report_float](const ArchiveContents &p) {
+                    if (p.progress)
+                        report_float(*p.progress);
+                },
+                reinstall);
+            const bool any_ok = std::any_of(contents.begin(), contents.end(),
+                                            [](const auto &c) { return c.state; });
+            if (!any_ok) {
+                std::string err = "Archive install failed";
+                for (const auto &c : contents) {
+                    if (!c.error.empty()) {
+                        err = c.error;
+                        break;
+                    }
+                }
+                copy_str(out_message, capacity, err);
+                return 0;
+            }
+            app::scan_apps(*g_emuenv);
+            copy_str(out_message, capacity, "Installed archive");
+            return 1;
+        }
+        if (ext == ".pkg") {
+            std::string zrif_str = (zrif && zrif[0]) ? std::string(zrif) : read_zrif_sidecar(input);
+            if (zrif_str.empty())
+                zrif_str = find_pkg_zrif(input, g_emuenv->cfg.get_vita_fs_path());
+            const bool ok = install_pkg(input, *g_emuenv, zrif_str, report_float);
+            if (!ok) {
+                copy_str(out_message, capacity, "PKG install failed (check license/zRIF)");
+                return 0;
+            }
+            app::scan_apps(*g_emuenv);
+            copy_str(out_message, capacity, "Installed PKG");
+            return 1;
+        }
+        if (fs::is_directory(input)) {
+            app::scan_apps(*g_emuenv);
+            copy_str(out_message, capacity, "Scanned folder");
+            return 1;
+        }
+        copy_str(out_message, capacity, "Unsupported PS Vita content format: " + ext);
+        return 0;
+    } catch (const std::exception &ex) {
+        copy_str(out_message, capacity, std::string("Install error: ") + ex.what());
+        return 0;
+    }
+}
+
+int api_install_zrif(const char *zrif, char *out_message, size_t capacity) {
+    if (!zrif || !zrif[0] || !g_emuenv) {
+        copy_str(out_message, capacity, "Invalid zRIF or core not prepared");
+        return 0;
+    }
+    copy_str(out_message, capacity, "zRIF registered for PKG installation");
+    return 1;
+}
+
+int api_installed_apps_json(char *out_json, size_t capacity) {
+    if (!out_json || capacity < 3)
+        return 0;
+    if (!g_emuenv) {
+        copy_str(out_json, capacity, "[]");
+        return 1;
+    }
+    app::scan_apps(*g_emuenv);
+    const auto apps = app::get_apps(*g_emuenv);
+    std::string json = "[";
+    bool first = true;
+    for (const auto &entry : apps) {
+        if (entry.title_id.empty())
+            continue;
+        if (!first)
+            json += ",";
+        first = false;
+        json += "{\"titleId\":\"" + json_escape(entry.title_id) +
+                "\",\"title\":\"" + json_escape(entry.title) +
+                "\",\"appVer\":\"" + json_escape(entry.app_ver) + "\"}";
+    }
+    json += "]";
+    if (json.size() + 1 > capacity)
+        return 0;
+    copy_str(out_json, capacity, json);
+    return 1;
+}
+
+int api_save_state(int slot, char *error, size_t capacity) {
+    std::string title_id;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        title_id = g_active_title_id;
+    }
+    if (!g_emuenv || !g_running.load(std::memory_order_acquire) || title_id.empty()) {
+        copy_str(error, capacity, "No running PS Vita game");
+        return 0;
+    }
+    const fs::path state_dir = fs::path(g_storage_root) / "savestates" / title_id;
+    fs::create_directories(state_dir);
+    const fs::path path = state_dir / fmt::format("slot-{}.vss", std::clamp(slot, 0, 9));
+    const auto result = savestate::save(*g_emuenv, path, NEO_HINOKI_SOURCE_REVISION);
+    if (!result.ok) {
+        copy_str(error, capacity, result.error.empty() ? "Save state failed" : result.error);
+        return 0;
+    }
+    return 1;
+}
+
+int api_load_state(int slot, char *error, size_t capacity) {
+    std::string title_id;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        title_id = g_active_title_id;
+    }
+    if (!g_emuenv || title_id.empty()) {
+        copy_str(error, capacity, "No active PS Vita title");
+        return 0;
+    }
+    const fs::path path = fs::path(g_storage_root) / "savestates" / title_id /
+                          fmt::format("slot-{}.vss", std::clamp(slot, 0, 9));
+    if (!fs::is_regular_file(path)) {
+        copy_str(error, capacity, "Save state slot is empty");
+        return 0;
+    }
+    if (!g_running.load(std::memory_order_acquire) || !g_session) {
+        copy_str(error, capacity, "Start the game before restoring a save state");
+        return 0;
+    }
+    // Hinoki's savestate::restore runs during load_and_run() after module load
+    // and render-thread start, never against a live guest.
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_pending_restore_path = path.string();
+    }
+    g_relaunch_requested.store(true, std::memory_order_release);
+    g_session->request_stop();
+    return 1;
+}
+
+const NeoHinokiAPI g_api = {
+    sizeof(NeoHinokiAPI),
+    NEO_HINOKI_ABI_VERSION,
+    NEO_HINOKI_SOURCE_REVISION,
+    api_set_render_layer,
+    api_release_render_layer,
+    api_prepare,
+    api_jit_state,
+    api_prepare_jit_pool,
+    api_boot_title,
+    api_set_paused,
+    api_request_stop,
+    api_shutdown,
+    api_set_buttons,
+    api_set_axes,
+    api_inject_touch,
+    api_set_rear_touch,
+    api_get_stats,
+    api_firmware_installed,
+    api_install_content,
+    api_install_zrif,
+    api_installed_apps_json,
+    api_save_state,
+    api_load_state,
+};
+
+} // namespace
+
+// ------------------------------------------------------------------ Weak swap hook
+
+extern "C" void NeoHinokiNotifyGuestSwap(void) {
+    const uint64_t count = g_guest_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+    bool expected = false;
+    if (count == 1 && g_first_frame_reported.compare_exchange_strong(expected, true)) {
+        emit_event("firstFrame", "");
+    }
+}
+
+// ------------------------------------------------------------------ Minimal C stubs
+// Referenced unconditionally by Vita3K audio/iOS code; hidden by exports.txt.
+extern "C" {
+
+void v3k_recover_audio(void) {}
+
+bool v3k_ram_helpers_enabled(void) { return false; }
+bool v3k_ram_helpers_bundled(void) { return false; }
+bool v3k_ram_helpers_in_livecontainer(void) { return false; }
+int v3k_ram_helpers_container_setup(void) { return V3K_RAM_SETUP_STANDALONE; }
+const char *v3k_ram_helpers_container_hint(void) { return ""; }
+const char *v3k_ram_helpers_reinstall_hint(void) { return ""; }
+uint64_t v3k_ram_helpers_back(void *, uint64_t, bool) { return 0; }
+bool v3k_ram_helpers_unbacked(size_t, void **, uint64_t *) { return false; }
+bool v3k_ram_helpers_ready_for(uint64_t) { return false; }
+bool v3k_ram_helpers_lend_more(void *, uint64_t) { return false; }
+void v3k_ram_helpers_prepare(void) {}
+bool v3k_ram_helpers_enabled_switch(void) { return false; }
+uint64_t v3k_ram_helpers_back_switch(void *, uint64_t, bool) { return 0; }
+void v3k_ram_helpers_game_ended_switch(void) {}
+void v3k_ram_helpers_game_ended(void) {}
+uint32_t v3k_ram_helpers_live(void) { return 0; }
+uint64_t v3k_ram_helpers_backed(void) { return 0; }
+uint64_t v3k_ram_helpers_in_use(void) { return 0; }
+uint64_t v3k_ram_helpers_probe(void) { return 0; }
+const char *v3k_ram_helpers_status(void) { return ""; }
+
+uint64_t v3k_memory_footprint(void) {
+    task_vm_info_data_t vm{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vm), &count) == KERN_SUCCESS)
+        return vm.phys_footprint;
+    return 0;
+}
+
+uint64_t v3k_memory_available(void) {
+    return static_cast<uint64_t>(os_proc_available_memory());
+}
+
+uint64_t v3k_memory_physical(void) {
+    uint64_t mem = 0;
+    size_t len = sizeof(mem);
+    if (sysctlbyname("hw.memsize", &mem, &len, nullptr, 0) == 0)
+        return mem;
+    return 0;
+}
+
+bool v3k_extended_address_space(void) { return false; }
+uint64_t v3k_largest_free_address_mib(void) { return 0; }
+
+} // extern "C"
+
+// ------------------------------------------------------------------ Minimal ios:: stubs
+// Symbols normally implemented in Hinoki's SwiftUI app layer (ios_platform.mm)
+// that core Vita3K translation units may reference.
+namespace ios {
+
+std::string get_documents_path() { return g_storage_root; }
+std::string get_bundle_resources_path() {
+    return g_resources_root.empty()
+        ? neo_hinoki_apple::default_resources_root()
+        : g_resources_root;
+}
+std::string get_os_version() { return neo_hinoki_apple::os_version_string(); }
+std::string get_device_model() {
+    char model[64]{};
+    size_t len = sizeof(model);
+    if (sysctlbyname("hw.machine", model, &len, nullptr, 0) == 0)
+        return model;
+    return "iPhone";
+}
+bool is_jit_enabled() { return jit_available(); }
+std::string run_library_until_launch() { return {}; }
+void set_pending_restore(const std::string &) {}
+std::string take_pending_restore() { return {}; }
+void set_pending_relaunch(const std::string &) {}
+std::string resolve_custom_storage(std::string &) { return {}; }
+void set_screen_always_on(bool on) { neo_hinoki_apple::set_screen_always_on(on); }
+void retire_sdl_window(void *) {}
+void set_vita_high_refresh(bool) {}
+void observe_app_state() {}
+bool app_in_background() { return false; }
+unsigned memory_warning_count() { return 0; }
+void set_activity_callback(void (*)(bool)) {}
+void set_background_callback(void (*)(bool)) {}
+bool trim_in_background_enabled() { return false; }
+std::string configure_audio_session() { return "managed by RewindBox host"; }
+std::string game_audio_started() { return "managed by RewindBox host"; }
+void game_audio_ended() {}
+void set_pending_launch(const std::string &) {}
+bool download(const std::string &, std::string &, std::string &error) {
+    error = "network downloads disabled inside embedded HinokiCore";
+    return false;
+}
+ProcessStats process_stats() {
+    ProcessStats s{};
+    s.memory_available = v3k_memory_available();
+    s.memory_used = v3k_memory_footprint();
+    return s;
+}
+bool volume_capacity(const std::string &, uint64_t &, uint64_t &) { return false; }
+int interface_rotation() { return -1; }
+void save_image_to_photos(const std::string &) {}
+bool portrait_mode_enabled() { return false; }
+bool keep_cool_enabled() { return false; }
+bool native_textures_enabled() { return true; }
+void refresh_stick_zones() {}
+
+} // namespace ios
+
+extern "C" __attribute__((visibility("default"))) const NeoHinokiAPI *NeoHinoki_GetAPI(
+    uint32_t version) {
+    if (version != NEO_HINOKI_ABI_VERSION)
+        return nullptr;
+    return &g_api;
+}

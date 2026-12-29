@@ -45,8 +45,9 @@ void main() {
       final systems = iosSystems();
       // 107 until assets/systems/ports.json left with Dusklight (20 October
       // 2026); 107 again since xbox360.json names the embedded XeniOS; 108
-      // with switch2.json, which names the embedded S2Arm.
-      expect(systems.length, 108);
+      // with switch2.json, which names the embedded S2Arm; 109 with vita.json
+      // naming the embedded Hinoki PS Vita engine.
+      expect(systems.length, 109);
       for (final id in systems.keys) {
         final entry = ConsoleCatalog.entryForKey(id);
         expect(entry, isNotNull, reason: '$id has no console');
@@ -78,6 +79,7 @@ void main() {
           case ConsoleEngine.rpcs3:
           case ConsoleEngine.xenia:
           case ConsoleEngine.s2arm:
+          case ConsoleEngine.hinoki:
             expect(definitions, everyElement(containsPair('embedded', true)), reason: entry.id);
           case ConsoleEngine.libretro:
             expect(LibretroCoreCatalog.handles(entry.importSystem), isTrue, reason: entry.id);
@@ -91,6 +93,7 @@ void main() {
         ConsoleEngine.melonx: 1,
         ConsoleEngine.xenia: 1,
         ConsoleEngine.s2arm: 1,
+        ConsoleEngine.hinoki: 1,
         // 61 before lot 1, whose 21 consoles moved to the libretro engine
         // with their ids (docs/libretro-consoles-lot1.md), then 4 more with
         // lot 2 (docs/libretro-consoles-lot2.md).

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "component": "HinokiCore (Hinoki / Vita3K, Sony PS Vita)",
+  "repository": "https://github.com/oledz-i/Hinoki.git",
+  "revision": "32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd",
+  "release": "3.0.0",
+  "revision_evidence": "Hinoki v3.0.0 (oledz-i/Hinoki main HEAD 32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd, 24 December 2026). Extracts only the PS Vita Vita3K core, native Metal renderer (vita3k/renderer/src/metal/), Vulkan/MoltenVK fallback, and Tsubomi-derived iOS 26/TXM Dynarmic JIT pool. Excludes Hinoki SwiftUI UI, Azahar 3DS core, Eden Switch core, and V3KRamHelper.",
+  "abi_version": 1,
+  "minimum_ios": "18.0",
+  "license": "GPL-2.0-or-later"
+}

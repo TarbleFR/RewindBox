@@ -46,6 +46,7 @@ class ModificationsNoticeTests(unittest.TestCase):
             'ARMSX2': load('build-utils/armsx2/source.json')['revision'],
             'MeloNX': load('build-utils/melonx/source.json')['revision'],
             'XeniOS': load('build-utils/xenia/source.json')['revision'],
+            'Hinoki': load('build-utils/hinoki/source.json')['revision'],
             'Azahar Metal': load('build-utils/azahar_metal/source.json')['revision'],
             'Beetle Metal': load('build-utils/beetle_metal/source.json')['revision'],
             'DeSmuME Metal 4': load('build-utils/desmume_metal/source.json')['revision'],

@@ -59,6 +59,7 @@ import 'package:neostation/services/ios_linked_library_folders.dart';
 import 'package:neostation/services/armsx2_library_service.dart';
 import 'package:neostation/services/armsx2_internal_service.dart';
 import 'package:neostation/services/xenia_internal_service.dart';
+import 'package:neostation/services/hinoki_internal_service.dart';
 import 'package:neostation/l10n/switch2_library_locale.dart';
 import 'package:neostation/services/s2arm_internal_service.dart';
 import 'package:neostation/services/rpcs3_library_service.dart';
@@ -441,6 +442,11 @@ void main() async {
       await XeniaInternalService.ensureLayout();
     } on Object catch (error) {
       log.w('XeniOS layout not ready at startup: $error');
+    }
+    try {
+      await HinokiInternalService.ensureLayout();
+    } on Object catch (error) {
+      log.w('Hinoki layout not ready at startup: $error');
     }
     // Switch 2 playlist storage (folders only; nothing is scanned here), on the
     // same rule: off by default, a folder error is logged and never blocks

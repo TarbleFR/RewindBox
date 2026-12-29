@@ -33,6 +33,7 @@ import 'package:neostation/widgets/rpcs3_internal_playlist_actions.dart';
 import 'package:neostation/widgets/melonx_internal_playlist_actions.dart';
 import 'package:neostation/widgets/armsx2_internal_playlist_actions.dart';
 import 'package:neostation/widgets/xenia_internal_playlist_actions.dart';
+import 'package:neostation/widgets/hinoki_internal_playlist_actions.dart';
 import 'package:neostation/widgets/s2arm_internal_playlist_actions.dart';
 import 'package:neostation/widgets/libretro_internal_playlist_actions.dart';
 import 'package:neostation/services/libretro_internal_service.dart';
@@ -126,6 +127,7 @@ class SystemGamesList extends StatefulWidget {
       'switch',
       'switch2',
       'xbox360',
+      'vita',
       'ps2',
       'ps3',
       'gc',
@@ -147,6 +149,11 @@ class SystemGamesList extends StatefulWidget {
         case 'microsoft xbox 360':
         case '360':
           return 'xbox360';
+        case 'vita':
+        case 'psvita':
+        case 'ps vita':
+        case 'sony ps vita':
+          return 'vita';
         case 'ps2':
         case 'playstation 2':
         case 'sony playstation 2':
@@ -206,6 +213,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
       Platform.isIOS && _canonicalSystemKey == 'ps2';
   bool get _isXeniaLibrary =>
       Platform.isIOS && _canonicalSystemKey == 'xbox360';
+  bool get _isHinokiLibrary =>
+      Platform.isIOS && _canonicalSystemKey == 'vita';
   bool get _isS2ArmLibrary =>
       Platform.isIOS && _canonicalSystemKey == 'switch2';
   bool get _isDolphinLibrary =>
@@ -1116,6 +1125,25 @@ class _SystemGamesListState extends State<SystemGamesList> {
                   );
                 },
               ),
+            // PS Vita (Hinoki): same place and visibility rule as XeniOS.
+            if (!_isGameLaunching && _isHinokiLibrary)
+              Consumer<SqliteConfigProvider>(
+                builder: (context, config, child) {
+                  final mode = config.config.gameViewMode;
+                  if (!_isLoading &&
+                      _games.isNotEmpty &&
+                      _selectedGame != null &&
+                      mode != 'grid' &&
+                      mode != 'carousel') {
+                    return const SizedBox.shrink();
+                  }
+                  return Positioned(
+                    top: 8.r,
+                    right: 10.r,
+                    child: SafeArea(child: _buildHinokiImportAction()),
+                  );
+                },
+              ),
             // Switch 2 (S2Arm): same place and visibility rule as XeniOS.
             if (!_isGameLaunching && _isS2ArmLibrary)
               Consumer<SqliteConfigProvider>(
@@ -1218,6 +1246,20 @@ class _SystemGamesListState extends State<SystemGamesList> {
       ),
     );
   }
+
+  Widget _buildHinokiImportAction({bool embedded = false}) =>
+      HinokiInternalPlaylistActions(
+        embedded: embedded,
+        onInteractionChanged: (active) {
+          if (!mounted) return;
+          setState(() => _isPlaylistActionOpen = active);
+        },
+        onLibraryChanged: () async {
+          if (!mounted) return;
+          await context.read<SqliteConfigProvider>().refreshHinokiInternalLibrary();
+          if (mounted) await _loadGames();
+        },
+      );
 
   Widget _buildXeniaImportAction({bool embedded = false}) =>
       XeniaInternalPlaylistActions(
@@ -1910,6 +1952,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
           ? _buildEmbeddedLibretroImportAction()
           : _isXeniaLibrary
           ? _buildXeniaImportAction(embedded: true)
+          : _isHinokiLibrary
+          ? _buildHinokiImportAction(embedded: true)
           : _isS2ArmLibrary
           ? _buildS2ArmImportAction(embedded: true)
           : null,

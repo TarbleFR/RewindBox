@@ -91,11 +91,22 @@ BEETLE_METAL_IMAGES = ('Frameworks/BeetleMetalCore.framework/BeetleMetalCore',)
 # Reuses LibretroJITHelper.appex (no additional extension); ships Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore.
 DESMUME_METAL_IDENTITY = 'DesmumeMetal-native-identity.json'
 DESMUME_METAL_IMAGES = ('Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore',)
+# Embedded Hinoki (Vita3K) PlayStation Vita engine (HinokiCore.framework + dedicated HinokiJITHelper.appex).
+HINOKI_IDENTITY = 'Hinoki-native-identity.json'
+HINOKI_EXTENSIONS = {
+    'HinokiJITHelper.appex': {
+        'bundleSuffix': '.hinokijithelper',
+        'principalClass': 'HinokiJITRequestHandler',
+        'marker': 'NeoStationHinokiJITHelper',
+    },
+}
+HINOKI_IMAGES = ('Frameworks/HinokiCore.framework/HinokiCore',)
 IDENTITY_ENGINES = {XENIA_IDENTITY: (XENIA_EXTENSIONS, XENIA_IMAGES), S2ARM_IDENTITY: (S2ARM_EXTENSIONS, S2ARM_IMAGES),
                     LIBRETRO_JIT_IDENTITY: (LIBRETRO_JIT_EXTENSIONS, ()),
                     AZAHAR_METAL_IDENTITY: ({}, AZAHAR_METAL_IMAGES),
                     BEETLE_METAL_IDENTITY: ({}, BEETLE_METAL_IMAGES),
-                    DESMUME_METAL_IDENTITY: ({}, DESMUME_METAL_IMAGES)}
+                    DESMUME_METAL_IDENTITY: ({}, DESMUME_METAL_IMAGES),
+                    HINOKI_IDENTITY: (HINOKI_EXTENSIONS, HINOKI_IMAGES)}
 PACKET_TUNNEL_EXTENSION_POINT = 'com.apple.networkextension.packet-tunnel'
 SHARE_EXTENSION_POINT = 'com.apple.share-services'
 DONOR_EXTENSION_POINT = 'com.apple.ar.viewer'

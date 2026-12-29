@@ -31,6 +31,8 @@ import '../beetle_metal_internal_service.dart';
 import '../desmume_metal_internal_service.dart';
 import '../xenia_internal_service.dart';
 import '../../l10n/xenia_locale.dart';
+import '../hinoki_internal_service.dart';
+import '../../l10n/hinoki_locale.dart';
 import '../s2arm_internal_service.dart';
 import '../pairing_file_service.dart';
 import '../switch2_export_content.dart';
@@ -469,6 +471,38 @@ class GameLaunchService {
         return GameLaunchResult.success();
       }
       // XENIA_INTERNAL_END: explicit_xbox360_route
+
+      // HINOKI_INTERNAL_BEGIN: explicit_vita_route
+      // PS Vita games run only in the embedded Hinoki (Vita3K) engine on iOS.
+      if (Platform.isIOS &&
+          system.folderName.toLowerCase() ==
+              HinokiInternalService.systemFolder) {
+        final hinokiAllowed =
+            await EmbeddedEnginePolicy.instance.allowsSystem(system);
+        if (!context.mounted) return GameLaunchResult.failure('', '');
+        if (!hinokiAllowed) return _embeddedEngineOff(context, system);
+        final locale = Localizations.localeOf(context);
+        final outcome = await HinokiInternalService.launch(
+          romPath: game.romPath!,
+          title: game.name,
+          uiLocale: locale,
+        );
+        if (!context.mounted) return GameLaunchResult.failure('', '');
+        if (!outcome.success) {
+          return GameLaunchResult.failure(
+            HinokiLocale.forLocale(locale, outcome.error ?? 'bootFailed'),
+            'Hinoki: ${outcome.error}\n${outcome.detail ?? ''}',
+          );
+        }
+        GameSessionManager.registerGameLaunch(
+          system,
+          game,
+          HinokiInternalService.sessionExecutable,
+        );
+        await FavoritesService.recordGamePlayed(game);
+        return GameLaunchResult.success();
+      }
+      // HINOKI_INTERNAL_END: explicit_vita_route
 
       // S2ARM_INTERNAL_BEGIN: explicit_switch2_route
       // Switch 2 games run only in the embedded S2Arm engine. This block

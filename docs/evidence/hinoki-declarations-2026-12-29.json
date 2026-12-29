@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "review_date": "2026-12-29",
+  "scope": "Embedded Hinoki (Vita3K) PlayStation Vita engine (HinokiCore.framework, native Metal renderer + Vulkan/MoltenVK fallback, Dynarmic ARM64 JIT with Tsubomi/Hinoki iOS 26/TXM pool) and dedicated HinokiJITHelper.appex. Adds one local workspace plugin (hinoki_internal_bridge) depending on Flutter and local workspace plugins (neo_touch_layout, rewind_translation), one local JIT helper pod (hinoki_jit_helper), one legal asset directory (assets/legal/hinoki/), and Apple system frameworks/libraries only. Excludes Hinoki SwiftUI UI, Azahar 3DS core, Eden Switch core, and V3KRamHelper.appex. No Sony firmware, keys, or games are bundled. No external hosted packages added or removed; pubspec.lock is unchanged.",
+  "baseline_inventory": "docs/evidence/desmume-metal-declarations-2026-12-19.json",
+  "baseline_inventory_sha256": "b9cb1bbd7979298fe740430ca4027b1003dbd49c8974c9e0ff8e38c4a9739c53",
+  "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
+  "declarations": {
+    "pubspec.yaml": {
+      "before": "8698f84db2b13e550a83e9a9cf2daf5dbf1f02aded5bab3ff421e36b8767de03",
+      "after": "55a31747772b4a2e4f4ac3a0d2e08bd2aafebcffa1f8d589dfbd8443372ef9f6"
+    },
+    "packages/hinoki_internal_bridge/pubspec.yaml": {
+      "before": null,
+      "after": "af52f83b44ba12eb4e595328f7d164021c1c02321efa6db2e26d497b0861740a"
+    },
+    "packages/hinoki_internal_bridge/ios/hinoki_internal_bridge.podspec": {
+      "before": null,
+      "after": "c90a2187b8958538e5ed56a6769c9aa0f025cf311cda60d3daf42d63b8551c83"
+    },
+    "packages/hinoki_jit_helper/ios/hinoki_jit_helper.podspec": {
+      "before": null,
+      "after": "297c61443ef0509ed87971c4aa0cc63dac2cae39ddd0f1b00b750bd3ca8891bd"
+    }
+  },
+  "dependency_changes": {
+    "external_packages_added": [],
+    "external_packages_removed": [],
+    "local_plugins_added": [
+      "hinoki_internal_bridge"
+    ],
+    "local_helpers_added": [
+      "hinoki_jit_helper"
+    ],
+    "assets_added": [
+      "assets/legal/hinoki/"
+    ],
+    "system_frameworks_added": {
+      "packages/hinoki_internal_bridge/ios/hinoki_internal_bridge.podspec": [
+        "UIKit",
+        "Foundation",
+        "GameController",
+        "QuartzCore",
+        "Security",
+        "CoreHaptics",
+        "Metal",
+        "AVFoundation",
+        "UniformTypeIdentifiers"
+      ]
+    }
+  },
+  "host_license": "GPL-2.0-or-later (compatible with RewindBox GPL-3.0-or-later); no external hosted packages added.",
+  "complete_corresponding_source_attested": false
+}

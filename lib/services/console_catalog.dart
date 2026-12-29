@@ -25,6 +25,9 @@ enum ConsoleEngine {
   /// S2Arm, the Switch 2 engine, embedded (docs/s2arm-switch2-library.md).
   s2arm,
 
+  /// Hinoki (Vita3K), the PlayStation Vita engine, embedded.
+  hinoki,
+
   /// The RetroArch app, external.
   retroarch,
 }
@@ -162,6 +165,7 @@ abstract final class ConsoleCatalog {
     ConsoleEngine.melonx,
     ConsoleEngine.xenia,
     ConsoleEngine.s2arm,
+    ConsoleEngine.hinoki,
   ];
 
   static String applicationFor(ConsoleEngine engine) => switch (engine) {
@@ -172,6 +176,7 @@ abstract final class ConsoleCatalog {
     ConsoleEngine.melonx => 'RSwitch',
     ConsoleEngine.xenia => 'XeniOS',
     ConsoleEngine.s2arm => 'S2Arm',
+    ConsoleEngine.hinoki => 'Hinoki',
     ConsoleEngine.retroarch => 'RetroArch',
   };
 
@@ -192,6 +197,7 @@ abstract final class ConsoleCatalog {
         if (entry.engine == engine &&
             (engine == ConsoleEngine.xenia ||
                 engine == ConsoleEngine.s2arm ||
+                engine == ConsoleEngine.hinoki ||
                 !isMissing(entry)))
           entry,
   ];
@@ -277,6 +283,14 @@ abstract final class ConsoleCatalog {
         engine: ConsoleEngine.s2arm,
         importSystem: 'switch2',
         systems: <String>{'switch2'},
+      ),
+      // PlayStation Vita (assets/systems/vita.json), run by embedded Hinoki.
+      const ConsoleEntry(
+        id: 'vita',
+        name: 'Sony PS Vita',
+        engine: ConsoleEngine.hinoki,
+        importSystem: 'vita',
+        systems: <String>{'vita'},
       ),
       for (final system in retroArchSystems.entries)
         ConsoleEntry(

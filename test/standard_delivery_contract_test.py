@@ -1562,12 +1562,14 @@ class PinnedEngineSchema(unittest.TestCase):
         self.assertEqual(sd.PINNED_ENGINE_VERIFIERS, ('build-utils/xenia/core_pin.py', 'build-utils/s2arm/engine_pin.py',
                                                       'build-utils/azahar_metal/core_pin.py',
                                                       'build-utils/beetle_metal/core_pin.py',
-                                                      'build-utils/desmume_metal/core_pin.py'))
+                                                      'build-utils/desmume_metal/core_pin.py',
+                                                      'build-utils/hinoki/core_pin.py'))
         self.assertEqual(sd.PINNED_ENGINE_CHECKS, ('build-utils/xenia/check_app_shader_converter.py',
                                                    'build-utils/s2arm/check_app.py',
                                                    'build-utils/azahar_metal/check_app.py',
                                                    'build-utils/beetle_metal/check_app.py',
-                                                   'build-utils/desmume_metal/check_app.py'))
+                                                   'build-utils/desmume_metal/check_app.py',
+                                                   'build-utils/hinoki/check_app.py'))
         self.assertEqual(sd.PINNED_ENGINE_SIDE_SOURCES, (XENIA_SOURCE,))
         for path in sd.PINNED_ENGINE_VERIFIERS + sd.PINNED_ENGINE_CHECKS:
             self.assertTrue((ROOT / path).is_file(), path)

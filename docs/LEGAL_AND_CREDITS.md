@@ -34,6 +34,7 @@ license terms.
 | RPCS3 + | RPCS3, XITRIX and ARMSX3 contributors | [GPL-2.0](../assets/legal/RPCS3-GPL-2.0.txt) · [Additional notices](../assets/legal/engines/) | [Engine](../build-utils/rpcs3/canonical-source.json) |
 | PPSSPP 2.0.2 | Henrik Rydgård and PPSSPP contributors | [GPL-2.0 or later](../assets/legal/libretro/ppsspp-LICENSE.TXT) · [2.0 dependencies](licenses/ppsspp-2.0/) | [Libretro](../native/ppsspp/source.json) · [Sources and checksums](licenses/ppsspp-2.0/license-sources.json) |
 | XeniOS | XeniOS, Xenia, Ben Vanik and contributors | [BSD-3-Clause](../assets/legal/xenios/XeniOS-LICENSE.txt) · [Acknowledgements](../assets/legal/xenios/XeniOS-Acknowledgements.json) | [Engine](../build-utils/xenia/source.json) · [Notice sources](../assets/legal/xenios/license-sources.json) |
+| Hinoki + | Hinoki (`oledz-i`), Vita3K, Tsubomi (`125hz`), Vita3K-Plus (`nckstwrt`) and contributors | [GPL-2.0-or-later](../assets/legal/hinoki/LICENSE.txt) · [Notices](../assets/legal/hinoki/THIRD_PARTY_NOTICES.txt) | [Engine](../build-utils/hinoki/source.json) |
 
 The [Libretro inventory](../assets/legal/libretro/LIBRETRO_CORES.md) covers all 35 cores.
 The [modification record](../assets/legal/RewindBox-MODIFICATIONS.md) includes

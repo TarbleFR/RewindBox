@@ -239,7 +239,9 @@ class Recipe(unittest.TestCase):
         # 25 December 2026: added cached Rust FFI build/install steps for RewindBoxPairingFFI.xcframework (iOS 27+
         # on-device Remote Pairing) before Configure release host and invoked configure_rewindbox_pairing_ios.py
         # immediately after configure_neoplay_ios.py.
-        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '049578b064453ec82eb5240d034ce8a030ac1e9d7b3619dddb31746751d3b3bb')
+        # 29 December 2026: added conditional configure_hinoki_ios.py call in Configure release host (gated on
+        # engine-present hinoki) and 'Hinoki-native-identity.json': ['HinokiJITHelper.appex'] in ENGINE_HELPERS.
+        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '87b1dc8f5f754575da26e26f8de3a8b9266bda20c1ac528bacb34b5ca7cd92a1')
         self.assertLess(workflow.index(names[3]), workflow.index('    - name: Compile Release device binary'))
         self.assertLess(workflow.index('neostation-fast-xcodebuild.log"\n', workflow.index('    - name: Compile Release device binary')),
                         workflow.index(names[4]))

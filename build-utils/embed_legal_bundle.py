@@ -66,6 +66,7 @@ ADDITIONAL_NOTICE_COLLECTIONS = (
     # Xbox 360 (docs/xenios-playlist.md): XeniOS for XeniaCore, Apple's agreement
     # and acknowledgements for the Metal Shader Converter runtime it uses.
     ("xenios", "XeniOS"),
+    ("hinoki", "Hinoki"),
     ("metal-shader-converter", "MetalShaderConverter"),
 )
 CATALOG_CREDIT_DOCUMENTS = (

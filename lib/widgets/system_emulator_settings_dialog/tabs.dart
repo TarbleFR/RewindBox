@@ -9,6 +9,7 @@ String playlistEmbeddedEngineDisplayName(
   ConsoleEngine.dolphin => 'Dolphin+',
   ConsoleEngine.rpcs3 => 'RPCS3+',
   ConsoleEngine.s2arm => 'S2Arm+',
+  ConsoleEngine.hinoki => 'Hinoki+',
   _ => metadataName ?? embeddedEngine.application,
 };
 

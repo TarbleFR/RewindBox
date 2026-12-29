@@ -27,6 +27,9 @@ import 'package:neostation/screens/armsx2/armsx2_metal_settings_screen.dart';
 import 'package:neostation/l10n/xenia_locale.dart';
 import 'package:neostation/screens/xenia/xenia_settings_screen.dart';
 import 'package:neostation/services/xenia_settings_service.dart';
+import 'package:neostation/l10n/hinoki_locale.dart';
+import 'package:neostation/screens/hinoki/hinoki_settings_screen.dart';
+import 'package:neostation/utils/vita_title_extractor.dart';
 
 /// Per-game emulator override tab for [GameSettingsDialog].
 ///
@@ -74,6 +77,7 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
       'switch' => 'RSwitch',
       'xbox360' => 'XeniOS',
       'switch2' => 'S2Arm',
+      'vita' => 'Hinoki',
       _ => null,
     };
   }
@@ -253,8 +257,28 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
   }
   // XENIA_INTERNAL_END
 
+  // HINOKI_INTERNAL_BEGIN: per-game settings entry
+  bool get _hasHinokiSettings =>
+      _iosEmbeddedEngineName == 'Hinoki' && widget.game.romPath != null;
+
+  Future<void> _openHinokiSettings() async {
+    final romPath = widget.game.romPath;
+    if (romPath == null) return;
+    final titleId = romPath.toLowerCase().endsWith('.psvita')
+        ? await VitaTitleExtractor.extractTitleId(romPath)
+        : null;
+    if (!mounted) return;
+    await HinokiSettingsScreen.open(
+      context,
+      gameKey: titleId != null && titleId.isNotEmpty ? 'title:$titleId' : romPath,
+      title: widget.game.name,
+    );
+  }
+  // HINOKI_INTERNAL_END
+
   int get _totalItems {
     if (_hasXeniaSettings) return 1;
+    if (_hasHinokiSettings) return 1;
     if (_hasArmsx2MetalSettings) {
       return 1 + (_hasTexturePanel ? _textureRows : 0);
     }
@@ -313,6 +337,10 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
 
     if (_hasXeniaSettings) {
       _openXeniaSettings();
+      return;
+    }
+    if (_hasHinokiSettings) {
+      _openHinokiSettings();
       return;
     }
 
@@ -402,6 +430,26 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
           color: Theme.of(context).colorScheme.primary,
         ),
       );
+      if (_hasHinokiSettings) {
+        return Padding(
+          padding: EdgeInsets.all(12.r),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              EmulatorRow(
+                key: const ValueKey('hinoki-game-settings'),
+                isSelected: _selectedIndex == 0,
+                label: HinokiLocale.text(context, 'gameSettings'),
+                isActive: false,
+                onTap: () {
+                  SfxService().playNavSound();
+                  _openHinokiSettings();
+                },
+              ),
+            ],
+          ),
+        );
+      }
       if (_hasXeniaSettings) {
         return Padding(
           padding: EdgeInsets.all(12.r),

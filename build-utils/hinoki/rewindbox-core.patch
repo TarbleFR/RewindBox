@@ -1,0 +1,79 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 00000000..11111111 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -23,7 +23,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+ 	set(IOS 1)
+ 	set(VITA3K_PLATFORM_IOS 1)
+ 	add_compile_definitions(VITA3K_PLATFORM_IOS=1)
+-	set(CMAKE_OSX_DEPLOYMENT_TARGET 15.0)
++	if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
++		set(CMAKE_OSX_DEPLOYMENT_TARGET 15.0)
++	endif()
+ else()
+ 	set(CMAKE_OSX_DEPLOYMENT_TARGET 13.3)
+ endif()
+diff --git a/vita3k/CMakeLists.txt b/vita3k/CMakeLists.txt
+index 00000000..11111111 100644
+--- a/vita3k/CMakeLists.txt
++++ b/vita3k/CMakeLists.txt
+@@ -201,6 +201,8 @@ if(ANDROID)
+ 		endforeach()
+ 		set_target_properties(vita3k PROPERTIES LINK_FLAGS "${LIBS_TO_EXCLUDE_FLAG}")
+ 	endif()
++elseif(NEO_HINOKI_EMBEDDED_CORE)
++	include("${NEO_HINOKI_TARGET_CMAKE}")
+ elseif(IOS)
+ 	include(${CMAKE_CURRENT_SOURCE_DIR}/ios/ios_target.cmake)
+ else()
+@@ -212,7 +214,9 @@ if(WIN32)
+ 	target_sources(vita3k PRIVATE util/src/vc_runtime_checker.cpp)
+ endif()
+ 
++if(NOT NEO_HINOKI_EMBEDDED_CORE)
+ target_link_libraries(vita3k PRIVATE app audio compat config ctrl dialog display ime lang gdbstub gxm io miniz modules motion packages patch renderer sdl-frontend shader touch util psvpfsparser)
++endif()
+ if(VITA3K_QT_GUI)
+ 	target_link_libraries(vita3k PRIVATE gui-qt)
+ endif()
+@@ -255,6 +259,7 @@ if(VITA3K_QT_GUI)
+ 		COMMENT "Generating the Qt translation template")
+ endif()
+ 
++if(NOT NEO_HINOKI_EMBEDDED_CORE)
+ set_target_properties(vita3k PROPERTIES OUTPUT_NAME Vita3K)
+ 
+ if(NOT ANDROID AND NOT IOS)
+@@ -264,7 +269,9 @@ if(NOT ANDROID AND NOT IOS)
+ 		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+ endif()
+ 
+-if(IOS)
++if(NEO_HINOKI_EMBEDDED_CORE)
++	# Embedded framework packaging is handled by NEO_HINOKI_TARGET_CMAKE.
++elseif(IOS)
+ 	include(${CMAKE_CURRENT_SOURCE_DIR}/ios/ios_bundle.cmake)
+ elseif(APPLE)
+ 	set(VITA3K_APPLE_ICON "${CMAKE_SOURCE_DIR}/dist/image/Vita3K.icon")
+@@ -425,3 +432,4 @@ endif()
+ if(TRACY_ENABLE_ON_CORE_COMPONENTS)
+ 	# Enable Tracy profiling on the main compilation target
+ 	target_link_libraries(vita3k PRIVATE tracy)
+ endif()
++endif()
+diff --git a/vita3k/renderer/src/metal/present.mm b/vita3k/renderer/src/metal/present.mm
+index 00000000..11111111 100644
+--- a/vita3k/renderer/src/metal/present.mm
++++ b/vita3k/renderer/src/metal/present.mm
+@@ -201,6 +201,10 @@
+                 else if (generated)
+                     presentation::counters().repeated.fetch_add(1, std::memory_order_relaxed);
+             }];
++#ifdef NEO_HINOKI_EMBEDDED_CORE
++            extern void NeoHinokiNotifyGuestSwap(void) __attribute__((weak));
++            if (!synthetic && !generated && NeoHinokiNotifyGuestSwap)
++                NeoHinokiNotifyGuestSwap();
++#endif
+             if (after > 0.0)
+                 [copy presentDrawable:drawable afterMinimumDuration:after];
+             else

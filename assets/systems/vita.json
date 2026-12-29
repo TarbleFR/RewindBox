@@ -36,10 +36,23 @@
       "#000000"
     ],
     "extensions": [
-      "psvita"
+      "psvita",
+      "vpk"
     ]
   },
   "emulators": [
+    {
+      "name": "Hinoki",
+      "default_standalone": true,
+      "unique_id": "vita.ios.hinoki",
+      "description": "Hinoki (Vita3K) PlayStation Vita engine embedded in RewindBox iOS. Supported files: psvita, vpk.",
+      "is_retroachievements_compatible": false,
+      "platforms": {
+        "ios": {
+          "embedded": true
+        }
+      }
+    },
     {
       "name": "Standalone Vita3K",
       "default_standalone": true,

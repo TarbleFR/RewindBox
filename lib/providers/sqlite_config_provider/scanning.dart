@@ -658,6 +658,30 @@ extension SqliteConfigScanning on SqliteConfigProvider {
     _notify();
   }
 
+  /// Refreshes only the PS Vita (Hinoki) playlist: syncs installed titles
+  /// from `Hinoki/Vita/ux0/app` into `Hinoki/Games` stubs, then scans `vita`.
+  Future<void> refreshHinokiInternalLibrary() async {
+    if (!Platform.isIOS) {
+      throw StateError('Embedded Hinoki refresh is available on iOS only.');
+    }
+    await HinokiInternalService.ensureLayout();
+    await HinokiInternalService.syncInstalledTitles();
+    if (_availableSystems.isEmpty) await _loadAvailableSystems();
+    final system = _availableSystems.firstWhere(
+      (candidate) =>
+          candidate.folderName == HinokiInternalService.systemFolder,
+    );
+    await SystemRepository.addDetectedSystem(system.id!, system.folderName);
+    if (!_detectedSystems.any((candidate) => candidate.id == system.id)) {
+      _detectedSystems = <SystemModel>[..._detectedSystems, system];
+      _notify();
+    }
+    await _scanSystemRoms(system);
+    await _refreshDetectedSystemsFromDatabase();
+    _sortDetectedSystems();
+    _notify();
+  }
+
   /// Refreshes only the Xbox 360 playlist: RewindBox's Files-visible
   /// `XeniOS/Games` root plus the user's registered library folders
   /// (docs/xenios-playlist.md § Library). No other system is scanned.
@@ -770,6 +794,9 @@ extension SqliteConfigScanning on SqliteConfigProvider {
       final isXeniaInternalSystem =
           Platform.isIOS &&
           system.folderName.toLowerCase() == XeniaInternalService.systemFolder;
+      final isHinokiInternalSystem =
+          Platform.isIOS &&
+          system.folderName.toLowerCase() == HinokiInternalService.systemFolder;
       final isS2ArmInternalSystem =
           Platform.isIOS &&
           system.folderName.toLowerCase() == S2ArmInternalService.systemFolder;
@@ -777,6 +804,7 @@ extension SqliteConfigScanning on SqliteConfigProvider {
           isDolphinInternalSystem ||
           isArmsx2InternalSystem ||
           isXeniaInternalSystem ||
+          isHinokiInternalSystem ||
           isS2ArmInternalSystem;
       // Native embedded playlists scan their own roots even when no public ROM
       // folder exists. Every other system retains the original early return.
@@ -810,6 +838,12 @@ extension SqliteConfigScanning on SqliteConfigProvider {
         // which keep their paths, rows and media.
         nativeScanRoots = <String>[
           (await XeniaInternalService.gamesDirectory()).path,
+          ..._config.romFolders,
+        ];
+      } else if (isHinokiInternalSystem) {
+        // Synced PS Vita stubs, then the user's own vita library folders.
+        nativeScanRoots = <String>[
+          (await HinokiInternalService.gamesDirectory()).path,
           ..._config.romFolders,
         ];
       } else if (isS2ArmInternalSystem) {

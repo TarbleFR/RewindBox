@@ -1,0 +1,23 @@
+name: hinoki_internal_bridge
+description: Lazy-loaded embedded Hinoki (Vita3K) PlayStation Vita Core bridge for RewindBox iOS.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.8.1
+  flutter: '>=3.16.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  neo_touch_layout:
+    path: ../neo_touch_layout
+  rewind_translation:
+    path: ../rewind_translation
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: HinokiInternalBridgePlugin

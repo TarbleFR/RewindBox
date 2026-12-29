@@ -1,0 +1,46 @@
+Hinoki (PlayStation Vita) — Third-Party Notices and Credits
+===========================================================
+
+HinokiCore.framework is built from the pinned PS Vita core of Hinoki v3.0.0
+(https://github.com/oledz-i/Hinoki, commit 32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd),
+excluding Hinoki's SwiftUI frontend, Azahar 3DS core, Eden Switch core, and
+V3KRamHelper.appex. No Sony firmware (.PUP), cryptographic keys, licenses, or
+game files are bundled in RewindBox.
+
+License
+-------
+Hinoki and its Vita3K core are licensed under the GNU General Public License,
+version 2 or later (GPL-2.0-or-later). See LICENSE.txt.
+
+Credits and Upstream Components
+-------------------------------
+- Hinoki by oledz-i (https://github.com/oledz-i/Hinoki) — GPL-2.0-or-later
+  Native Metal renderer (vita3k/renderer/src/metal/), frame generation, MetalFX,
+  iOS integration, and game compatibility ports.
+- Vita3K and its contributors (https://github.com/Vita3K/Vita3K) — GPL-2.0-or-later
+- Tsubomi by 125hz (https://github.com/125hz/Tsubomi) — GPL-2.0
+  iOS 26/TXM Dynarmic JIT region pool and virtual gamepad pattern.
+- Vita3K-Plus by nckstwrt (https://github.com/nckstwrt/Vita3K-Plus) — GPL-2.0
+- MrBouza — iOS fixes contributed to Hinoki.
+- dynarmic & oaknut by merryhime — 0BSD / MIT (modified for iOS 26/TXM W^X JIT).
+- MoltenVK (KhronosGroup/MoltenVK) — Apache-2.0 (static Vulkan-to-Metal fallback).
+- SDL3 (libsdl-org/SDL) — zlib license (audio, joystick, gamepad, events only).
+- FFmpeg (Vita3K/ffmpeg-core) — LGPL-2.1-or-later / GPL.
+- SPIRV-Cross (KhronosGroup/SPIRV-Cross) — Apache-2.0.
+- glslang (KhronosGroup/glslang) — BSD / Apache-2.0.
+- cubeb (mozilla/cubeb) — ISC.
+- LibAtrac9 (Vita3K/LibAtrac9) — MIT.
+- psvpfstools (Vita3K/psvpfstools) — MIT.
+- dlmalloc (Vita3K/dlmalloc) — CC0 / Public Domain.
+- Boost (Vita3K/ext-boost) — BSL-1.0.
+- OpenSSL, curl, zlib (via vcpkg arm64-ios) — Apache-2.0 / curl / zlib.
+- capstone, fmt, spdlog, pugixml, xxHash, yaml-cpp, miniz, concurrentqueue, stb.
+
+RewindBox Modifications
+-----------------------
+RewindBox embeds the PS Vita core behind a versioned C ABI (`NeoHinoki_GetAPI`,
+`packages/hinoki_internal_bridge/ios/Classes/HinokiCoreABI.h`), adds a headless
+`CAMetalLayer` FrameHost (`NeoHinokiFrameHost`), a weak guest frame-swap counter
+(`NeoHinokiNotifyGuestSwap`), a dedicated JIT helper (`HinokiJITHelper.appex`),
+and a Flutter/UIKit bridge (`packages/hinoki_internal_bridge`).
+See `assets/legal/RewindBox-MODIFICATIONS.md`.
