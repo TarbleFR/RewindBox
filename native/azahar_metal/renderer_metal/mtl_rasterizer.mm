@@ -4817,6 +4817,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                     ch = 0u;
                                 }
                                 color_surf->SetPendingClear(cv, cw, ch);
+                                color_surf->NoteFullClearWrite();
                                 color_surf->NoteRenderFrame(runtime.CurrentFrame());
                                 color_surf->last_used_frame = runtime.CurrentFrame();
                             }
@@ -4866,6 +4867,12 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             } else {
                 color_surf->MaterializeDeferredBlit();
             }
+        }
+        if (!shadow_rendering &&
+            (color_surf->HasPendingClear() || load_overrides.discard_color_load)) {
+            color_surf->NoteFullClearWrite();
+        } else {
+            color_surf->NotePartialWrite();
         }
         if (color_surf->IsPinned()) {
             if (!shadow_rendering &&

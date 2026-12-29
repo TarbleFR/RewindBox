@@ -634,6 +634,25 @@ public:
             }
         }
     }
+    void NoteFullClearWrite() noexcept {
+        if (!awaiting_first_write_after_blit) {
+            return;
+        }
+        awaiting_first_write_after_blit = false;
+        if (partial_detach_streak > 0u) {
+            if (clean_clear_before_partial_streak < 32u) {
+                ++clean_clear_before_partial_streak;
+            }
+            if (clean_clear_before_partial_streak >= 16u) {
+                partial_detach_streak = 0u;
+                clean_clear_before_partial_streak = 0u;
+            }
+        }
+    }
+    void NotePartialWrite() noexcept {
+        awaiting_first_write_after_blit = false;
+        clean_clear_before_partial_streak = 0u;
+    }
 
 #ifdef __OBJC__
     id<MTLTexture> Texture(Type type = Type::Current) const noexcept {
@@ -733,6 +752,8 @@ public:
     u64 last_full_clear_discard_frame{0};
     bool has_upper_pad_write{false};
     u32 partial_detach_streak{0};
+    bool awaiting_first_write_after_blit{false};
+    u32 clean_clear_before_partial_streak{0};
     u64 last_identity_pin_frame{0};
     u32 identity_pin_detach_streak{0};
     u64 last_render_frame{~u64{0}};

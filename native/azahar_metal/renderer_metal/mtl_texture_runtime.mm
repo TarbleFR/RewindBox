@@ -1405,6 +1405,7 @@ void TextureRuntime::DetachAndCopyForPartialWrite(Surface& surface) {
     if (!surface.IsPinned()) {
         return;
     }
+    surface.NotePartialWrite();
     if (surface.partial_detach_streak < 16u) {
         ++surface.partial_detach_streak;
     }
@@ -1552,6 +1553,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
     // Apple Silicon TBDR optimization: fuse full-surface clears into the next render pass's
     // MTLLoadActionClear (and avoid allocating scaled handles for clear-only surfaces!).
     if (full_surface) {
+        surface.NoteFullClearWrite();
         surface.partial_detach_streak = 0;
         surface.ClearDeferredBlit();
         if (surface.IsPinned()) {
@@ -1573,6 +1575,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         return true;
     }
 
+    surface.NotePartialWrite();
     surface.NoteWriteRect(clear.texture_rect.top, true);
     surface.MaterializeDeferredBlit();
     if (surface.IsPinned()) {
@@ -2023,6 +2026,10 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         std::max(src.left, src.right) <= source.GetScaledWidth() &&
         std::max(src.bottom, src.top) <= source.GetScaledHeight();
     if (exact_color_copy && whole_dest && source.traits.native == dest.traits.native &&
+        source.levels == 1) {
+        source.awaiting_first_write_after_blit = true;
+    }
+    if (exact_color_copy && whole_dest && source.traits.native == dest.traits.native &&
         source.levels == 1 && source.partial_detach_streak < 2u) {
         source.EnsureMaterialized();
         id<MTLTexture> src_tex = source.Texture();
@@ -2321,6 +2328,8 @@ Surface::Surface(Surface&& other) noexcept
       last_full_clear_discard_frame{std::exchange(other.last_full_clear_discard_frame, 0)},
       has_upper_pad_write{std::exchange(other.has_upper_pad_write, false)},
       partial_detach_streak{std::exchange(other.partial_detach_streak, 0)},
+      awaiting_first_write_after_blit{std::exchange(other.awaiting_first_write_after_blit, false)},
+      clean_clear_before_partial_streak{std::exchange(other.clean_clear_before_partial_streak, 0u)},
       last_identity_pin_frame{std::exchange(other.last_identity_pin_frame, 0u)},
       identity_pin_detach_streak{std::exchange(other.identity_pin_detach_streak, 0u)},
       last_render_frame{std::exchange(other.last_render_frame, ~u64{0})},
@@ -2721,6 +2730,8 @@ void Surface::PrepareForRecycle() noexcept {
     last_full_clear_discard_frame = 0u;
     has_upper_pad_write = false;
     partial_detach_streak = 0;
+    awaiting_first_write_after_blit = false;
+    clean_clear_before_partial_streak = 0u;
     last_identity_pin_frame = 0u;
     identity_pin_detach_streak = 0u;
     last_render_frame = ~u64{0};
