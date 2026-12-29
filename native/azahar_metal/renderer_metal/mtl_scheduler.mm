@@ -1492,20 +1492,39 @@ void EmitGpuProbeLocked(auto& state) {
         if (op.draws == 0 && ms < 0.05 && std::strcmp(op.tag, "shw") != 0) {
             continue;
         }
-        char line[768];
+        char line[1024];
+        const double rel_s =
+            (op.start_s > 0.0 && min_s > 0.0) ? ((op.start_s - min_s) * 1000.0) : 0.0;
+        const double rel_e =
+            (op.end_s > 0.0 && min_s > 0.0) ? ((op.end_s - min_s) * 1000.0) : 0.0;
         int pos = std::snprintf(
             line, sizeof(line),
             "#%02zu %s %ux%u(%ux%u) fmt=%u la=%s sa=%s%s%s%s d=%u v=%u lit=%u sh2=%u cube=%u "
-            "fog=%u pt=%u pm=%u p2a=%u at=%u bl=%u fbf=%u dw=%u ms=%.3f",
+            "fog=%u pt=%u pm=%u p2a=%u at=%u bl=%u fbf=%u dw=%u ms=%.3f[%.2f..%.2f]",
             i, op.tag, op.w, op.h, op.full_w, op.full_h, op.color_fmt, op.la, op.sa,
             op.trimmed ? " trim" : "", op.memless ? " ml" : "", op.full_clear_dc ? " fcdc" : "",
             op.draws, op.verts, op.lit_draws, op.sh2_draws, op.cube_draws, op.fog_draws, op.pt_draws,
             op.pmask_draws, op.p2a_draws, op.atst_draws, op.blend_draws, op.fbf_draws, op.dw_draws,
-            ms);
-        if (op.top_count > 0 && pos > 0 && static_cast<std::size_t>(pos) < sizeof(line)) {
-            int w = std::snprintf(line + pos, sizeof(line) - static_cast<std::size_t>(pos), " top=");
-            if (w > 0) pos += w;
-            for (u32 t = 0; t < op.top_count && static_cast<std::size_t>(pos) + 64 < sizeof(line);
+            ms, rel_s, rel_e);
+        auto append_fmt = [&](auto&&... args) {
+            if (pos <= 0 || static_cast<std::size_t>(pos) >= sizeof(line) - 1u) {
+                return;
+            }
+            const std::size_t rem = sizeof(line) - static_cast<std::size_t>(pos);
+            const int w = std::snprintf(line + pos, rem, args...);
+            if (w > 0) {
+                pos += static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(w), rem - 1u));
+            }
+        };
+        if (op.color_addr != 0u || op.depth_addr != 0u) {
+            append_fmt(" c=%08x d=%08x", op.color_addr, op.depth_addr);
+        }
+        if (op.note[0] != '\0') {
+            append_fmt(" %s", op.note);
+        }
+        if (op.top_count > 0) {
+            append_fmt(" top=");
+            for (u32 t = 0; t < op.top_count && pos > 0 && static_cast<std::size_t>(pos) + 64 < sizeof(line);
                  ++t) {
                 const auto& sh = op.top[t];
                 char fl[10];
@@ -1519,10 +1538,8 @@ void EmitGpuProbeLocked(auto& state) {
                 if (sh.flags & 64u) fl[fi++] = 'A';
                 if (sh.flags & 128u) fl[fi++] = 'B';
                 fl[fi] = '\0';
-                w = std::snprintf(line + pos, sizeof(line) - static_cast<std::size_t>(pos),
-                                  "%s%016" PRIx64 ":%u:%u:m%x:%s", (t == 0) ? "" : ",", sh.fs_hash,
-                                  sh.draws, sh.verts, static_cast<unsigned>(sh.tex_mask), fl);
-                if (w > 0) pos += w;
+                append_fmt("%s%016" PRIx64 ":%u:%u:m%x:%s", (t == 0) ? "" : ",", sh.fs_hash,
+                           sh.draws, sh.verts, static_cast<unsigned>(sh.tex_mask), fl);
             }
         }
         state->instance->EmitDiagnostic("rb-metal-gpuprof", line);

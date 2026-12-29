@@ -734,6 +734,11 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
                     op.sa[2] = '-';
                     op.sa[3] = '\0';
                     op.draws = 1u;
+                    const bool flip = (blit.src_rect.left > blit.src_rect.right) ||
+                                      (blit.src_rect.bottom > blit.src_rect.top);
+                    std::snprintf(op.note, sizeof(op.note), "src=%ux%u,flip=%u,lin=%u,box=%u",
+                                  src_w, src_h, flip ? 1u : 0u, linear ? 1u : 0u,
+                                  box_flags != 0u ? 1u : 0u);
                     scheduler.RecordAndFlushProbeOp4(op);
                 }
             }

@@ -71,6 +71,9 @@ struct GpuProbeOp {
     u32 dw_draws{0};
     u32 top_count{0};
     std::array<GpuProbeTopShader, 3> top{};
+    u32 color_addr{0};
+    u32 depth_addr{0};
+    char note[192]{};
     double start_s{0.0};
     double end_s{0.0};
 };

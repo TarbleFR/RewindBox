@@ -177,6 +177,13 @@ void RenderManager::NoteProbeDraw(u64 fs_hash, u32 verts, u8 tex_mask, bool lit,
     }
 }
 
+void RenderManager::SetProbePassNote(const char* note) noexcept {
+    if (!probe_pass_active || probe_note[0] != '\0' || !note) {
+        return;
+    }
+    std::snprintf(probe_note, sizeof(probe_note), "%s", note);
+}
+
 void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* color_surf_in,
                                    Surface* depth_surf_in, Common::Rectangle<u32> draw_scissor,
                                    bool shadow_rendering, const StencilPlan& stencil_plan,
@@ -875,9 +882,17 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             probe_blend = 0;
             probe_fbf = 0;
             probe_dw = 0;
+            probe_color_addr = shadow_rendering
+                                   ? (color_surf_in ? static_cast<u32>(color_surf_in->addr) : 0u)
+                                   : (color_surf ? static_cast<u32>(color_surf->addr) : 0u);
+            probe_depth_addr = depth_surf ? static_cast<u32>(depth_surf->addr) : 0u;
+            probe_note[0] = '\0';
         } else {
             probe_pass_active = false;
             probe_has_pass = false;
+            probe_color_addr = 0u;
+            probe_depth_addr = 0u;
+            probe_note[0] = '\0';
         }
 
         instance.Metrics().render_passes.fetch_add(1, std::memory_order_relaxed);
@@ -1046,6 +1061,9 @@ void RenderManager::EndRendering() {
         op.blend_draws = probe_blend;
         op.fbf_draws = probe_fbf;
         op.dw_draws = probe_dw;
+        op.color_addr = probe_color_addr;
+        op.depth_addr = probe_depth_addr;
+        std::snprintf(op.note, sizeof(op.note), "%s", probe_note);
         if (probe_shader_count > 0) {
             std::sort(probe_shaders.begin(), probe_shaders.begin() + probe_shader_count,
                       [](const ProbePassShader& a, const ProbePassShader& b) {
@@ -1065,6 +1083,9 @@ void RenderManager::EndRendering() {
         probe_pass_active = false;
         probe_has_pass = false;
         probe_shader_count = 0;
+        probe_color_addr = 0u;
+        probe_depth_addr = 0u;
+        probe_note[0] = '\0';
         if (!scheduler.IsSubmitting()) {
             scheduler.RecordAndFlushProbeOp4(op);
         } else {
