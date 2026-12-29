@@ -3706,148 +3706,182 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     if (st.is_shadow_rendering || color_fmt == MTLPixelFormatInvalid) {
         return nil;
     }
+    const bool is_m4 = instance.IsMetal4Active();
     StaticPipelineInfo fb_st = st;
     const u64 tag = 0xFA11BAC4ULL + (static_cast<u64>(mode) << 2u) + (alpha_test ? 1ULL : 0ULL);
-    const MTLPixelFormat key_depth =
-        instance.IsMetal4Active() ? MTLPixelFormatInvalid : depth_fmt;
-    const MTLPixelFormat key_stencil =
-        instance.IsMetal4Active() ? MTLPixelFormatInvalid : stencil_fmt;
+    const MTLPixelFormat key_depth = is_m4 ? MTLPixelFormatInvalid : depth_fmt;
+    const MTLPixelFormat key_stencil = is_m4 ? MTLPixelFormatInvalid : stencil_fmt;
     fb_st.fs_hash = tag ^ (static_cast<u64>(color_fmt) << 32) ^
                     (static_cast<u64>(key_depth) << 16) ^ static_cast<u64>(key_stencil);
     const u64 key = HashPipelineKey(fb_st);
+
+    const bool is_trivial = current_is_trivial_vs;
+    auto vs_ref = current_vs;
+    id<MTLLibrary> triv_lib = trivial_vs_lib;
+    id<MTLFunction> triv_fn = trivial_vs_fn;
+    id<MTLLibrary> def_lib = nil;
+    NSString* fb_name = nil;
+    id<MTLFunction> fb_fs = nil;
+
+    std::shared_ptr<CompiledPipelineEntry> entry;
+    bool need_build = false;
     {
         std::scoped_lock lock{mutex};
         if (auto it = fallback_pso_cache.find(key); it != fallback_pso_cache.end()) {
-            return it->second->pipeline;
+            entry = it->second;
+            if (entry->ready.load(std::memory_order_acquire)) {
+                return entry->pipeline;
+            }
+        } else {
+            if (!allow_sync_compile && fallback_builds_this_frame >= 12u) {
+                return nil;
+            }
+            if (is_m4) {
+                const bool vs_ok = is_trivial ? (triv_lib != nil) : (vs_ref != nullptr);
+                def_lib = instance.GetDefaultLibrary();
+                switch (mode) {
+                case FallbackMode::UnlitTex0:
+                    fb_name = alpha_test ? @"guest_fs_fallback_main"
+                                         : @"guest_fs_fallback_opaque_main";
+                    break;
+                case FallbackMode::UnlitNotex:
+                    fb_name = alpha_test ? @"guest_fs_fallback_notex_main"
+                                         : @"guest_fs_fallback_notex_opaque_main";
+                    break;
+                case FallbackMode::LitTex0:
+                    fb_name = alpha_test ? @"guest_fs_fallback_lit_main"
+                                         : @"guest_fs_fallback_lit_opaque_main";
+                    break;
+                case FallbackMode::LitTex1:
+                    fb_name = alpha_test ? @"guest_fs_fallback_lit_tex1_main"
+                                         : @"guest_fs_fallback_lit_tex1_opaque_main";
+                    break;
+                case FallbackMode::LitNotex:
+                    fb_name = alpha_test ? @"guest_fs_fallback_lit_notex_main"
+                                         : @"guest_fs_fallback_lit_notex_opaque_main";
+                    break;
+                }
+                if (!vs_ok || !def_lib || !fb_name) {
+                    return nil;
+                }
+            } else {
+                const bool vs_ok = is_trivial ? (triv_fn != nil) : (vs_ref != nullptr);
+                switch (mode) {
+                case FallbackMode::UnlitTex0:
+                    fb_fs = alpha_test
+                                ? fallback_fs_fn
+                                : (fallback_fs_opaque_fn ? fallback_fs_opaque_fn : fallback_fs_fn);
+                    break;
+                case FallbackMode::UnlitNotex:
+                    fb_fs = alpha_test
+                                ? (fallback_fs_notex_fn ? fallback_fs_notex_fn : fallback_fs_fn)
+                                : (fallback_fs_notex_opaque_fn
+                                       ? fallback_fs_notex_opaque_fn
+                                       : (fallback_fs_notex_fn ? fallback_fs_notex_fn
+                                                               : fallback_fs_fn));
+                    break;
+                case FallbackMode::LitTex0:
+                    fb_fs = alpha_test ? (fallback_fs_lit_fn ? fallback_fs_lit_fn : fallback_fs_fn)
+                                       : (fallback_fs_lit_opaque_fn ? fallback_fs_lit_opaque_fn
+                                                                    : fallback_fs_opaque_fn);
+                    break;
+                case FallbackMode::LitTex1:
+                    fb_fs = alpha_test
+                                ? (fallback_fs_lit_tex1_fn ? fallback_fs_lit_tex1_fn
+                                                           : fallback_fs_lit_fn)
+                                : (fallback_fs_lit_tex1_opaque_fn ? fallback_fs_lit_tex1_opaque_fn
+                                                                  : fallback_fs_lit_opaque_fn);
+                    break;
+                case FallbackMode::LitNotex:
+                    fb_fs = alpha_test
+                                ? (fallback_fs_lit_notex_fn ? fallback_fs_lit_notex_fn
+                                                            : fallback_fs_notex_fn)
+                                : (fallback_fs_lit_notex_opaque_fn ? fallback_fs_lit_notex_opaque_fn
+                                                                   : fallback_fs_notex_opaque_fn);
+                    break;
+                }
+                if (!vs_ok || !fb_fs) {
+                    return nil;
+                }
+            }
+            entry = std::make_shared<CompiledPipelineEntry>();
+            fallback_pso_cache.emplace(key, entry);
+            need_build = true;
         }
     }
 
-    if (instance.IsMetal4Active()) {
-        id<MTLLibrary> vs_lib = nil;
-        NSString* vs_name = current_is_trivial_vs ? @"guest_trivial_vs_main" : @"guest_vs_main";
-        if (current_is_trivial_vs) {
-            vs_lib = trivial_vs_lib;
-        } else if (current_vs) {
-            if (current_vs->ready.load(std::memory_order_acquire)) {
-                vs_lib = current_vs->library;
-            } else if (allow_sync_compile) {
-                EnsureVertexCompiled(current_vs);
-                vs_lib = current_vs->library;
-            }
-        }
-        id<MTLLibrary> def_lib = instance.GetDefaultLibrary();
-        NSString* fb_name = nil;
-        switch (mode) {
-        case FallbackMode::UnlitTex0:
-            fb_name = alpha_test ? @"guest_fs_fallback_main" : @"guest_fs_fallback_opaque_main";
-            break;
-        case FallbackMode::UnlitNotex:
-            fb_name = alpha_test ? @"guest_fs_fallback_notex_main"
-                                 : @"guest_fs_fallback_notex_opaque_main";
-            break;
-        case FallbackMode::LitTex0:
-            fb_name =
-                alpha_test ? @"guest_fs_fallback_lit_main" : @"guest_fs_fallback_lit_opaque_main";
-            break;
-        case FallbackMode::LitTex1:
-            fb_name = alpha_test ? @"guest_fs_fallback_lit_tex1_main"
-                                 : @"guest_fs_fallback_lit_tex1_opaque_main";
-            break;
-        case FallbackMode::LitNotex:
-            fb_name = alpha_test ? @"guest_fs_fallback_lit_notex_main"
-                                 : @"guest_fs_fallback_lit_notex_opaque_main";
-            break;
-        }
-        if (!vs_lib || !def_lib || !fb_name) {
-            return nil;
-        }
+    auto finish_fb_build = [this, is_m4, fb_st, color_fmt, depth_fmt, stencil_fmt, is_trivial,
+                            vs_ref, triv_lib, triv_fn, def_lib, fb_name, fb_fs,
+                            entry](bool is_async) {
         id<MTLRenderPipelineState> pso = nil;
-        if (allow_sync_compile) {
-            pso = BuildFallbackPipeline4(fb_st, vs_lib, vs_name, def_lib, fb_name, color_fmt, true);
-        } else if (fallback_builds_this_frame < 12u) {
-            pso =
-                BuildFallbackPipeline4(fb_st, vs_lib, vs_name, def_lib, fb_name, color_fmt, false);
-            if (pso) {
-                ++fallback_builds_this_frame;
+        if (!stop_prewarm.load(std::memory_order_acquire)) {
+            if (!is_trivial && vs_ref && !vs_ref->ready.load(std::memory_order_acquire)) {
+                EnsureVertexCompiled(vs_ref, is_async);
+            }
+            if (is_m4) {
+                id<MTLLibrary> vs_lib = is_trivial ? triv_lib : (vs_ref ? vs_ref->library : nil);
+                NSString* vs_name = is_trivial ? @"guest_trivial_vs_main" : @"guest_vs_main";
+                if (vs_lib && def_lib && fb_name) {
+                    // Use blocking=true on worker threads so a transient twin-slot contention
+                    // never caches a spurious fallback failure; EmuThread never calls this when
+                    // async_shaders && !allow_sync_compile.
+                    pso = BuildFallbackPipeline4(fb_st, vs_lib, vs_name, def_lib, fb_name,
+                                                 color_fmt, true);
+                }
+            } else {
+                // Keep disposable fallback PSOs (backed by offline default.metallib fragment
+                // shaders) in memory only so they never enter or poison MTLBinaryArchive
+                // serialization on iOS.
+                id<MTLFunction> vs_fn = is_trivial ? triv_fn : (vs_ref ? vs_ref->function : nil);
+                if (vs_fn && fb_fs) {
+                    pso = BuildRenderPipelineSync(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt,
+                                                  stencil_fmt, false, is_async);
+                }
             }
         }
         if (pso) {
-            auto entry = std::make_shared<CompiledPipelineEntry>();
             entry->pipeline = pso;
+        } else {
+            entry->failed.store(true, std::memory_order_release);
+        }
+        {
+            std::scoped_lock lk{entry->build_mutex};
             entry->ready.store(true, std::memory_order_release);
-            std::scoped_lock lock{mutex};
-            fallback_pso_cache.emplace(key, entry);
         }
-        return pso;
-    }
+        entry->build_cv.notify_all();
+    };
 
-    id<MTLFunction> vs_fn = nil;
-    if (current_is_trivial_vs) {
-        vs_fn = trivial_vs_fn;
-    } else if (current_vs) {
-        if (current_vs->ready.load(std::memory_order_acquire)) {
-            vs_fn = current_vs->function;
-        } else if (allow_sync_compile) {
-            EnsureVertexCompiled(current_vs);
-            vs_fn = current_vs->function;
-        }
-    }
-    if (!vs_fn) {
-        return nil;
-    }
-
-    id<MTLFunction> fb_fs = nil;
-    switch (mode) {
-    case FallbackMode::UnlitTex0:
-        fb_fs = alpha_test ? fallback_fs_fn
-                           : (fallback_fs_opaque_fn ? fallback_fs_opaque_fn : fallback_fs_fn);
-        break;
-    case FallbackMode::UnlitNotex:
-        fb_fs = alpha_test
-                    ? (fallback_fs_notex_fn ? fallback_fs_notex_fn : fallback_fs_fn)
-                    : (fallback_fs_notex_opaque_fn
-                           ? fallback_fs_notex_opaque_fn
-                           : (fallback_fs_notex_fn ? fallback_fs_notex_fn : fallback_fs_fn));
-        break;
-    case FallbackMode::LitTex0:
-        fb_fs = alpha_test ? (fallback_fs_lit_fn ? fallback_fs_lit_fn : fallback_fs_fn)
-                           : (fallback_fs_lit_opaque_fn ? fallback_fs_lit_opaque_fn
-                                                        : fallback_fs_opaque_fn);
-        break;
-    case FallbackMode::LitTex1:
-        fb_fs = alpha_test ? (fallback_fs_lit_tex1_fn ? fallback_fs_lit_tex1_fn : fallback_fs_lit_fn)
-                           : (fallback_fs_lit_tex1_opaque_fn ? fallback_fs_lit_tex1_opaque_fn
-                                                             : fallback_fs_lit_opaque_fn);
-        break;
-    case FallbackMode::LitNotex:
-        fb_fs = alpha_test ? (fallback_fs_lit_notex_fn ? fallback_fs_lit_notex_fn
-                                                       : fallback_fs_notex_fn)
-                           : (fallback_fs_lit_notex_opaque_fn ? fallback_fs_lit_notex_opaque_fn
-                                                              : fallback_fs_notex_opaque_fn);
-        break;
-    }
-    if (!fb_fs) {
-        return nil;
-    }
-
-    // Keep disposable fallback PSOs (backed by offline default.metallib fragment shaders) in memory
-    // only so they never enter or poison MTLBinaryArchive serialization on iOS.
-    id<MTLRenderPipelineState> pso = nil;
-    if (allow_sync_compile || fallback_builds_this_frame < 12u) {
-        pso = BuildRenderPipelineSync(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt, stencil_fmt, false,
-                                      false);
-        if (!allow_sync_compile && pso) {
+    if (need_build) {
+        if (async_shaders && !allow_sync_compile) {
             ++fallback_builds_this_frame;
+            workers.QueueWork([entry, finish_fb_build = std::move(finish_fb_build)]() {
+                EnsureWorkerUserInitiatedQoS();
+                bool expected = false;
+                if (!entry->started.compare_exchange_strong(expected, true,
+                                                            std::memory_order_acq_rel)) {
+                    return;
+                }
+                finish_fb_build(true);
+            });
+            return nil;
         }
+        entry->started.store(true, std::memory_order_release);
+        finish_fb_build(false);
+        return entry->pipeline;
     }
-    if (pso) {
-        auto entry = std::make_shared<CompiledPipelineEntry>();
-        entry->pipeline = pso;
-        entry->ready.store(true, std::memory_order_release);
-        std::scoped_lock lock{mutex};
-        fallback_pso_cache.emplace(key, entry);
+
+    if (!allow_sync_compile) {
+        return nil;
     }
-    return pso;
+
+    bool expected = false;
+    if (entry->started.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        finish_fb_build(false);
+    } else {
+        std::unique_lock lk{entry->build_mutex};
+        entry->build_cv.wait(lk, [&] { return entry->ready.load(std::memory_order_acquire); });
+    }
+    return entry->pipeline;
 }
 
 bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool fallback_tex0_is_2d,
