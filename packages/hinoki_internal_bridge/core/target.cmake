@@ -29,7 +29,7 @@ add_library(HinokiCore SHARED
 set_source_files_properties(
   "${NEO_HINOKI_ADAPTER_DIR}/core/HinokiCoreApple.mm"
   "${NEO_HINOKI_ADAPTER_DIR}/core/NeoHinokiFrameHost.mm"
-  PROPERTIES COMPILE_OPTIONS "-fobjc-arc -fexceptions"
+  PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-fexceptions"
 )
 
 target_compile_definitions(HinokiCore PRIVATE
