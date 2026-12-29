@@ -15,7 +15,7 @@
     },
     {
       "path": "native/mupen_metal/patches/gliden64-metal-hook.patch",
-      "sha256": "6d0d798abd3adf54237ad7d2c9b7f6d296f9392349d1bf5f879e40c89b3940d5"
+      "sha256": "390832266f401e5049d512c9c4f423c27d2cc53678e7ac3202aa90669c8d865e"
     }
   ]
 }

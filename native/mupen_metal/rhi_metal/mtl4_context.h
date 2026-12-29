@@ -19,6 +19,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <objc/message.h>
 
 #if __has_include(<MetalFX/MetalFX.h>)
 #import <MetalFX/MetalFX.h>
@@ -149,12 +150,11 @@ public:
                 id<MTL4Compiler> comp4 = [device_ newCompilerWithDescriptor:compDesc error:&err];
                 MTLResidencySetDescriptor* resDesc = [[MTLResidencySetDescriptor alloc] init];
                 resDesc.initialCapacity = 512;
+                resDesc.label = @"MupenMetal.ResidencySet";
                 id<MTLResidencySet> resSet = [device_ newResidencySetWithDescriptor:resDesc error:&err];
 
                 bool allocsOk = (q4 != nil && comp4 != nil && resSet != nil);
                 if (allocsOk) {
-                    q4.label = @"MupenMetal.Queue4";
-                    resSet.label = @"MupenMetal.ResidencySet";
                     [resSet commit];
                     [q4 addResidencySet:resSet];
 
@@ -319,8 +319,8 @@ public:
     void CommitFramePacket(FramePacket& pkt, id<CAMetalDrawable> drawableToPresent = nil,
                            id<CAMetalDrawable> extDrawableToPresent = nil) {
 #if MUPEN_HAS_METAL4_SDK
-        if (pkt.isMetal4 && pkt.cmd4) {
-            if (@available(iOS 26.0, *)) {
+        if (@available(iOS 26.0, *)) {
+            if (pkt.isMetal4 && pkt.cmd4) {
                 CommitResidencyIfNeeded();
                 [pkt.cmd4 endCommandBuffer];
                 if (drawableToPresent) [queue4_ waitForDrawable:drawableToPresent];

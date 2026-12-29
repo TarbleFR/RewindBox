@@ -2,9 +2,10 @@ diff --git a/GLideN64/src/Graphics/Context.cpp b/GLideN64/src/Graphics/Context.c
 index 1d4b315..8d22e91 100644
 --- a/GLideN64/src/Graphics/Context.cpp
 +++ b/GLideN64/src/Graphics/Context.cpp
-@@ -1,5 +1,9 @@
+@@ -1,5 +1,10 @@
  #include "Context.h"
 +#ifdef REWINDBOX_METAL_GLIDEN64
++#include "ContextImpl.h"
 +extern graphics::ContextImpl* RewindBox_CreateMetalContextImpl();
 +#else
  #include "OpenGLContext/opengl_ContextImpl.h"
@@ -12,7 +13,7 @@ index 1d4b315..8d22e91 100644
  
  using namespace graphics;
  
-@@ -28,7 +32,11 @@ Context::~Context() {
+@@ -28,7 +33,11 @@ Context::~Context() {
  
  void Context::init()
  {

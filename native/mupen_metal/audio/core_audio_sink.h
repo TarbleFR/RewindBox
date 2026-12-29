@@ -39,8 +39,9 @@ public:
     void SetVolume(float volume); // 0.0 .. 1.0
     void Flush();
 
-private:
     struct Impl;
+
+private:
     std::shared_ptr<Impl> impl_;
 };
 

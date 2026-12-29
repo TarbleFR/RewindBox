@@ -1087,12 +1087,12 @@ void MetalContextImpl::setTextureParameters(const graphics::Context::TexParamete
     const uint32_t h = u32(_parameters.handle);
     auto it = m_textures.find(h);
     if (it == m_textures.end()) return;
-    if (_parameters.minFilter.isValid()) it->second.minFilter = u32(_parameters.minFilter.get());
-    if (_parameters.magFilter.isValid()) it->second.magFilter = u32(_parameters.magFilter.get());
-    if (_parameters.wrapS.isValid()) it->second.wrapS = u32(_parameters.wrapS.get());
-    if (_parameters.wrapT.isValid()) it->second.wrapT = u32(_parameters.wrapT.get());
+    if (_parameters.minFilter.isValid()) it->second.minFilter = u32(_parameters.minFilter);
+    if (_parameters.magFilter.isValid()) it->second.magFilter = u32(_parameters.magFilter);
+    if (_parameters.wrapS.isValid()) it->second.wrapS = u32(_parameters.wrapS);
+    if (_parameters.wrapT.isValid()) it->second.wrapT = u32(_parameters.wrapT);
     if (_parameters.maxAnisotropy.isValid()) {
-        it->second.maxAnisotropy = std::clamp<uint32_t>(uint32_t(_parameters.maxAnisotropy.get()), 1u, 16u);
+        it->second.maxAnisotropy = std::clamp<uint32_t>(uint32_t(f32(_parameters.maxAnisotropy)), 1u, 16u);
     }
     const uint32_t unit = u32(_parameters.textureUnitIndex);
     if (unit < 8u) m_boundTextures[unit] = h;
@@ -1574,6 +1574,15 @@ void MetalContextImpl::drawTriangles(const graphics::Context::DrawTriangleParame
 
     const uint32_t mode = u32(_params.mode);
     if (_params.elements != nullptr && _params.elementsCount > 0) {
+        const uint32_t elemType = u32(_params.elementsType);
+        auto readElem = [&](u32 idx) -> uint16_t {
+            if (elemType == MUPEN_MTL_TYPE_UBYTE) {
+                return static_cast<const uint8_t*>(_params.elements)[idx];
+            } else if (elemType == MUPEN_MTL_TYPE_UINT) {
+                return uint16_t(static_cast<const uint32_t*>(_params.elements)[idx]);
+            }
+            return static_cast<const uint16_t*>(_params.elements)[idx];
+        };
         if (mode == MUPEN_MTL_DRAW_TRIANGLE_FAN && _params.elementsCount >= 3) {
             const u32 tris = _params.elementsCount - 2u;
             const size_t iBytes = size_t(tris) * 3u * sizeof(uint16_t);
@@ -1581,10 +1590,11 @@ void MetalContextImpl::drawTriangles(const graphics::Context::DrawTriangleParame
             void* iPtr = nullptr;
             uint64_t iOff = allocRingBytes(iBytes, 16, &iPtr, &iBuf);
             auto* dstI = static_cast<uint16_t*>(iPtr);
+            const uint16_t i0 = readElem(0);
             for (u32 t = 0; t < tris; ++t) {
-                dstI[t * 3 + 0] = _params.elements[0];
-                dstI[t * 3 + 1] = _params.elements[t + 1];
-                dstI[t * 3 + 2] = _params.elements[t + 2];
+                dstI[t * 3 + 0] = i0;
+                dstI[t * 3 + 1] = readElem(t + 1);
+                dstI[t * 3 + 2] = readElem(t + 2);
             }
             [m_renderEnc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                                     indexCount:tris * 3u
@@ -1596,7 +1606,14 @@ void MetalContextImpl::drawTriangles(const graphics::Context::DrawTriangleParame
             id<MTLBuffer> iBuf = nil;
             void* iPtr = nullptr;
             uint64_t iOff = allocRingBytes(iBytes, 16, &iPtr, &iBuf);
-            std::memcpy(iPtr, _params.elements, iBytes);
+            if (elemType == MUPEN_MTL_TYPE_USHORT) {
+                std::memcpy(iPtr, _params.elements, iBytes);
+            } else {
+                auto* dstI = static_cast<uint16_t*>(iPtr);
+                for (u32 k = 0; k < _params.elementsCount; ++k) {
+                    dstI[k] = readElem(k);
+                }
+            }
             [m_renderEnc drawIndexedPrimitives:toMetalPrimitive(mode)
                                     indexCount:_params.elementsCount
                                      indexType:MTLIndexTypeUInt16

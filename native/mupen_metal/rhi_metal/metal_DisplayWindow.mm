@@ -102,8 +102,8 @@ private:
     void _saveScreenshot() override {}
     void _saveBufferContent(graphics::ObjectHandle, CachedTexture*) override {}
 
-    bool _changeWindow() override {
-        return _resizeWindow();
+    void _changeWindow() override {
+        _resizeWindow();
     }
 
     bool _resizeWindow() override {

@@ -16,7 +16,6 @@
 #include <sstream>
 
 #include <Config.h>
-#include <Debugger.h>
 #include <DisplayWindow.h>
 #include <FrameBuffer.h>
 #include <GBI.h>

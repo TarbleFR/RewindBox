@@ -10,6 +10,7 @@
 #include <Config.h>
 #include <FrameBuffer.h>
 #include <PaletteTexture.h>
+#include <RSP.h>
 #include <VI.h>
 #include <gDP.h>
 #include <Graphics/Context.h>
