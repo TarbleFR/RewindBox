@@ -400,7 +400,8 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         const bool trim_candidate =
             !shadow_rendering && !same_pass_trim_split && !same_depth_stencil_upgrade &&
             full_w >= 256u && full_h >= 256u &&
-            !(stencil_plan.virtual_plane && stencil_plan.store);
+            !(stencil_plan.virtual_plane && stencil_plan.store && !depth_needs_clear &&
+              !discard_depth_store_plan);
         if (trim_candidate) {
             u32 req_clear_w = 0u;
             u32 req_clear_h = 0u;
