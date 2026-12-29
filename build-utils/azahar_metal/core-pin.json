@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52406646632,
-  "job": 162108173023,
+  "run": 52426149358,
+  "job": 162174058033,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 18095064499,
-  "name": "AzaharMetalCore-4e6e6a6189dd4ae76bc8cefacadf6c004233600a",
-  "bytes": 7575070,
-  "sha256": "73424e584053c5d020979a94909910918a8f3fca095ab6bfa7e0cbd17ae552ff",
-  "expiresAt": "2027-01-11T23:24:26Z",
+  "artifact": 18104368892,
+  "name": "AzaharMetalCore-8d8f37fd9d5801c2eb1c5070e0f1ddc9cf0c487b",
+  "bytes": 7578889,
+  "sha256": "28d5fc30a712f3db8f24b1310fb161734dba77898061d61e88fa2159b1864802",
+  "expiresAt": "2027-01-12T01:39:45Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "19ea8bdfd4b14cbcc4fe4d8bcce9fb50134541d35bb673e27b17501c5e1dd390",
-      "bytes": 26867112
+      "sha256": "493de5f7032a0c51ca2a8f76ff79853bbd644cbaf3804efcbbd257773fe84581",
+      "bytes": 26870504
     }
   },
   "metallib": {
     "sha256": "fdce1b8f7bc8f7ced1966c16c0428d555007ca82ab0dbe152c8438abadfeaaaf",
     "bytes": 188193
   },
-  "packagedFingerprint": "83657d33446bb1c7cd2aac25c8bb715904143b0b002630cd477c079dbc7f4929",
+  "packagedFingerprint": "52376d5b62eb878120bdb0ae84d8f9d57210523c78af60dc3728095253721e44",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52390150325,
-    "artifact": 18090002875,
-    "packagedFingerprint": "c0a5958f821bc9ddf910ff6d548a4983ae02d74c3df4350123e2340a71edea00",
-    "reason": "rc96: remove allow_budgeted_sync blocking PSO compiles (100-618ms MK7 Seg 96 / 138-919ms Seg 5 freezes), support 256x416 (240x400/240x320) TBDR clear fusion/memoryless/CopyImageView clamp (memless=0 on 100% MK7), and cap MetalFX FI mid-frame pixel budget <=480k px with normalized luma pyramid (Seg 60 FiInterp 7.3-9.9ms)"
+    "run": 52406646632,
+    "artifact": 18095064499,
+    "packagedFingerprint": "83657d33446bb1c7cd2aac25c8bb715904143b0b002630cd477c079dbc7f4929",
+    "reason": "rc97: async fallback PSO compilation (fix 45-89ms p99 stalls on pso_fb>0), fix 256x416 bottom-screen upload flag & Fan/DrawTriangles fullscreen clear fusion, gate inter-scene ClearAll trim on available RAM (fix 410MB churn), and add temporary clrf/clrr/blit gpuprof attribution"
   }
 }
