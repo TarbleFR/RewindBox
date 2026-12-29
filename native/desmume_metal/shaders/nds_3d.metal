@@ -32,6 +32,11 @@ struct Nds3DVertex {
                         //   14    : drawAllPass (bypass opaque/translucent split)
                         //   15..16: wrapMode S (0=clamp, 1=repeat, 2=mirror)
                         //   17..18: wrapMode T (0=clamp, 1=repeat, 2=mirror)
+                        //   19    : noShadowCast (skip triangle in sun shadow depth pass)
+                        //   20    : isReceiver (enhanced lighting receiver)
+                        //   21    : doubleSided (two-sided lighting normal flip)
+                        //   22    : isBillboard (volumetric billboard normal)
+                        //   23    : noCastShadowRecv (skip cast sun shadow/tint on backdrop)
 };
 
 struct Nds3DFrameUniforms {
@@ -2152,6 +2157,13 @@ vertex Nds3DSunVOut nds3d_shadow_depth_vertex(uint vid [[vertex_id]],
                                               const device Nds3DVertex* verts [[buffer(0)]],
                                               constant Nds3DEnhanceUniforms& enh [[buffer(1)]]) {
     const Nds3DVertex v = verts[vid];
+    if (((v.polyFlags >> 19u) & 1u) != 0u) {
+        Nds3DSunVOut o;
+        o.position = float4(2.0f, 2.0f, 2.0f, 1.0f);
+        o.texCoord = float2(0.0f);
+        o.polyFlags = 0u;
+        return o;
+    }
     float4 sp = enh.sunVP * float4(nds3d_eye_pos(v.position), 1.0f);
     // Depth pancaking: clamp vertices closer than sun near plane so tall roofs/trees never clip
     sp.z = max(sp.z, 0.0f);
@@ -2451,6 +2463,7 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
                                                   constant Nds3DEnhanceUniforms& enh) {
     const uint polyMode = (in.polyFlags >> 6u) & 0x03u;
     const bool isReceiver = ((in.polyFlags >> 20u) & 1u) != 0u;
+    const bool noCastShadowRecv = ((in.polyFlags >> 23u) & 1u) != 0u;
     if (!isReceiver || polyMode == 3u) {
         return clamp(baseCol, half4(0.0h), half4(1.0h));
     }
@@ -2473,7 +2486,7 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
 
     // A. True 3D Sun Shadow Map (1536x1536 Depth16Unorm, VS-hoisted UV/bias, simd_min/max quad-staggered 1-to-4 PCF)
     half sunVis = 1.0h;
-    if ((enh.flags & 1u) != 0u) {
+    if ((enh.flags & 1u) != 0u && !noCastShadowRecv) {
         const half ndl = in.sunRim.x;
         if (ndl <= -0.45h) {
             sunVis = clamp(half(enh.shadowTint.w), 0.55h, 0.98h);
@@ -2524,13 +2537,13 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
     rgb = clamp(rgb * (half3(1.0h) + in.litTintUp.xyz * (shadeScale * normalGroundFade)), half3(0.0h), half3(1.0h));
 
     // C. Directional Sun Shadow (theme-calibrated cool bounce + subtle sunlit key lift)
-    if ((enh.flags & 1u) != 0u) {
+    if ((enh.flags & 1u) != 0u && !noCastShadowRecv) {
         half effShadowStr = isRacing ? mix(half(enh.sunDir.w), min(half(enh.sunDir.w) + 0.24h, 0.86h), tunnelBoost)
                                      : half(enh.sunDir.w);
         if ((enh.flags & 64u) != 0u) {
             // RPG 3D combat/arena: exclude cave/arena vertical walls and ceilings behind characters & monsters
             // while keeping full cast shadows on characters, monsters, and the ground directly beneath them.
-            const float rpgEnvWall = smoothstep(enh.farStartW * 0.58f, enh.farStartW * 0.95f, in.clipW) *
+            const float rpgEnvWall = smoothstep(enh.farStartW * 0.55f, enh.farStartW * 0.90f, in.clipW) *
                                      (1.0f - smoothstep(0.32f, 0.58f, float(upDot)));
             effShadowStr *= (1.0h - half(rpgEnvWall));
         }
