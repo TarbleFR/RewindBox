@@ -666,6 +666,20 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('CachedInterpreter::MtsprGqrFast(', cir)
         self.assertIn('0xF0FF0000u', cir)
         self.assertIn('op.inst.SUBOP10 == 150', cir)
+        # Segment 90 GPU batch: revert 23e71959d, opaque alpha-test proof, 2D additive quad batching,
+        # disjoint utility DepthFree, exact FP16 UNORM input for RGB8<->RGBA6 reinterpret
+        self.assertNotIn('Metal4ShouldFlushBeforeDrawable()', patch_src)
+        self.assertIn('def patch_metal_opaque_alpha_test(root: Path)', patch_src)
+        self.assertIn('IsRawTextureLevelAllAlpha255(', patch_src)
+        self.assertIn('TryProveTevAlphaTestAlwaysPass(', patch_src)
+        self.assertIn('255, 223, 191, 159, 128, 96, 64, 32', patch_src)
+        self.assertIn('def patch_metal_additive_quad_batch(root: Path)', patch_src)
+        self.assertIn('TryBatchAdditiveTexQuad(', patch_src)
+        self.assertIn('FlushAdditiveQuadBatch();', patch_src)
+        self.assertIn('(disjoint_from_pending_clear && pipe->Usage() == AbstractPipelineUsage::Utility)', patch_src)
+        self.assertIn('u16vec4(round(f16vec4(val) * float16_t(255.0)))', patch_src)
+        self.assertIn('u16vec4(round(f16vec4(val) * float16_t(63.0)))', patch_src)
+        self.assertIn('ocol0 = float4(dst6) * (1.0f / 63.0f);', patch_src)
 
 
 if __name__ == '__main__':
