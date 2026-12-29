@@ -85,6 +85,7 @@ struct DrawBatch {
     bool isTranslucentCaster = false;
     bool blobShadowCandidate = false;
     bool suppressBlobShadow = false;
+    bool isBackdropTile = false;
 };
 
 struct CachedMetalTex {
@@ -202,6 +203,15 @@ struct ShadowCatcherBatch {
     uint32_t firstVertex = 0;
     uint32_t vertexCount = 0;
     uint32_t viewportVal = 0;
+};
+
+struct GroundTriNdc {
+    float minX = 0.0f, maxX = 0.0f;
+    float minY = 0.0f, maxY = 0.0f;
+    float ux = 0.0f, uy = 0.0f, uz = 0.0f;
+    float e0[3] = {0.0f, 0.0f, 0.0f};
+    float e1[3] = {0.0f, 0.0f, 0.0f};
+    float e2[3] = {0.0f, 0.0f, 0.0f};
 };
 
 static constexpr uint32_t kSunShadowMapSize = 1536u;
@@ -720,6 +730,10 @@ public:
         smoothGroundUp_[1] = 0.766f;
         smoothGroundUp_[2] = -0.643f;
         hasSmoothGroundUp_ = false;
+        prevHas3DGroundFloor_ = false;
+        hasPrev3DGroundFloor_ = false;
+        clearImageHasFloorDepth_ = false;
+        backdropTileBatchesThisFrame_ = 0u;
         smoothShadowSpan_ = 0.0f;
         shadowSpanBucket_ = 0.0f;
         shadowSpanShrinkFrames_ = 0u;
@@ -907,6 +921,7 @@ public:
         uniforms_.texSmoothing = _enableTextureSmoothing ? 1u : 0u;
 
         useClearImage_ = false;
+        clearImageHasFloorDepth_ = false;
         clearColor_[0] = float(_clearColor6665.r) / 63.0f;
         clearColor_[1] = float(_clearColor6665.g) / 63.0f;
         clearColor_[2] = float(_clearColor6665.b) / 63.0f;
@@ -943,6 +958,7 @@ public:
         clearDepthScratch_.resize(kN);
         clearFogScratch_.resize(kN);
 
+        uint32_t floorDepthPx = 0u;
         for (size_t i = 0; i < kN; ++i) {
             const u16 c = colorBuffer[i];
             const uint8_t r = uint8_t(((c >> 0) & 0x1F) * 255u / 31u);
@@ -950,7 +966,9 @@ public:
             const uint8_t b = uint8_t(((c >> 10) & 0x1F) * 255u / 31u);
             const uint8_t a = (c & 0x8000u) ? 255u : 0u;
             clearRgbaScratch_[i] = uint32_t(r) | (uint32_t(g) << 8) | (uint32_t(b) << 16) | (uint32_t(a) << 24);
-            clearDepthScratch_[i] = float(depthBuffer[i] & 0xFFFFFFu) / 16777215.0f;
+            const float cd = float(depthBuffer[i] & 0xFFFFFFu) / 16777215.0f;
+            clearDepthScratch_[i] = cd;
+            if (cd > 0.0005f && cd < 0.9992f) floorDepthPx++;
             clearFogScratch_[i] = fogBuffer[i] ? 255u : 0u;
         }
 
@@ -969,12 +987,14 @@ public:
 
         uniforms_.clearPolyID = opaquePolyID;
         useClearImage_ = true;
+        clearImageHasFloorDepth_ = (floorDepthPx >= 256u);
         return RENDER3DERROR_NOERR;
     }
 
     Render3DError ClearUsingValues(const FragmentColor& clearColor6665,
                                    const FragmentAttributes& clearAttributes) override {
         useClearImage_ = false;
+        clearImageHasFloorDepth_ = false;
         clearColor_[0] = float(clearColor6665.r) / 63.0f;
         clearColor_[1] = float(clearColor6665.g) / 63.0f;
         clearColor_[2] = float(clearColor6665.b) / 63.0f;
@@ -1000,6 +1020,7 @@ public:
         has3DGroundFloor_ = false;
         useClearImageShadowCatcher_ = false;
         hasZProjFitThisFrame_ = false;
+        backdropTileBatchesThisFrame_ = 0u;
         billboardSpans_.clear();
         if (!_clippedPolyList || _clippedPolyCount == 0 || !gRuntime || !gRuntime->Device()) {
             return RENDER3DERROR_NOERR;
@@ -1871,7 +1892,8 @@ public:
                     (std::min<uint32_t>(suppressedBlobs, 15u) << 7u) |
                     (svState << 11u) |
                     ((uniforms_.useWBuffer != 0u) ? (1u << 13u) : 0u) |
-                    (hasZProjFitThisFrame_ ? (1u << 14u) : 0u);
+                    (hasZProjFitThisFrame_ ? (1u << 14u) : 0u) |
+                    (std::min<uint32_t>(backdropTileBatchesThisFrame_, 255u) << 15u);
                 gDiag.lastShadowCatcherDiag.store(diagSc, std::memory_order_relaxed);
             }
 
@@ -4019,10 +4041,10 @@ private:
             d.colorAttachments[0].blendingEnabled = YES;
             d.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
             d.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
-            d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOneMinusDestinationAlpha;
-            d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorDestinationAlpha;
-            d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOneMinusDestinationAlpha;
-            d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+            d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+            d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
             if (twoMrt) {
                 d.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
                 d.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
@@ -4043,7 +4065,7 @@ private:
         scSt.depthFailureOperation = MTLStencilOperationKeep;
         scSt.depthStencilPassOperation = MTLStencilOperationReplace;
         MTLDepthStencilDescriptor* scDd = [MTLDepthStencilDescriptor new];
-        scDd.depthCompareFunction = MTLCompareFunctionLessEqual;
+        scDd.depthCompareFunction = MTLCompareFunctionLess;
         scDd.depthWriteEnabled = NO;
         scDd.frontFaceStencil = scSt;
         scDd.backFaceStencil = scSt;
@@ -4187,35 +4209,298 @@ private:
             out[2] = 2.0f * std::max(p.w, 1e-4f);
         };
 
-        // Pass 1: Scale-invariant depth percentiles across opaque & strong-alpha translucent casters
-        casterWs_.clear();
-        casterWs_.reserve(totalVerts);
-        float maxW = 0.0f;
-        for (const DrawBatch& b : batches_) {
-            if ((!b.isShadowCaster && !b.isTranslucentCaster) || b.wireframe) continue;
+        // Pre-Pass 0: Deterministic consensus perspective depth fit (d = alpha + beta / w)
+        // and Theme 4 2D-in-3D backdrop tile classification before caster statistics.
+        float projAlpha = 1.0f;
+        float projBeta = -1.0f;
+        hasZProjFitThisFrame_ = false;
+        backdropTileBatchesThisFrame_ = 0u;
+        struct BatchProjMeta {
+            bool isFlatConstW = false;
+            bool isAxisAlignedQuad = false;
+            float avgW = 0.0f;
+            float avgD = 0.0f;
+            uint32_t validV = 0u;
+        };
+        std::vector<BatchProjMeta> batchMeta(batches_.size());
+        size_t nonFlatValidVerts = 0u;
+        for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+            const DrawBatch& b = batches_[bi];
+            if (!b.isShadowCaster || b.wireframe) continue;
+            BatchProjMeta& bm = batchMeta[bi];
+            float minBw = 1e30f, maxBw = -1e30f;
+            float minBd = 1e30f, maxBd = -1e30f;
+            float minNx = 1e30f, maxNx = -1e30f;
+            float minNy = 1e30f, maxNy = -1e30f;
+            double sumBw = 0.0, sumBd = 0.0;
             const uint32_t end = b.firstVertex + b.vertexCount;
             for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
-                const float w = std::max(clipPos[vi].w, 1e-4f);
-                casterWs_.push_back(w);
-                if (w > maxW) maxW = w;
+                const float w = clipPos[vi].w;
+                if (w <= 1e-3f) continue;
+                const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
+                if (d <= 0.001f || d >= 0.9999f) continue;
+                const float invW = 1.0f / w;
+                const float nx = clipPos[vi].x * invW;
+                const float ny = clipPos[vi].y * invW;
+                minBw = std::min(minBw, w); maxBw = std::max(maxBw, w);
+                minBd = std::min(minBd, d); maxBd = std::max(maxBd, d);
+                minNx = std::min(minNx, nx); maxNx = std::max(maxNx, nx);
+                minNy = std::min(minNy, ny); maxNy = std::max(maxNy, ny);
+                sumBw += double(w);
+                sumBd += double(d);
+                bm.validV++;
+            }
+            if (bm.validV > 0u) {
+                bm.avgW = float(sumBw / double(bm.validV));
+                bm.avgD = float(sumBd / double(bm.validV));
+                bm.isFlatConstW = (bm.validV >= 3u) && (maxBw <= minBw * 1.0015f) && ((maxBd - minBd) <= 0.0015f);
+                if (!bm.isFlatConstW) {
+                    nonFlatValidVerts += bm.validV;
+                }
+                if (activeVisualTheme_ == 4u && bm.isFlatConstW && (b.vertexCount % 3u) == 0u && b.vertexCount >= 6u) {
+                    const float ndcW = maxNx - minNx;
+                    const float ndcH = maxNy - minNy;
+                    if (ndcW >= 0.015f && ndcH >= 0.015f) {
+                        bool allTrisHV = true;
+                        float sumTriNdcArea = 0.0f;
+                        for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
+                            const float iw0 = 1.0f / std::max(clipPos[vi].w, 1e-4f);
+                            const float iw1 = 1.0f / std::max(clipPos[vi + 1u].w, 1e-4f);
+                            const float iw2 = 1.0f / std::max(clipPos[vi + 2u].w, 1e-4f);
+                            const float x0 = clipPos[vi].x * iw0, y0 = clipPos[vi].y * iw0;
+                            const float x1 = clipPos[vi + 1u].x * iw1, y1 = clipPos[vi + 1u].y * iw1;
+                            const float x2 = clipPos[vi + 2u].x * iw2, y2 = clipPos[vi + 2u].y * iw2;
+                            const bool hasH = (std::fabs(y1 - y0) < 0.008f) ||
+                                              (std::fabs(y2 - y1) < 0.008f) ||
+                                              (std::fabs(y0 - y2) < 0.008f);
+                            const bool hasV = (std::fabs(x1 - x0) < 0.008f) ||
+                                              (std::fabs(x2 - x1) < 0.008f) ||
+                                              (std::fabs(x0 - x2) < 0.008f);
+                            if (!hasH || !hasV) allTrisHV = false;
+                            sumTriNdcArea += 0.5f * std::fabs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0));
+                        }
+                        bool quadBorderOk = (b.vertexCount <= 12u) && (sumTriNdcArea >= 0.85f * ndcW * ndcH);
+                        if (quadBorderOk) {
+                            for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                                const float iw = 1.0f / std::max(clipPos[vi].w, 1e-4f);
+                                const float nx = clipPos[vi].x * iw;
+                                const float ny = clipPos[vi].y * iw;
+                                const bool onBorder =
+                                    (std::fabs(nx - minNx) < 0.008f) || (std::fabs(nx - maxNx) < 0.008f) ||
+                                    (std::fabs(ny - minNy) < 0.008f) || (std::fabs(ny - maxNy) < 0.008f);
+                                if (!onBorder) {
+                                    quadBorderOk = false;
+                                    break;
+                                }
+                            }
+                        }
+                        bm.isAxisAlignedQuad = allTrisHV || quadBorderOk;
+                    }
+                }
+            }
+        }
+        if (uniforms_.useWBuffer == 0u) {
+            const bool useNonFlatOnly = (nonFlatValidVerts >= 3u);
+            struct ProjHyp { double alpha; double beta; };
+            std::vector<ProjHyp> hyps;
+            hyps.reserve(9u);
+            auto fitOls = [&](double s1, double su, double sd, double suu, double sud) {
+                if (s1 < 3.0) return;
+                const double invN = 1.0 / s1;
+                const double meanU = su * invN;
+                const double meanD = sd * invN;
+                const double varU = suu * invN - meanU * meanU;
+                if (varU <= 1e-12) return;
+                const double covUD = sud * invN - meanU * meanD;
+                const double beta = covUD / varU;
+                const double alpha = meanD - beta * meanU;
+                if (std::isfinite(alpha) && std::isfinite(beta) &&
+                    beta < -1e-6 && alpha > 0.4 && alpha < 1.5) {
+                    hyps.push_back({alpha, beta});
+                }
+            };
+            double gs1 = 0.0, gsu = 0.0, gsd = 0.0, gsuu = 0.0, gsud = 0.0;
+            uint32_t totalEvalVerts = 0u;
+            std::vector<size_t> candBatches;
+            candBatches.reserve(batches_.size());
+            for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+                const DrawBatch& b = batches_[bi];
+                if (!b.isShadowCaster || b.wireframe) continue;
+                const BatchProjMeta& bm = batchMeta[bi];
+                if (useNonFlatOnly && bm.isFlatConstW) continue;
+                if (!bm.isFlatConstW && bm.validV >= 3u) {
+                    candBatches.push_back(bi);
+                }
+                const uint32_t end = b.firstVertex + b.vertexCount;
+                for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                    const float w = clipPos[vi].w;
+                    if (w <= 1e-3f) continue;
+                    const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
+                    if (d <= 0.001f || d >= 0.9999f) continue;
+                    const double u = 1.0 / double(w);
+                    gs1 += 1.0; gsu += u; gsd += double(d); gsuu += u * u; gsud += u * double(d);
+                    totalEvalVerts++;
+                }
+            }
+            fitOls(gs1, gsu, gsd, gsuu, gsud);
+            std::sort(candBatches.begin(), candBatches.end(), [&](size_t a, size_t b) {
+                if (batchMeta[a].validV != batchMeta[b].validV) {
+                    return batchMeta[a].validV > batchMeta[b].validV;
+                }
+                return a < b;
+            });
+            const size_t maxBatchHyps = std::min<size_t>(candBatches.size(), 8u);
+            for (size_t ci = 0u; ci < maxBatchHyps; ++ci) {
+                const DrawBatch& b = batches_[candBatches[ci]];
+                double bs1 = 0.0, bsu = 0.0, bsd = 0.0, bsuu = 0.0, bsud = 0.0;
+                const uint32_t end = b.firstVertex + b.vertexCount;
+                for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                    const float w = clipPos[vi].w;
+                    if (w <= 1e-3f) continue;
+                    const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
+                    if (d <= 0.001f || d >= 0.9999f) continue;
+                    const double u = 1.0 / double(w);
+                    bs1 += 1.0; bsu += u; bsd += double(d); bsuu += u * u; bsud += u * double(d);
+                }
+                fitOls(bs1, bsu, bsd, bsuu, bsud);
+            }
+            if (!hyps.empty() && totalEvalVerts >= 3u) {
+                size_t bestIdx = 0u;
+                uint32_t bestInliers = 0u;
+                for (size_t hi = 0u; hi < hyps.size(); ++hi) {
+                    const ProjHyp& h = hyps[hi];
+                    uint32_t inliers = 0u;
+                    for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+                        const DrawBatch& b = batches_[bi];
+                        if (!b.isShadowCaster || b.wireframe) continue;
+                        if (useNonFlatOnly && batchMeta[bi].isFlatConstW) continue;
+                        const uint32_t end = b.firstVertex + b.vertexCount;
+                        for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                            const float w = clipPos[vi].w;
+                            if (w <= 1e-3f) continue;
+                            const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
+                            if (d <= 0.001f || d >= 0.9999f) continue;
+                            if (std::fabs(double(d) - (h.alpha + h.beta / double(w))) < 0.003) {
+                                inliers++;
+                            }
+                        }
+                    }
+                    if (inliers > bestInliers) {
+                        bestInliers = inliers;
+                        bestIdx = hi;
+                    }
+                }
+                if (bestInliers >= 3u && bestInliers * 2u >= totalEvalVerts) {
+                    const ProjHyp& bh = hyps[bestIdx];
+                    double rs1 = 0.0, rsu = 0.0, rsd = 0.0, rsuu = 0.0, rsud = 0.0;
+                    for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+                        const DrawBatch& b = batches_[bi];
+                        if (!b.isShadowCaster || b.wireframe) continue;
+                        if (useNonFlatOnly && batchMeta[bi].isFlatConstW) continue;
+                        const uint32_t end = b.firstVertex + b.vertexCount;
+                        for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                            const float w = clipPos[vi].w;
+                            if (w <= 1e-3f) continue;
+                            const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
+                            if (d <= 0.001f || d >= 0.9999f) continue;
+                            if (std::fabs(double(d) - (bh.alpha + bh.beta / double(w))) < 0.004) {
+                                const double u = 1.0 / double(w);
+                                rs1 += 1.0; rsu += u; rsd += double(d); rsuu += u * u; rsud += u * double(d);
+                            }
+                        }
+                    }
+                    if (rs1 >= 3.0) {
+                        const double invN = 1.0 / rs1;
+                        const double meanU = rsu * invN;
+                        const double meanD = rsd * invN;
+                        const double varU = rsuu * invN - meanU * meanU;
+                        if (varU > 1e-12) {
+                            const double covUD = rsud * invN - meanU * meanD;
+                            const double rb = covUD / varU;
+                            const double ra = meanD - rb * meanU;
+                            if (std::isfinite(ra) && std::isfinite(rb) &&
+                                rb < -1e-6 && ra > 0.4 && ra < 1.5) {
+                                double sse = 0.0;
+                                for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+                                    const DrawBatch& b = batches_[bi];
+                                    if (!b.isShadowCaster || b.wireframe) continue;
+                                    if (useNonFlatOnly && batchMeta[bi].isFlatConstW) continue;
+                                    const uint32_t end = b.firstVertex + b.vertexCount;
+                                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                                        const float w = clipPos[vi].w;
+                                        if (w <= 1e-3f) continue;
+                                        const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
+                                        if (d <= 0.001f || d >= 0.9999f) continue;
+                                        if (std::fabs(double(d) - (bh.alpha + bh.beta / double(w))) < 0.004) {
+                                            const double err = double(d) - (ra + rb / double(w));
+                                            sse += err * err;
+                                        }
+                                    }
+                                }
+                                if (std::sqrt(sse * invN) < 0.005) {
+                                    projAlpha = float(ra);
+                                    projBeta = float(rb);
+                                    hasZProjFitThisFrame_ = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Theme 4: exclude 2D-in-3D backdrop tiles whose constant depth disagrees with the fitted perspective camera.
+        if (activeVisualTheme_ == 4u && hasZProjFitThisFrame_) {
+            for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+                DrawBatch& b = batches_[bi];
+                if (!b.isShadowCaster || b.wireframe || !batchMeta[bi].isFlatConstW) continue;
+                const float predD = projAlpha + projBeta / std::max(batchMeta[bi].avgW, 1e-4f);
+                if (std::fabs(batchMeta[bi].avgD - predD) > 0.015f) {
+                    b.isBackdropTile = true;
+                    b.isShadowCaster = false;
+                    backdropTileBatchesThisFrame_++;
+                    if (dstVerts) {
+                        const uint32_t end = b.firstVertex + b.vertexCount;
+                        for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                            dstVerts[vi].polyFlags &= ~(1u << 20u);
+                        }
+                    }
+                }
             }
         }
 
+        // Pass 1: Scale-invariant depth percentiles across opaque & strong-alpha translucent casters
+        float maxW = 0.0f;
         float wP05 = 1.0f, wP50 = 4.0f, wP92 = 16.0f;
-        if (casterWs_.size() >= 3u) {
-            const size_t n = casterWs_.size();
-            const size_t i05 = std::min(n - 1u, (n * 5u) / 100u);
-            const size_t i50 = n / 2u;
-            const size_t i92 = std::min(n - 1u, (n * 92u) / 100u);
-            std::nth_element(casterWs_.begin(), casterWs_.begin() + i05, casterWs_.end());
-            wP05 = casterWs_[i05];
-            std::nth_element(casterWs_.begin() + i05, casterWs_.begin() + i50, casterWs_.end());
-            wP50 = casterWs_[i50];
-            std::nth_element(casterWs_.begin() + i50, casterWs_.begin() + i92, casterWs_.end());
-            wP92 = casterWs_[i92];
-        }
-
-        const float sceneSpan = std::max(std::max(wP92 - wP05, wP50 * 0.15f), 1e-4f);
+        float sceneSpan = 12.0f;
+        auto recomputeCasterDepthStats = [&]() {
+            casterWs_.clear();
+            casterWs_.reserve(totalVerts);
+            maxW = 0.0f;
+            for (const DrawBatch& b : batches_) {
+                if ((!b.isShadowCaster && !b.isTranslucentCaster) || b.wireframe || b.isBackdropTile) continue;
+                const uint32_t end = b.firstVertex + b.vertexCount;
+                for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                    const float w = std::max(clipPos[vi].w, 1e-4f);
+                    casterWs_.push_back(w);
+                    if (w > maxW) maxW = w;
+                }
+            }
+            wP05 = 1.0f; wP50 = 4.0f; wP92 = 16.0f;
+            if (casterWs_.size() >= 3u) {
+                const size_t n = casterWs_.size();
+                const size_t i05 = std::min(n - 1u, (n * 5u) / 100u);
+                const size_t i50 = n / 2u;
+                const size_t i92 = std::min(n - 1u, (n * 92u) / 100u);
+                std::nth_element(casterWs_.begin(), casterWs_.begin() + i05, casterWs_.end());
+                wP05 = casterWs_[i05];
+                std::nth_element(casterWs_.begin() + i05, casterWs_.begin() + i50, casterWs_.end());
+                wP50 = casterWs_[i50];
+                std::nth_element(casterWs_.begin() + i50, casterWs_.begin() + i92, casterWs_.end());
+                wP92 = casterWs_[i92];
+            }
+            sceneSpan = std::max(std::max(wP92 - wP05, wP50 * 0.15f), 1e-4f);
+        };
+        recomputeCasterDepthStats();
         const float eps = std::max(sceneSpan * 2.0e-4f, 1e-6f);
         const float invEps = 1.0f / eps;
         const float area2Min = std::max(sceneSpan * sceneSpan * 1e-12f, 1e-18f);
@@ -4300,6 +4585,8 @@ private:
         float gxSum = 0.0f, gySum = 0.0f, gzSum = 0.0f;
         float groundWeightSum = 0.0f;
         float nonBlobGroundArea = 0.0f;
+        float opaqueGroundNdcArea = 0.0f;
+        groundTrisScratch_.clear();
         float blobGySum = 0.0f, blobGzSum = 0.0f, blobWeightSum = 0.0f;
         float gyFbSum = 0.0f, gzFbSum = 0.0f;
         float groundFbWeightSum = 0.0f;
@@ -4308,7 +4595,7 @@ private:
         transBatchNormalScratch_.clear();
         for (size_t bi = 0u; bi < batches_.size(); ++bi) {
             DrawBatch& b = batches_[bi];
-            if (b.wireframe || b.isShadow) continue;
+            if (b.wireframe || b.isShadow || b.isBackdropTile) continue;
             const bool isTransCasterNoDw = b.isTranslucentCaster && !b.depthWrite;
             if (b.isTranslucentCaster && b.depthWrite) {
                 b.isShadowCaster = true;
@@ -4405,6 +4692,26 @@ private:
                         groundWeightSum += triArea;
                         nonBlobGroundArea += triArea;
                     }
+                    if (!b.blobShadowCandidate && b.isShadowCaster && !b.isTranslucent) {
+                        const float iw0 = 1.0f / std::max(clipPos[vi].w, 1e-4f);
+                        const float iw1 = 1.0f / std::max(clipPos[vi + 1u].w, 1e-4f);
+                        const float iw2 = 1.0f / std::max(clipPos[vi + 2u].w, 1e-4f);
+                        const float nx0 = clipPos[vi].x * iw0, ny0 = clipPos[vi].y * iw0;
+                        const float nx1 = clipPos[vi + 1u].x * iw1, ny1 = clipPos[vi + 1u].y * iw1;
+                        const float nx2 = clipPos[vi + 2u].x * iw2, ny2 = clipPos[vi + 2u].y * iw2;
+                        const float ndcA = 0.5f * std::fabs((nx1 - nx0) * (ny2 - ny0) - (nx2 - nx0) * (ny1 - ny0));
+                        opaqueGroundNdcArea += std::min(ndcA, 2.0f);
+                        GroundTriNdc gt{};
+                        gt.minX = std::min(nx0, std::min(nx1, nx2));
+                        gt.maxX = std::max(nx0, std::max(nx1, nx2));
+                        gt.minY = std::min(ny0, std::min(ny1, ny2));
+                        gt.maxY = std::max(ny0, std::max(ny1, ny2));
+                        gt.ux = ux; gt.uy = uy; gt.uz = uz;
+                        gt.e0[0] = e0[0]; gt.e0[1] = e0[1]; gt.e0[2] = e0[2];
+                        gt.e1[0] = e1[0]; gt.e1[1] = e1[1]; gt.e1[2] = e1[2];
+                        gt.e2[0] = e2[0]; gt.e2[1] = e2[1]; gt.e2[2] = e2[2];
+                        groundTrisScratch_.push_back(gt);
+                    }
                 }
                 CachedTriNormal tri{};
                 tri.firstVtx = vi;
@@ -4457,6 +4764,38 @@ private:
             smoothTunnelBlend_ = 0.0f;
         }
 
+        has3DGroundFloor_ =
+            !useClearImage_ && (opaqueGroundNdcArea >= 0.35f) && (wP92 > wP05 * 1.35f);
+        if (activeVisualTheme_ == 4u && !has3DGroundFloor_) {
+            bool excludedAny = false;
+            for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+                DrawBatch& b = batches_[bi];
+                if (!b.isShadowCaster || b.wireframe || b.isBackdropTile) continue;
+                if (batchMeta[bi].isFlatConstW && batchMeta[bi].isAxisAlignedQuad) {
+                    b.isBackdropTile = true;
+                    b.isShadowCaster = false;
+                    backdropTileBatchesThisFrame_++;
+                    excludedAny = true;
+                    if (dstVerts) {
+                        const uint32_t end = b.firstVertex + b.vertexCount;
+                        for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                            dstVerts[vi].polyFlags &= ~(1u << 20u);
+                        }
+                    }
+                }
+            }
+            if (excludedAny) {
+                recomputeCasterDepthStats();
+            }
+        }
+        if (activeVisualTheme_ == 4u && (!has3DGroundFloor_ || backdropTileBatchesThisFrame_ > 0u)) {
+            sunOffscreenBatches_.clear();
+            sunOffscreenClipPos_.clear();
+        }
+        const bool floorStateChanged = hasPrev3DGroundFloor_ && (has3DGroundFloor_ != prevHas3DGroundFloor_);
+        prevHas3DGroundFloor_ = has3DGroundFloor_;
+        hasPrev3DGroundFloor_ = true;
+
         float targetUp[3] = {0.0f, 0.766f, -0.643f};
         const float minGroundW = sceneSpan * sceneSpan * 1e-4f;
         if (isRacingTheme) {
@@ -4473,7 +4812,7 @@ private:
             float uY = gySum;
             float uZ = gzSum;
             float uW = groundWeightSum;
-            if (nonBlobGroundArea < 0.08f * wP50 * wP50 && blobWeightSum > 1e-6f) {
+            if (!has3DGroundFloor_ && blobWeightSum > 1e-6f) {
                 // On pre-rendered 2D backgrounds without a 3D floor, native ground shadow discs
                 // provide a much cleaner W_up estimate than animated hero torso/hat triangles.
                 uY = blobGySum;
@@ -4492,8 +4831,6 @@ private:
                 targetUp[2] = uZ * invYZ;
             }
         }
-        has3DGroundFloor_ =
-            !useClearImage_ && (nonBlobGroundArea >= 0.12f * wP50 * wP50) && (wP92 > wP05 * 1.35f);
         if (!hasSmoothGroundUp_) {
             smoothGroundUp_[0] = targetUp[0];
             smoothGroundUp_[1] = targetUp[1];
@@ -4519,7 +4856,7 @@ private:
                         smoothGroundUp_[2] = az / aLen;
                     }
                 }
-            } else if (dotUp < 0.72f) {
+            } else if (dotUp < 0.72f || floorStateChanged) {
                 // Real camera cut (e.g. indoor/outdoor or combat transition): snap cleanly.
                 smoothGroundUp_[0] = targetUp[0];
                 smoothGroundUp_[1] = targetUp[1];
@@ -4736,68 +5073,11 @@ private:
             (activeVisualTheme_ == 4u && finalCasterVerts >= 24u) ? 1.004f : 1.015f;
         hasSunShadowThisFrame_ =
             activeSunShadows_ && (finalCasterVerts >= 3u) && (wP92 > wP05 * minDepthRatio);
-        float projAlpha = 1.0f;
-        float projBeta = -1.0f;
-        hasZProjFitThisFrame_ = false;
         bool isRpg3DEnvScene = false;
         float maxSpan = sceneSpan;
         float texelWorld = maxSpan / float(kSunShadowMapSize);
         float racingFocusMaxW = wP50 * 1.5f;
         if (hasSunShadowThisFrame_) {
-            if (uniforms_.useWBuffer == 0u) {
-                // Fit exact perspective depth relation d = alpha + beta / w across opaque casters
-                // so ClearImage depth reconstruction and ground-plane catchers stay exact.
-                double s1 = 0.0, su = 0.0, sd = 0.0, suu = 0.0, sud = 0.0;
-                for (const DrawBatch& b : batches_) {
-                    if (!b.isShadowCaster || b.wireframe) continue;
-                    const uint32_t end = b.firstVertex + b.vertexCount;
-                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
-                        const float w = clipPos[vi].w;
-                        if (w <= 1e-3f) continue;
-                        const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
-                        if (d <= 0.001f || d >= 0.9999f) continue;
-                        const double u = 1.0 / double(w);
-                        s1 += 1.0;
-                        su += u;
-                        sd += double(d);
-                        suu += u * u;
-                        sud += u * double(d);
-                    }
-                }
-                if (s1 >= 3.0) {
-                    const double invN = 1.0 / s1;
-                    const double meanU = su * invN;
-                    const double meanD = sd * invN;
-                    const double varU = suu * invN - meanU * meanU;
-                    if (varU > 1e-12) {
-                        const double covUD = sud * invN - meanU * meanD;
-                        const double beta = covUD / varU;
-                        const double alpha = meanD - beta * meanU;
-                        if (std::isfinite(alpha) && std::isfinite(beta) &&
-                            beta < -1e-6 && alpha > 0.4 && alpha < 1.5) {
-                            double sse = 0.0;
-                            for (const DrawBatch& b : batches_) {
-                                if (!b.isShadowCaster || b.wireframe) continue;
-                                const uint32_t end = b.firstVertex + b.vertexCount;
-                                for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
-                                    const float w = clipPos[vi].w;
-                                    if (w <= 1e-3f) continue;
-                                    const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
-                                    if (d <= 0.001f || d >= 0.9999f) continue;
-                                    const double err = double(d) - (alpha + beta / double(w));
-                                    sse += err * err;
-                                }
-                            }
-                            if (std::sqrt(sse * invN) < 0.005) {
-                                projAlpha = float(alpha);
-                                projBeta = float(beta);
-                                hasZProjFitThisFrame_ = true;
-                            }
-                        }
-                    }
-                }
-            }
-
             const float focusMaxW = (activeVisualTheme_ == 1u)
                 ? std::min(maxW, std::max(wP05 * 3.6f, wP05 + sceneSpan * 0.14f))
                 : ((activeVisualTheme_ == 4u)
@@ -4928,9 +5208,33 @@ private:
             };
 
             useClearImageShadowCatcher_ =
-                hasSunShadowThisFrame_ && useClearImage_ &&
+                hasSunShadowThisFrame_ && useClearImage_ && clearImageHasFloorDepth_ &&
                 (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u) &&
                 (uniforms_.useWBuffer != 0u || hasZProjFitThisFrame_);
+
+            auto hasLocal3DFloorUnderBlob = [&](float mNdcX, float mNdcY, const float mEye[3], float blobDiag) -> bool {
+                if (!has3DGroundFloor_) return false;
+                const float mUp = mEye[0] * W_up[0] + mEye[1] * W_up[1] + mEye[2] * W_up[2];
+                const float upTol = std::max(blobDiag * 1.15f, wP50 * 0.14f);
+                const float ndcPad = 0.04f;
+                for (const GroundTriNdc& gt : groundTrisScratch_) {
+                    if (mNdcX < gt.minX - ndcPad || mNdcX > gt.maxX + ndcPad ||
+                        mNdcY < gt.minY - ndcPad || mNdcY > gt.maxY + ndcPad) {
+                        continue;
+                    }
+                    const float tUpDot = gt.ux * W_up[0] + gt.uy * W_up[1] + gt.uz * W_up[2];
+                    if (tUpDot < 0.50f) continue;
+                    const float u0 = gt.e0[0] * W_up[0] + gt.e0[1] * W_up[1] + gt.e0[2] * W_up[2];
+                    const float u1 = gt.e1[0] * W_up[0] + gt.e1[1] * W_up[1] + gt.e1[2] * W_up[2];
+                    const float u2 = gt.e2[0] * W_up[0] + gt.e2[1] * W_up[1] + gt.e2[2] * W_up[2];
+                    const float triMinUp = std::min(u0, std::min(u1, u2));
+                    const float triMaxUp = std::max(u0, std::max(u1, u2));
+                    if (mUp >= triMinUp - upTol && mUp <= triMaxUp + upTol) {
+                        return true;
+                    }
+                }
+                return false;
+            };
 
             if (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u) {
                 for (DrawBatch& b : batches_) {
@@ -5003,7 +5307,9 @@ private:
                     const bool sizeOk = (diag > 1e-5f && diag <= maxBlobDiag && ndcDiag <= 0.55f);
                     if (upDot < minUpDot || !sizeOk) continue;
 
-                    if (has3DGroundFloor_ || useClearImageShadowCatcher_) {
+                    const float invMW = 1.0f / std::max(mW, 1e-4f);
+                    const bool local3DFloor = hasLocal3DFloorUnderBlob(mX * invMW, mY * invMW, mEye, diag);
+                    if (local3DFloor || useClearImageShadowCatcher_) {
                         b.suppressBlobShadow = true;
                         b.isShadowCaster = false;
                         b.isTranslucentCaster = false;
@@ -5011,16 +5317,31 @@ private:
                     }
 
                     bool emittedCatcher = false;
+                    const float bNx = bnx / bLen, bNy = bny / bLen, bNz = bnz / bLen;
+                    float brx = bNy, bry = -bNx, brz = 0.0f;
+                    float brLen = std::sqrt(brx * brx + bry * bry);
+                    if (brLen <= 1e-4f) {
+                        brx = 1.0f; bry = 0.0f; brz = 0.0f;
+                        brLen = 1.0f;
+                    }
+                    brx /= brLen; bry /= brLen;
+                    float bfx = bry * bNz - brz * bNy;
+                    float bfy = brz * bNx - brx * bNz;
+                    float bfz = brx * bNy - bry * bNx;
+                    const float bfLen = std::sqrt(bfx * bfx + bfy * bfy + bfz * bfz);
+                    if (bfLen > 1e-5f) {
+                        bfx /= bfLen; bfy /= bfLen; bfz /= bfLen;
+                    }
                     float rOrig = 0.0f;
                     for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                         float ev[3];
                         toEye(clipPos[vi], ev);
                         const float ex = ev[0] - mEye[0], ey = ev[1] - mEye[1], ez = ev[2] - mEye[2];
-                        const float u = ex * W_right[0] + ey * W_right[1] + ez * W_right[2];
-                        const float v = ex * W_fwd[0] + ey * W_fwd[1] + ez * W_fwd[2];
+                        const float u = ex * brx + ey * bry + ez * brz;
+                        const float v = ex * bfx + ey * bfy + ez * bfz;
                         rOrig = std::max(rOrig, std::sqrt(u * u + v * v));
                     }
-                    if (upDot >= 0.80f && dstVerts && (b.vertexCount % 3u) == 0u && vtxWrite + b.vertexCount <= totalBufVerts) {
+                    if (upDot >= 0.65f && dstVerts && (b.vertexCount % 3u) == 0u && vtxWrite + b.vertexCount <= totalBufVerts) {
                         float sQuad = 9.0f;
                         const float minAllowW = std::max(mW * 0.22f, 0.05f);
                         for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
@@ -5041,8 +5362,8 @@ private:
                             float eExp[3];
                             toEye(ec, eExp);
                             const float ex = eExp[0] - mEye[0], ey = eExp[1] - mEye[1], ez = eExp[2] - mEye[2];
-                            const float ru = (ex * W_right[0] + ey * W_right[1] + ez * W_right[2]) * invExpR;
-                            const float rv = (ex * W_fwd[0] + ey * W_fwd[1] + ez * W_fwd[2]) * invExpR;
+                            const float ru = (ex * brx + ey * bry + ez * brz) * invExpR;
+                            const float rv = (ex * bfx + ey * bfy + ez * bfz) * invExpR;
                             Nds3DVertex& mv = dstVerts[vtxWrite++];
                             mv.position[0] = px;
                             mv.position[1] = py;
@@ -5328,7 +5649,7 @@ private:
         enhUniforms_.depthProj[0] = projAlpha;
         enhUniforms_.depthProj[1] = projBeta;
         enhUniforms_.depthProj[2] = (uniforms_.useWBuffer != 0u) ? 1.0f : 0.0f;
-        enhUniforms_.depthProj[3] = std::max(uniforms_.clearDepth - 1e-4f, 0.0f);
+        enhUniforms_.depthProj[3] = useClearImage_ ? 0.9992f : std::max(uniforms_.clearDepth - 1e-4f, 0.0f);
     }
 
     void UpgradePolyInfoToPrivate() {
@@ -5522,6 +5843,10 @@ private:
         smoothGroundUp_[1] = 0.766f;
         smoothGroundUp_[2] = -0.643f;
         hasSmoothGroundUp_ = false;
+        prevHas3DGroundFloor_ = false;
+        hasPrev3DGroundFloor_ = false;
+        clearImageHasFloorDepth_ = false;
+        backdropTileBatchesThisFrame_ = 0u;
         smoothShadowSpan_ = 0.0f;
         shadowSpanBucket_ = 0.0f;
         shadowSpanShrinkFrames_ = 0u;
@@ -6134,6 +6459,7 @@ private:
     std::vector<DrawBatch> sunOffscreenBatches_;
     std::vector<CachedClipPos> shadowCatcherClipPos_;
     std::vector<ShadowCatcherBatch> shadowCatcherBatches_;
+    std::vector<GroundTriNdc> groundTrisScratch_;
     std::vector<uint8_t> rawPolyClipState_;
     const POLYLIST* rawPolyList_ = nullptr;
     const VERT* rawVertList_ = nullptr;
@@ -6151,8 +6477,12 @@ private:
     bool hasShadowVolumeThisFrame_ = false;
     bool allShadowVolumesDarkAchromatic_ = true;
     bool has3DGroundFloor_ = false;
+    bool prevHas3DGroundFloor_ = false;
+    bool hasPrev3DGroundFloor_ = false;
     bool useClearImageShadowCatcher_ = false;
+    bool clearImageHasFloorDepth_ = false;
     bool hasZProjFitThisFrame_ = false;
+    uint32_t backdropTileBatchesThisFrame_ = 0u;
     size_t texStageOffset_[2] = {0, 0};
     uint32_t texStageIdleFrames_ = 0;
     bool didStageTexThisFrame_ = false;

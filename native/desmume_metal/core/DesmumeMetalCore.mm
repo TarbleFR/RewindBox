@@ -1917,7 +1917,7 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                     diagPresStart = diagPresEnd;
                     const uint32_t scd = diag3DEnd.lastShadowCatcherDiag;
                     WriteSessionLog(inst,
-                                    "[diag] ghz=%.2f@c%u(ec=%zu) th=%d | vtx=%u ndv=%u bat=%u enh=%u mrt=%u fus=%u sh=%u aa=%u pf=%u txs=%u texf=%u txr=%llu xb=%llu kw=%llu a4=%llu mip=%llu ev=%llu txmb=%.1f | g3d=%.2f(max=%.2f x=%.2f s=%.2f g=%.2f f=%.2f m=%.2f p=%.2f) q4=%.2f(max=%.2f sp=%.2f vp=%.2f[%u] c=%.2f fl=%.2f fi=%.2f) ovl=%.2f ts=%llu/%llu fibox=%ux%u sc=ci%u/fl%u/cc%u/pc%u/sb%u/sv%u/wb%u/pf%u",
+                                    "[diag] ghz=%.2f@c%u(ec=%zu) th=%d | vtx=%u ndv=%u bat=%u enh=%u mrt=%u fus=%u sh=%u aa=%u pf=%u txs=%u texf=%u txr=%llu xb=%llu kw=%llu a4=%llu mip=%llu ev=%llu txmb=%.1f | g3d=%.2f(max=%.2f x=%.2f s=%.2f g=%.2f f=%.2f m=%.2f p=%.2f) q4=%.2f(max=%.2f sp=%.2f vp=%.2f[%u] c=%.2f fl=%.2f fi=%.2f) ovl=%.2f ts=%llu/%llu fibox=%ux%u sc=ci%u/fl%u/cc%u/pc%u/sb%u/sv%u/wb%u/pf%u/bt%u",
                                     ghz, coreId, eCoreCount, th,
                                     avgVtx, avgNdVtx, avgBat, diag3DEnd.lastUseEnh, diag3DEnd.lastUse1Mrt,
                                     diag3DEnd.lastFusedEnhance,
@@ -1938,7 +1938,7 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                                     diagPresEnd.fiBoxW, diagPresEnd.fiBoxH,
                                     scd & 1u, (scd >> 1u) & 1u, (scd >> 2u) & 1u,
                                     (scd >> 3u) & 15u, (scd >> 7u) & 15u, (scd >> 11u) & 3u,
-                                    (scd >> 13u) & 1u, (scd >> 14u) & 1u);
+                                    (scd >> 13u) & 1u, (scd >> 14u) & 1u, (scd >> 15u) & 255u);
                 }
             }
 
