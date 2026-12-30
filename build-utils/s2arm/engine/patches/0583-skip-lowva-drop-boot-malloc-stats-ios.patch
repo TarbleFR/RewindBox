@@ -1,0 +1,18 @@
+diff --git a/runtime/src/lowva.c b/runtime/src/lowva.c
+--- a/runtime/src/lowva.c
++++ b/runtime/src/lowva.c
+@@ -136,7 +136,13 @@
+ #endif
+         atomic_store_explicit(&rb_lowva_mstat, mstat, memory_order_relaxed);
+     }
+-    if (strcmp(why, "崩溃时") && (mstat > 0 || strcmp(why, "巡检"))) { malloc_statistics_t st; malloc_zone_statistics(NULL, &st);
++    // RewindBox (patch 0583): extend 0570 on iOS to skip global malloc_zone_statistics locks
++    // on routine "-200 MB drop" ("骤降") and startup ("起账") ledgers too (Seg 106 IPA 1000:
++    // 6x "骤降" ledgers caused F2423 155.5 ms / F905 93.7 ms submit stalls while holding malloc locks).
++    // Failure/shortage ledgers ("申请跳过", "申请不到", "映射失败", "余量偏紧", "比例上限"),
++    // macOS/simulators, and S2A_RB_LOWVA_MALLOC_STAT=1 keep malloc_zone_statistics.
++    if (strcmp(why, "崩溃时") &&
++        (mstat > 0 || (strcmp(why, "巡检") && strcmp(why, "骤降") && strcmp(why, "起账")))) { malloc_statistics_t st; malloc_zone_statistics(NULL, &st);
+         snprintf(ms, sizeof ms, "；malloc 在用 %llu MB、峰值 %llu MB、占地址 %llu MB", (unsigned long long)(st.size_in_use / MB), (unsigned long long)(st.max_size_in_use / MB), (unsigned long long)(st.size_allocated / MB)); }
+ #endif
+     LOG("低区账 [%s]%s%s：空洞合计 T %llu MB、最大一块 B %llu MB、保留量 R %llu MB；文件句柄已开 n %d / 软上限 S %llu；%s%s拦不到的（Metal 内部 / malloc / 运行时）%llu MB%s",
