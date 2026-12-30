@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "5c1d1154569ddf5ccd7ff6317232b0fa1666d1bd",
-  "run": 52742829926,
-  "job": 163240084578,
+  "source": "08db0f20e3625907c1647c571f463bd265049cd8",
+  "run": 52756523785,
+  "job": 163286268468,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18238341755,
-  "name": "MeloNX-engine-5c1d1154569ddf5ccd7ff6317232b0fa1666d1bd",
-  "bytes": 105875927,
-  "sha256": "0d63f6fb9b38bcf92b386e3f7109c3b67173d8206e700b1b2b3ff7b63c5cab2d",
-  "expiresAt": "2027-03-30T11:43:11Z",
+  "artifact": 18244002652,
+  "name": "MeloNX-engine-08db0f20e3625907c1647c571f463bd265049cd8",
+  "bytes": 105873929,
+  "sha256": "df6b1d4301aac17d02340c424c79e1a0f288ee63ff44cb81a07027b46b04c766",
+  "expiresAt": "2027-03-30T13:08:32Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "50d8b6b863dbe90d20da762eee9a2765fc0de98b489cc2d082148ebd9bd93df0",
+      "sha256": "2276a33e3bc95996f74e88b62526efae70b48c4f53106fdc889a80a2896db0e6",
       "bytes": 43238280
     },
     "iossimulator-arm64": {
-      "sha256": "61a649839907ac10030d9d9534dd9378c2e053328516e475573b948e98d057fb",
+      "sha256": "50cb67faddb9328df9300b2813e4e745ee5bc2954fbf23654dc3423025a9f3b1",
       "bytes": 43475480
     }
   },
   "identities": {
-    "ios-arm64": "4b615be3d67cb123670b82eb96add6d35f0c3313ee7e718b64f02fdd0f7b4060",
-    "iossimulator-arm64": "07658054ebc181e58847eea5a2c2aa3fa2588c89c23da2e8a03ded0b0344ae82"
+    "ios-arm64": "71f18affd67ebd297dfe9025e40f9432f193b7b357b9da87449bf525a6267f54",
+    "iossimulator-arm64": "d89dde0e509cee06f0f8bffcc65d176fff8e46f9c7e71b679441f004dd914315"
   },
-  "contractSha256": "ea1c80c77885657a240856e56ec38f9422dcaf0ac6e107b56bda077821a80c5b",
-  "resultSha256": "89fb926c16dbe8a34389f89650c7284ef862addd7aeca99495a248c74058fc30",
-  "packagedFingerprint": "38c432f4ef83c9a2fc6739f683c20879ab3010fedbb1ec5ada768922640ab1c9",
+  "contractSha256": "936ab44054f49afda7dccab7b49d0584c5c1548b4dc5a6ce6a09d055061fecf5",
+  "resultSha256": "286719cf437aa0b0d32eccae4689fce976282fe351fe2580e47ac815e42f90f4",
+  "packagedFingerprint": "fc2a8249a81775a862c8899c90cb203aff160ca96b15eca1049f9a877d23d555",
   "replaces": {
-    "source": "aaee7e680f6144900fb1f51cb58de0f30b3ea022",
-    "run": 52644090853,
-    "artifact": 18197900989,
-    "packagedFingerprint": "34796f3d5ac135431f98b721d9552d9877ff906f1878dbc2599115f67f888b71",
-    "reason": "Segment 100 lot on SSBU 01006A800016E000 Garreg Mach Monastery Kazuya vs Zero Suit Samus (IPA 999 aaee7e680f61, th=0 Nominal, P-core med 1.69 GHz / pc=23%, active median 50.6-51.3 FPS, p10 37.5-42.1, p90 60.0, >50 ms 2.3-2.5%, fp 2922-2968 MiB, device min 16%, 0 memoryWarning, 0 crash, 0 visual defect across all 4 zones in 3 MP4s). All 4 Seg 99 fixes verified on iPhone (0 neutral commits / 0 reverts on stagnation audit): abbb9c07d kept AotPreload.0 at 0% during match (pc= 0-4%->15-38%, hw waiting 3x lower); dbbb3b05d+aaee7e680 cut TextureSetData boot freeze 139x (1942.9->14.0 ms); 4c1035860 persisted +134 Garreg Mach PSOs (arch 6389->6523, pso vs hit+miss gap 40->0-5); fb2c608f7 eliminated fullBlocking GC (0x). Dominant remaining wall: Metal 4 barrier explosion (87.5-139.1 bar/f: cQ 18.4-26.3/f + rq_b 16.5-24.3/f + cI 26.1-84.5/f), driving WindowPresent backpressure (433.8-521.6 ms/5s) and NoteGuestFlushWaits (986.8-1027.3 ms/5s on Compute+StorageWrite). Three isolated C++ commits: (1) ee1834968 defers Metal 4 inPassShadow across inter-pass BufferSetData gaps, raises kInPassShadowMaxPerBuffer 64->128, and guards TryFastSignalSyncWithoutCmdLocked on empty inPassShadowBufHandles; (2) 2874f91ce refines canComputeShadow/canShadow active-write guards to exact byte ranges via DoesBufferRangeHaveActiveWriteLocked; (3) 5c1d11545 [temp-probe] splits m4CiRaw (ciD=blit/blitToDisp/dispRead/dispWaw) and m4BarCompQ (bq=bufWrite/shadow/tex/other/compDisp) in MetalMemSummary (revert after next segment measurement). Preserves Metal 4 barrier safety, MTLMathModeSafe, MoltenVK default/fallback, and 94 C-ABI exports. Verified CI runs 52742829960 (MeloNX Metal RHI checks, 5m17s) and 52742829926 (MeloNX embedded engine, 14m59s, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "5c1d1154569ddf5ccd7ff6317232b0fa1666d1bd",
+    "run": 52742829926,
+    "artifact": 18238341755,
+    "packagedFingerprint": "38c432f4ef83c9a2fc6739f683c20879ab3010fedbb1ec5ada768922640ab1c9",
+    "reason": "Post-close RAM retention audit on IPA 999 pid=17595 (MeloNX->DeSmuME->Dolphin in one process). Empirical breakdown: 1,024 MiB TXM JIT code arena (EmbeddedJitArenaRequest, required for Hogwarts v1.0.4 after another title, untouched by design) produces ~960 MiB of the frozen 971.9 MiB compressed ledger in DeSmuME/Dolphin (hard iOS 26 TXM OS floor; cannot munmap/madvise RwPtr safely). .NET 10 Workstation GC Aggressive decommit already uses mmap(MAP_FIXED|PROT_NONE) on free regions/tails. Fixed concrete teardown bugs/leaks/observability gaps across 4 commits: (1) 73bf77397 detaches Metal 4 / residency sets before purgeable-empty, skips UNIFIED_NOCOPY buffers in markBufferEmpty (safety fix), resets MTL4CommandAllocators in ShutdownMetal4RuntimeLocked, marks destroyed ring pool buffers empty, clears pending M4/BC/active tracking vectors, sets F_NOCACHE on StageDiskCache fd, and extends Test 61 probe to verify NoCopy sentinel & release callback; (2) afbef3a10 drops CAMetalLayer drawables (~87 MiB IOSurfaces) and controls/router/HUD once !isSessionActive, adds F_NOCACHE sweep for .stages, adds bounded donor retire retries (6 steps over 1.0 s), resets MeloNXDiagnosticsReader cache on close, and logs beforeStop / beforeClosePurge / pressureRelief (with donorUsed/allocs + zones) / afterCloseBreakdown (full Mach VM tag walk); (3) be986048a makes MetalDeferredStagePool.s_sohScratchPool lazy/resettable and clears it in MetalRenderer.Dispose() with race-free captured pool returns; (4) 08db0f20e syncs MeloNXRuntimeAPI.swift digest in dma-core-contract.json (pure LF). Native/managed EmbeddedSession.cs skipped to preserve the 10+ adapter preimage chain. Preserves MTLMathModeSafe, MoltenVK default/fallback, TXM JIT arena, and 94 C-ABI exports. Verified CI runs 52757182040 (MeloNX Metal RHI checks, success incl. macOS probe Test 61 + iOS/sim archives + .NET 10) and 52756523785 (MeloNX embedded engine, success incl. ARM64 iOS app & teardown/backing release). MeloNX native session host run 52755978548 compiled iPhone host + ABI + audio + UIKit candidate cleanly (failed only at pre-existing shallow-clone git show fa6d056e in melonx_presentation_test.py:44). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
