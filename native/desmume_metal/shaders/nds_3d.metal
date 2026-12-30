@@ -2208,7 +2208,7 @@ struct Nds3DEnhanceUniforms {
     float4   params;     // offset  80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
     float4   groundUp;   // offset  96 (16 B): xyz = unit scene ground-up vector W_up in E space, w = sunLiftStrength
     float4   shadowTint; // offset 112 (16 B): xyz = directional shadow multiplier, w = backFloor
-    uint     flags;       // offset 128 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals, bit3=isRacingTheme, bit8=enableSculptedKeyLight
+    uint     flags;       // offset 128 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals, bit3=isRacingTheme, bit8=enableSculptedKeyLight, bit9=highPrecisionShadow
     float    farStartW;   // offset 132 ( 4 B): clipW where shadow/lighting falloff starts
     float    farEndW;     // offset 136 ( 4 B): clipW where shadow/lighting fades completely to 0
     float    tunnelBlend; // offset 140 ( 4 B): smoothed overhead tunnel/overpass blend (Theme 1)
@@ -2497,7 +2497,10 @@ vertex Nds3DVOutEnh nds3d_geometry_vertex_enh(uint vid [[vertex_id]],
     const half ndl = dot(N, L);
     const half upDot = dot(N, W_up);
     const float2 suv = float2(sp.x * 0.5f + 0.5f, 0.5f - sp.y * 0.5f);
-    const float refZ = sp.z - (0.00055f + float(1.0h - saturate(ndl)) * 0.0012f);
+    const bool highPrecShadow = (enh.flags & 512u) != 0u;
+    const float refZ = highPrecShadow
+        ? (sp.z - (0.00028f + float(1.0h - saturate(ndl)) * 0.00075f))
+        : (sp.z - (0.00055f + float(1.0h - saturate(ndl)) * 0.0012f));
     o.sunUvZ = float3(suv, refZ);
 
     const bool isBillboard = (((v.polyFlags >> 22u) & 1u) != 0u) && ((enh.flags & 16u) != 0u);
@@ -2591,16 +2594,28 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
                 const half sgMin = simd_min(v0);
                 const half sgMax = simd_max(v0);
                 half pcfVis = v0;
+                const bool highPrecShadow = (enh.flags & 512u) != 0u;
                 if (sgMin < 0.996h && sgMax > 0.004h) {
-                    const float2 dTap = ((qIdx & 1u) != 0u)
-                                            ? float2(0.72f, 0.42f)
-                                            : float2(-0.42f, 0.72f);
-                    const half v1 = half(sunShadowMap.sample_compare(sShadow, suv + dTap * invSz, refZ));
-                    const half v2 = half(sunShadowMap.sample_compare(sShadow, suv - dTap * invSz, refZ));
-                    pcfVis = (v0 * 2.0h + v1 + v2) * 0.25h;
+                    if (highPrecShadow) {
+                        const float2 tA = float2(0.85f, 0.35f) * invSz;
+                        const float2 tB = float2(-0.35f, 0.85f) * invSz;
+                        const half v1 = half(sunShadowMap.sample_compare(sShadow, suv + tA, refZ));
+                        const half v2 = half(sunShadowMap.sample_compare(sShadow, suv - tA, refZ));
+                        const half v3 = half(sunShadowMap.sample_compare(sShadow, suv + tB, refZ));
+                        const half v4 = half(sunShadowMap.sample_compare(sShadow, suv - tB, refZ));
+                        pcfVis = (v0 * 2.0h + v1 + v2 + v3 + v4) * (1.0h / 6.0h);
+                    } else {
+                        const float2 dTap = ((qIdx & 1u) != 0u)
+                                                ? float2(0.72f, 0.42f)
+                                                : float2(-0.42f, 0.72f);
+                        const half v1 = half(sunShadowMap.sample_compare(sShadow, suv + dTap * invSz, refZ));
+                        const half v2 = half(sunShadowMap.sample_compare(sShadow, suv - dTap * invSz, refZ));
+                        pcfVis = (v0 * 2.0h + v1 + v2) * 0.25h;
+                    }
                 }
                 const half2 sunNdcAbs = abs(half2(suv) * 2.0h - 1.0h);
-                const half edgeFade = 1.0h - smoothstep(0.84h, 0.995h, max(sunNdcAbs.x, sunNdcAbs.y));
+                const half edgeStart = highPrecShadow ? 0.90h : 0.84h;
+                const half edgeFade = 1.0h - smoothstep(edgeStart, 0.995h, max(sunNdcAbs.x, sunNdcAbs.y));
                 sunVis = mix(1.0h, pcfVis, edgeFade);
             }
             // Gentle back-face terminator so fronts/faces stay bright while trunks/heads round smoothly

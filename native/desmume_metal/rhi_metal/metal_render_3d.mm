@@ -225,6 +225,7 @@ struct GroundTriNdc {
 };
 
 static constexpr uint32_t kSunShadowMapSize = 1536u;
+static constexpr uint32_t kSunShadowMapSizeHigh = 2048u;
 
 struct PendingTexUpscale {
     id<MTLTexture> dstTex = nil;
@@ -1843,7 +1844,8 @@ public:
                                  EnsureMsaaPipelines(activeMsaaSamples_) &&
                                  EnsureMsaaTargets(_framebufferWidth, _framebufferHeight, activeMsaaSamples_);
             const bool wantAnyEnh = activeSunShadows_ || activeSmoothedModels_ || activeBillboardModels_ || activeRimLight_;
-            const bool runSunShadowPass = activeSunShadows_ && hasSunShadowThisFrame_ && EnsureSunShadowTarget();
+            const bool runSunShadowPass =
+                activeSunShadows_ && hasSunShadowThisFrame_ && EnsureSunShadowTarget(ActiveSunShadowMapSize());
             const bool useEnhLighting = wantAnyEnh && !useMsaa && hasEnhVertsThisFrame_ &&
                                         (smoothNormalBuf_[slot] != nil) &&
                                         EnsureEnhancedPipelines() &&
@@ -2090,8 +2092,14 @@ public:
                         id<MTL4RenderCommandEncoder> senc = [cb4 renderCommandEncoderWithDescriptor:srp];
                         if (senc) {
                             senc.label = @"DesmumeMetal.3D.SunShadow4";
-                            [senc setViewport:MTLViewport{0.0, 0.0, double(kSunShadowMapSize), double(kSunShadowMapSize), 0.0, 1.0}];
+                            const double sunSz = double(sunShadowTexSize_ > 0u ? sunShadowTexSize_ : kSunShadowMapSize);
+                            [senc setViewport:MTLViewport{0.0, 0.0, sunSz, sunSz, 0.0, 1.0}];
                             [senc setCullMode:MTLCullModeNone];
+                            if (activeGameProfile_ == METAL3D_GAME_PROFILE_DQM_JOKER) {
+                                [senc setDepthBias:1.5f slopeScale:1.75f clamp:0.004f];
+                            } else {
+                                [senc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
+                            }
                             [senc setDepthStencilState:dssSunDepth_];
                             id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
                             id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
@@ -2805,8 +2813,14 @@ public:
                     id<MTLRenderCommandEncoder> senc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:srp];
                     if (senc) {
                         senc.label = @"DesmumeMetal.3D.SunShadow3";
-                        [senc setViewport:MTLViewport{0.0, 0.0, double(kSunShadowMapSize), double(kSunShadowMapSize), 0.0, 1.0}];
+                        const double sunSz = double(sunShadowTexSize_ > 0u ? sunShadowTexSize_ : kSunShadowMapSize);
+                        [senc setViewport:MTLViewport{0.0, 0.0, sunSz, sunSz, 0.0, 1.0}];
                         [senc setCullMode:MTLCullModeNone];
+                        if (activeGameProfile_ == METAL3D_GAME_PROFILE_DQM_JOKER) {
+                            [senc setDepthBias:1.5f slopeScale:1.75f clamp:0.004f];
+                        } else {
+                            [senc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
+                        }
                         [senc setDepthStencilState:dssSunDepth_];
                         [senc setVertexBuffer:vBuf offset:0 atIndex:0];
                         [senc setVertexBytes:&enhUniforms_ length:sizeof(enhUniforms_) atIndex:1];
@@ -4296,19 +4310,31 @@ private:
         return indoorProbeBuf_[0] != nil && indoorProbeBuf_[1] != nil;
     }
 
-    bool EnsureSunShadowTarget() {
-        if (sunShadowTex_) return true;
+    uint32_t ActiveSunShadowMapSize() const {
+        return (activeGameProfile_ == METAL3D_GAME_PROFILE_DQM_JOKER)
+                   ? kSunShadowMapSizeHigh
+                   : kSunShadowMapSize;
+    }
+
+    bool EnsureSunShadowTarget(uint32_t mapSize) {
+        if (sunShadowTex_ && sunShadowTexSize_ == mapSize) return true;
+        if (sunShadowTex_) {
+            if (gRuntime) gRuntime->UntrackAndDeferRelease(sunShadowTex_);
+            sunShadowTex_ = nil;
+            sunShadowTexSize_ = 0u;
+        }
         if (!gRuntime || !gRuntime->Device()) return false;
         MTLTextureDescriptor* td =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth16Unorm
-                                                               width:kSunShadowMapSize
-                                                              height:kSunShadowMapSize
+                                                               width:mapSize
+                                                              height:mapSize
                                                            mipmapped:NO];
         td.storageMode = MTLStorageModePrivate;
         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         sunShadowTex_ = [gRuntime->Device() newTextureWithDescriptor:td];
         if (sunShadowTex_) {
             sunShadowTex_.label = @"DesmumeMetal.3D.SunShadowMap";
+            sunShadowTexSize_ = mapSize;
             gRuntime->TrackResource(sunShadowTex_);
         }
         return sunShadowTex_ != nil;
@@ -4319,6 +4345,7 @@ private:
             gRuntime->UntrackAndDeferRelease(sunShadowTex_);
         }
         sunShadowTex_ = nil;
+        sunShadowTexSize_ = 0u;
         hasSunShadowThisFrame_ = false;
     }
 
@@ -5554,10 +5581,11 @@ private:
         hasSunShadowThisFrame_ =
             activeSunShadows_ && !indoorSunlessActive_ && (finalCasterVerts >= 3u) &&
             (useOrthoEye ? (finalCasterVerts >= 24u) : (wP92 > wP05 * minDepthRatio));
+        const uint32_t sunMapSz = ActiveSunShadowMapSize();
         bool isRpg3DEnvScene = false;
         bool isDqm3DWorld = false;
         float maxSpan = sceneSpan;
-        float texelWorld = maxSpan / float(kSunShadowMapSize);
+        float texelWorld = maxSpan / float(sunMapSz);
         float racingFocusMaxW = wP50 * 1.5f;
         float combatFloorRecvMaxW = wP50 * 2.35f;
         if (hasSunShadowThisFrame_) {
@@ -6580,7 +6608,9 @@ private:
             }
 
             float focusMinW = 1e-4f;
-            float effFocusMaxW = isRpg3DEnvScene ? std::min(focusMaxW, rpgActorCastMaxW) : focusMaxW;
+            float effFocusMaxW = isRpg3DEnvScene
+                                     ? std::min(focusMaxW, rpgActorCastMaxW)
+                                     : (isDqm3DWorld ? std::min(maxW, wP50 * 2.55f) : focusMaxW);
             const bool boundTheme4CatcherW = isTheme4Exp && !shadowCatcherBatches_.empty();
             if (boundTheme4CatcherW) {
                 float catcherMinW = 1e30f, catcherMaxW = -1e30f;
@@ -6595,8 +6625,8 @@ private:
                 }
             }
 
-            const float ndcLimX = (activeVisualTheme_ == 1u) ? 0.85f : 1.55f;
-            const float ndcLimY = (activeVisualTheme_ == 1u) ? 0.95f : 1.55f;
+            const float ndcLimX = (activeVisualTheme_ == 1u) ? 0.85f : (isDqm3DWorld ? 1.08f : 1.55f);
+            const float ndcLimY = (activeVisualTheme_ == 1u) ? 0.95f : (isDqm3DWorld ? 1.08f : 1.55f);
             float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
             size_t focusedCount = 0u;
             for (const DrawBatch& b : batches_) {
@@ -6640,8 +6670,12 @@ private:
                 hasSunShadowThisFrame_ = false;
                 useClearImageShadowCatcher_ = false;
             } else {
-                const float rawSpan = std::max(std::max(maxX - minX, maxY - minY), sceneSpan * 0.10f) *
-                                      (isRacingTheme ? 1.08f : ((isTheme4Exp && !shadowCatcherBatches_.empty()) ? 1.24f : 1.16f));
+                const float spanPad = isRacingTheme
+                                          ? 1.08f
+                                          : (isDqm3DWorld
+                                                 ? 1.08f
+                                                 : ((isTheme4Exp && !shadowCatcherBatches_.empty()) ? 1.24f : 1.16f));
+                const float rawSpan = std::max(std::max(maxX - minX, maxY - minY), sceneSpan * 0.10f) * spanPad;
                 if (isRacingTheme) {
                     const float shrinkRate = 0.18f;
                     if (smoothShadowSpan_ <= 0.0f || rawSpan < smoothShadowSpan_ * 0.4f || rawSpan > smoothShadowSpan_ * 2.5f) {
@@ -6653,16 +6687,18 @@ private:
                     }
                     maxSpan = std::min(std::max(rawSpan, smoothShadowSpan_), rawSpan * 1.25f);
                 } else {
-                    // Quantize shadow frustum span to discrete 1.25^k buckets with 60-frame hysteresis
+                    // Quantize shadow frustum span to discrete buckets with 60-frame hysteresis
                     // so texelWorld stays bit-identical while walking (zero shadow swimming/waving).
-                    static const float kInvLogStep = 1.0f / std::log(1.25f);
-                    const float expK = std::ceil(std::log(std::max(rawSpan, 1e-3f)) * kInvLogStep);
-                    const float bucket = std::pow(1.25f, expK);
+                    const float bucketStep = isDqm3DWorld ? 1.14f : 1.25f;
+                    const float invLogStep = 1.0f / std::log(bucketStep);
+                    const float expK = std::ceil(std::log(std::max(rawSpan, 1e-3f)) * invLogStep);
+                    const float bucket = std::pow(bucketStep, expK);
+                    const float shrinkTrigger = isDqm3DWorld ? 0.78f : 0.72f;
                     if (shadowSpanBucket_ <= 0.0f || rawSpan > shadowSpanBucket_ ||
                         rawSpan < shadowSpanBucket_ * 0.45f) {
                         shadowSpanBucket_ = bucket;
                         shadowSpanShrinkFrames_ = 0u;
-                    } else if (rawSpan < shadowSpanBucket_ * 0.72f) {
+                    } else if (rawSpan < shadowSpanBucket_ * shrinkTrigger) {
                         if (++shadowSpanShrinkFrames_ >= 60u) {
                             shadowSpanBucket_ = bucket;
                             shadowSpanShrinkFrames_ = 0u;
@@ -6673,7 +6709,7 @@ private:
                     maxSpan = shadowSpanBucket_;
                     smoothShadowSpan_ = maxSpan;
                 }
-                texelWorld = maxSpan / float(kSunShadowMapSize);
+                texelWorld = maxSpan / float(sunMapSz);
                 const float halfSpan = 0.5f * maxSpan;
                 const float cx = std::floor(0.5f * (minX + maxX) / texelWorld + 0.5f) * texelWorld;
                 const float cy = std::floor(0.5f * (minY + maxY) / texelWorld + 0.5f) * texelWorld;
@@ -6685,7 +6721,10 @@ private:
                     const uint32_t end = b.firstVertex + b.vertexCount;
                     for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                         if (dstVerts && ((dstVerts[vi].polyFlags >> 19u) & 1u) != 0u) continue;
-                        if (boundTheme4CatcherW && (clipPos[vi].w < focusMinW || clipPos[vi].w > effFocusMaxW)) continue;
+                        if ((boundTheme4CatcherW || isDqm3DWorld) &&
+                            (clipPos[vi].w < focusMinW || clipPos[vi].w > effFocusMaxW)) {
+                            continue;
+                        }
                         float e[3];
                         toEye(clipPos[vi], e);
                         const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
@@ -6767,6 +6806,36 @@ private:
                         }
                     }
                     maxZ = std::max(maxZ, casterMaxZ + maxSpan * 0.50f);
+                } else if (isDqm3DWorld && anyZ) {
+                    // Include visible floor and vertical wall receivers inside the shadow frustum
+                    // so cast shadows on back/stair walls never clip at refZ >= 0.999 while keeping 16-bit Z tight.
+                    const float casterMaxZ = maxZ;
+                    const float zCap = casterMaxZ + maxSpan * 0.95f;
+                    for (const DrawBatch& b : batches_) {
+                        if (b.wireframe || b.isShadow || b.isBackdropTile || b.blobShadowCandidate) continue;
+                        const uint32_t end = b.firstVertex + b.vertexCount;
+                        for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                            if (dstVerts && (((dstVerts[vi].polyFlags >> 20u) & 1u) == 0u ||
+                                             ((dstVerts[vi].polyFlags >> 23u) & 1u) != 0u)) {
+                                continue;
+                            }
+                            const float w = clipPos[vi].w;
+                            if (w < focusMinW || w > effFocusMaxW * 1.15f) continue;
+                            float e[3];
+                            toEye(clipPos[vi], e);
+                            const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
+                            const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
+                            if (lx < cx - halfSpan * 1.15f || lx > cx + halfSpan * 1.15f ||
+                                ly < cy - halfSpan * 1.15f || ly > cy + halfSpan * 1.15f) {
+                                continue;
+                            }
+                            const float lz = e[0] * F[0] + e[1] * F[1] + e[2] * F[2];
+                            if (lz > maxZ) {
+                                maxZ = std::min(lz, zCap);
+                            }
+                        }
+                    }
+                    maxZ = std::max(maxZ, casterMaxZ + maxSpan * 0.35f);
                 }
                 if (!anyZ || maxZ <= minZ + 1e-6f) {
                     hasSunShadowThisFrame_ = false;
@@ -6796,7 +6865,7 @@ private:
         enhUniforms_.sunDir[3] = ts.shadowStrength * modeScale;
         enhUniforms_.params[0] = ts.rimStrength * modeScale;          // Subtle Rim Light
         enhUniforms_.params[1] = ts.smoothNormalStrength * modeScale; // Smooth Normal Shading strength
-        enhUniforms_.params[2] = 1.0f / float(kSunShadowMapSize);
+        enhUniforms_.params[2] = 1.0f / float(sunMapSz);
         enhUniforms_.params[3] = texelWorld * ts.normalBiasScale;     // Normal-offset bias
         enhUniforms_.groundUp[0] = W_up[0];
         enhUniforms_.groundUp[1] = W_up[1];
@@ -6819,7 +6888,8 @@ private:
                              (enableVertexAoAtten ? 32u : 0u) |
                              (isRpg3DEnvScene ? 64u : 0u) |
                              (useOrthoEye ? 128u : 0u) |
-                             (enableSculptedKeyLight ? 256u : 0u);
+                             (enableSculptedKeyLight ? 256u : 0u) |
+                             (isDqm3DWorld ? 512u : 0u);
         // Scale-invariant camera-distance falloff: exclude distant sky/hills/backdrop from shadow & lighting tint.
         float farStart = wP50 * 1.85f;
         float farEnd = wP50 * 3.40f;
@@ -7625,6 +7695,7 @@ private:
     id<MTLTexture> shadowTexA_[2] = {nil, nil};
     id<MTLTexture> shadowTexB_ = nil;
     id<MTLTexture> sunShadowTex_ = nil;
+    uint32_t sunShadowTexSize_ = 0u;
     id<MTLTexture> polyInfoTex_ = nil;
     id<MTLTexture> depthTex_[2] = {nil, nil};
     id<MTLTexture> stencilTex_ = nil;
