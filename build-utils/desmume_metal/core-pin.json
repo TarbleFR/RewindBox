@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 52760406932,
-  "job": 163299414294,
+  "run": 52764858992,
+  "job": 163314588041,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18245366553,
-  "name": "DesmumeMetalCore-3869b273b8ebba8ede0afe88f923a08df2758dad",
-  "bytes": 1804618,
-  "sha256": "fad614c3329ab374a226e1a42754d3fdad30a4c2fc84a0f02e2c6091b4909147",
-  "expiresAt": "2027-01-13T13:36:44Z",
+  "artifact": 18246058997,
+  "name": "DesmumeMetalCore-c60f8f2e56bd452ebe78908b39dbd8267eb4fe67",
+  "bytes": 1806947,
+  "sha256": "0db023710918fb0fbcb40e4e6bc8c8cb0289e06c17b33fe7fc86323f77ee161b",
+  "expiresAt": "2027-01-13T14:02:26Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "a3bbae991f4005cf2d5145fb5368d37b6ff8dec932c560a88c841e1cf68a89f0",
-      "bytes": 5230504
+      "sha256": "138595ba2a0be7e8fe8dc41886da35fb9f4307345b2493a499d84fc97e98c6c6",
+      "bytes": 5230672
     }
   },
   "metallib": {
-    "sha256": "f87e36b7732cea0c8614295b84e7d14b8d07eab17262879600d3f50317e4f0d3",
+    "sha256": "bea74af92b290540d1baaf43208c242fdd98ce3320f8047e4e87c45a1c905f4c",
     "bytes": 696658
   },
-  "packagedFingerprint": "046677095062652033b9114268e615242928a38acae2d5a3ec35080036669231",
+  "packagedFingerprint": "9db92c2ece2256b76236775bdbfc44345760cf0fae270881b18c17ca72407b88",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 52745663024,
-    "artifact": 18238542268,
-    "packagedFingerprint": "cb163b564a13aad99eb84b501507d4ed656b7dc42e95875393fe26c8c63f8b31",
-    "reason": "Prevent canopy tiles triggering sunless indoor gate, clamp ortho catcher raster depth to foot depth, and bound Theme 4 shadow frustum W (Segment 52 IPA 1000)"
+    "run": 52760406932,
+    "artifact": 18245366553,
+    "packagedFingerprint": "046677095062652033b9114268e615242928a38acae2d5a3ec35080036669231",
+    "reason": "Theme 4 combat monster/victory close-up shadows, translucent 2D tiles, 16x12 indoor void gate, and perspective catcher depth clamp"
   }
 }
