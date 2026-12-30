@@ -278,3 +278,79 @@ jobs:
           python3 build-utils/hinoki/core_pin.py pin "$RUNNER_TEMP/pin/dl/artifact.zip" \
             --run "$PIN_RUN" --job "$PIN_JOB" --attempt "$PIN_ATTEMPT" \
             --artifact "$PIN_ARTIFACT" --name "$PIN_NAME" --expires "$PIN_EXPIRES"
+
+  bridge_checks:
+    name: Syntax-check iOS host bridge plugin (ObjC++)
+    if: ${{ github.repository == 'TarbleFR/RewindBox' && (github.event_name == 'push' && contains(github.event.head_commit.message, '[hinoki-checks]')) }}
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check derived Hinoki JIT helper
+        run: python3 tools/hinoki/derive_jit_helper.py --check
+      - name: Select newest Xcode 26.x
+        run: |
+          set -euo pipefail
+          xcode="$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$xcode" ]; then
+            xcode="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+      - name: Syntax-check iOS host bridge plugin (ObjC++)
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          STUB="$RUNNER_TEMP/flutter-stub"
+          mkdir -p "$STUB/Flutter"
+          cat > "$STUB/Flutter/Flutter.h" <<'EOF'
+          #import <UIKit/UIKit.h>
+          @class FlutterError;
+          typedef void (^FlutterResult)(id _Nullable result);
+          typedef void (^FlutterEventSink)(id _Nullable event);
+          @interface FlutterMethodCall : NSObject
+          @property(readonly, nonatomic) NSString *method;
+          @property(readonly, nonatomic, nullable) id arguments;
+          @end
+          @protocol FlutterBinaryMessenger <NSObject> @end
+          @protocol FlutterPluginRegistrar <NSObject>
+          - (NSObject<FlutterBinaryMessenger> *)messenger;
+          - (void)addMethodCallDelegate:(id)delegate channel:(id)channel;
+          @end
+          @protocol FlutterPlugin <NSObject>
+          + (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar> *)registrar;
+          @optional
+          - (void)handleMethodCall:(FlutterMethodCall *)call result:(FlutterResult)result;
+          @end
+          @protocol FlutterStreamHandler <NSObject>
+          - (FlutterError * _Nullable)onListenWithArguments:(id _Nullable)arguments eventSink:(FlutterEventSink)events;
+          - (FlutterError * _Nullable)onCancelWithArguments:(id _Nullable)arguments;
+          @end
+          @interface FlutterMethodChannel : NSObject
+          + (instancetype)methodChannelWithName:(NSString *)name binaryMessenger:(NSObject<FlutterBinaryMessenger> *)messenger;
+          - (void)invokeMethod:(NSString *)method arguments:(id _Nullable)arguments;
+          - (void)invokeMethod:(NSString *)method arguments:(id _Nullable)arguments result:(FlutterResult _Nullable)callback;
+          @end
+          @interface FlutterEventChannel : NSObject
+          + (instancetype)eventChannelWithName:(NSString *)name binaryMessenger:(NSObject<FlutterBinaryMessenger> *)messenger;
+          - (void)setStreamHandler:(NSObject<FlutterStreamHandler> * _Nullable)handler;
+          @end
+          @interface FlutterError : NSObject
+          + (instancetype)errorWithCode:(NSString *)code message:(NSString * _Nullable)message details:(id _Nullable)details;
+          @end
+          extern NSObject * const FlutterMethodNotImplemented;
+          EOF
+          CLASSES="packages/hinoki_internal_bridge/ios/Classes"
+          ln -sfn "$PWD/packages/rewind_translation/ios/Classes/Public" "$STUB/rewind_translation"
+          ln -sfn "$PWD/packages/neo_touch_layout/ios/Classes/Public" "$STUB/neo_touch_layout"
+          xcrun clang++ -std=c++20 -fobjc-arc -fblocks -fsyntax-only -x objective-c++ \
+            -isysroot "$SDK" -target arm64-apple-ios18.0 -I "$STUB" -I "$CLASSES" \
+            "$CLASSES/HinokiJitBridgePlugin.mm" \
+            "$CLASSES/HinokiTouchControls.mm" \
+            "$CLASSES/HinokiSessionMenu.mm" \
+            "$CLASSES/HinokiInternalBridgePlugin.mm"
