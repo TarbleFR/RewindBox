@@ -12,6 +12,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)hinokiMenuLoadStateSlot:(NSInteger)slot;
 - (void)hinokiMenuSetOverlayLevel:(NSString*)level;
 - (void)hinokiMenuSetRearTouch:(BOOL)enabled;
+- (void)hinokiMenuSetShowTouchControls:(BOOL)enabled;
 - (void)hinokiMenuSetGameSetting:(NSString*)key value:(NSString*)value;
 @end
 
@@ -24,6 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
               currentSettings:(NSDictionary<NSString*, NSString*>*)settings
                currentOverlay:(NSString*)overlay
                     rearTouch:(BOOL)rearTouch
+            showTouchControls:(BOOL)showTouchControls
                          host:(id<RBHinokiSessionMenuHost>)host;
 @end
 

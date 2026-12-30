@@ -46,6 +46,7 @@ extern "C" {
 #define NEO_HINOKI_BTN_CIRCLE   (1u << 13)
 #define NEO_HINOKI_BTN_CROSS    (1u << 14)
 #define NEO_HINOKI_BTN_SQUARE   (1u << 15)
+#define NEO_HINOKI_BTN_PS       (1u << 16)
 
 // Events reported by the Core on any thread. `event` is one of:
 // "firstFrame", "paused", "resumed", "stopped", "error".

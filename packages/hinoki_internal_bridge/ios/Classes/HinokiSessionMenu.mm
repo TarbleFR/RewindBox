@@ -179,6 +179,7 @@ typedef NS_ENUM(NSInteger, RBHinokiMenuSection) {
 typedef NS_ENUM(NSInteger, RBHinokiDisplayRow) {
   RBHinokiDisplayRowOverlay = 0,
   RBHinokiDisplayRowRearTouch,
+  RBHinokiDisplayRowShowTouchControls,
   RBHinokiDisplayRowRecording,
   RBHinokiDisplayRowCount,
 };
@@ -202,6 +203,7 @@ typedef NS_ENUM(NSInteger, RBHinokiGameRow) {
 };
 
 static const NSInteger kRBHinokiRearTouchSwitchTag = 1000;
+static const NSInteger kRBHinokiShowTouchSwitchTag = 1001;
 
 @interface RBHinokiSessionMenuController ()
 @property(nonatomic, weak) id<RBHinokiSessionMenuHost> host;
@@ -212,6 +214,7 @@ static const NSInteger kRBHinokiRearTouchSwitchTag = 1000;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, NSString*>* settings;
 @property(nonatomic, copy) NSString* overlayLevel;
 @property(nonatomic, assign) BOOL rearTouch;
+@property(nonatomic, assign) BOOL showTouchControls;
 @property(nonatomic, assign) BOOL closing;
 @end
 
@@ -225,6 +228,7 @@ static const NSInteger kRBHinokiRearTouchSwitchTag = 1000;
               currentSettings:(NSDictionary<NSString*, NSString*>*)settings
                currentOverlay:(NSString*)overlay
                     rearTouch:(BOOL)rearTouch
+            showTouchControls:(BOOL)showTouchControls
                          host:(id<RBHinokiSessionMenuHost>)host {
   self = [super initWithStyle:UITableViewStyleInsetGrouped];
   if (self) {
@@ -236,6 +240,7 @@ static const NSInteger kRBHinokiRearTouchSwitchTag = 1000;
     _settings = [NSMutableDictionary dictionaryWithDictionary:settings ?: @{}];
     _overlayLevel = [RBHinokiOverlayValues() containsObject:overlay] ? [overlay copy] : @"off";
     _rearTouch = rearTouch;
+    _showTouchControls = showTouchControls;
     _host = host;
   }
   return self;
@@ -418,6 +423,11 @@ static const NSInteger kRBHinokiRearTouchSwitchTag = 1000;
     [self.host hinokiMenuSetRearTouch:self.rearTouch];
     return;
   }
+  if (sender.tag == kRBHinokiShowTouchSwitchTag) {
+    self.showTouchControls = sender.isOn;
+    [self.host hinokiMenuSetShowTouchControls:self.showTouchControls];
+    return;
+  }
   NSString* key = nil;
   NSString* title = nil;
   BOOL defaultBool = NO;
@@ -500,6 +510,14 @@ static const NSInteger kRBHinokiRearTouchSwitchTag = 1000;
         UISwitch* toggle = [[UISwitch alloc] init];
         toggle.tag = kRBHinokiRearTouchSwitchTag;
         toggle.on = self.rearTouch;
+        [toggle addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+      } else if (indexPath.row == RBHinokiDisplayRowShowTouchControls) {
+        cell.textLabel.text = [self t:@"showTouchControls" fallback:@"Show touch controls"];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch* toggle = [[UISwitch alloc] init];
+        toggle.tag = kRBHinokiShowTouchSwitchTag;
+        toggle.on = self.showTouchControls;
         [toggle addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
       } else {

@@ -21,6 +21,7 @@ typedef void (^RBHinokiAxesHandler)(float lx, float ly, float rx, float ry);
 - (void)openLayoutEditorFrom:(UIViewController*)presenter;
 - (void)resetState;
 @property(nonatomic, assign) BOOL rearTouchActive;
+@property(nonatomic, assign) BOOL forceShowControls;
 @end
 
 NS_ASSUME_NONNULL_END

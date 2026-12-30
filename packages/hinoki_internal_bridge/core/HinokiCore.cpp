@@ -856,6 +856,7 @@ void api_set_buttons(uint32_t mask) {
     map_button_bit(prev, mask, NEO_HINOKI_BTN_CIRCLE, SDL_GAMEPAD_BUTTON_EAST);
     map_button_bit(prev, mask, NEO_HINOKI_BTN_SQUARE, SDL_GAMEPAD_BUTTON_WEST);
     map_button_bit(prev, mask, NEO_HINOKI_BTN_TRIANGLE, SDL_GAMEPAD_BUTTON_NORTH);
+    map_button_bit(prev, mask, NEO_HINOKI_BTN_PS, SDL_GAMEPAD_BUTTON_GUIDE);
 }
 
 void api_set_axes(float lx, float ly, float rx, float ry) {

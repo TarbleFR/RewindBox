@@ -19,6 +19,7 @@
 @property(nonatomic, copy) NSString* gameKey;
 @property(nonatomic, strong) NSMutableArray<UIView*>* padViews;
 @property(nonatomic, strong) UIButton* menuButton;
+@property(nonatomic, strong) RBHinokiButton* psButton;
 @property(nonatomic, strong) UIButton* rearButton;
 @property(nonatomic, strong) UIView* leftStickView;
 @property(nonatomic, strong) UIView* rightStickView;
@@ -113,8 +114,17 @@
   [self makeButton:@"L" bit:NEO_HINOKI_BTN_L1 size:54].accessibilityIdentifier = @"l1";
   [self makeButton:@"R" bit:NEO_HINOKI_BTN_R1 size:54].accessibilityIdentifier = @"r1";
   // System
-  [self makeButton:@"SELECT" bit:NEO_HINOKI_BTN_SELECT size:44].accessibilityIdentifier = @"sel";
-  [self makeButton:@"START" bit:NEO_HINOKI_BTN_START size:44].accessibilityIdentifier = @"str";
+  RBHinokiButton* selBtn = [self makeButton:@"SELECT" bit:NEO_HINOKI_BTN_SELECT size:44];
+  selBtn.accessibilityIdentifier = @"sel";
+  selBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+  selBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
+  selBtn.titleLabel.minimumScaleFactor = 0.7;
+
+  RBHinokiButton* strBtn = [self makeButton:@"START" bit:NEO_HINOKI_BTN_START size:44];
+  strBtn.accessibilityIdentifier = @"str";
+  strBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+  strBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
+  strBtn.titleLabel.minimumScaleFactor = 0.7;
 
   UIView* lThumb = nil;
   UIView* rThumb = nil;
@@ -133,6 +143,22 @@
   [menu addTarget:self action:@selector(menuTapped) forControlEvents:UIControlEventTouchUpInside];
   [self addSubview:menu];
   self.menuButton = menu;
+
+  RBHinokiButton* ps = [RBHinokiButton buttonWithType:UIButtonTypeCustom];
+  ps.vitaBit = NEO_HINOKI_BTN_PS;
+  ps.accessibilityIdentifier = @"ps";
+  ps.accessibilityLabel = @"PS";
+  ps.layer.cornerRadius = 18;
+  ps.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.55];
+  ps.layer.borderWidth = 1.0;
+  ps.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.4].CGColor;
+  [ps setTitle:@"PS" forState:UIControlStateNormal];
+  [ps setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+  ps.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+  [ps addTarget:self action:@selector(buttonDown:) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+  [ps addTarget:self action:@selector(buttonUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+  [self addSubview:ps];
+  self.psButton = ps;
 
   UIButton* rear = [UIButton buttonWithType:UIButtonTypeSystem];
   rear.layer.cornerRadius = 16;
@@ -159,7 +185,8 @@
   CGFloat x0 = CGRectGetMinX(safe);
   CGFloat y0 = CGRectGetMinY(safe);
 
-  self.menuButton.frame = CGRectMake(x0 + w * 0.5 - 22, y0 + 10, 44, 36);
+  self.menuButton.frame = CGRectMake(x0 + w * 0.5 - 48, y0 + 10, 44, 36);
+  self.psButton.frame = CGRectMake(x0 + w * 0.5 + 4, y0 + 10, 44, 36);
   self.rearButton.frame = CGRectMake(x0 + w - 54, y0 + 10, 40, 32);
 
   for (UIView* v in self.padViews) {
@@ -175,12 +202,12 @@
     else if ([idKey isEqualToString:@"sqr"]) v.center = CGPointMake(x0 + w - 118, y0 + h - 139);
     else if ([idKey isEqualToString:@"cir"]) v.center = CGPointMake(x0 + w - 38, y0 + h - 139);
     else if ([idKey isEqualToString:@"sel"]) {
-      v.bounds = CGRectMake(0, 0, 68, 30);
-      v.layer.cornerRadius = 15;
+      v.bounds = CGRectMake(0, 0, 74, 32);
+      v.layer.cornerRadius = 16;
       v.center = CGPointMake(x0 + w * 0.5 - 52, y0 + h - 26);
     } else if ([idKey isEqualToString:@"str"]) {
-      v.bounds = CGRectMake(0, 0, 68, 30);
-      v.layer.cornerRadius = 15;
+      v.bounds = CGRectMake(0, 0, 74, 32);
+      v.layer.cornerRadius = 16;
       v.center = CGPointMake(x0 + w * 0.5 + 52, y0 + h - 26);
     }
   }
@@ -196,7 +223,7 @@
 
 - (void)buttonUp:(RBHinokiButton*)sender {
   self.touchButtonsMask &= ~sender.vitaBit;
-  sender.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.42];
+  sender.backgroundColor = [UIColor colorWithWhite:0.08 alpha:(sender == self.psButton ? 0.55 : 0.42)];
   if (self.onButtons) self.onButtons(self.touchButtonsMask);
 }
 
@@ -239,11 +266,21 @@
   if (self.onRearTouch) self.onRearTouch(self.rearTouchActive);
 }
 
+- (void)updatePadVisibility {
+  const BOOL hide = self.controllerHidden && !self.forceShowControls;
+  for (UIView* v in self.padViews) {
+    v.hidden = hide;
+  }
+}
+
 - (void)setPhysicalControllerConnected:(BOOL)connected {
   self.controllerHidden = connected;
-  for (UIView* v in self.padViews) {
-    v.hidden = connected;
-  }
+  [self updatePadVisibility];
+}
+
+- (void)setForceShowControls:(BOOL)forceShowControls {
+  _forceShowControls = forceShowControls;
+  [self updatePadVisibility];
 }
 
 - (void)openLayoutEditorFrom:(UIViewController*)presenter {
@@ -258,6 +295,12 @@
 - (void)resetState {
   self.touchButtonsMask = 0;
   self.lx = self.ly = self.rx = self.ry = 0;
+  self.psButton.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.55];
+  for (UIView* v in self.padViews) {
+    if ([v isKindOfClass:RBHinokiButton.class]) {
+      v.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.42];
+    }
+  }
   if (self.onButtons) self.onButtons(0);
   if (self.onAxes) self.onAxes(0, 0, 0, 0);
 }

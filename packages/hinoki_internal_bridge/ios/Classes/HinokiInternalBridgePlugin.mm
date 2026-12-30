@@ -246,6 +246,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
 @property(nonatomic, assign) uint32_t touchMask;
 @property(nonatomic, assign) uint32_t padMask;
 @property(nonatomic, assign) BOOL rearTouch;
+@property(nonatomic, assign) BOOL showTouchControls;
 @property(nonatomic, assign) BOOL menuOpen;
 @property(nonatomic, strong, nullable) UINavigationController* menuNav;
 @property(nonatomic, strong, nullable) RBMenuGamepadTrigger* menuTrigger;
@@ -314,7 +315,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
   self.overlayLabel.frame = CGRectMake(CGRectGetMidX(self.view.bounds) - 120,
-                                       self.view.safeAreaInsets.top + 6, 240, 22);
+                                       self.view.safeAreaInsets.top + 50, 240, 22);
 }
 
 - (void)pushButtons {
@@ -519,6 +520,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
       currentSettings:self.settings
        currentOverlay:self.overlayLevel
             rearTouch:self.rearTouch
+    showTouchControls:self.showTouchControls
                  host:self];
   UINavigationController* nav = [[UINavigationController alloc] initWithRootViewController:menu];
   nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -598,6 +600,11 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
   self.controlsView.rearTouchActive = enabled;
   if (self.api && self.api->set_rear_touch)
     self.api->set_rear_touch(enabled ? 1 : 0);
+}
+
+- (void)hinokiMenuSetShowTouchControls:(BOOL)enabled {
+  self.showTouchControls = enabled;
+  self.controlsView.forceShowControls = enabled;
 }
 
 - (void)hinokiMenuSetGameSetting:(NSString*)key value:(NSString*)value {
