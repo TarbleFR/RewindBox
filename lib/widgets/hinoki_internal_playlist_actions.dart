@@ -32,9 +32,11 @@ class _HinokiInternalPlaylistActionsState
   String _tf(String key, Map<String, Object?> values) =>
       HinokiLocale.textf(context, key, values);
 
-  void _notice(String msg) {
+  void _notice(String msg, {Duration duration = const Duration(seconds: 4)}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), duration: duration),
+    );
   }
 
   Future<void> _selected(String action) async {
@@ -47,7 +49,12 @@ class _HinokiInternalPlaylistActionsState
         if (res != null) {
           if (res.ok) {
             final hasFonts = await HinokiInternalService.fontPackageInstalled();
-            _notice(_t(hasFonts ? 'firmwareInstalled' : 'firmwareFontsMissing'));
+            _notice(
+              _t(hasFonts ? 'firmwareInstalled' : 'firmwareFontsMissing'),
+              duration: hasFonts
+                  ? const Duration(seconds: 4)
+                  : const Duration(seconds: 7),
+            );
           } else {
             _notice(_tf('failed', {'reason': res.message}));
           }

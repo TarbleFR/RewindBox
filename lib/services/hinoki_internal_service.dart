@@ -312,6 +312,7 @@ abstract final class HinokiInternalService {
       'appliesNextLaunch': HinokiLocale.forLocale(uiLocale, 'appliesNextLaunch'),
       'gameScope': HinokiLocale.forLocale(uiLocale, 'gameScope'),
       'rearTouch': HinokiLocale.forLocale(uiLocale, 'rearTouch'),
+      'showTouchControls': HinokiLocale.forLocale(uiLocale, 'showTouchControls'),
       'overlay': HinokiLocale.forLocale(uiLocale, 'overlay'),
       'renderer': HinokiLocale.forLocale(uiLocale, 'renderer'),
       'rendererMetalNative': HinokiLocale.forLocale(uiLocale, 'rendererMetalNative'),
