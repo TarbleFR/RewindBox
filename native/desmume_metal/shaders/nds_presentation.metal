@@ -843,17 +843,12 @@ static inline half3 nds2d_sample_3x3_offset(
 }
 
 static inline half3 nds2d_fetch_safe_nb(texture2d<half, access::sample> tex,
-                                        int2 p,
-                                        int2 sz,
+                                        float2 uv,
                                         half3 fallbackRgb,
                                         bool isOverlay) {
-    if (!isOverlay) {
-        return nds2d_fetch_rgba_clamped(tex, p, sz, false).rgb;
-    }
-    const int2 cp = clamp(p, int2(0), sz - int2(1));
     constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
-    const half4 raw = tex.sample(sNear, (float2(cp) + 0.5f) / float2(sz));
-    return (raw.a >= 0.98h) ? raw.rgb : fallbackRgb;
+    const half4 raw = tex.sample(sNear, uv);
+    return (!isOverlay || raw.a >= 0.98h) ? raw.rgb : fallbackRgb;
 }
 
 static inline half3 nds2d_remake_enhance_core(texture2d<half, access::sample> tex,
@@ -868,14 +863,16 @@ static inline half3 nds2d_remake_enhance_core(texture2d<half, access::sample> te
         return baseRgb;
     }
 
-    const half3 nw = nds2d_fetch_safe_nb(tex, ip + int2(-1, -1), sz, baseRgb, isOverlay);
-    const half3 n  = nds2d_fetch_safe_nb(tex, ip + int2( 0, -1), sz, baseRgb, isOverlay);
-    const half3 ne = nds2d_fetch_safe_nb(tex, ip + int2( 1, -1), sz, baseRgb, isOverlay);
-    const half3 w  = nds2d_fetch_safe_nb(tex, ip + int2(-1,  0), sz, baseRgb, isOverlay);
-    const half3 e  = nds2d_fetch_safe_nb(tex, ip + int2( 1,  0), sz, baseRgb, isOverlay);
-    const half3 sw = nds2d_fetch_safe_nb(tex, ip + int2(-1,  1), sz, baseRgb, isOverlay);
-    const half3 s  = nds2d_fetch_safe_nb(tex, ip + int2( 0,  1), sz, baseRgb, isOverlay);
-    const half3 se = nds2d_fetch_safe_nb(tex, ip + int2( 1,  1), sz, baseRgb, isOverlay);
+    const float2 invSz = 1.0f / float2(sz);
+    const float2 uvC = (float2(ip) + 0.5f) * invSz;
+    const half3 nw = nds2d_fetch_safe_nb(tex, uvC + float2(-invSz.x, -invSz.y), baseRgb, isOverlay);
+    const half3 n  = nds2d_fetch_safe_nb(tex, uvC + float2( 0.0f,    -invSz.y), baseRgb, isOverlay);
+    const half3 ne = nds2d_fetch_safe_nb(tex, uvC + float2( invSz.x, -invSz.y), baseRgb, isOverlay);
+    const half3 w  = nds2d_fetch_safe_nb(tex, uvC + float2(-invSz.x,  0.0f),    baseRgb, isOverlay);
+    const half3 e  = nds2d_fetch_safe_nb(tex, uvC + float2( invSz.x,  0.0f),    baseRgb, isOverlay);
+    const half3 sw = nds2d_fetch_safe_nb(tex, uvC + float2(-invSz.x,  invSz.y), baseRgb, isOverlay);
+    const half3 s  = nds2d_fetch_safe_nb(tex, uvC + float2( 0.0f,     invSz.y), baseRgb, isOverlay);
+    const half3 se = nds2d_fetch_safe_nb(tex, uvC + float2( invSz.x,  invSz.y), baseRgb, isOverlay);
 
     const half3 lumaW = half3(0.2126h, 0.7152h, 0.0722h);
     const half lC  = dot(baseRgb, lumaW);
@@ -1355,6 +1352,28 @@ static inline NdsSpanEval nds2d_eval_axis_span(const threadgroup half4* tile,
     return out;
 }
 
+static inline half nds2d_tile_3x3_luma_range(threadgroup const half4* tile,
+                                             int cx,
+                                             int cy,
+                                             half3 baseRgb,
+                                             bool alphaOverlay) {
+    const half3 lumaW = half3(0.2126h, 0.7152h, 0.0722h);
+    const half lC = dot(baseRgb, lumaW);
+    half lMin = lC;
+    half lMax = lC;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            const half4 r = tile[(cy + dy) * 20 + (cx + dx)];
+            const half3 c = (!alphaOverlay || r.a >= 0.98h) ? r.rgb : baseRgb;
+            const half l = dot(c, lumaW);
+            lMin = min(lMin, l);
+            lMax = max(lMax, l);
+        }
+    }
+    return lMax - lMin;
+}
+
 kernel void nds_vec2d_plan_kernel(
     texture2d<half, access::read>  inTex   [[texture(0)]],
     texture2d<uint, access::write> outPlan [[texture(1)]],
@@ -1431,6 +1450,10 @@ kernel void nds_vec2d_plan_kernel(
             outPlan.write(uint4(((lMax - lMin) > 0.020h) ? 0x80u : 0u, 0u, 0u, 0u), gid);
             return;
         }
+        if (alphaOverlay && softPixels) {
+            outPlan.write(uint4((nds2d_tile_3x3_luma_range(tile, cx, cy, E.rgb, alphaOverlay) > 0.015h) ? 0x80u : 0u, 0u, 0u, 0u), gid);
+            return;
+        }
         outPlan.write(uint4(0u, 0u, 0u, 0u), gid);
         return;
     }
@@ -1490,7 +1513,8 @@ kernel void nds_vec2d_plan_kernel(
             const uint nbSrc = (pxH.a < 0.5h) ? 0u : ((pxV.a < 0.5h) ? 1u : 2u);
             const half4 rawNb = (nbSrc == 0u) ? rawH : ((nbSrc == 1u) ? rawV : rawD);
             const bool hasSemi = alphaOverlay && (E.a > 0.5h) && nds2d_is_semi_under_raw(rawNb);
-            outPlan.write(uint4(1u | (nbSrc << 4u) | (hasSemi ? 0x40u : 0u), 0u, 0u, 0u), gid);
+            const bool flatSkip = (nds2d_tile_3x3_luma_range(tile, cx, cy, E.rgb, alphaOverlay) <= 0.015h);
+            outPlan.write(uint4(1u | (nbSrc << 4u) | (hasSemi ? 0x40u : 0u) | (flatSkip ? 0x80u : 0u), 0u, 0u, 0u), gid);
         } else {
             outPlan.write(uint4(0u, 0u, 0u, 0u), gid);
         }
@@ -1557,7 +1581,8 @@ kernel void nds_vec2d_plan_kernel(
             const uint nbSrc = (pxH.a < 0.5h) ? 0u : ((pxV.a < 0.5h) ? 1u : 2u);
             const half4 rawNb = (nbSrc == 0u) ? rawH : ((nbSrc == 1u) ? rawV : rawD);
             const bool hasSemi = alphaOverlay && (E.a > 0.5h) && nds2d_is_semi_under_raw(rawNb);
-            outPlan.write(uint4(1u | (nbSrc << 4u) | (hasSemi ? 0x40u : 0u), 0u, 0u, 0u), gid);
+            const bool flatSkip = (nds2d_tile_3x3_luma_range(tile, cx, cy, E.rgb, alphaOverlay) <= 0.015h);
+            outPlan.write(uint4(1u | (nbSrc << 4u) | (hasSemi ? 0x40u : 0u) | (flatSkip ? 0x80u : 0u), 0u, 0u, 0u), gid);
         } else {
             outPlan.write(uint4(0u, 0u, 0u, 0u), gid);
         }
@@ -1798,7 +1823,8 @@ fragment half4 nds_present_vector2d_plan_fragment(
     const bool softPixels = (u.postFilter >= 6u);
     half3 rgb = sample_2d_xbrz_from_plan(
         tex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, softPixels).rgba.rgb;
-    if (softPixels && plan != 0u) {
+    const bool skipRemake = (plan == 0u) || (((plan & 0x0Fu) == 1u) && ((plan & 0x80u) != 0u));
+    if (softPixels && !skipRemake) {
         const half hdStrength = ((plan & 0x0Fu) <= 1u) ? 1.0h : 0.88h;
         rgb = nds2d_remake_enhance(tex, ip, f, int2(256, 192), rgb, hdStrength, u.texFilterMode);
     }
@@ -1870,7 +1896,8 @@ fragment half4 nds_present_direct3d_base_vec2d_plan_fragment(
         const uint plan = underPlanTex.read(qid).r;
         half3 underRgb = sample_2d_xbrz_from_plan(
             underTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb;
-        if (u.postFilter >= 6u && (!blendUnder || a3Saved < 192u) && plan != 0u) {
+        const bool skipRemake = (plan == 0u) || (((plan & 0x0Fu) == 1u) && ((plan & 0x80u) != 0u));
+        if (u.postFilter >= 6u && (!blendUnder || a3Saved < 192u) && !skipRemake) {
             const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.82h : 0.66h;
             underRgb = nds2d_remake_enhance(underTex, ip, f, int2(256, 192), underRgb, bgStrength, u.texFilterMode);
         }
@@ -2180,7 +2207,8 @@ fragment half4 nds_present_direct3d_base_vec2d_plan_enh_fragment(
         const uint plan = underPlanTex.read(qid).r;
         half3 underRgb = sample_2d_xbrz_from_plan(
             underTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, false, u.postFilter >= 6u).rgba.rgb;
-        if (u.postFilter >= 6u && (!blendUnder || a3Saved < 192u) && plan != 0u) {
+        const bool skipRemake = (plan == 0u) || (((plan & 0x0Fu) == 1u) && ((plan & 0x80u) != 0u));
+        if (u.postFilter >= 6u && (!blendUnder || a3Saved < 192u) && !skipRemake) {
             const half bgStrength = ((plan & 0x0Fu) <= 1u) ? 0.82h : 0.66h;
             underRgb = nds2d_remake_enhance(underTex, ip, f, int2(256, 192), underRgb, bgStrength, u.texFilterMode);
         }
@@ -2226,7 +2254,8 @@ fragment half4 nds_present_direct3d_over_vec2d_plan_fragment(
     } else if (plan != 0xFFFFu) {
         Nds2DReconResult overRec = sample_2d_xbrz_from_plan(
             overTex, plan, ip, f, sx, sy, u.dstPixelSize, u.rotMode, true, u.postFilter >= 6u);
-        if (u.postFilter >= 6u && u.texFilterMode != 3u && overRec.rgba.a > 0.05h) {
+        const bool skipRemake = (plan == 0u) || (((plan & 0x0Fu) == 1u) && ((plan & 0x80u) != 0u));
+        if (u.postFilter >= 6u && u.texFilterMode != 3u && overRec.rgba.a > 0.05h && !skipRemake) {
             overRec.rgba = nds2d_remake_enhance_overlay(overTex, ip, f, int2(256, 192), overRec.rgba, u.texFilterMode);
         }
         if (overRec.rgba.a >= 0.996h) {
