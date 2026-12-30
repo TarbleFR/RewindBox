@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "08db0f20e3625907c1647c571f463bd265049cd8",
-  "run": 52756523785,
-  "job": 163286268468,
+  "source": "8199c1d1ef53ee81159d341e7c2e30694c54b266",
+  "run": 52768669291,
+  "job": 163327515885,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18244002652,
-  "name": "MeloNX-engine-08db0f20e3625907c1647c571f463bd265049cd8",
-  "bytes": 105873929,
-  "sha256": "df6b1d4301aac17d02340c424c79e1a0f288ee63ff44cb81a07027b46b04c766",
-  "expiresAt": "2027-03-30T13:08:32Z",
+  "artifact": 18249583066,
+  "name": "MeloNX-engine-8199c1d1ef53ee81159d341e7c2e30694c54b266",
+  "bytes": 105880643,
+  "sha256": "fa338e5ad583dece3633cede25acd5f59726ca0f38b798a9d31e933d853207b6",
+  "expiresAt": "2027-03-30T14:20:15Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "2276a33e3bc95996f74e88b62526efae70b48c4f53106fdc889a80a2896db0e6",
+      "sha256": "c4ca5e645a6c7fcfba4abfec06f68f05ab384190330149e6801f2dd71d3a2362",
       "bytes": 43238280
     },
     "iossimulator-arm64": {
-      "sha256": "50cb67faddb9328df9300b2813e4e745ee5bc2954fbf23654dc3423025a9f3b1",
+      "sha256": "a6167f43915b2e410135bcdf276748fa32684177868ffdcb279a5d28e35a9adb",
       "bytes": 43475480
     }
   },
   "identities": {
-    "ios-arm64": "71f18affd67ebd297dfe9025e40f9432f193b7b357b9da87449bf525a6267f54",
-    "iossimulator-arm64": "d89dde0e509cee06f0f8bffcc65d176fff8e46f9c7e71b679441f004dd914315"
+    "ios-arm64": "5bcdd19ab016ec4ffb5cd2ca8f566d6871454f78fa62908e42f51ac8a00b1cb4",
+    "iossimulator-arm64": "1dd425ed26a977c3957d64b38bba54696c3a463ac04bfdadb888ac05aa0d39c5"
   },
-  "contractSha256": "936ab44054f49afda7dccab7b49d0584c5c1548b4dc5a6ce6a09d055061fecf5",
-  "resultSha256": "286719cf437aa0b0d32eccae4689fce976282fe351fe2580e47ac815e42f90f4",
-  "packagedFingerprint": "fc2a8249a81775a862c8899c90cb203aff160ca96b15eca1049f9a877d23d555",
+  "contractSha256": "892cb752d020c950279d1a5c9fb5fbb0ab0f3a388b7a76334c675fa537e934a4",
+  "resultSha256": "51774bef778f1a3570019721f2ecdc2ce9f3046f8bb0c4d3a43d991c323f3dc8",
+  "packagedFingerprint": "50e7a642917853b2b32a160d4f4bf72805c0f058e8b3ba42938167740f61e14b",
   "replaces": {
-    "source": "5c1d1154569ddf5ccd7ff6317232b0fa1666d1bd",
-    "run": 52742829926,
-    "artifact": 18238341755,
-    "packagedFingerprint": "38c432f4ef83c9a2fc6739f683c20879ab3010fedbb1ec5ada768922640ab1c9",
-    "reason": "Post-close RAM retention audit on IPA 999 pid=17595 (MeloNX->DeSmuME->Dolphin in one process). Empirical breakdown: 1,024 MiB TXM JIT code arena (EmbeddedJitArenaRequest, required for Hogwarts v1.0.4 after another title, untouched by design) produces ~960 MiB of the frozen 971.9 MiB compressed ledger in DeSmuME/Dolphin (hard iOS 26 TXM OS floor; cannot munmap/madvise RwPtr safely). .NET 10 Workstation GC Aggressive decommit already uses mmap(MAP_FIXED|PROT_NONE) on free regions/tails. Fixed concrete teardown bugs/leaks/observability gaps across 4 commits: (1) 73bf77397 detaches Metal 4 / residency sets before purgeable-empty, skips UNIFIED_NOCOPY buffers in markBufferEmpty (safety fix), resets MTL4CommandAllocators in ShutdownMetal4RuntimeLocked, marks destroyed ring pool buffers empty, clears pending M4/BC/active tracking vectors, sets F_NOCACHE on StageDiskCache fd, and extends Test 61 probe to verify NoCopy sentinel & release callback; (2) afbef3a10 drops CAMetalLayer drawables (~87 MiB IOSurfaces) and controls/router/HUD once !isSessionActive, adds F_NOCACHE sweep for .stages, adds bounded donor retire retries (6 steps over 1.0 s), resets MeloNXDiagnosticsReader cache on close, and logs beforeStop / beforeClosePurge / pressureRelief (with donorUsed/allocs + zones) / afterCloseBreakdown (full Mach VM tag walk); (3) be986048a makes MetalDeferredStagePool.s_sohScratchPool lazy/resettable and clears it in MetalRenderer.Dispose() with race-free captured pool returns; (4) 08db0f20e syncs MeloNXRuntimeAPI.swift digest in dma-core-contract.json (pure LF). Native/managed EmbeddedSession.cs skipped to preserve the 10+ adapter preimage chain. Preserves MTLMathModeSafe, MoltenVK default/fallback, TXM JIT arena, and 94 C-ABI exports. Verified CI runs 52757182040 (MeloNX Metal RHI checks, success incl. macOS probe Test 61 + iOS/sim archives + .NET 10) and 52756523785 (MeloNX embedded engine, success incl. ARM64 iOS app & teardown/backing release). MeloNX native session host run 52755978548 compiled iPhone host + ABI + audio + UIKit candidate cleanly (failed only at pre-existing shallow-clone git show fa6d056e in melonx_presentation_test.py:44). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "08db0f20e3625907c1647c571f463bd265049cd8",
+    "run": 52756523785,
+    "artifact": 18244002652,
+    "packagedFingerprint": "fc2a8249a81775a862c8899c90cb203aff160ca96b15eca1049f9a877d23d555",
+    "reason": "Per-title TXM JIT arena sizing and chunked SOH PartitionHashTable RAM optimization lot (30 Dec 2026): (1) 0b47ef125 (adapt_txm_jit_arena_per_title.py) stops expanding titleHint < 1 GiB to 1 GiB on >= 6 GiB processes so SSBU and all titles except Hogwarts Legacy with its update keep the 512 MiB default TXM arena (saves 512 MiB of phys_footprint and post-close compressed TXM carryover; Hogwarts Legacy with its update still maps 1,024 MiB when launched first and refuses cleanly with jitRestartRequired if launched after a 512 MiB title without quarantining JIT); (2) 4f542dc47 (adapt_chunked_partition_hashtable.py) stores PartitionHashTable<T> entries in fixed 1,024-entry chunks (24 KiB SOH, well below the 85 KB .NET LOH threshold) instead of a single growing Entry[] array, removing LOH allocations and resize copies on large shader caches (SSBU 15,966 programs / 13,153 distinct stage codes); (3) 8199c1d1e wires both adapters into prepare_embedded.py, test/melonx_dma_core_contract_test.py, and dma-core-contract.json (401 preparationInputs, 317 preparedMembers, pure LF). Also uses the verified normalized packagedFingerprint (@rpath/MeloNXCore.framework/MeloNXCore, cross-checked against IPA 1000 5c1d11545). Note: prior pin db53045c7 (08db0f20e) recorded fc2a8249... computed with @rpath/Ryujinx.Library.dylib instead of 21fca2bd... (@rpath/MeloNXCore.framework/MeloNXCore). Verified CI run 52768669291 (MeloNX embedded engine, success in 16m17s, job 163327515885, 2/2 sim sessions, 2/2 backing release, 2/2 perfDiag). Preserves Hogwarts Legacy 1,024 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, Metal 4 barriers, and 94 C-ABI exports. Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
