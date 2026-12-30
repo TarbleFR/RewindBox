@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 1004,
- "note": "RPCS3 Core 1004 = Core 1003 + Seg 41/42 targeted fixes (7 existing canonical files, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen 012ac8b1b21455c6 unchanged, SPU codegen 7b677f1bdf3d51e7 unchanged, archive_format_version=9 unchanged, SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF, Snow 16x16/#0000FF fixes intact): (1) Boot parallel shard pool (2a43b64, MTLAPI.h, MTLAPIApple.mm, MTLPipelineArchive.h/.cpp): fix Seg 41 2.7x boot serialization regression (156-167 ms/pipeline vs ~60 ms) introduced by Core 1003 b2f0884 holding g_serializer_capture_lock across Metal PSO compilation; allocate up to 5 extra free {serializer, compiler} shard pairs during begin_boot() so all 6 RSX_Worker threads compile in parallel with zero lock held during compilation and archive_uncaptured=0, flushing only used shards in end_boot() and releasing them immediately; (2) Metal 4 ZCULL hint pacing (67ef1e0, IOSZcullPolicy953.h, RSXZCULL.cpp, MTLGSRender.cpp): Seg 42 showed hint_flushes=3507 (critical_age=81-150/5s, queue_depth=96-129/5s) splitting frames into 6.2 submits/f and 12.4 writeTimestampIntoHeap blits/f while gpu_waits=36/11850 (0.3%); keep Vulkan untouched (200/2000 us) and raise native Metal 4 critical_age threshold to 8000/12000 us. Compilation & verification: reuses MoltenVK dep 52107629429 (source 5aba309c, libMoltenVK.a d19d3a42, host bridge f1adbcca), rpcs3-metal-checks run 52279329963 (success: M4 944176/944176, M5 140/140, formats 224/224, offline MSL & iOS 26 SDK compile), Private IPA artifact protection run 52279329907 (success), RPCS3 Core run 52279329865 (source c12687721, job 161675410669, 22/22 executed steps success, 1 skipped, build-only; hostTests: not-run; ABI 30 / 92 exports identical; 139/139 markers; PPU=012ac8b1b21455c6 SPU=7b677f1bdf3d51e7). non mesur\u00e9 sur iPhone.",
+ "build": 1005,
+ "note": "RPCS3 Core 1005 = Core 1004 + Seg 46 / IPA 998 targeted fixes (4 existing canonical files, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen 16118aca7c404271 (new for __db16cyc), SPU codegen 7b677f1bdf3d51e7 unchanged, archive_format_version=9 unchanged, SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF, Snow 16x16/#0000FF fixes intact): (1) PPU db16cyc ARM64 backoff (f9237ad, PPUTranslator.cpp, PPUThread.cpp): Seg 46 PPUPROF912/SCHED943 showed 5 PPU threads burning ~0.28 full cores (~14-18 ms/f PPU, Audio_Mix 82%, Audio_Engine 64%, RenderThread 10.8%, main_thread 4%, RMPTFX 67%) in 0x9e5c8c-0x9e5c98 because Cell PPU db16cyc (0x7ffffb78, or 31,31,31) was compiled away as a no-op. Route 0x7ffffb78 on RPCS3_IOS+ARM64 to C-ABI helper __db16cyc (no FlushRegisters/tailcall, returns immediately if ppu.state pending): <=16 iters ISB, <64 us WFE (wfe_verdict==1, fallback ISB x4), >=64 us nanosleep(50/100 us); (2) Metal 4 ZCULL hint pacing (5a91fdd, IOSZcullPolicy953.h, RSXZCULL.cpp): Seg 46 proved Core 1004 critical_age dropped -70% in Phase B, but RSXZCULL.cpp:513 sync()->update(ptimer,0,true) absorbed deferred flushes into queue_depth=146-193/5s keeping submits/f=6.03 while gpu_waits=1/20649 (0.005%). Keep Vulkan untouched (200/2000 us and sync() hint=true); on native Metal 4 disable forced sync() hint=true and raise critical_age to 16000/24000 us. Compilation & verification: reuses MoltenVK dep 52107629429 (source 5aba309c, libMoltenVK.a d19d3a42, host bridge f1adbcca), rpcs3-metal-checks run 52645070137 (success: M4 944176/944176, M5 140/140, formats 224/224, offline MSL & iOS 26 SDK compile), Private IPA artifact protection run 52645070116 (success), RPCS3 Core run 52645070162 (source 1381002fd, job 162916152497, 23/23 executed steps success, 1 skipped, build-only; hostTests: not-run; ABI 30 / 92 exports identical; 139/139 markers; PPU=16118aca7c404271 SPU=7b677f1bdf3d51e7). non mesur\u00e9 sur iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,45 +19,46 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 1004 source closure and the native dependency",
+    "Authenticate the Core 1005 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 1004",
-    "Verify the actual binary and write its Core 1004 identity",
+    "Compile and link the actual iPhone Core 1005",
+    "Verify the actual binary and write its Core 1005 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 1004 without an application delivery",
+    "Upload the verified Core 1005 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
+    "Preserve Homebrew download cache",
     "Preserve real diagnostics including partial failures",
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "c12687721a3b2068223357e33fee9f5cdf70b5db",
-   "run": 52279329865,
+   "source": "1381002fd7c5b8f280aeb277a175309f5f5ec0ed",
+   "run": 52645070162,
    "attempt": 1,
-   "job": 161675410669,
-   "artifact": 18043078407,
-   "name": "RPCS3Core-1004-c12687721a3b2068223357e33fee9f5cdf70b5db",
-   "bytes": 31704042,
-   "sha256": "4249cba61cf8eb2198485ac0d22a2217548ad873e6cb2c8c134648a3dd40a8fb",
-   "expiresAt": "2027-01-27T10:58:46Z"
+   "job": 162916152497,
+   "artifact": 18197636950,
+   "name": "RPCS3Core-1005-1381002fd7c5b8f280aeb277a175309f5f5ec0ed",
+   "bytes": 31702971,
+   "sha256": "c6f860feec624c0cddd59ec0e76516dac5b7e9a4686b941166c958e823502702",
+   "expiresAt": "2027-01-29T00:33:33Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core1004",
-  "dylibBytes": 83525392,
-  "dylibSha256": "d81f01d88cd10f9df77a88c65925ac5a2cae3e631b65787649de66df08f0233f",
-  "identitySha256": "efa3b10d2440c297c1bdb5939b17e36c9301835c64df09a2a017e23e60a9fa7c",
+  "type": "rpcs3-ios-core1005",
+  "dylibBytes": 83525968,
+  "dylibSha256": "a0a19a01077ce4e017cf3e70951d7f4c63013945ed24238fee75a93775b9abcf",
+  "identitySha256": "f4a0311598e482dd8b6fef8cd1129b56e519c820e42a71e5fea77c4efe110c88",
   "proofMember": "core610-proof.json",
-  "proofSha256": "5f91a211af9f081b225cdb6e1d4cfd525ab7cd6be5f7546be521dcf1e82b2e10",
-  "payloadFingerprint": "870e9a628e4ee24f0e2693d818c108dd2466022536d88ab611a09c79c1ef12e0"
+  "proofSha256": "6f5f923cb069602b0c683fbe9477ffd348f6cbb8e94266ef518836d838371ab1",
+  "payloadFingerprint": "e63df91be53d4e60138ce7bad8900d33e16083ea609215e56e2c475324ea1c98"
  },
  "canonical": {
-  "patchSha256": "9ce24cca2191931854a0ece0fae14717267f0c937a9c4933460387083a90e1eb",
+  "patchSha256": "24319dc85fc8a61b8760caa5dad25e306c4fb52d12b614aa5a44a9ecfc90860b",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -163,7 +164,7 @@
   "count": 92
  },
  "codegen": {
-  "PPU": "012ac8b1b21455c6",
+  "PPU": "16118aca7c404271",
   "SPU": "7b677f1bdf3d51e7"
  },
  "host": {
@@ -317,9 +318,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "a1839200e36ee7549e2246b646fb16e2fa0cb52e",
-  "run": 52195451905,
-  "artifact": 18009634631,
-  "payloadFingerprint": "1bb70c8dc44c6b1ff6093feb834ad6fca7cf92b387dd77da52dbe843f4a7d824"
+  "source": "c12687721a3b2068223357e33fee9f5cdf70b5db",
+  "run": 52279329865,
+  "artifact": 18043078407,
+  "payloadFingerprint": "870e9a628e4ee24f0e2693d818c108dd2466022536d88ab611a09c79c1ef12e0"
  }
 }
