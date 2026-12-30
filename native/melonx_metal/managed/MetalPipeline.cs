@@ -648,6 +648,47 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
     }
 
+    private bool HasMemorylessActiveAttachment()
+    {
+        for (int i = 0; i < MaxColorTargets; i++)
+        {
+            MetalTexture rt = _colorTargets[i];
+            if (rt != null && rt.NativeHandle != 0 && rt.IsMemoryless)
+            {
+                return true;
+            }
+        }
+        return _depthStencilTarget != null &&
+               _depthStencilTarget.NativeHandle != 0 &&
+               _depthStencilTarget.IsMemoryless;
+    }
+
+    private bool FlushPendingGpuWorkBeforeBlockingCompile()
+    {
+        if (!_hasPendingComputeWrite &&
+            !_hasPendingReadbackCopy &&
+            !_hasPendingBufferCopy &&
+            Volatile.Read(ref _urgentFlushOnPassEnd) == 0)
+        {
+            return false;
+        }
+        if (_renderPassActive)
+        {
+            if (HasMemorylessActiveAttachment())
+            {
+                // Never split an active render pass backed by memoryless attachments
+                // (MTLStoreActionDontCare would discard prior draws in this pass).
+                return false;
+            }
+            CompleteCurrentPassAsyncState();
+            MetalRhiNative.CmdEndRenderPass(_device);
+            MarkRenderPassClosedForRecovery();
+        }
+        MetalRhiNative.CmdFlush(_device, waitCompleted: 0);
+        NotifyCommandBufferCommitted();
+        return true;
+    }
+
     public void EndActiveRenderPass()
     {
         if (_renderPassActive)
@@ -1127,9 +1168,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (groupsX <= 0 || groupsY <= 0 || groupsZ <= 0 || _program == null || !_program.IsCompute) return;
         Interlocked.Increment(ref _frameComputeCount);
         _program.MarkUsed(_renderer.CurrentFrame);
-        if (!_program.EnsureNativeReady(blocking: true))
+        if (!_program.IsNativeReady)
         {
-            return;
+            FlushPendingGpuWorkBeforeBlockingCompile();
+            if (!_program.EnsureNativeReady(blocking: true))
+            {
+                return;
+            }
         }
 
         ulong pso = _program.ComputePipelineHandle;
@@ -2217,6 +2262,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     _asyncHeldDraws++;
                 }
+                FlushPendingGpuWorkBeforeBlockingCompile();
                 if (!_program.EnsureNativeReady(blocking: true))
                 {
                     _currentPassHadSkippedDraw = true;
@@ -2263,6 +2309,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             else
             {
+                if (!canSkipAsync)
+                {
+                    FlushPendingGpuWorkBeforeBlockingCompile();
+                }
                 vsHandle = _program.GetVertexShaderForState(
                     _topology,
                     flipVertY,
@@ -2401,7 +2451,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             {
                                 _asyncHeldDraws++;
                             }
+                            bool flushedBeforePso = attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
                             pso = _program.GetOrCreateGraphicsPipeline(in desc, in psoKey);
+                            if (flushedBeforePso)
+                            {
+                                if (pso == 0)
+                                {
+                                    _currentPassHadSkippedDraw = true;
+                                    _skipDrawNoPso++;
+                                    return;
+                                }
+                                exactKeyOverride = psoKey;
+                                exactPsoOverride = pso;
+                                continue;
+                            }
                         }
                     }
                 }
@@ -2729,6 +2792,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     _asyncHeldDraws++;
                 }
+                FlushPendingGpuWorkBeforeBlockingCompile();
                 if (!_program.EnsureNativeReady(blocking: true))
                 {
                     _currentPassHadSkippedDraw = true;
@@ -2775,6 +2839,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             else
             {
+                if (!canSkipAsync)
+                {
+                    FlushPendingGpuWorkBeforeBlockingCompile();
+                }
                 vsHandle = _program.GetVertexShaderForState(
                     _topology,
                     flipVertY,
@@ -2890,7 +2958,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             {
                                 _asyncHeldDraws++;
                             }
+                            bool flushedBeforePso = attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
                             pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
+                            if (flushedBeforePso)
+                            {
+                                if (pso == 0)
+                                {
+                                    _currentPassHadSkippedDraw = true;
+                                    _skipDrawNoPso++;
+                                    return false;
+                                }
+                                exactKeyOverride = key;
+                                exactPsoOverride = pso;
+                                continue;
+                            }
                         }
                     }
                 }
