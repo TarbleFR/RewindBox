@@ -109,8 +109,10 @@
       self.rearTouch ? [self t:@"on" fallback:@"On"] : [self t:@"off" fallback:@"Off"]];
   [stack addArrangedSubview:[self makeRow:rearLabel color:UIColor.whiteColor action:@selector(rearTapped)]];
 
+  NSString* overlayKey = self.overlay.length > 0 ? self.overlay : @"off";
   NSString* ovLabel = [NSString stringWithFormat:@"%@: %@",
-      [self t:@"overlay" fallback:@"Performance Overlay"], self.overlay.capitalizedString];
+      [self t:@"overlay" fallback:@"Performance Overlay"],
+      [self t:overlayKey fallback:overlayKey.capitalizedString]];
   [stack addArrangedSubview:[self makeRow:ovLabel color:UIColor.whiteColor action:@selector(overlayTapped)]];
 
   NSString* backend = self.settings[@"backend-renderer"] ?: @"Metal";

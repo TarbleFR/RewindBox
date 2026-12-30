@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../../l10n/libretro_locale.dart';
 import '../../l10n/metal_fx_interpolation_locale.dart';
+import '../../l10n/metal_settings_locale.dart';
 import '../../services/azahar_metal_internal_service.dart';
 import '../../services/libretro_3ds_language.dart';
 import '../../services/libretro_3ds_system_data_service.dart';
@@ -1773,11 +1774,19 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
     await _load();
   }
 
+  String _tr(String fr, String en) =>
+      MetalSettingsLocale.translate(context, en, fr);
+
+  String _trf(String fr, String en, Map<String, Object?> params) =>
+      MetalSettingsLocale.format(context, en, fr, params);
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isMetal = _settings.backend == N3dsEngineBackend.metalNative;
+    final deviceSuffix = _metalDevice.isNotEmpty ? ' · $_metalDevice' : '';
+    final modelLabel = _settings.isNew3ds ? 'New 3DS' : 'Old 3DS';
     return Card(
       key: const ValueKey('3ds-metal-engine-card'),
       child: Padding(
@@ -1791,7 +1800,7 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Moteur Nintendo 3DS',
+                    _tr('Moteur Nintendo 3DS', 'Nintendo 3DS Engine'),
                     style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                   ),
                 ),
@@ -1805,8 +1814,18 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
                     ),
                     child: Text(
                       _frameworkAvailable
-                          ? '${_metal4Supported ? 'Metal 4' : 'Metal'} natif prêt${_metalDevice.isNotEmpty ? ' · $_metalDevice' : ''}'
-                          : 'Core Metal non embarqué (fallback Libretro)',
+                          ? _trf(
+                              '{api} natif prêt{device}',
+                              '{api} native ready{device}',
+                              <String, Object?>{
+                                'api': _metal4Supported ? 'Metal 4' : 'Metal',
+                                'device': deviceSuffix,
+                              },
+                            )
+                          : _tr(
+                              'Core Metal non embarqué (fallback Libretro)',
+                              'Metal Core not bundled (Libretro fallback)',
+                            ),
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: _frameworkAvailable ? Colors.green.shade700 : Colors.orange.shade800,
@@ -1818,21 +1837,24 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Les deux moteurs partagent les mêmes sauvegardes, NAND, SDMC, clés et données système (Saves/Azahar/Azahar).',
+              _tr(
+                'Les deux moteurs partagent les mêmes sauvegardes, NAND, SDMC, clés et données système (Saves/Azahar/Azahar).',
+                'Both engines share the same saves, NAND, SDMC, keys, and system data (Saves/Azahar/Azahar).',
+              ),
               style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 12),
             SegmentedButton<N3dsEngineBackend>(
-              segments: const [
+              segments: [
                 ButtonSegment<N3dsEngineBackend>(
                   value: N3dsEngineBackend.metalNative,
-                  label: Text('Azahar Metal natif'),
-                  icon: Icon(Icons.memory_rounded),
+                  label: Text(_tr('Azahar Metal natif', 'Azahar Metal Native')),
+                  icon: const Icon(Icons.memory_rounded),
                 ),
                 ButtonSegment<N3dsEngineBackend>(
                   value: N3dsEngineBackend.libretro,
-                  label: Text('Azahar Libretro'),
-                  icon: Icon(Icons.layers_outlined),
+                  label: Text(_tr('Azahar Libretro', 'Azahar Libretro')),
+                  icon: const Icon(Icons.layers_outlined),
                 ),
               ],
               selected: <N3dsEngineBackend>{_settings.backend},
@@ -1846,14 +1868,21 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
                 children: [
                   Expanded(
                     child: Text(
-                      'Résolution interne Metal : ${_settings.resolutionScale}×',
+                      _trf(
+                        'Résolution interne Metal : {scale}×',
+                        'Metal internal resolution: {scale}×',
+                        <String, Object?>{'scale': _settings.resolutionScale},
+                      ),
                       style: theme.textTheme.bodyMedium,
                     ),
                   ),
                   DropdownButton<int>(
                     value: _settings.resolutionScale,
                     items: const [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-                        .map((s) => DropdownMenuItem<int>(value: s, child: Text('$s×')))
+                        .map((s) {
+                          final scaleLabel = '$s×';
+                          return DropdownMenuItem<int>(value: s, child: Text(scaleLabel));
+                        })
                         .toList(),
                     onChanged: (v) async {
                       if (v == null) return;
@@ -1866,7 +1895,12 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Multiplication shader précise (fidélité PICA)'),
+                title: Text(
+                  _tr(
+                    'Multiplication shader précise (fidélité PICA)',
+                    'Accurate shader multiplication (PICA fidelity)',
+                  ),
+                ),
                 value: _settings.shadersAccurateMul,
                 onChanged: (v) async {
                   await AzaharMetalInternalService.setShadersAccurateMul(v);
@@ -1876,7 +1910,12 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Compilation asynchrone des shaders Metal'),
+                title: Text(
+                  _tr(
+                    'Compilation asynchrone des shaders Metal',
+                    'Asynchronous Metal shader compilation',
+                  ),
+                ),
                 value: _settings.asyncShaders,
                 onChanged: (v) async {
                   await AzaharMetalInternalService.setAsyncShaders(v);
@@ -1886,7 +1925,12 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Profondeur TBDR Memoryless (économie bande passante/RAM)'),
+                title: Text(
+                  _tr(
+                    'Profondeur TBDR Memoryless (économie bande passante/RAM)',
+                    'Memoryless TBDR depth (bandwidth/RAM savings)',
+                  ),
+                ),
                 value: _settings.memorylessDepth,
                 onChanged: (v) async {
                   await AzaharMetalInternalService.setMemorylessDepth(v);
@@ -1896,7 +1940,12 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Afficher HUD de performances Metal'),
+                title: Text(
+                  _tr(
+                    'Afficher HUD de performances Metal',
+                    'Show Metal performance HUD',
+                  ),
+                ),
                 value: _settings.showHud,
                 onChanged: (v) async {
                   await AzaharMetalInternalService.setShowHud(v);
@@ -1986,7 +2035,11 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Modèle (${_settings.isNew3ds ? 'New 3DS' : 'Old 3DS'}), région, langue et Fast Interpreter sont repris automatiquement depuis la section Système 3DS (Config/Azahar.json).',
+                _trf(
+                  'Modèle ({model}), région, langue et Fast Interpreter sont repris automatiquement depuis la section Système 3DS (Config/Azahar.json).',
+                  'Model ({model}), region, language, and Fast Interpreter are inherited automatically from the 3DS System section (Config/Azahar.json).',
+                  <String, Object?>{'model': modelLabel},
+                ),
                 style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
               ),
             ],

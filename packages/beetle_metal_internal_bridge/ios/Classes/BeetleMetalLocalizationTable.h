@@ -12,6 +12,7 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BeetleMetal
     dispatch_once(&once, ^{
         values = @{
         @"de": @{
+            @"MetalFX Frame Interpolation": @"MetalFX Frame-Interpolation",
             @"%d%%": @"%d %%",
             @"%lu active ›": @"%lu aktiv ›",
             @"%lu cheat(s) imported (disabled).": @"%lu Cheat(s) importiert (deaktiviert).",
@@ -206,6 +207,7 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BeetleMetal
             @"iOS 26+ · GPU optical flow": @"iOS 26+ · Optischer Fluss (GPU)",
         },
         @"es": @{
+            @"MetalFX Frame Interpolation": @"Interpolación de fotogramas MetalFX",
             @"%d%%": @"%d %%",
             @"%lu active ›": @"%lu activos ›",
             @"%lu cheat(s) imported (disabled).": @"%lu truco(s) importado(s) (desactivados).",
@@ -400,6 +402,7 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BeetleMetal
             @"iOS 26+ · GPU optical flow": @"iOS 26+ · flujo óptico GPU",
         },
         @"it": @{
+            @"MetalFX Frame Interpolation": @"Interpolazione fotogrammi MetalFX",
             @"%d%%": @"%d%%",
             @"%lu active ›": @"%lu attivi ›",
             @"%lu cheat(s) imported (disabled).": @"%lu trucco/i importato/i (disattivati).",
@@ -594,6 +597,7 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BeetleMetal
             @"iOS 26+ · GPU optical flow": @"iOS 26+ · flusso ottico GPU",
         },
         @"pt": @{
+            @"MetalFX Frame Interpolation": @"Interpolação de fotogramas MetalFX",
             @"%d%%": @"%d%%",
             @"%lu active ›": @"%lu ativos ›",
             @"%lu cheat(s) imported (disabled).": @"%lu código(s) importado(s) (desativados).",
@@ -788,6 +792,7 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BeetleMetal
             @"iOS 26+ · GPU optical flow": @"iOS 26+ · fluxo óptico da GPU",
         },
         @"ru": @{
+            @"MetalFX Frame Interpolation": @"Интерполяция кадров MetalFX",
             @"%d%%": @"%d%%",
             @"%lu active ›": @"%lu актив. ›",
             @"%lu cheat(s) imported (disabled).": @"Импортировано читов: %lu (выключены).",
@@ -982,6 +987,7 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BeetleMetal
             @"iOS 26+ · GPU optical flow": @"iOS 26+ · оптический поток GPU",
         },
         @"id": @{
+            @"MetalFX Frame Interpolation": @"Interpolasi Frame MetalFX",
             @"%d%%": @"%d%%",
             @"%lu active ›": @"%lu aktif ›",
             @"%lu cheat(s) imported (disabled).": @"%lu cheat diimpor (dinonaktifkan).",
@@ -1176,6 +1182,7 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BeetleMetal
             @"iOS 26+ · GPU optical flow": @"iOS 26+ · aliran optik GPU",
         },
         @"ja": @{
+            @"MetalFX Frame Interpolation": @"MetalFX フレーム補間",
             @"%d%%": @"%d%%",
             @"%lu active ›": @"%lu 件有効 ›",
             @"%lu cheat(s) imported (disabled).": @"%lu 件のチートを読み込みました（無効）。",
@@ -1370,6 +1377,7 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BeetleMetal
             @"iOS 26+ · GPU optical flow": @"iOS 26+ · GPU オプティカルフロー",
         },
         @"ko": @{
+            @"MetalFX Frame Interpolation": @"MetalFX 프레임 보간",
             @"%d%%": @"%d%%",
             @"%lu active ›": @"%lu개 활성 ›",
             @"%lu cheat(s) imported (disabled).": @"치트 %lu개 가져옴(비활성).",
@@ -1564,6 +1572,7 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BeetleMetal
             @"iOS 26+ · GPU optical flow": @"iOS 26+ · GPU 광학 흐름",
         },
         @"zh": @{
+            @"MetalFX Frame Interpolation": @"MetalFX 帧插值",
             @"%d%%": @"%d%%",
             @"%lu active ›": @"%lu 个已启用 ›",
             @"%lu cheat(s) imported (disabled).": @"已导入 %lu 个金手指（未启用）。",
@@ -1758,6 +1767,7 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* BeetleMetal
             @"iOS 26+ · GPU optical flow": @"iOS 26+ · GPU 光流",
         },
         @"zh_Hant": @{
+            @"MetalFX Frame Interpolation": @"MetalFX 影格插補",
             @"%d%%": @"%d%%",
             @"%lu active ›": @"%lu 個已啟用 ›",
             @"%lu cheat(s) imported (disabled).": @"已匯入 %lu 個金手指（未啟用）。",

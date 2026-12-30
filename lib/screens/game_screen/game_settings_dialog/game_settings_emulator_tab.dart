@@ -25,6 +25,7 @@ import 'package:neostation/screens/libretro/libretro_n64_metal_settings_screen.d
 import 'package:neostation/services/mupen_metal_internal_service.dart';
 import 'package:neostation/widgets/libretro_engine_panel.dart';
 import 'package:neostation/widgets/armsx2_texture_panel.dart';
+import 'package:neostation/l10n/metal_settings_locale.dart';
 import 'package:neostation/screens/armsx2/armsx2_metal_settings_screen.dart';
 import 'package:neostation/l10n/xenia_locale.dart';
 import 'package:neostation/screens/xenia/xenia_settings_screen.dart';
@@ -574,10 +575,6 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
         );
       }
       if (_hasArmsx2MetalSettings) {
-        final isFr = Localizations.localeOf(context)
-            .languageCode
-            .toLowerCase()
-            .startsWith('fr');
         return SingleChildScrollView(
           controller: _scrollController,
           padding: EdgeInsets.all(12.r),
@@ -588,9 +585,11 @@ class GameSettingsEmulatorTabState extends State<GameSettingsEmulatorTab> {
               EmulatorRow(
                 key: const ValueKey('armsx2-metal-settings'),
                 isSelected: _selectedIndex == 0,
-                label: isFr
-                    ? 'Paramètres Metal & Vulkan'
-                    : 'Metal & Vulkan Settings',
+                label: MetalSettingsLocale.translate(
+                  context,
+                  'Metal & Vulkan Settings',
+                  'Paramètres Metal & Vulkan',
+                ),
                 isActive: false,
                 onTap: () {
                   SfxService().playNavSound();

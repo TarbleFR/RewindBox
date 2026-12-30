@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../l10n/console_manager_locale.dart';
 import '../../l10n/libretro_locale.dart';
+import '../../l10n/metal_settings_locale.dart';
 import '../../l10n/texture_catalog_locale.dart';
 import '../../services/texture_catalog_service.dart';
 import '../../models/system_model.dart';
@@ -1161,9 +1162,11 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
                 : () => Armsx2MetalSettingsScreen.open(context),
             icon: const Icon(Icons.auto_awesome_outlined),
             label: Text(
-              _locale.languageCode.toLowerCase().startsWith('fr')
-                  ? 'Paramètres Metal & Vulkan'
-                  : 'Metal & Vulkan Settings',
+              MetalSettingsLocale.translate(
+                context,
+                'Metal & Vulkan Settings',
+                'Paramètres Metal & Vulkan',
+              ),
             ),
           ),
         ),
@@ -1222,7 +1225,13 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
                         ),
                       ),
               icon: const Icon(Icons.auto_awesome_outlined),
-              label: const Text('Metal & Upscale Studio'),
+              label: Text(
+                MetalSettingsLocale.translate(
+                  context,
+                  'Metal & Upscale Studio',
+                  'Studio Metal & Upscale',
+                ),
+              ),
             ),
           ),
         if (console.id == 'nds' || console.id == 'ds')
@@ -1238,9 +1247,11 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
                       ),
               icon: const Icon(Icons.auto_awesome_outlined),
               label: Text(
-                _locale.languageCode.toLowerCase().startsWith('fr')
-                    ? 'Metal 4 & Graphismes'
-                    : 'Metal 4 & Graphics',
+                MetalSettingsLocale.translate(
+                  context,
+                  'Metal 4 & Graphics',
+                  'Metal 4 & Graphismes',
+                ),
               ),
             ),
           ),
@@ -1257,9 +1268,11 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
                       ),
               icon: const Icon(Icons.auto_awesome_outlined),
               label: Text(
-                _locale.languageCode.toLowerCase().startsWith('fr')
-                    ? 'Metal 4 & Graphismes'
-                    : 'Metal 4 & Graphics',
+                MetalSettingsLocale.translate(
+                  context,
+                  'Metal 4 & Graphics',
+                  'Metal 4 & Graphismes',
+                ),
               ),
             ),
           ),

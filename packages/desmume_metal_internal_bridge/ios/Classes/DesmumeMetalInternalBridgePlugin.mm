@@ -2814,7 +2814,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         }
     }
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:@"Metal Frame Interpolation"
+        rowWithTitle:DMMLoc(self.localeTag, @"Interpolation d’images Metal", @"Metal Frame Interpolation")
               detail:fiStateDetail
          destructive:NO handler:^{
         __strong __typeof__(weakSelf) s = weakSelf;
@@ -2829,7 +2829,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     }]];
 
     RBDesmumeMetalMenuRow* proMotionRow = [RBDesmumeMetalMenuRow
-        rowWithTitle:@"ProMotion 120 Hz (FI)"
+        rowWithTitle:DMMLoc(self.localeTag, @"ProMotion 120 Hz (FI)", @"ProMotion 120 Hz (FI)")
               detail:(screen120
                           ? (c.frameInterpTargetHz >= 100u ? @"120 Hz" : @"60 Hz")
                           : RBFoldableIncompatibleIPhoneLabel(self.localeTag))

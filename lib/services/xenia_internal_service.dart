@@ -945,6 +945,7 @@ abstract final class XeniaInternalService {
     'overlayOff',
     'overlaySimple',
     'overlayDetailed',
+    'touchControls',
     'appliesNow',
     'aspect',
     'aspectWide',

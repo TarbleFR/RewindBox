@@ -93,9 +93,9 @@ class _HinokiSettingsScreenState extends State<HinokiSettingsScreen> {
                   title: Text(t('renderer')),
                   trailing: DropdownButton<String>(
                     value: _values['backend-renderer'] ?? 'Metal',
-                    items: const [
-                      DropdownMenuItem(value: 'Metal', child: Text('Metal (native)')),
-                      DropdownMenuItem(value: 'Vulkan', child: Text('Vulkan (MoltenVK)')),
+                    items: [
+                      DropdownMenuItem(value: 'Metal', child: Text(t('rendererMetalNative'))),
+                      DropdownMenuItem(value: 'Vulkan', child: Text(t('rendererVulkanMoltenVk'))),
                     ],
                     onChanged: (v) {
                       if (v != null) _set('backend-renderer', v);

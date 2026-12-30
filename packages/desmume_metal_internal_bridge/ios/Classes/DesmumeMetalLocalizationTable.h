@@ -12,6 +12,8 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* DesmumeMeta
     dispatch_once(&once, ^{
         values = @{
         @"de": @{
+            @"Metal Frame Interpolation": @"Metal Frame-Interpolation",
+            @"ProMotion 120 Hz (FI)": @"ProMotion 120 Hz (FI)",
             @"Texture Filter": @"Texturfilter",
             @"Automatic (RewindBox)": @"Automatisch (RewindBox)",
             @"Anime4K HD": @"Anime4K HD",
@@ -158,6 +160,8 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* DesmumeMeta
             @"Settings saved for this game": @"Einstellungen für dieses Spiel gespeichert",
         },
         @"es": @{
+            @"Metal Frame Interpolation": @"Interpolación de fotogramas Metal",
+            @"ProMotion 120 Hz (FI)": @"ProMotion 120 Hz (FI)",
             @"Texture Filter": @"Filtro de texturas",
             @"Automatic (RewindBox)": @"Automático (RewindBox)",
             @"Anime4K HD": @"Anime4K HD",
@@ -304,6 +308,8 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* DesmumeMeta
             @"Settings saved for this game": @"Ajustes guardados para este juego",
         },
         @"it": @{
+            @"Metal Frame Interpolation": @"Interpolazione fotogrammi Metal",
+            @"ProMotion 120 Hz (FI)": @"ProMotion 120 Hz (FI)",
             @"Texture Filter": @"Filtro texture",
             @"Automatic (RewindBox)": @"Automatico (RewindBox)",
             @"Anime4K HD": @"Anime4K HD",
@@ -450,6 +456,8 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* DesmumeMeta
             @"Settings saved for this game": @"Impostazioni salvate per questo gioco",
         },
         @"pt": @{
+            @"Metal Frame Interpolation": @"Interpolação de fotogramas Metal",
+            @"ProMotion 120 Hz (FI)": @"ProMotion 120 Hz (FI)",
             @"Texture Filter": @"Filtro de texturas",
             @"Automatic (RewindBox)": @"Automático (RewindBox)",
             @"Anime4K HD": @"Anime4K HD",
@@ -596,6 +604,8 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* DesmumeMeta
             @"Settings saved for this game": @"Configurações salvas para este jogo",
         },
         @"ru": @{
+            @"Metal Frame Interpolation": @"Интерполяция кадров Metal",
+            @"ProMotion 120 Hz (FI)": @"ProMotion 120 Гц (FI)",
             @"Texture Filter": @"Фильтр текстур",
             @"Automatic (RewindBox)": @"Автоматически (RewindBox)",
             @"Anime4K HD": @"Anime4K HD",
@@ -742,6 +752,8 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* DesmumeMeta
             @"Settings saved for this game": @"Настройки сохранены для этой игры",
         },
         @"id": @{
+            @"Metal Frame Interpolation": @"Interpolasi Frame Metal",
+            @"ProMotion 120 Hz (FI)": @"ProMotion 120 Hz (FI)",
             @"Texture Filter": @"Filter Tekstur",
             @"Automatic (RewindBox)": @"Otomatis (RewindBox)",
             @"Anime4K HD": @"Anime4K HD",
@@ -888,6 +900,8 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* DesmumeMeta
             @"Settings saved for this game": @"Pengaturan disimpan untuk gim ini",
         },
         @"ja": @{
+            @"Metal Frame Interpolation": @"Metal フレーム補間",
+            @"ProMotion 120 Hz (FI)": @"ProMotion 120 Hz (FI)",
             @"Texture Filter": @"テクスチャフィルター",
             @"Automatic (RewindBox)": @"自動（RewindBox）",
             @"Anime4K HD": @"Anime4K HD",
@@ -1034,6 +1048,8 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* DesmumeMeta
             @"Settings saved for this game": @"このゲーム専用の設定として保存されます",
         },
         @"ko": @{
+            @"Metal Frame Interpolation": @"Metal 프레임 보간",
+            @"ProMotion 120 Hz (FI)": @"ProMotion 120 Hz (FI)",
             @"Texture Filter": @"텍스처 필터",
             @"Automatic (RewindBox)": @"자동 (RewindBox)",
             @"Anime4K HD": @"Anime4K HD",
@@ -1180,6 +1196,8 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* DesmumeMeta
             @"Settings saved for this game": @"이 게임 전용 설정으로 저장됩니다",
         },
         @"zh": @{
+            @"Metal Frame Interpolation": @"Metal 帧插值",
+            @"ProMotion 120 Hz (FI)": @"ProMotion 120 Hz (FI)",
             @"Texture Filter": @"纹理滤镜",
             @"Automatic (RewindBox)": @"自动（RewindBox）",
             @"Anime4K HD": @"Anime4K HD",
@@ -1326,6 +1344,8 @@ static NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* DesmumeMeta
             @"Settings saved for this game": @"设置将针对此游戏单独保存",
         },
         @"zh_Hant": @{
+            @"Metal Frame Interpolation": @"Metal 影格插補",
+            @"ProMotion 120 Hz (FI)": @"ProMotion 120 Hz (FI)",
             @"Texture Filter": @"紋理濾鏡",
             @"Automatic (RewindBox)": @"自動（RewindBox）",
             @"Anime4K HD": @"Anime4K HD",

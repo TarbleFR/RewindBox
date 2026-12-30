@@ -2780,7 +2780,7 @@ static NSString* AspectModeLabel(uint32_t m, NSString* loc) {
     offRow.checked = !fiOn;
 
     RBBeetleMetalMenuRow* mfxFiRow = [RBBeetleMetalMenuRow
-        rowWithTitle:@"MetalFX Frame Interpolation"
+        rowWithTitle:BMLoc(loc, @"Interpolation d’images MetalFX", @"MetalFX Frame Interpolation")
               detail:(fiSupported ? BMLoc(loc, @"iOS 26+ · flux optique GPU", @"iOS 26+ · GPU optical flow")
                                   : BMLoc(loc, @"Indisponible (iOS 26+)", @"Unavailable (iOS 26+)"))
          destructive:NO
@@ -2841,7 +2841,7 @@ static NSString* AspectModeLabel(uint32_t m, NSString* loc) {
 
     RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
     page.localeTag = loc;
-    page.title = @"Frame Interpolation";
+    page.title = BMLoc(loc, @"Interpolation d’images", @"Frame Interpolation");
     page.sections = @[
         @{ @"title" : BMLoc(loc, @"Interpolation d’images", @"Frame Interpolation"), @"rows" : @[ offRow, mfxFiRow ] },
         @{ @"title" : BMLoc(loc, @"Fréquence cible", @"Target Refresh Rate"), @"rows" : @[ hz60Row, hz120Row ] },
@@ -3479,7 +3479,7 @@ static NSString* AspectModeLabel(uint32_t m, NSString* loc) {
             [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
             [s reloadMenuData];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Frame Interpolation"
+        [RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Interpolation d’images", @"Frame Interpolation")
                                     detail:(g.frame_interp_mode != NEO_PS1_FI_OFF
                                                 ? [NSString stringWithFormat:@"MetalFX · %u Hz ›",
                                                    g.frame_interp_target_hz >= 100 ? 120u : 60u]
@@ -3577,7 +3577,7 @@ static NSString* AspectModeLabel(uint32_t m, NSString* loc) {
         [s->_menuNav pushViewController:raVC animated:YES];
     }]];
     NSString* activeSkinLabel = _skinOverlay.activeSkinName ?: BMLoc(loc, @"Par défaut", @"Default");
-    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Skins & Overlays"
+    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:BMLoc(loc, @"Skins & Overlays", @"Skins & Overlays")
                                                    detail:[activeSkinLabel stringByAppendingString:@" ›"]
                                               destructive:NO
                                                   handler:^{

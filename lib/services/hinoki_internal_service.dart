@@ -283,6 +283,8 @@ abstract final class HinokiInternalService {
       'renderer': HinokiLocale.forLocale(uiLocale, 'renderer'),
       'on': HinokiLocale.forLocale(uiLocale, 'on'),
       'off': HinokiLocale.forLocale(uiLocale, 'off'),
+      'simple': HinokiLocale.forLocale(uiLocale, 'simple'),
+      'detailed': HinokiLocale.forLocale(uiLocale, 'detailed'),
     };
 
     final sub = HinokiInternalBridge.settingChanges.listen((change) {

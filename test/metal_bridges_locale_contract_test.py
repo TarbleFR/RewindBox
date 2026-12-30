@@ -213,10 +213,13 @@ def main() -> None:
                     keys.add(m.group(2))
             check_key_coverage(f"{name}_table", keys, tables, errors)
 
-    # 2. Check ARMSX2InGameLocalization.mm covers all ARMSX2MenuText keys across all 10 non-EN/FR locales.
+    # 2. Check ARMSX2InGameLocalization.mm covers all ARMSX2MenuText, ARMSX2LocalizedText, and [controller en:fr:] keys across all 10 non-EN/FR locales.
     arms_menu = (ROOT / "packages/armsx2_internal_bridge/ios/Classes/Armsx2SessionMenu.mm").read_text(encoding="utf-8")
+    arms_plugin = (ROOT / "packages/armsx2_internal_bridge/ios/Classes/Armsx2InternalBridgePlugin.mm").read_text(encoding="utf-8")
     arms_loc = (ROOT / "packages/armsx2_internal_bridge/ios/Classes/ARMSX2InGameLocalization.mm").read_text(encoding="utf-8")
     arms_keys = set(re.findall(r'ARMSX2MenuText\(\s*@"((?:[^"\\]|\\.)*)"\s*,', arms_menu))
+    arms_keys |= set(re.findall(r'ARMSX2LocalizedText\(\s*@"((?:[^"\\]|\\.)*)"\s*,', arms_menu))
+    arms_keys |= set(re.findall(r'\[controller\s+en:\s*@"((?:[^"\\]|\\.)*)"\s+fr:', arms_plugin))
     arms_tables = parse_objc_locale_tables(arms_loc)
     check_key_coverage("armsx2_table", arms_keys, arms_tables, errors)
 
@@ -250,7 +253,7 @@ def main() -> None:
     if '== "fr"' in melonx_vc:
         errors.append("MeloNXMetalSessionViewController.swift: isFr == fr check remains")
 
-    # 6. Check lib/l10n/metal_settings_locale.dart covers all _tr and format keys across the 3 Dart Metal screens.
+    # 6. Check lib/l10n/metal_settings_locale.dart covers all _tr/_trf and button keys across the 5 Metal Dart screens.
     dart_loc_path = ROOT / "lib/l10n/metal_settings_locale.dart"
     if not dart_loc_path.is_file():
         errors.append("Missing lib/l10n/metal_settings_locale.dart")
@@ -260,52 +263,70 @@ def main() -> None:
         dart_keys: set[str] = {
             "Imported Core ML model: {name}",
             "Done: {processed} upscaled, {skipped} cached, {failed} failed.",
+            "Metal & Vulkan Settings",
+            "Metal 4 & Graphics",
+            "Metal & Upscale Studio",
         }
         for rel in (
             "lib/screens/armsx2/armsx2_metal_settings_screen.dart",
             "lib/screens/libretro/libretro_ds_metal_settings_screen.dart",
             "lib/screens/libretro/libretro_ps1_metal_settings_screen.dart",
+            "lib/screens/libretro/libretro_n64_metal_settings_screen.dart",
+            "lib/screens/libretro/libretro_3ds_system_screen.dart",
         ):
             t = (ROOT / rel).read_text(encoding="utf-8")
-            idx = 0
-            while True:
-                pos = t.find("_tr(", idx)
-                if pos == -1:
-                    break
-                if t[max(0, pos - 7) : pos] == "String ":
-                    idx = pos + 4
-                    continue
-                p = pos + 4
-                while p < len(t) and t[p].isspace():
+            for fn_name in ("_tr(", "_trf("):
+                idx = 0
+                while True:
+                    pos = t.find(fn_name, idx)
+                    if pos == -1:
+                        break
+                    if t[max(0, pos - 7) : pos] == "String ":
+                        idx = pos + len(fn_name)
+                        continue
+                    p = pos + len(fn_name)
+                    parts1: list[str] = []
+                    while True:
+                        while p < len(t) and t[p].isspace():
+                            p += 1
+                        m1 = dart_str_re.match(t, p)
+                        if not m1:
+                            break
+                        parts1.append(m1.group(0))
+                        p = m1.end()
+                    if not parts1:
+                        idx = pos + len(fn_name)
+                        continue
+                    while p < len(t) and t[p].isspace():
+                        p += 1
+                    if p >= len(t) or t[p] != ",":
+                        idx = pos + len(fn_name)
+                        continue
                     p += 1
-                m1 = dart_str_re.match(t, p)
-                if not m1:
-                    idx = pos + 4
-                    continue
-                p = m1.end()
-                while p < len(t) and t[p].isspace():
-                    p += 1
-                if p >= len(t) or t[p] != ",":
-                    idx = pos + 4
-                    continue
-                p += 1
-                while p < len(t) and t[p].isspace():
-                    p += 1
-                m2 = dart_str_re.match(t, p)
-                if not m2:
-                    idx = pos + 4
-                    continue
-                s = m2.group(0)
-                q = s[0]
-                en = s[1:-1].replace("\\" + q, q).replace("\\\\", "\\")
-                dart_keys.add(en)
-                idx = m2.end()
+                    parts2: list[str] = []
+                    while True:
+                        while p < len(t) and t[p].isspace():
+                            p += 1
+                        m2 = dart_str_re.match(t, p)
+                        if not m2:
+                            break
+                        parts2.append(m2.group(0))
+                        p = m2.end()
+                    if not parts2:
+                        idx = pos + len(fn_name)
+                        continue
+                    en = "".join(
+                        s[1:-1].replace("\\" + s[0], s[0]).replace("\\\\", "\\")
+                        for s in parts2
+                    )
+                    dart_keys.add(en)
+                    idx = p
         check_key_coverage("metal_settings_locale", dart_keys, dart_tables, errors)
 
     if errors:
         raise SystemExit("FAIL:\n" + "\n".join(f"  - {e}" for e in errors))
 
-    print("PASS: all 10 consoles, shared HUD, and 3 Metal Dart settings screens verified in 12 locales")
+    print("PASS: all 10 consoles, shared HUD, and 5 Metal Dart settings screens verified in 12 locales")
 
 
 if __name__ == "__main__":

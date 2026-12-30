@@ -615,6 +615,8 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* ARMSX2Supplemental
         @"The patch catalogue could not be read. Reopen this menu to retry.": @"Impossible de lire le catalogue de patches. Rouvrez ce menu pour réessayer."
       },
       @"de": @{
+        @"Saved. Will apply on next launch.": @"Gespeichert. Wird beim nächsten Start angewendet.",
+        @"Graphics setting updated.": @"Grafikeinstellung aktualisiert.",
         @"%@ unlabelled commands": @"%@ unbenannte Befehle",
         @"%@ · CRC %@\nActive: %@ patches, %@ cheats.": @"%@ · CRC %@\nAktiv: %@ Patches, %@ Cheats.",
         @"Loading…": @"Wird geladen…",
@@ -654,6 +656,8 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* ARMSX2Supplemental
         @"Unsynchronized": @"Unsynchronisiert"
       },
       @"es": @{
+        @"Saved. Will apply on next launch.": @"Guardado. Se aplicará en el próximo inicio.",
+        @"Graphics setting updated.": @"Ajuste gráfico actualizado.",
         @"%@ unlabelled commands": @"%@ comandos sin nombre",
         @"%@ · CRC %@\nActive: %@ patches, %@ cheats.": @"%@ · CRC %@\nActivos: %@ parches, %@ trucos.",
         @"Loading…": @"Cargando…",
@@ -693,6 +697,8 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* ARMSX2Supplemental
         @"Unsynchronized": @"Sin sincronizar"
       },
       @"it": @{
+        @"Saved. Will apply on next launch.": @"Salvato. Verrà applicato al prossimo avvio.",
+        @"Graphics setting updated.": @"Impostazione grafica aggiornata.",
         @"%@ unlabelled commands": @"%@ comandi senza nome",
         @"%@ · CRC %@\nActive: %@ patches, %@ cheats.": @"%@ · CRC %@\nAttivi: %@ patch, %@ trucchi.",
         @"Loading…": @"Caricamento…",
@@ -732,6 +738,8 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* ARMSX2Supplemental
         @"Unsynchronized": @"Non sincronizzato"
       },
       @"pt": @{
+        @"Saved. Will apply on next launch.": @"Guardado. Será aplicado no próximo arranque.",
+        @"Graphics setting updated.": @"Definição gráfica atualizada.",
         @"%@ unlabelled commands": @"%@ comandos sem nome",
         @"%@ · CRC %@\nActive: %@ patches, %@ cheats.": @"%@ · CRC %@\nAtivos: %@ patches, %@ cheats.",
         @"Loading…": @"A carregar…",
@@ -771,6 +779,8 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* ARMSX2Supplemental
         @"Unsynchronized": @"Não sincronizado"
       },
       @"ru": @{
+        @"Saved. Will apply on next launch.": @"Сохранено. Применится при следующем запуске.",
+        @"Graphics setting updated.": @"Настройка графики обновлена.",
         @"%@ unlabelled commands": @"%@ команд без названия",
         @"%@ · CRC %@\nActive: %@ patches, %@ cheats.": @"%@ · CRC %@\nАктивно: патчей %@, читов %@.",
         @"Loading…": @"Загрузка…",
@@ -810,6 +820,8 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* ARMSX2Supplemental
         @"Unsynchronized": @"Без синхронизации"
       },
       @"id": @{
+        @"Saved. Will apply on next launch.": @"Tersimpan. Akan berlaku pada peluncuran berikutnya.",
+        @"Graphics setting updated.": @"Pengaturan grafis diperbarui.",
         @"%@ unlabelled commands": @"%@ perintah tanpa nama",
         @"%@ · CRC %@\nActive: %@ patches, %@ cheats.": @"%@ · CRC %@\nAktif: %@ patch, %@ cheat.",
         @"Loading…": @"Memuat…",
@@ -849,6 +861,8 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* ARMSX2Supplemental
         @"Unsynchronized": @"Tidak Disinkronkan"
       },
       @"ja": @{
+        @"Saved. Will apply on next launch.": @"保存しました。次回の起動時に適用されます。",
+        @"Graphics setting updated.": @"グラフィック設定を更新しました。",
         @"%@ unlabelled commands": @"名前なしコマンド %@ 件",
         @"%@ · CRC %@\nActive: %@ patches, %@ cheats.": @"%@ · CRC %@\n有効: パッチ %@ 件、チート %@ 件。",
         @"Loading…": @"読み込み中…",
@@ -888,6 +902,8 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* ARMSX2Supplemental
         @"Unsynchronized": @"非同期（未同期）"
       },
       @"ko": @{
+        @"Saved. Will apply on next launch.": @"저장되었습니다. 다음 실행 시 적용됩니다.",
+        @"Graphics setting updated.": @"그래픽 설정이 업데이트되었습니다.",
         @"%@ unlabelled commands": @"이름 없는 명령 %@개",
         @"%@ · CRC %@\nActive: %@ patches, %@ cheats.": @"%@ · CRC %@\n활성: 패치 %@개, 치트 %@개.",
         @"Loading…": @"불러오는 중…",
@@ -927,6 +943,8 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* ARMSX2Supplemental
         @"Unsynchronized": @"비동기화"
       },
       @"zh": @{
+        @"Saved. Will apply on next launch.": @"已保存。将在下次启动时生效。",
+        @"Graphics setting updated.": @"图形设置已更新。",
         @"%@ unlabelled commands": @"%@ 条未命名命令",
         @"%@ · CRC %@\nActive: %@ patches, %@ cheats.": @"%@ · CRC %@\n已启用：%@ 个补丁，%@ 个作弊项。",
         @"Loading…": @"正在加载…",
@@ -966,6 +984,8 @@ NSDictionary<NSString*, NSDictionary<NSString*, NSString*>*>* ARMSX2Supplemental
         @"Unsynchronized": @"未同步"
       },
       @"zh_Hant": @{
+        @"Saved. Will apply on next launch.": @"已儲存。將於下次啟動時套用。",
+        @"Graphics setting updated.": @"圖形設定已更新。",
         @"%@ unlabelled commands": @"%@ 條未命名指令",
         @"%@ · CRC %@\nActive: %@ patches, %@ cheats.": @"%@ · CRC %@\n已啟用：%@ 個補丁，%@ 個作弊項目。",
         @"Loading…": @"載入中…",

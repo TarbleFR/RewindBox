@@ -50,7 +50,10 @@ def main():
         "game_box_locale.dart",
         "enhancements_locale.dart",
         "ra_recognition_locale.dart",
-        "rewindbox_center_locale.dart"
+        "rewindbox_center_locale.dart",
+        "dolphin_netplay_locale.dart",
+        "hinoki_locale.dart",
+        "xenia_locale.dart"
     ):
         require_locales(L10N / name)
 
