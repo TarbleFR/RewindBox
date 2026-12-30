@@ -1,0 +1,92 @@
+RewindBox (patch 0587): cap active-3D off-submit MSL compiles to 1 serial urgent_q lane and promote awaited bg flights
+
+Seg 110 (Fire Emblem 04007EF01F8AE000, IPA 1002): during active 3D at thermal=0,
+0577/0539 backlog par2 (pending >= 4) plus 0585 rb_scene_direct allowed 2 concurrent
+USER_INITIATED MTLCompilerService compiles plus rb_msl_bg_enter nonstop (other=25-43%
+vs 19% baseline), dragging E-cores from 1.40-1.42 GHz down to 1.21-1.33 GHz under
+sustained-execution=1 (F2100: 14.85 s msl_source, 43.6 ms fw, 22.34 FPS vs F2400:
+3.4 ms msl_source, +2.5% draws, +6.8 ms GPU, 37.4 ms fw [-6.2 ms/f], 25.85 FPS).
+Bypassing urgent_q also left flight->queued=0, disabling 0491 holBypass, while
+rb_measure_source did not route submit-awaited bg_gated flights onto submit_q.
+- Restore rb_scene_msl_cap() to 1 during active 3D while keeping 2x parallelism outside 3D.
+- Route active-3D claimed compiles through serial urgent_q (preserving 0491 holBypass and
+  0585 exec_builder / submit_waiters promotion to submit_q).
+- Route rb_measure_source() through rb_high_qos_msl_compile() when submit_waiters > 0.
+- Opt-out: S2A_RB_ACTIVE3D_SINGLE_MSL=0.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 40e7d0a..e6e633c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -15528,6 +15528,20 @@ static int rb_urgent_exec_override_on(void) {
+     }
+     return r;
+ }
++// RewindBox (patch 0587): cap active-3D off-submit MSL compiles to 1 serial urgent_q
++// lane (disabling 0577/0539 backlog par2 and 0585 rb_scene_direct during active 3D) so
++// MTLCompilerService never burns 2+ cores (Seg 110 F2100: other=25%, 1.26 GHz, -6.2 ms/f)
++// and flight->queued=1 restores 0491 holBypass. Opt-out: S2A_RB_ACTIVE3D_SINGLE_MSL=0.
++static int rb_active3d_single_msl_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_ACTIVE3D_SINGLE_MSL");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static unsigned rb_obs_pending_now(void);
+ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *src,
+                                               MTLCompileOptions *options, NSError **error,
+@@ -15548,10 +15562,13 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+     // bounded by rb_claim_scene_msl) or in cool pre-3D/idle / Fair backlog; keep strict
+     // serialization at Serious+ (>= 2) or live first-use waits.
+     int rb_th = rb_cached_thermal();
++    const BOOL active3d = (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) != 0;
++    const BOOL single3d = active3d && rb_active3d_single_msl_on();
+     BOOL rb_par2_nom = (rb_th == 0 && !rb_bulk_busy() && !rb_gpu_active());
+     BOOL rb_par2_fair = (rb_urgent_fair_par2_on() && rb_th <= 1 &&
+-                         (!rb_gpu_active() || rb_obs_pending_now() >= 4u));
+-    BOOL rb_scene_direct = execFix && t_rb_scene_msl_claimed && rb_th <= 1 &&
++                         (!rb_gpu_active() || (!single3d && rb_obs_pending_now() >= 4u)) &&
++                         (!single3d || !rb_bulk_busy()));
++    BOOL rb_scene_direct = execFix && !single3d && t_rb_scene_msl_claimed && rb_th <= 1 &&
+                            !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed);
+     if (!effSubmit && qc == QOS_CLASS_USER_INITIATED &&
+         (rb_scene_direct || (rb_urgent_par2_on() && (rb_par2_nom || rb_par2_fair) && !rb_fu_burst_active()))) {
+@@ -15659,7 +15676,10 @@ static id<MTLLibrary> rb_measure_source(id<MTLDevice> device,NSString *src,MTLCo
+     uint64_t start=bp_now();
+     int on_sub=on_sub_thread();
+     if (on_sub) atomic_fetch_add_explicit(&g_fu_waiting, 1, memory_order_acq_rel);
+-    int use_high_qos = (on_sub && rb_submit_msl_qos_on()) ||
++    int sub_waited = !on_sub && rb_urgent_exec_override_on() &&
++        ((t_rb_outer_flight && __atomic_load_n(&t_rb_outer_flight->submit_waiters, __ATOMIC_ACQUIRE) > 0) ||
++         (t_rb_lib_flight && __atomic_load_n(&t_rb_lib_flight->submit_waiters, __ATOMIC_ACQUIRE) > 0));
++    int use_high_qos = (on_sub && rb_submit_msl_qos_on()) || sub_waited ||
+                        (!on_sub && t_rb_msl_urgent && rb_obs_msl_qos_on() && rb_cached_thermal() <= 1);
+     id<MTLLibrary> lib = use_high_qos
+         ? rb_high_qos_msl_compile(device,src,options,error,on_sub)
+@@ -21711,15 +21731,17 @@ static NSMutableSet<NSString *> *g_rb_sh_failed; // g_shpre_mu (patch 0521)
+ // Shared by the two observed lanes and the exact sibling of a cold draw.
+ static _Atomic int g_rb_obs_msl_active;
+ static int rb_scene_msl_cap(void) {
+-    // RewindBox (patch 0462 / 0539 / 0577): match rb_high_qos_msl_compile() so Nominal
+-    // (thermal=0) also admits 2 urgent observed compiles during zone-entry backlogs
+-    // (pending >= 4) when no live submit wait is active; steady-state, Serious+, and
+-    // live first-use bursts remain strictly capped at 1.
++    // RewindBox (patch 0462 / 0539 / 0577 / 0587): cap active-3D urgent observed compiles
++    // strictly at 1 (preventing 2+ concurrent MTLCompilerService compiles from throttling
++    // E-cores under sustained-execution=1) while keeping 2x parallelism outside active 3D.
+     int th = rb_cached_thermal();
++    BOOL active3d = (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) != 0;
+     if (rb_urgent_par2_on() && !rb_fu_burst_active() &&
+         ((th == 0 && !rb_bulk_busy() && !rb_gpu_active()) ||
+          (th <= 1 && rb_urgent_fair_par2_on() &&
+-          (!rb_gpu_active() || rb_obs_pending_now() >= 4u)))) {
++          (!rb_active3d_single_msl_on()
++               ? (!rb_gpu_active() || rb_obs_pending_now() >= 4u)
++               : (!active3d && !rb_gpu_active()))))) {
+         return 2;
+     }
+     return 1;
