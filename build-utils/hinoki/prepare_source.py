@@ -84,12 +84,21 @@ def patch_metal_present(source: Path) -> None:
     text = path.read_text(encoding='utf-8')
     if 'NeoHinokiNotifyGuestSwap' in text:
         return
+    ns_anchor = 'namespace renderer::metal {'
+    decl = (
+        '#ifdef NEO_HINOKI_EMBEDDED_CORE\n'
+        'extern "C" void NeoHinokiNotifyGuestSwap(void) __attribute__((weak));\n'
+        '#endif\n\n'
+    )
+    if text.count(ns_anchor) != 1:
+        raise SystemExit('metal/present.mm: namespace renderer::metal anchor not found uniquely')
+    text = text.replace(ns_anchor, decl + ns_anchor, 1)
+
     anchor = '            if (after > 0.0)\n                [copy presentDrawable:drawable afterMinimumDuration:after];'
     hook = (
         '#ifdef NEO_HINOKI_EMBEDDED_CORE\n'
-        '            extern void NeoHinokiNotifyGuestSwap(void) __attribute__((weak));\n'
-        '            if (!synthetic && !generated && NeoHinokiNotifyGuestSwap)\n'
-        '                NeoHinokiNotifyGuestSwap();\n'
+        '            if (!synthetic && !generated && ::NeoHinokiNotifyGuestSwap)\n'
+        '                ::NeoHinokiNotifyGuestSwap();\n'
         '#endif\n'
     )
     if text.count(anchor) != 1:
