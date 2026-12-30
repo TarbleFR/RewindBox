@@ -5822,8 +5822,8 @@ private:
                                 clipPerSp[k] = float((sUU * sVC[k] - sUV * sUC[k]) / det);
                             }
                             const float aMin = -1.30f * rOrig;
-                            const float aMax =  7.50f * rOrig;
-                            const float bHalf = 2.10f * rOrig;
+                            const float aMax =  9.00f * rOrig;
+                            const float bHalf = 2.60f * rOrig;
                             const float cornerA[4] = {aMin, aMax, aMax, aMin};
                             const float cornerB[4] = {-bHalf, -bHalf, bHalf, bHalf};
                             const float minAllowW = std::max(mW * 0.20f, 0.05f);
@@ -6413,7 +6413,7 @@ private:
                 useClearImageShadowCatcher_ = false;
             } else {
                 const float rawSpan = std::max(std::max(maxX - minX, maxY - minY), sceneSpan * 0.10f) *
-                                      (isRacingTheme ? 1.08f : 1.16f);
+                                      (isRacingTheme ? 1.08f : ((isTheme4Exp && !shadowCatcherBatches_.empty()) ? 1.24f : 1.16f));
                 if (isRacingTheme) {
                     const float shrinkRate = 0.18f;
                     if (smoothShadowSpan_ <= 0.0f || rawSpan < smoothShadowSpan_ * 0.4f || rawSpan > smoothShadowSpan_ * 2.5f) {
@@ -6486,16 +6486,18 @@ private:
                     maxZ = std::max(maxZ, lz);
                     anyZ = true;
                 }
+                const bool hasBaseCasterZ = anyZ;
+                const float baseCasterMinZ = minZ;
+                const float baseCasterMaxZ = maxZ;
                 for (const CachedClipPos& sc : shadowCatcherClipPos_) {
                     float e[3];
                     toEye(sc, e);
-                    const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
-                    const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
-                    if (lx < cx - halfSpan * 1.25f || lx > cx + halfSpan * 1.25f ||
-                        ly < cy - halfSpan * 1.25f || ly > cy + halfSpan * 1.25f) {
-                        continue;
+                    float lz = e[0] * F[0] + e[1] * F[1] + e[2] * F[2];
+                    if (hasBaseCasterZ) {
+                        lz = std::clamp(lz,
+                                        baseCasterMinZ - maxSpan * 0.50f,
+                                        baseCasterMaxZ + std::max(maxSpan * 2.50f, sceneSpan * 1.20f));
                     }
-                    const float lz = e[0] * F[0] + e[1] * F[1] + e[2] * F[2];
                     minZ = std::min(minZ, lz);
                     maxZ = std::max(maxZ, lz);
                     anyZ = true;
@@ -6514,6 +6516,10 @@ private:
                             anyZ = true;
                         }
                     }
+                }
+                if (!shadowCatcherBatches_.empty() && anyZ) {
+                    const float baseMaxZ = hasBaseCasterZ ? baseCasterMaxZ : maxZ;
+                    maxZ = std::max(maxZ, baseMaxZ + std::max(maxSpan * 1.50f, sceneSpan * 0.65f));
                 }
                 if (isRpg3DEnvScene && anyZ) {
                     const float casterMaxZ = maxZ;
