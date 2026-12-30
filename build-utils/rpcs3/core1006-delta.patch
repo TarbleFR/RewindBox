@@ -68725,7 +68725,7 @@ index 9088421..6bf94b8 100644
  			{
  				spu_log.notice("SPU object cache: evicted the %u oldest objects (%u KiB) to stay within %u files and %u MiB", plan.remove.size(), plan.removed_bytes / 1024, object_cache::max_files, object_cache::max_bytes >> 20);
 diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
-index 5cdf309..68ca072 100644
+index 5cdf309..f33729a 100644
 --- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
 +++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
 @@ -17,6 +17,7 @@
@@ -69922,8 +69922,8 @@ index 5cdf309..68ca072 100644
 +		m_ir->SetInsertPoint(loop64_body);
 +		for (u64 k = 0; k < 64; k += 16)
 +		{
-+			auto* sptr = _ptr(base_src, m_ir->CreateAdd(off64, m_ir->getInt64(k)));
-+			auto* dptr = _ptr(base_dst, m_ir->CreateAdd(off64, m_ir->getInt64(k)));
++			auto* sptr = m_ir->CreatePtrAdd(base_src, m_ir->CreateAdd(off64, m_ir->getInt64(k)));
++			auto* dptr = m_ir->CreatePtrAdd(base_dst, m_ir->CreateAdd(off64, m_ir->getInt64(k)));
 +			m_ir->CreateAlignedStore(m_ir->CreateAlignedLoad(v16_ty, sptr, llvm::MaybeAlign{1}), dptr, llvm::MaybeAlign{1});
 +		}
 +		auto* off64_next = m_ir->CreateAdd(off64, m_ir->getInt64(64));
@@ -69942,8 +69942,8 @@ index 5cdf309..68ca072 100644
 +
 +		m_ir->SetInsertPoint(loop16_body);
 +		m_ir->CreateAlignedStore(
-+			m_ir->CreateAlignedLoad(v16_ty, _ptr(base_src, off16), llvm::MaybeAlign{1}),
-+			_ptr(base_dst, off16), llvm::MaybeAlign{1});
++			m_ir->CreateAlignedLoad(v16_ty, m_ir->CreatePtrAdd(base_src, off16), llvm::MaybeAlign{1}),
++			m_ir->CreatePtrAdd(base_dst, off16), llvm::MaybeAlign{1});
 +		auto* off16_next = m_ir->CreateAdd(off16, m_ir->getInt64(16));
 +		auto* rem16_next = m_ir->CreateSub(rem16, m_ir->getInt64(16));
 +		off16->addIncoming(off16_next, loop16_body);
@@ -69956,8 +69956,8 @@ index 5cdf309..68ca072 100644
 +
 +		m_ir->SetInsertPoint(copy8);
 +		m_ir->CreateAlignedStore(
-+			m_ir->CreateAlignedLoad(get_type<u64>(), _ptr(base_src, off16), llvm::MaybeAlign{1}),
-+			_ptr(base_dst, off16), llvm::MaybeAlign{1});
++			m_ir->CreateAlignedLoad(get_type<u64>(), m_ir->CreatePtrAdd(base_src, off16), llvm::MaybeAlign{1}),
++			m_ir->CreatePtrAdd(base_dst, off16), llvm::MaybeAlign{1});
 +		auto* off_a8 = m_ir->CreateAdd(off16, m_ir->getInt64(8));
 +		m_ir->CreateBr(chk4);
 +
@@ -69969,8 +69969,8 @@ index 5cdf309..68ca072 100644
 +
 +		m_ir->SetInsertPoint(copy4);
 +		m_ir->CreateAlignedStore(
-+			m_ir->CreateAlignedLoad(get_type<u32>(), _ptr(base_src, off4), llvm::MaybeAlign{1}),
-+			_ptr(base_dst, off4), llvm::MaybeAlign{1});
++			m_ir->CreateAlignedLoad(get_type<u32>(), m_ir->CreatePtrAdd(base_src, off4), llvm::MaybeAlign{1}),
++			m_ir->CreatePtrAdd(base_dst, off4), llvm::MaybeAlign{1});
 +		auto* off_a4 = m_ir->CreateAdd(off4, m_ir->getInt64(4));
 +		m_ir->CreateBr(chk2);
 +
@@ -69982,8 +69982,8 @@ index 5cdf309..68ca072 100644
 +
 +		m_ir->SetInsertPoint(copy2);
 +		m_ir->CreateAlignedStore(
-+			m_ir->CreateAlignedLoad(get_type<u16>(), _ptr(base_src, off2), llvm::MaybeAlign{1}),
-+			_ptr(base_dst, off2), llvm::MaybeAlign{1});
++			m_ir->CreateAlignedLoad(get_type<u16>(), m_ir->CreatePtrAdd(base_src, off2), llvm::MaybeAlign{1}),
++			m_ir->CreatePtrAdd(base_dst, off2), llvm::MaybeAlign{1});
 +		auto* off_a2 = m_ir->CreateAdd(off2, m_ir->getInt64(2));
 +		m_ir->CreateBr(chk1);
 +
@@ -69995,8 +69995,8 @@ index 5cdf309..68ca072 100644
 +
 +		m_ir->SetInsertPoint(copy1);
 +		m_ir->CreateStore(
-+			m_ir->CreateLoad(get_type<u8>(), _ptr(base_src, off1)),
-+			_ptr(base_dst, off1));
++			m_ir->CreateLoad(get_type<u8>(), m_ir->CreatePtrAdd(base_src, off1)),
++			m_ir->CreatePtrAdd(base_dst, off1));
 +		m_ir->CreateBr(done);
 +
 +		m_ir->SetInsertPoint(done);
