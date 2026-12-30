@@ -68725,7 +68725,7 @@ index 9088421..6bf94b8 100644
  			{
  				spu_log.notice("SPU object cache: evicted the %u oldest objects (%u KiB) to stay within %u files and %u MiB", plan.remove.size(), plan.removed_bytes / 1024, object_cache::max_files, object_cache::max_bytes >> 20);
 diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
-index 5cdf309..df6fbd1 100644
+index 5cdf309..68ca072 100644
 --- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
 +++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
 @@ -17,6 +17,7 @@
@@ -69879,36 +69879,36 @@ index 5cdf309..df6fbd1 100644
 +
 +		llvm::IRBuilder<>::InsertPointGuard guard(*m_ir);
 +		auto* fn = llvm::cast<llvm::Function>(m_module->getOrInsertFunction("spu_inline_memcpy_pa", get_ftype<void, u8*, u8*, u32>()).getCallee());
-+		fn->setLinkage(GlobalValue::InternalLinkage);
++		fn->setLinkage(llvm::GlobalValue::InternalLinkage);
 +		fn->addFnAttr(llvm::Attribute::NoInline);
 +		fn->addFnAttr(llvm::Attribute::NoUnwind);
 +		fn->addParamAttr(0, llvm::Attribute::NoAlias);
 +		fn->addParamAttr(0, llvm::Attribute::NonNull);
 +		fn->addParamAttr(1, llvm::Attribute::NoAlias);
 +		fn->addParamAttr(1, llvm::Attribute::NonNull);
-+		fn->setCallingConv(CallingConv::PreserveAll);
++		fn->setCallingConv(llvm::CallingConv::PreserveAll);
 +
 +		llvm::Value* base_dst = fn->getArg(0);
 +		llvm::Value* base_src = fn->getArg(1);
-+		llvm::Value* total_sz = m_ir->CreateZExt(fn->getArg(2), get_type<u64>());
 +
-+		auto* entry = BasicBlock::Create(m_context, "", fn);
-+		auto* loop64_hdr = BasicBlock::Create(m_context, "", fn);
-+		auto* loop64_body = BasicBlock::Create(m_context, "", fn);
-+		auto* loop16_hdr = BasicBlock::Create(m_context, "", fn);
-+		auto* loop16_body = BasicBlock::Create(m_context, "", fn);
-+		auto* tail_chk = BasicBlock::Create(m_context, "", fn);
-+		auto* copy8 = BasicBlock::Create(m_context, "", fn);
-+		auto* chk4 = BasicBlock::Create(m_context, "", fn);
-+		auto* copy4 = BasicBlock::Create(m_context, "", fn);
-+		auto* chk2 = BasicBlock::Create(m_context, "", fn);
-+		auto* copy2 = BasicBlock::Create(m_context, "", fn);
-+		auto* chk1 = BasicBlock::Create(m_context, "", fn);
-+		auto* copy1 = BasicBlock::Create(m_context, "", fn);
-+		auto* done = BasicBlock::Create(m_context, "", fn);
++		auto* entry = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* loop64_hdr = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* loop64_body = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* loop16_hdr = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* loop16_body = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* tail_chk = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* copy8 = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* chk4 = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* copy4 = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* chk2 = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* copy2 = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* chk1 = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* copy1 = llvm::BasicBlock::Create(m_context, "", fn);
++		auto* done = llvm::BasicBlock::Create(m_context, "", fn);
 +
 +		auto* v16_ty = get_type<u8[16]>();
 +		m_ir->SetInsertPoint(entry);
++		llvm::Value* total_sz = m_ir->CreateZExt(fn->getArg(2), get_type<u64>());
 +		m_ir->CreateBr(loop64_hdr);
 +
 +		// 64-byte loop (pure IR, zero external calls -> only Q0-Q3 touched, Q8-Q31 preserved for free)
@@ -70015,12 +70015,12 @@ index 5cdf309..df6fbd1 100644
 +
 +		llvm::IRBuilder<>::InsertPointGuard guard(*m_ir);
 +		auto* fn = llvm::cast<llvm::Function>(m_module->getOrInsertFunction("spu_cold_memcpy_pa", get_ftype<void, u8*, u8*, u32>()).getCallee());
-+		fn->setLinkage(GlobalValue::InternalLinkage);
++		fn->setLinkage(llvm::GlobalValue::InternalLinkage);
 +		fn->addFnAttr(llvm::Attribute::Cold);
 +		fn->addFnAttr(llvm::Attribute::NoInline);
 +		fn->addFnAttr(llvm::Attribute::NoUnwind);
-+		fn->setCallingConv(CallingConv::PreserveAll);
-+		m_ir->SetInsertPoint(BasicBlock::Create(m_context, "", fn));
++		fn->setCallingConv(llvm::CallingConv::PreserveAll);
++		m_ir->SetInsertPoint(llvm::BasicBlock::Create(m_context, "", fn));
 +		call("spu_memcpy", &exec_spu_memcpy, fn->getArg(0), fn->getArg(1), fn->getArg(2));
 +		m_ir->CreateRetVoid();
 +		m_cold_memcpy_pa = fn;
@@ -70036,12 +70036,12 @@ index 5cdf309..df6fbd1 100644
 +
 +		llvm::IRBuilder<>::InsertPointGuard guard(*m_ir);
 +		auto* fn = llvm::cast<llvm::Function>(m_module->getOrInsertFunction("spu_cold_rdch_pa", get_ftype<u32, u8*, u32>()).getCallee());
-+		fn->setLinkage(GlobalValue::InternalLinkage);
++		fn->setLinkage(llvm::GlobalValue::InternalLinkage);
 +		fn->addFnAttr(llvm::Attribute::Cold);
 +		fn->addFnAttr(llvm::Attribute::NoInline);
 +		fn->addFnAttr(llvm::Attribute::NoUnwind);
-+		fn->setCallingConv(CallingConv::PreserveAll);
-+		m_ir->SetInsertPoint(BasicBlock::Create(m_context, "", fn));
++		fn->setCallingConv(llvm::CallingConv::PreserveAll);
++		m_ir->SetInsertPoint(llvm::BasicBlock::Create(m_context, "", fn));
 +		m_ir->CreateRet(call("spu_read_channel", &exec_rdch, fn->getArg(0), fn->getArg(1)));
 +		m_cold_rdch_pa = fn;
 +		return fn;
@@ -70056,12 +70056,12 @@ index 5cdf309..df6fbd1 100644
 +
 +		llvm::IRBuilder<>::InsertPointGuard guard(*m_ir);
 +		auto* fn = llvm::cast<llvm::Function>(m_module->getOrInsertFunction("spu_cold_wrch_pa", get_ftype<void, u8*, u32, u32>()).getCallee());
-+		fn->setLinkage(GlobalValue::InternalLinkage);
++		fn->setLinkage(llvm::GlobalValue::InternalLinkage);
 +		fn->addFnAttr(llvm::Attribute::Cold);
 +		fn->addFnAttr(llvm::Attribute::NoInline);
 +		fn->addFnAttr(llvm::Attribute::NoUnwind);
-+		fn->setCallingConv(CallingConv::PreserveAll);
-+		m_ir->SetInsertPoint(BasicBlock::Create(m_context, "", fn));
++		fn->setCallingConv(llvm::CallingConv::PreserveAll);
++		m_ir->SetInsertPoint(llvm::BasicBlock::Create(m_context, "", fn));
 +		call("spu_write_channel", &exec_wrch, fn->getArg(0), fn->getArg(1), fn->getArg(2));
 +		m_ir->CreateRetVoid();
 +		m_cold_wrch_pa = fn;
@@ -70077,12 +70077,12 @@ index 5cdf309..df6fbd1 100644
 +
 +		llvm::IRBuilder<>::InsertPointGuard guard(*m_ir);
 +		auto* fn = llvm::cast<llvm::Function>(m_module->getOrInsertFunction("spu_cold_mfc_cmd_pa", get_ftype<void, u8*>()).getCallee());
-+		fn->setLinkage(GlobalValue::InternalLinkage);
++		fn->setLinkage(llvm::GlobalValue::InternalLinkage);
 +		fn->addFnAttr(llvm::Attribute::Cold);
 +		fn->addFnAttr(llvm::Attribute::NoInline);
 +		fn->addFnAttr(llvm::Attribute::NoUnwind);
-+		fn->setCallingConv(CallingConv::PreserveAll);
-+		m_ir->SetInsertPoint(BasicBlock::Create(m_context, "", fn));
++		fn->setCallingConv(llvm::CallingConv::PreserveAll);
++		m_ir->SetInsertPoint(llvm::BasicBlock::Create(m_context, "", fn));
 +		call("spu_exec_mfc_cmd", &exec_mfc_cmd<false>, fn->getArg(0));
 +		m_ir->CreateRetVoid();
 +		m_cold_mfc_cmd_pa = fn;
@@ -70098,12 +70098,12 @@ index 5cdf309..df6fbd1 100644
 +
 +		llvm::IRBuilder<>::InsertPointGuard guard(*m_ir);
 +		auto* fn = llvm::cast<llvm::Function>(m_module->getOrInsertFunction("spu_cold_check_intr_pa", get_ftype<u32, u8*, u32>()).getCallee());
-+		fn->setLinkage(GlobalValue::InternalLinkage);
++		fn->setLinkage(llvm::GlobalValue::InternalLinkage);
 +		fn->addFnAttr(llvm::Attribute::Cold);
 +		fn->addFnAttr(llvm::Attribute::NoInline);
 +		fn->addFnAttr(llvm::Attribute::NoUnwind);
-+		fn->setCallingConv(CallingConv::PreserveAll);
-+		m_ir->SetInsertPoint(BasicBlock::Create(m_context, "", fn));
++		fn->setCallingConv(llvm::CallingConv::PreserveAll);
++		m_ir->SetInsertPoint(llvm::BasicBlock::Create(m_context, "", fn));
 +		m_ir->CreateRet(call("spu_check_interrupts", &exec_check_interrupts, fn->getArg(0), fn->getArg(1)));
 +		m_cold_check_intr_pa = fn;
 +		return fn;
@@ -70124,7 +70124,7 @@ index 5cdf309..df6fbd1 100644
 +#if defined(ARCH_ARM64) && defined(RPCS3_IOS)
 +		auto* rdch_pa = get_or_create_cold_rdch_pa();
 +		auto* val1 = m_ir->CreateCall(rdch_pa, {m_thread, m_ir->getInt32(op.ra)});
-+		val1->setCallingConv(CallingConv::PreserveAll);
++		val1->setCallingConv(llvm::CallingConv::PreserveAll);
 +#else
  		const auto val1 = call("spu_read_channel", &exec_rdch, m_thread, m_ir->getInt32(op.ra));
 +#endif
@@ -70262,7 +70262,7 @@ index 5cdf309..df6fbd1 100644
 +					if (!must_use_cpp_functions)
 +					{
 +						auto* mfc_pa = get_or_create_cold_mfc_cmd_pa();
-+						m_ir->CreateCall(mfc_pa, {m_thread})->setCallingConv(CallingConv::PreserveAll);
++						m_ir->CreateCall(mfc_pa, {m_thread})->setCallingConv(llvm::CallingConv::PreserveAll);
 +					}
 +					else
 +					{
@@ -70285,10 +70285,10 @@ index 5cdf309..df6fbd1 100644
 +						const auto after_copy = llvm::BasicBlock::Create(m_context, "", m_function);
 +						m_ir->CreateCondBr(m_ir->CreateICmpULE(sz32, m_ir->getInt32(0x4000)), fast_copy, slow_copy, m_md_likely);
 +						m_ir->SetInsertPoint(fast_copy);
-+						m_ir->CreateCall(get_or_create_spu_memcpy_pa(), {dst, src, sz32})->setCallingConv(CallingConv::PreserveAll);
++						m_ir->CreateCall(get_or_create_spu_memcpy_pa(), {dst, src, sz32})->setCallingConv(llvm::CallingConv::PreserveAll);
 +						m_ir->CreateBr(after_copy);
 +						m_ir->SetInsertPoint(slow_copy);
-+						m_ir->CreateCall(get_or_create_cold_memcpy_pa(), {dst, src, sz32})->setCallingConv(CallingConv::PreserveAll);
++						m_ir->CreateCall(get_or_create_cold_memcpy_pa(), {dst, src, sz32})->setCallingConv(llvm::CallingConv::PreserveAll);
 +						m_ir->CreateBr(after_copy);
 +						m_ir->SetInsertPoint(after_copy);
 +#else
@@ -70308,7 +70308,7 @@ index 5cdf309..df6fbd1 100644
  				update_pc();
  				ensure_gpr_stores();
 +#if defined(ARCH_ARM64) && defined(RPCS3_IOS)
-+				m_ir->CreateCall(get_or_create_cold_wrch_pa(), {m_thread, m_ir->getInt32(MFC_Cmd), val.value})->setCallingConv(CallingConv::PreserveAll);
++				m_ir->CreateCall(get_or_create_cold_wrch_pa(), {m_thread, m_ir->getInt32(MFC_Cmd), val.value})->setCallingConv(llvm::CallingConv::PreserveAll);
 +#else
  				call("spu_write_channel", &exec_wrch, m_thread, m_ir->getInt32(MFC_Cmd), val.value);
 +#endif
@@ -70886,7 +70886,7 @@ index 5cdf309..df6fbd1 100644
 +				spu_ptr(&spu_thread::interrupts_enabled), addr.value, SPU_EVENT_INTR_BUSY_CHECK, [&]
 +				{
 +					auto* ci = m_ir->CreateCall(get_or_create_cold_check_intr_pa(), {m_thread, addr.value});
-+					ci->setCallingConv(CallingConv::PreserveAll);
++					ci->setCallingConv(llvm::CallingConv::PreserveAll);
 +					return ci;
 +				});
 +#elif defined(ARCH_ARM64)
