@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 52745663024,
-  "job": 163249622637,
+  "run": 52760406932,
+  "job": 163299414294,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18238542268,
-  "name": "DesmumeMetalCore-e47da70f095d02b8b773a098939b52997dc87e45",
-  "bytes": 1804616,
-  "sha256": "fadd12d9a12a243eb30991e05c30afbf8405fe6cd557f6ead305444ccd6b5569",
-  "expiresAt": "2027-01-13T12:05:50Z",
+  "artifact": 18245366553,
+  "name": "DesmumeMetalCore-3869b273b8ebba8ede0afe88f923a08df2758dad",
+  "bytes": 1804618,
+  "sha256": "fad614c3329ab374a226e1a42754d3fdad30a4c2fc84a0f02e2c6091b4909147",
+  "expiresAt": "2027-01-13T13:36:44Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "3475977049e7ddb7f79bd6a275146cfe0c84af814bec5e102632dc11a8f50322",
+      "sha256": "a3bbae991f4005cf2d5145fb5368d37b6ff8dec932c560a88c841e1cf68a89f0",
       "bytes": 5230504
     }
   },
   "metallib": {
-    "sha256": "a420694216971cdf24ffead60a7901fc7d77d4d0cd8523ca00c98fb2d57698b0",
-    "bytes": 696530
+    "sha256": "f87e36b7732cea0c8614295b84e7d14b8d07eab17262879600d3f50317e4f0d3",
+    "bytes": 696658
   },
-  "packagedFingerprint": "cb163b564a13aad99eb84b501507d4ed656b7dc42e95875393fe26c8c63f8b31",
+  "packagedFingerprint": "046677095062652033b9114268e615242928a38acae2d5a3ec35080036669231",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 52741950265,
-    "artifact": 18238215057,
-    "packagedFingerprint": "cae22c09085d7e8a10eb7531c962b0e7e160f2c7e4e6e711558befc47c231c77",
-    "reason": "Static Theme 4 sun, full combat monster shadows, directional shadow-corridor catchers, and sunless indoor suppression (Segment 51 user report)"
+    "run": 52745663024,
+    "artifact": 18238542268,
+    "packagedFingerprint": "cb163b564a13aad99eb84b501507d4ed656b7dc42e95875393fe26c8c63f8b31",
+    "reason": "Prevent canopy tiles triggering sunless indoor gate, clamp ortho catcher raster depth to foot depth, and bound Theme 4 shadow frustum W (Segment 52 IPA 1000)"
   }
 }
