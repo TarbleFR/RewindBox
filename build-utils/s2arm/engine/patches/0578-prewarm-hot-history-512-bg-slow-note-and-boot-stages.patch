@@ -1,0 +1,89 @@
+RewindBox (patch 0578): raise hot PSO history to 512, record slow urgent off-submit compiles, and warm 512 boot stages
+
+Seg 104 (Fire Emblem 04007EF01F8AE000, IPA 998): RB_PSO_HOT_HISTORY=256 saturated
+(prefix_slow=256), evicting earlier zones FIFO; giant shaders compiled off-submit on
+urgent observed/burst lanes (t_rb_msl_urgent=1) while draws were first-use skipped never
+set shader->rb_submit_stall_ns so they missed .rb-priority when their PSO hit the binary
+archive in ~1 ms; and 6 USER_INITIATED workers finished slow+boot_stages+prefix_slow (824)
+then spent F488..F563 on boot_psos=256 before reaching rest_stages (frame 563: 520.2 ms,
+F1200: 35.56 s msl_source_ms).
+- Raise RB_PSO_HOT_HISTORY 256 -> 512 (keeps .rb-priority well below the 512 KB read cap).
+- Record slow (>= S2A_RB_PSO_HOT_BG_MS, default 250 ms, 0 disables) urgent off-submit
+  shader_build() wall times into shader->rb_submit_stall_ns via relaxed atomic CAS so both
+  promoted warm_task_local and rb_shader_hint urgent callers (rb_observed_enqueue / rb_burst)
+  feed .rb-priority (opt-out S2A_RB_PSO_HOT_STAGES=0).
+- Raise S2A_RB_WARM_BOOT_STAGES default 256 -> 512 while preserving patch 0575 slow_first=1
+  order (slowStageTasks -> bootStageTasks -> prefix_slow -> bootPsoTasks -> restStageTasks).
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 41ef6a02..89bfbfb0 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14450,7 +14450,7 @@ static NSString *pso_user_path(void) {
+ // for 2,580.8 ms waiting for queued Metal pipelines. Prioritize successful render
+ // pipelines with a long first use on later runs. Keep the hints outside the manifests
+ // exported to the shader tools, and batch writes off the submit thread.
+-enum { RB_PSO_HOT_LIMIT = 64, RB_PSO_HOT_HISTORY = 256, RB_PSO_HOT_MS = 50 };
++enum { RB_PSO_HOT_LIMIT = 64, RB_PSO_HOT_HISTORY = 512, RB_PSO_HOT_MS = 50 };
+ static int rb_pso_hot_on(void) {
+     static int on;
+     static dispatch_once_t once;
+@@ -14470,6 +14470,21 @@ static int rb_pso_hot_stages_on(void) {
+     }
+     return r;
+ }
++// RewindBox (patch 0578): record slow (>=250 ms) urgent off-submit shader builds into
++// shader->rb_submit_stall_ns so first-use-skipped giant shaders enter .rb-priority when
++// their PSO hits the binary archive. Set S2A_RB_PSO_HOT_BG_MS=0 to disable.
++static int rb_pso_hot_bg_ms(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_PSO_HOT_BG_MS");
++        r = (e && *e) ? atoi(e) : 250;
++        if (r < 0) r = 0;
++        if (r > 10000) r = 10000;
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static NSString *rb_pso_hot_path(void) {
+     return [pso_user_path() stringByAppendingString:@".rb-priority"];
+ }
+@@ -16284,9 +16299,18 @@ static NvShader *rb_shader_load_depth(NSString *pc, int stage, int layer, int de
+     ShaderFlight *prevOuterF = t_rb_outer_flight;
+     if (grace_hedged) t_rb_grace_hedged = 1;
+     t_rb_outer_flight = flight;
++    int rb_bg_ms = (!on_sub_thread() && t_rb_msl_urgent && rb_pso_hot_stages_on()) ? rb_pso_hot_bg_ms() : 0;
++    uint64_t rb_bg_t0 = rb_bg_ms > 0 ? bp_now() : 0;
+     NvShader *shader = shader_build(pc, stage, layer, depth_zero);
++    uint64_t rb_bg_ns = (rb_bg_t0 && shader) ? (bp_now() - rb_bg_t0) : 0;
+     t_rb_outer_flight = prevOuterF;
+     t_rb_grace_hedged = prev_grace_hedged;
++    if (rb_bg_ns && rb_bg_ns >= (uint64_t)rb_bg_ms * 1000000ull) {
++        uint64_t prev_stall = atomic_load_explicit(&shader->rb_submit_stall_ns, memory_order_relaxed);
++        while (rb_bg_ns > prev_stall &&
++               !atomic_compare_exchange_weak_explicit(&shader->rb_submit_stall_ns, &prev_stall, rb_bg_ns,
++                                                      memory_order_relaxed, memory_order_relaxed)) {}
++    }
+     atomic_fetch_sub_explicit(&g_shader_build_live, 1, memory_order_relaxed);
+     if (!shader) atomic_fetch_add_explicit(&g_shader_failures, 1, memory_order_relaxed);
+     os_unfair_lock_lock(&g_shader_lock);
+@@ -23680,14 +23704,14 @@ static NSArray<WarmTask *> *rb_inject_shader_first_tasks(NSArray<WarmTask *> *ta
+             return NSOrderedSame;
+         }];
+     }
+-    // RewindBox (patch 0546 / 0552 / 0575): bound non-slow chronological boot stages to 256 by
+-    // default (S2A_RB_WARM_BOOT_STAGES=0 disables) so slowStageTasks + earliest boot stages stay
+-    // inside the pre-3D idle budget without pushing known stalling shaders behind 512..1024 stages.
++    // RewindBox (patch 0546 / 0552 / 0575 / 0578): warm up to 512 non-slow chronological boot
++    // stages after slowStageTasks (S2A_RB_WARM_BOOT_STAGES=0 disables) while keeping 0575's
++    // slow_first=1 order intact so Centre-ville shaders warm during loading without delaying boot.
+     static _Atomic int g_rb_warm_boot_stages_opt = -1;
+     int bootLimit = atomic_load_explicit(&g_rb_warm_boot_stages_opt, memory_order_relaxed);
+     if (bootLimit < 0) {
+         const char *e = getenv("S2A_RB_WARM_BOOT_STAGES");
+-        bootLimit = (e && *e) ? atoi(e) : 256;
++        bootLimit = (e && *e) ? atoi(e) : 512;
+         if (bootLimit < 0) bootLimit = 0;
+         if (bootLimit > 1024) bootLimit = 1024;
+         atomic_store_explicit(&g_rb_warm_boot_stages_opt, bootLimit, memory_order_relaxed);
