@@ -1,0 +1,206 @@
+RewindBox (patch 0591): throttle plentiful low-VA drop walks and share snapshot cache across watch/heartbeat
+
+Seg 111 (Fire Emblem 04007EF01F8AE000, IPA 1003, generation=6 with 105,282 VM regions):
+even with 11+ GB of low-VA holes free (T=11,038-12,244 MB, B=5,863 MB), lowva.c
+triggered 5x "-200 MB drop" ("骤降") forensic dumps while holding g_mu (each running
+4 full VM walks: s2a_low_holes x2 + s2a_low_tags + s2a_low_files + 4,096 fcntl),
+18x 64 MB peak_note s2a_low_tags walks, duplicate 30 s "巡检" scans right after
+s2a_lowva_tick(), and uncached raw s2a_low_holes() walks from va_watch (30 s) and
+the iOS heartbeat (10 s).
+- Skip extra "骤降" multi-walk dumps and widen peak_note tag step (64 -> 512 MB) when
+  low-VA headroom is plentiful (T >= 2 GB and B >= 512 MB; full diagnostics preserved
+  when tight, in fake-clock unit tests, or with S2A_RB_LOWVA_DROP_VERBOSE=1).
+- Reuse the scan just completed by s2a_lowva_tick() for the 30 s "巡检" ledger and
+  coalesce real-clock api_snapshot() calls within 500 ms when T >= 2 GB and B >= 512 MB.
+- Route va_watch (vawin.c) and iOS heartbeat (ios/app.m) through s2a_lowva()->snapshot()
+  when available so periodic diagnostics share the lock and 500 ms scan cache.
+
+diff --git a/ios/app.m b/ios/app.m
+index b0f8d6b..e431366 100644
+--- a/ios/app.m
++++ b/ios/app.m
+@@ -22,6 +22,7 @@ void s2a_loadpage_attach(UIView *root); void s2a_loadpage_front(void);   // load
+ static _Atomic double g_brightness = -1;   // 屏幕亮度：主线程建场景 / 心跳时更新，渲染侧（hle_nvn.c 每 300 帧那行）只读缓存，不在别的线程碰 UIKit
+ void s2a_brightness_hold_log(void);   // 亮度保持（S2A_BRIGHTNESS）：心跳行带出整局实际亮度最小 / 最大值
+ #include "native.h"
++#include "../runtime/include/s2a_lowva.h"
+ #include "s2a_pad.h"
+ #include "s2a_boot.h"
+ #include "s2a_launch_ctx.h"
+@@ -698,7 +699,18 @@ static void rb_screen_capture_seen(int on, const char *how) {   // main thread:
+         static dispatch_queue_t hb_q; static dispatch_once_t hb_once; dispatch_once(&hb_once, ^{ hb_q = dispatch_queue_create("s2a.heartbeat", DISPATCH_QUEUE_SERIAL); });
+         dispatch_async(hb_q, ^{
+         if (s2a_rb_guest_session_over() || s2a_rb_guest_parked()) return;   // RewindBox (patch 0569): recheck after queueing
+-        uint64_t lt, ll, fs, fh, wr = 0, wo = 0; int fn; s2a_low_holes(&lt, &ll); s2a_fd_usage(&fn, &fs, &fh);
++        uint64_t lt = 0, ll = 0, fs, fh, wr = 0, wo = 0; int fn;
++        {
++            static const s2a_lowva_api *lv; static dispatch_once_t lv_once;
++            dispatch_once(&lv_once, ^{
++                const s2a_lowva_api *(*get)(void) = (const s2a_lowva_api *(*)(void))dlsym(RTLD_DEFAULT, "s2a_lowva");
++                const s2a_lowva_api *a = get ? get() : NULL;
++                if (a && a->size >= sizeof(s2a_lowva_api) && a->version == S2A_LOWVA_VERSION && a->snapshot) lv = a;
++            });
++            if (lv) { uint64_t lr_, lu_, ltr_; lv->snapshot(&lt, &ll, &lr_, &lu_, &ltr_); }
++            else s2a_low_holes(&lt, &ll);
++        }
++        s2a_fd_usage(&fn, &fs, &fh);
+         // 整窗 mincore（64 GB）只在内存分区诊断（S2A_MEM_SPLIT=1）开时扫（11-06 合入运维 / 性能线 A：Duo 热状态 2 下一次扫到心跳间隔超 30 秒，
+         //   每 10 秒在后台吃秒级 CPU、分段持有进程地址映射锁，执行器还据此误判「出图停」）；缺省只报实占（phys_footprint，系统杀进程按它判），窗口常驻记「未扫」
+         int scan = mem_split_on() && rb_legacy_scan_enter();
+diff --git a/runtime/src/lowva.c b/runtime/src/lowva.c
+index d2edd39..38f0343 100644
+--- a/runtime/src/lowva.c
++++ b/runtime/src/lowva.c
+@@ -5,12 +5,12 @@
+ #include "../include/s2a_lowva.h"
+ #include <pthread.h>
+ #include <stdatomic.h>
++#include <stdlib.h>
+ #include <time.h>
+ #include <unistd.h>
+ #if defined(__APPLE__)
+ #include <TargetConditionals.h>
+ #include <malloc/malloc.h>
+-#include <stdlib.h>
+ #endif
+ 
+ #define MB (1ull << 20)
+@@ -59,13 +59,25 @@ static struct { uint64_t ns, rise; } g_rate[NRATE]; static int g_nrate;   // 最
+ static uint64_t g_credit, g_credit_t0, g_credit_ns;                  // 腾退回调已放掉强引用、扫描还没看到回落的字节（另一线程建管线时最多晚一次建完）
+ static int g_have_prev, g_deficit_logged, g_watch_started;
+ static uint64_t g_drop_t;                                            // 骤降读数的起点（上次打读数时的 T）
++static uint64_t g_last_ns, g_last_t, g_last_b;                       // RewindBox (patch 0591): recent scan cache under g_mu
++static int rb_lowva_drop_verbose(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_LOWVA_DROP_VERBOSE");
++        r = (e && !strcmp(e, "1")) ? 1 : 0;
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ // 峰值读数（宿主在窗口外最多占过多少地址，收局 / 崩溃各打一行）：整局最低 T、最低 B 及其时刻（秒，相对第一次扫描），第一次扫描的 T 记作起点 T0。
+ // T 比上次快照时低 ≥ 64 MB 才重存一份按标签合计（不是每次扫描都走 vm_region）；双缓冲：崩溃处理里读的那份不会被写到一半
+ enum { PEAK_S = 5 };
+ static const uint64_t PK_SNAP = 64 * MB;
+ static uint64_t g_pk_ns0, g_pk_t0, g_pk_tmin, g_pk_tmin_s, g_pk_bmin, g_pk_bmin_s; static int g_pk_have, g_peak_watch;
+ static struct { uint64_t t; char tags[400]; } g_pk_snap[2]; static _Atomic int g_pk_cur;   // 快照时的 T 与按标签合计；g_pk_cur 指向已写完的那份
+-static void ledger(const char *why, const char *stuck);
++static void ledger_with(const char *why, const char *stuck, int have_tb, uint64_t t_in, uint64_t b_in);
++static void ledger(const char *why, const char *stuck) { ledger_with(why, stuck, 0, 0, 0); }
+ 
+ static uint64_t lv_now(void) { if (g_now) return g_now(); struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }
+ // 峰值记一次（持锁）：第一次记起点 T0（快照基准也是 T0，快照串空）；T 创新低且比上次快照低 ≥ 64 MB 才重存按标签合计，先写另一份再切过去
+@@ -73,7 +85,8 @@ static void peak_note(uint64_t t, uint64_t b, uint64_t ns) {
+     if (!g_pk_have) { g_pk_have = 1; g_pk_ns0 = ns; g_pk_t0 = g_pk_tmin = t; g_pk_bmin = b; g_pk_tmin_s = g_pk_bmin_s = 0; g_pk_snap[atomic_load(&g_pk_cur)].t = t; return; }
+     uint64_t s = (ns - g_pk_ns0) / 1000000000ull; int cur = atomic_load(&g_pk_cur);
+     if (t < g_pk_tmin) { g_pk_tmin = t; g_pk_tmin_s = s;
+-        if (g_pk_snap[cur].t - t >= PK_SNAP) { int n = cur ^ 1; g_pk_snap[n].t = t; s2a_low_tags(g_pk_snap[n].tags, sizeof g_pk_snap[n].tags); atomic_store(&g_pk_cur, n); } }
++        uint64_t pk_step = (!g_now && t >= 2 * GB && b >= 512 * MB && !rb_lowva_drop_verbose()) ? (512 * MB) : PK_SNAP;
++        if (g_pk_snap[cur].t - t >= pk_step) { int n = cur ^ 1; g_pk_snap[n].t = t; s2a_low_tags(g_pk_snap[n].tags, sizeof g_pk_snap[n].tags); atomic_store(&g_pk_cur, n); } }
+     if (b < g_pk_bmin) { g_pk_bmin = b; g_pk_bmin_s = s; }
+ }
+ // 设限 = 占了窗口且窗口之外的大块余量 < 4 GB（系统资源非 0 的款窗口顶到空洞末，只剩约 766 MB，要记账；为 0 的款剩约 32 GB，不设限）
+@@ -86,6 +99,7 @@ static uint64_t untracked(uint64_t holes) { if (!g_have_base) return 0; int64_t
+ // 扫一次（持锁）：顺带学拦不到部分的涨幅（相邻两次扫描间隔 ≥ 1 秒才折成单秒涨幅）、热身后更新保留量、结算腾退待回落
+ static void scan(uint64_t *t, uint64_t *b) {
+     g_scan(t, b); uint64_t ns = lv_now(); peak_note(*t, *b, ns);
++    g_last_ns = ns; g_last_t = *t; g_last_b = *b;
+     if (!g_have_base) { g_base_t = *t; g_base_tr = tracked(); g_have_base = 1; }
+     uint64_t u = untracked(*t);
+     if (!g_have_prev) { g_prev_u = u; g_prev_ns = ns; g_have_prev = 1; }
+@@ -101,18 +115,25 @@ static void scan(uint64_t *t, uint64_t *b) {
+     g_reserve = 2 * mx > R_MIN ? 2 * mx : R_MIN;
+     // 骤降读数（10-21 巫师3 两局：第 60 秒 T 1295 / 1323 MB、按 A 进场后不到 1 秒崩时 0 / 35，中间没有任何读数）：比上次打读数时少了 ≥ 200 MB 就打一行账（含各家账面），
+     // 回升则起点跟上；申请时也扫，进场高峰里开片频繁，这行能把骤降逐段记下来
++    // RewindBox (patch 0591): when headroom is plentiful (>= 2 GB total, >= 512 MB largest),
++    // skip the 3 extra VM-map forensic walks (ledger + s2a_low_tags + s2a_low_files) while
++    // holding g_mu; keep full dumps when low-VA tightens, in fake-clock tests, or with
++    // S2A_RB_LOWVA_DROP_VERBOSE=1.
+     if (!g_drop_t || *t > g_drop_t) g_drop_t = *t;
+-    else if (g_drop_t - *t >= 200 * MB) { g_drop_t = *t; ledger("骤降", NULL); char tg[400]; s2a_low_tags(tg, sizeof tg); LOG("低区账 [骤降]：%s", tg);
++    else if (g_drop_t - *t >= 200 * MB) { g_drop_t = *t;
++        if (g_now || *t < 2 * GB || *b < 512 * MB || rb_lowva_drop_verbose()) {
++            ledger_with("骤降", NULL, 1, *t, *b); char tg[400]; s2a_low_tags(tg, sizeof tg); LOG("低区账 [骤降]：%s", tg);
+ #if defined(__APPLE__)
+-        s2a_low_files("骤降");   // Mach external_pager / proc_regionfilename 明细；Android 仍用上面的真实 maps 总账
++            s2a_low_files("骤降");   // Mach external_pager / proc_regionfilename 明细；Android 仍用上面的真实 maps 总账
+ #endif
++        }
+     }
+     if (g_credit) { uint64_t back = *t > g_credit_t0 ? *t - g_credit_t0 : 0;
+         if (back >= g_credit || ns - g_credit_ns > CREDIT_NS) g_credit = 0; else { g_credit -= back; g_credit_t0 = *t; } }
+ }
+ 
+-static void ledger(const char *why, const char *stuck) {
+-    uint64_t t, b; g_scan(&t, &b); int fn; uint64_t fs, fh; s2a_fd_usage(&fn, &fs, &fh);
++static void ledger_with(const char *why, const char *stuck, int have_tb, uint64_t t_in, uint64_t b_in) {
++    uint64_t t = t_in, b = b_in; if (!have_tb) g_scan(&t, &b); int fn; uint64_t fs, fh; s2a_fd_usage(&fn, &fs, &fh);
+     char buf[900]; size_t k = 0; buf[0] = 0; int n = atomic_load(&g_nuser);
+     for (int i = 1; i <= n && k < sizeof buf - 80; i++)
+         k += (size_t)snprintf(buf + k, sizeof buf - k, "%s%s %lld MB", i > 1 ? "、" : "", U[i].name, (long long)((atomic_load(&U[i].held) + atomic_load(&U[i].inflight)) / (int64_t)MB));
+@@ -236,7 +257,15 @@ static void api_fail(int id, uint64_t bytes, const char *what) {
+     ledger("映射失败", why); die("低区映射失败：%s，见上一行低区账", what);
+ }
+ static void api_snapshot(uint64_t *t, uint64_t *b, uint64_t *r, uint64_t *u, uint64_t *tr) {
+-    lowva_lock(); scan(t, b); *r = g_reserve; *u = untracked(*t); int64_t x = tracked(); *tr = x > 0 ? (uint64_t)x : 0; pthread_mutex_unlock(&g_mu);
++    lowva_lock();
++    uint64_t now = lv_now();
++    if (!g_now && g_last_ns && now >= g_last_ns && now - g_last_ns < 500000000ull &&
++        g_last_t >= 2 * GB && g_last_b >= 512 * MB) {
++        *t = g_last_t; *b = g_last_b;
++    } else {
++        scan(t, b);
++    }
++    *r = g_reserve; *u = untracked(*t); int64_t x = tracked(); *tr = x > 0 ? (uint64_t)x : 0; pthread_mutex_unlock(&g_mu);
+ }
+ static const s2a_lowva_api API = { sizeof(s2a_lowva_api), S2A_LOWVA_VERSION, api_user, api_acquire, api_note, api_fail, api_snapshot };
+ const s2a_lowva_api *s2a_lowva(void) { return &API; }
+@@ -264,7 +293,7 @@ __attribute__((weak)) int s2a_rb_guest_parked(void) { return 0; }
+ static void *watch(void *a) { s2a_thread_name("s2a-lowva-watch"); (void)a; for (int s = 0;;) {
+     if (s2a_rb_guest_session_over()) break;
+     if (s2a_rb_guest_parked()) { sleep(SLOW_S); continue; }
+-    int d = s2a_lowva_tick(); s += d; if (s % 30 < d) { lowva_lock(); ledger("巡检", NULL); pthread_mutex_unlock(&g_mu); } sleep((unsigned)d); } return NULL; }
++    int d = s2a_lowva_tick(); s += d; if (s % 30 < d) { lowva_lock(); ledger_with("巡检", NULL, g_last_ns != 0, g_last_t, g_last_b); pthread_mutex_unlock(&g_mu); } sleep((unsigned)d); } return NULL; }
+ // 不设限款的峰值一拍：只扫、只记峰值（不学保留量、不打骤降、不腾退、不报红）；返回下一拍间隔秒数
+ int s2a_lowva_peak_tick(void) {
+     lowva_lock(); uint64_t t, b; g_scan(&t, &b); peak_note(t, b, lv_now()); pthread_mutex_unlock(&g_mu); return PEAK_S;
+@@ -296,6 +325,7 @@ void s2a_lowva_crash_note(void) { if (g_have_base) ledger("崩溃时", NULL); s2
+ void s2a_lowva_test_reset(void (*sc)(uint64_t *, uint64_t *), uint64_t (*clk)(void)) {
+     g_scan = sc ? sc : s2a_low_holes; g_now = clk; memset(U, 0, sizeof U); atomic_store(&g_nuser, 0); g_reserve = R_MIN; g_prev_u = g_prev_ns = 0; g_base_t = 0; g_base_tr = 0; g_have_base = 0; g_nrate = 0;
+     g_credit = g_credit_t0 = g_credit_ns = 0; g_have_prev = g_deficit_logged = g_watch_started = 0; g_drop_t = 0;
++    g_last_ns = g_last_t = g_last_b = 0;
+     g_pk_have = g_peak_watch = 0; g_pk_ns0 = g_pk_t0 = g_pk_tmin = g_pk_tmin_s = g_pk_bmin = g_pk_bmin_s = 0; memset(g_pk_snap, 0, sizeof g_pk_snap); atomic_store(&g_pk_cur, 0);
+ }
+ int s2a_lowva_test_watching(void) { return g_watch_started; }
+diff --git a/runtime/src/vawin.c b/runtime/src/vawin.c
+index e03072a..26601bf 100644
+--- a/runtime/src/vawin.c
++++ b/runtime/src/vawin.c
+@@ -5,6 +5,7 @@
+ #include "../../android/native/runtime/platform/vawin_android.inc"
+ #else
+ #include "native.h"
++#include "../include/s2a_lowva.h"
+ #include "imgpack.h"
+ #include "as_type.h"
+ #include "s2a_docs.h"   // 文档根唯一取法
+@@ -1511,10 +1512,16 @@ __attribute__((weak)) int s2a_rb_guest_parked(void) { return 0; }
+ static void *va_watch(void *a) { s2a_thread_name("s2a-va-watch");
+     (void)a; void (*gn)(char *, size_t) = (void (*)(char *, size_t))dlsym(RTLD_DEFAULT, "nxgal_va_note");
+     void (*rr)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "s2a_direct_res_report");   // direct_host.c；只链 vawin 的单测里取不到就不调
++    const s2a_lowva_api *(*lv_get)(void) = (const s2a_lowva_api *(*)(void))dlsym(RTLD_DEFAULT, "s2a_lowva");
++    const s2a_lowva_api *lv = lv_get ? lv_get() : NULL;
++    if (lv && (lv->size < sizeof(s2a_lowva_api) || lv->version != S2A_LOWVA_VERSION || !lv->snapshot)) lv = NULL;
+     for (int t = 30;; t += 30) { sleep(30);
+         if (s2a_rb_guest_session_over()) break;
+         if (s2a_rb_guest_parked()) continue;
+-        uint64_t ht, hl; s2a_low_holes(&ht, &hl); char g[1400] = ""; if (gn) gn(g, sizeof g);
++        uint64_t ht = 0, hl = 0;
++        if (lv) { uint64_t r_, u_, tr_; lv->snapshot(&ht, &hl, &r_, &u_, &tr_); }
++        else s2a_low_holes(&ht, &hl);
++        char g[1400] = ""; if (gn) gn(g, sizeof g);
+         LOG("地址余量 第 %d 秒：低区空洞合计 %llu MB、最大一块 %llu MB；%s", t, (unsigned long long)(ht >> 20), (unsigned long long)(hl >> 20), g);
+         if (rr) rr(); }   // 直连模式：资源行（s2a_res_report_register 登记），跟着地址余量每 30 秒一次
+     return NULL;
