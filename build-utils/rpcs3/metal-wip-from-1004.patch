@@ -1,0 +1,176 @@
+diff --git a/rpcs3/Emu/Cell/PPUThread.cpp b/rpcs3/Emu/Cell/PPUThread.cpp
+index 79c4bf7..a644378 100644
+--- a/rpcs3/Emu/Cell/PPUThread.cpp
++++ b/rpcs3/Emu/Cell/PPUThread.cpp
+@@ -11,6 +11,8 @@
+ #include "ios/RPCS3IOSPerformance.h"
+ #include "ios/RPCS3IOSBootDiagnostics.h" // NEOSTATION_BUILD487_DIAGNOSTICS_V1
+ #include "ios/IOSJitLoad.h" // REWINDBOX_FAST_JIT_LOAD_634
++#include "ios/IOSEventWait931.h"
++#include <time.h>
+ #endif
+ #include "Utilities/StrUtil.h"
+ #include "util/serialization.hpp"
+@@ -3599,6 +3601,77 @@ static void ppu_check(ppu_thread& ppu, u64 addr)
+ 	}
+ }
+ 
++#if defined(RPCS3_IOS) && defined(ARCH_ARM64)
++static void ppu_db16cyc(ppu_thread& ppu, u64 addr) noexcept
++{
++	// Never call ppu.check_state() here (m_gpr[0..2] are live in GHC registers around non-flushed C calls).
++	// Return immediately if any thread flag (stop/pause/suspend/exit) is pending so normal checks handle it.
++	if (ppu.state) [[unlikely]]
++	{
++		return;
++	}
++
++	static const u64 s_ticks_per_us = std::max<u64>(1ull, utils::get_tsc_freq() / 1'000'000ull);
++	const u64 now = utils::get_tsc();
++	const u32 pc = static_cast<u32>(addr);
++
++	thread_local u32 s_last_pc = 0;
++	thread_local u32 s_streak = 0;
++	thread_local u64 s_last_tsc = 0;
++	thread_local u64 s_start_tsc = 0;
++
++	// Reset streak if PC changed or >250 us elapsed since previous db16cyc (new episode; > max 100 us sleep).
++	if (pc != s_last_pc || now < s_last_tsc || (now - s_last_tsc) > (s_ticks_per_us * 250ull))
++	{
++		s_last_pc = pc;
++		s_streak = 1u;
++		s_start_tsc = now;
++		s_last_tsc = now;
++		__asm__ volatile("isb" ::: "memory");
++		return;
++	}
++
++	++s_streak;
++	s_last_tsc = now;
++
++	// Phase 1 (short lock / single delay, <=16 iters): pipeline stall matching Cell's 16-cycle db16cyc.
++	if (s_streak <= 16u)
++	{
++		__asm__ volatile("isb" ::: "memory");
++		return;
++	}
++
++	const u64 elapsed = (now >= s_start_tsc) ? (now - s_start_tsc) : 0ull;
++
++	// Phase 2 (medium spin, <64 us): low-power ARM64 WFE rest (~1.7 us/turn on A18 Pro, no THERMAL931 skew).
++	if (elapsed < (s_ticks_per_us * 64ull))
++	{
++		if (rpcs3::ios::event_wait::wfe_verdict.load(std::memory_order_relaxed) == 1)
++		{
++			alignas(8) volatile u32 dummy = 0u;
++			u32 val = 0u;
++			__asm__ volatile("sevl\n\twfe\n\tldaxr %w0, [%1]" : "=&r"(val) : "r"(&dummy) : "memory");
++			if (val == 0u)
++			{
++				__asm__ volatile("wfe" ::: "memory");
++			}
++		}
++		else
++		{
++			__asm__ volatile("isb\n\tisb\n\tisb\n\tisb" ::: "memory");
++		}
++		s_last_tsc = utils::get_tsc();
++		return;
++	}
++
++	// Phase 3 (long spin >=64 us, e.g. waiting for SPU job): yield core off-CPU (50 us -> 100 us after 500 us).
++	const long sleep_ns = (elapsed >= (s_ticks_per_us * 500ull)) ? 100'000L : 50'000L;
++	timespec ts{ 0, sleep_ns };
++	::nanosleep(&ts, nullptr);
++	s_last_tsc = utils::get_tsc();
++}
++#endif
++
+ static void ppu_trace(u64 addr)
+ {
+ 	ppu_log.notice("Trace: 0x%llx", addr);
+@@ -5267,6 +5340,9 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
+ 			{ "__trap", reinterpret_cast<u64>(&ppu_trap) },
+ 			{ "__error", reinterpret_cast<u64>(&ppu_error) },
+ 			{ "__check", reinterpret_cast<u64>(&ppu_check) },
++#if defined(RPCS3_IOS) && defined(ARCH_ARM64)
++			{ "__db16cyc", reinterpret_cast<u64>(&ppu_db16cyc) },
++#endif
+ 			{ "__trace", reinterpret_cast<u64>(&ppu_trace) },
+ 			{ "__syscall", reinterpret_cast<u64>(ppu_execute_syscall) },
+ 			{ "__get_tb", reinterpret_cast<u64>(get_timebased_time) },
+diff --git a/rpcs3/Emu/Cell/PPUTranslator.cpp b/rpcs3/Emu/Cell/PPUTranslator.cpp
+index 09cdc9f..160d604 100644
+--- a/rpcs3/Emu/Cell/PPUTranslator.cpp
++++ b/rpcs3/Emu/Cell/PPUTranslator.cpp
+@@ -3597,6 +3597,16 @@ void PPUTranslator::STHUX(ppu_opcode_t op)
+ 
+ void PPUTranslator::OR(ppu_opcode_t op)
+ {
++#if defined(RPCS3_IOS) && defined(ARCH_ARM64)
++	// Core 1005: Cell PPU db16cyc (or 31,31,31 = 0x7ffffb78) is Sony's architectural spin-wait backoff hint.
++	// Compiling it as a no-op turns SPURS/RAGE spin loops (e.g. GTA V 0x9e5c8c across Audio/Render/Main PPU
++	// threads, ~0.28 full cores in Seg 46) into max-power busy spins. Route to C-ABI helper __db16cyc.
++	if (op.opcode == 0x7ffffb78)
++	{
++		Call(GetType<void>(), "__db16cyc", m_thread, GetAddr());
++		return;
++	}
++#endif
+ 	const auto result = op.rs == op.rb ? GetGpr(op.rs) : m_ir->CreateOr(GetGpr(op.rs), GetGpr(op.rb));
+ 	SetGpr(op.ra, result);
+ 	if (op.rc) SetCrFieldSignedCmp(0, result, m_ir->getInt64(0));
+diff --git a/rpcs3/Emu/RSX/RSXZCULL.cpp b/rpcs3/Emu/RSX/RSXZCULL.cpp
+index f765f07..a746102 100644
+--- a/rpcs3/Emu/RSX/RSXZCULL.cpp
++++ b/rpcs3/Emu/RSX/RSXZCULL.cpp
+@@ -510,7 +510,15 @@ namespace rsx
+ #endif
+ 			)
+ 			{
++#ifdef RPCS3_IOS
++				// Core 1005 (Seg 46 proof): on native Metal 4, sync() under zcull_relaxed_sync forced hint=true
++				// bypassing critical_age and ios_depth_hint_allowed (146-193 queue_depth flushes/5s while gpu_waits=1/20649).
++				// Keep Vulkan untouched (hint=true); on Metal 4 let critical_age (16/24 ms), max_safe_queue_depth,
++				// explicit read/cond_render, and frame_end drive submission.
++				update(ptimer, 0, rpcs3::ios::zcull_policy_953::relaxed_sync_forces_hint());
++#else
+ 				update(ptimer, 0, true);
++#endif
+ 				return;
+ 			}
+ 
+diff --git a/rpcs3/ios/IOSZcullPolicy953.h b/rpcs3/ios/IOSZcullPolicy953.h
+index 0eb1331..864ae4c 100644
+--- a/rpcs3/ios/IOSZcullPolicy953.h
++++ b/rpcs3/ios/IOSZcullPolicy953.h
+@@ -14,13 +14,17 @@
+ // - Core 1004 (native Metal 4, Segment 42 proof): hint_flushes=3507 (2.3/f) split frames into 6.2 submits/f
+ //   with 12.4 writeTimestampIntoHeap blits/f and queue_delay_avg=12-17.6 ms while gpu_waits=1/9606 queries.
+ //   Keep Vulkan untouched (200/2000 us); raise native Metal 4 critical-age hint threshold to 8000/12000 us.
++// - Core 1005 (native Metal 4, Segment 46 proof): critical_age dropped -70% in Phase B, but RSXZCULL.cpp:513
++//   sync()->update(ptimer, 0, true) absorbed deferred flushes into queue_depth=146-193/5s keeping submits/f=6.03
++//   while gpu_waits=1/20649 (0.005%). Keep Vulkan untouched (200/2000 us and sync() hint=true); on native Metal 4
++//   avoid forced sync() hint=true and raise critical_age to 16000/24000 us.
+ namespace rpcs3::ios::zcull_policy_953
+ {
+ 	inline constexpr std::uint64_t critical_age_delay_us = 1000ull;
+ 	inline constexpr std::uint64_t critical_age_delay_closed_us = 200ull;
+ 	inline constexpr std::uint64_t critical_age_delay_open_us = 2000ull;
+-	inline constexpr std::uint64_t critical_age_delay_metal4_closed_us = 8000ull;
+-	inline constexpr std::uint64_t critical_age_delay_metal4_open_us = 12000ull;
++	inline constexpr std::uint64_t critical_age_delay_metal4_closed_us = 16000ull;
++	inline constexpr std::uint64_t critical_age_delay_metal4_open_us = 24000ull;
+ 	inline constexpr std::uint64_t poll_tick_us = 100ull;
+ 	inline std::atomic<bool> metal4_pacing{false};
+ 
+@@ -37,4 +41,9 @@ namespace rpcs3::ios::zcull_policy_953
+ 		}
+ 		return should_critical_age_hint(elapsed_us, pass_open);
+ 	}
++
++	inline bool relaxed_sync_forces_hint() noexcept
++	{
++		return !metal4_pacing.load(std::memory_order_relaxed);
++	}
+ } // namespace rpcs3::ios::zcull_policy_953
