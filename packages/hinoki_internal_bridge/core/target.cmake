@@ -38,6 +38,9 @@ target_compile_definitions(HinokiCore PRIVATE
   VITA3K_PLATFORM_IOS=1
 )
 
+# Ensure vita3k/renderer/src/metal/present.mm compiles the NeoHinokiNotifyGuestSwap hook.
+target_compile_definitions(renderer PRIVATE NEO_HINOKI_EMBEDDED_CORE=1)
+
 target_include_directories(HinokiCore PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${NEO_HINOKI_ADAPTER_DIR}/core"
