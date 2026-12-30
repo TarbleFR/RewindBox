@@ -1,0 +1,49 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8fad2f351..07bf6e224 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14471,9 +14471,9 @@ static int rb_pso_hot_stages_on(void) {
+     }
+     return r;
+ }
+-// RewindBox (patch 0578): record slow (>=250 ms) urgent off-submit shader builds into
+-// shader->rb_submit_stall_ns so first-use-skipped giant shaders enter .rb-priority when
+-// their PSO hits the binary archive. Set S2A_RB_PSO_HOT_BG_MS=0 to disable.
++// RewindBox (patch 0578/0581): record slow (>=250 ms) off-submit shader builds into
++// shader->rb_submit_stall_ns so first-use-skipped or warm-claimed giant shaders enter
++// .rb-priority once a draw actually uses them. Set S2A_RB_PSO_HOT_BG_MS=0 to disable.
+ static int rb_pso_hot_bg_ms(void) {
+     static _Atomic int v = -1;
+     int r = atomic_load_explicit(&v, memory_order_relaxed);
+@@ -16300,7 +16300,7 @@ static NvShader *rb_shader_load_depth(NSString *pc, int stage, int layer, int de
+     ShaderFlight *prevOuterF = t_rb_outer_flight;
+     if (grace_hedged) t_rb_grace_hedged = 1;
+     t_rb_outer_flight = flight;
+-    int rb_bg_ms = (!on_sub_thread() && t_rb_msl_urgent && rb_pso_hot_stages_on()) ? rb_pso_hot_bg_ms() : 0;
++    int rb_bg_ms = (!on_sub_thread() && rb_pso_hot_stages_on()) ? rb_pso_hot_bg_ms() : 0;
+     uint64_t rb_bg_t0 = rb_bg_ms > 0 ? bp_now() : 0;
+     NvShader *shader = shader_build(pc, stage, layer, depth_zero);
+     uint64_t rb_bg_ns = (rb_bg_t0 && shader) ? (bp_now() - rb_bg_t0) : 0;
+@@ -20967,6 +20967,22 @@ static __unsafe_unretained id<MTLRenderPipelineState> pso_get_vs(NvProg *pr, NvS
+             pr->rb_pso_af = (uint8_t)S.color.alpha_func; pr->rb_pso_ms = rb_ms_bits;
+         }
+         if (rb_pso_mode()) rb_async_note(RB_ASYNC_HIT);
++        // RewindBox (patch 0581): also drain slow stage builds when warm_claim() populated
++        // g_pso before the first draw so giant shaders reach pso_user.tsv.rb-priority.
++        if (rb_pso_hot_on() && rb_pso_hot_stages_on() && !ms_fn && !g_pso_lmap && !g_pso_fsfn) {
++            uint64_t vs_s = atomic_load_explicit(&vs->rb_submit_stall_ns, memory_order_relaxed);
++            uint64_t fs_s = fs ? atomic_load_explicit(&fs->rb_submit_stall_ns, memory_order_relaxed) : 0;
++            if (__builtin_expect((vs_s | fs_s) != 0, 0)) {
++                uint64_t stage_stall = 0;
++                if (vs_s) stage_stall += atomic_exchange_explicit(&vs->rb_submit_stall_ns, 0, memory_order_relaxed);
++                if (fs_s) stage_stall += atomic_exchange_explicit(&fs->rb_submit_stall_ns, 0, memory_order_relaxed);
++                if (stage_stall >= RB_PSO_HOT_MS * 1000000ull) {
++                    pso_skey sk; char shex[sizeof sk * 2 + 1];
++                    pso_skey_from(&k, vs, fs, 0, NULL, &sk); pso_skey_hex(&sk, shex);
++                    rb_pso_hot_note(shex);
++                }
++            }
++        }
+         if (g_rb_observing && !g_pso_lmap && !k.fsfn) rb_trace_used(cached, &k, vs, fs);
+         if (atomic_load_explicit(&g_course_capture,memory_order_relaxed) && !g_pso_lmap && !k.fsfn)
+             rb_course_candidate(cached, &k, vs, fs);
