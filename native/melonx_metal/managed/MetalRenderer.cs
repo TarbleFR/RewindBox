@@ -100,9 +100,9 @@ internal sealed class MetalRenderer : IRenderer
         MarkGameplayEntered();
         Volatile.Write(ref _lastPresentTicks, Stopwatch.GetTimestamp());
         _pipeline.TakeFrameActivityCounters(out int frameDraws, out int frameComputes);
-        // 2D menus (e.g. SSBU stage/fighter select) emit ~140-225 draws / 0 compute at <10% RT load;
-        // 3D combat emits >=300 draws plus compute passes, so heavy-rendering pause stays intact.
-        bool heavyFrame = frameDraws >= 300 || frameComputes >= 1;
+        // 2D menus (e.g. SSBU stage select draws up to ~340 UI quads with 0 compute at <12% RT load);
+        // 3D gameplay (SSBU combat, Hogwarts Legacy) emits compute passes or >=500 draws, pausing AOT within 3 frames.
+        bool heavyFrame = frameDraws >= 500 || frameComputes >= 1;
         if (heavyFrame)
         {
             _activeLightStreak = 0;
@@ -892,8 +892,9 @@ internal sealed class MetalRenderer : IRenderer
             {
                 int dirtyPsos = _shaderCache.DirtyCompiles;
                 int dirtyStages = _shaderCache.DirtyStages;
-                bool quietCandidate = dirtyPsos >= 24 || dirtyStages >= 64;
-                bool capCandidate = dirtyPsos >= 192 || dirtyStages >= 256;
+                int dirtyObserved = _shaderCache.DirtyObservedPsos;
+                bool quietCandidate = dirtyPsos >= 24 || dirtyStages >= 64 || dirtyObserved >= 32;
+                bool capCandidate = dirtyPsos >= 192 || dirtyStages >= 256 || dirtyObserved >= 128;
                 if (quietCandidate || capCandidate)
                 {
                     long prevArchTick = Interlocked.Read(ref _lastArchiveCheckpointTick);
@@ -904,7 +905,7 @@ internal sealed class MetalRenderer : IRenderer
                     if (shouldSave &&
                         Interlocked.CompareExchange(ref _lastArchiveCheckpointTick, nowTick, prevArchTick) == prevArchTick)
                     {
-                        _shaderCache.TryScheduleQuietCheckpoint(24, 64);
+                        _shaderCache.TryScheduleQuietCheckpoint(24, 64, 32);
                     }
                 }
             }

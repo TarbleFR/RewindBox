@@ -459,6 +459,9 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private const ulong AotComfortableMaxDeviceAllocatedBytes = 900UL * 1024UL * 1024UL;
     private const ulong AotMaxDeviceAllocatedBytes = 700UL * 1024UL * 1024UL;
     private const ulong AotSecondaryMaxDeviceAllocatedBytes = 512UL * 1024UL * 1024UL;
+    private const ulong HighHeadroomMenuAvailableBytes = 2560UL * 1024UL * 1024UL;
+    private const ulong HighHeadroomMenuMaxDeviceBytes = 650UL * 1024UL * 1024UL;
+    private const int MaxPendingAotStageQueue = 4096;
 
     private static ulong GetAotMaxDeviceAllocatedBytes()
     {
@@ -468,13 +471,25 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         return AotMaxDeviceAllocatedBytes;
     }
 
+    internal bool CanRunMenuStageAot()
+    {
+        if (_isActiveHeavyRendering?.Invoke() == true) return false;
+        if (HostMemoryBudget.AvailableBytes < HighHeadroomMenuAvailableBytes) return false;
+        ulong devBytes = _getDeviceAllocatedBytes != null ? _getDeviceAllocatedBytes() : 0UL;
+        if (devBytes >= HighHeadroomMenuMaxDeviceBytes) return false;
+        int avail = HostMemoryBudget.DeviceAvailablePercent;
+        return avail < 0 || avail >= 14;
+    }
+
     private bool IsAotAllowedByMemory(bool isStageOnly, bool secondaryWorker)
     {
-        // Pause secondary worker and speculative stage-only AOT preload after the first Present:
-        // Segment 78 showed dual-lane AOT hanging in Metal+0x29cc0 and contending with RenderThread.
-        // Single-lane zero-XPC archive-only preload (worker 0, isStageOnly == false) remains allowed
-        // so menu/loading screens hydrate archived PSOs instead of spiking skip[2] (1,802 in Seg 79).
-        if ((isStageOnly || secondaryWorker) && _isGameplayActive?.Invoke() == true)
+        // Pause secondary worker and speculative stage-only AOT preload during 3D gameplay or
+        // low-headroom titles (Seg 78 Hogwarts hung in Metal+0x29cc0 under dual-lane AOT at 7% avail).
+        // Keep them active during boot AND light 2D menus when ample RAM headroom exists (e.g. SSBU
+        // menus sit at 20-28% avail, <500 MiB device, >4 GiB free, 0 compute) so StageDiskCache-hit
+        // shaders hydrate before combat instead of stalling RenderThread for 1.4-4.5 s on zone entry.
+        bool gameplay = _isGameplayActive?.Invoke() == true;
+        if ((isStageOnly || secondaryWorker) && gameplay && !CanRunMenuStageAot())
         {
             return false;
         }
@@ -490,7 +505,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             {
                 return false;
             }
-            return avail < 0 || avail >= 20;
+            return avail < 0 || avail >= 18;
         }
         if (avail < 0) return true;
         // On 8 GiB iOS devices, heavy titles sit at 6-7% system availability while still keeping
@@ -581,7 +596,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
 
     public void EnqueueAotStage(Func<bool> work)
     {
-        if (_disposed || work == null) return;
+        if (_disposed || work == null || _aotStageQueue.Count >= MaxPendingAotStageQueue) return;
         if (!IsAotAllowedByMemory(isStageOnly: true, secondaryWorker: false)) return;
         try
         {
@@ -630,9 +645,10 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             while (!_disposed && !_shutdownCts.IsCancellationRequested)
             {
                 bool gameplayAtEntry = _isGameplayActive?.Invoke() == true;
+                bool menuStageAllowedAtEntry = !gameplayAtEntry || CanRunMenuStageAot();
                 if (workerIndex > 0)
                 {
-                    if (gameplayAtEntry || !IsAotAllowedByMemory(isStageOnly: false, secondaryWorker: true))
+                    if (!menuStageAllowedAtEntry || !IsAotAllowedByMemory(isStageOnly: false, secondaryWorker: true))
                     {
                         if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
                         continue;
@@ -643,7 +659,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
                     continue;
                 }
-                if (gameplayAtEntry && !HasPendingAotManifest() && _aotQueue.IsEmpty)
+                if (!menuStageAllowedAtEntry && !HasPendingAotManifest() && _aotQueue.IsEmpty)
                 {
                     // Avoid spinning on semaphore tokens belonging to paused stage-only work.
                     if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
@@ -662,12 +678,20 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     {
                         // Non-manifest fallback allowed during boot/menu/loading, never during heavy 3D rendering.
                     }
-                    else if (!gameplayNow && _aotStageQueue.TryDequeue(out work))
+                    else if ((!gameplayNow || CanRunMenuStageAot()) && _aotStageQueue.TryDequeue(out work))
                     {
                         isStageOnly = true;
                     }
                 }
-                if (work == null) continue;
+                if (work == null)
+                {
+                    if (HasPendingAotManifest() || !_aotQueue.IsEmpty || !_aotStageQueue.IsEmpty)
+                    {
+                        try { _aotSignal.Release(); } catch (ObjectDisposedException) { }
+                        if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
+                    }
+                    continue;
+                }
 
                 bool skipUnderPressure = false;
                 while (!_disposed && !_shutdownCts.IsCancellationRequested)
@@ -678,7 +702,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         continue;
                     }
                     bool gameplay = _isGameplayActive?.Invoke() == true;
-                    if (gameplay && isStageOnly)
+                    if (gameplay && isStageOnly && !CanRunMenuStageAot())
                     {
                         skipUnderPressure = true;
                         break;
@@ -1634,7 +1658,7 @@ internal sealed class MetalShaderCache : IDisposable
 
     private const ulong ObservedManifestMagic = 0x4F50534F4D313031UL; // "OPSOM101"
     private const uint ObservedManifestVersion = 2u;
-    private const int MaxObservedManifestPsos = 4096;
+    private const int MaxObservedManifestPsos = 8192;
     private const int MaxManifestPsosPerProgram = 8;
 
     private readonly object _manifestLock = new();
@@ -1643,6 +1667,7 @@ internal sealed class MetalShaderCache : IDisposable
     private int _observedTotalCount;
     private uint _observedNextOrder = 1u;
     private bool _manifestDirty;
+    private int _dirtyObservedPsos;
 
     private bool _isMetal4;
     internal bool IsMetal4 => Volatile.Read(ref _isMetal4);
@@ -1700,6 +1725,7 @@ internal sealed class MetalShaderCache : IDisposable
             _observedTotalCount = 0;
             _observedNextOrder = 1u;
             _manifestDirty = false;
+            Volatile.Write(ref _dirtyObservedPsos, 0);
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
             try
             {
@@ -1860,6 +1886,7 @@ internal sealed class MetalShaderCache : IDisposable
                 bw.Flush();
             }
             _manifestDirty = false;
+            Volatile.Write(ref _dirtyObservedPsos, 0);
         }
         try
         {
@@ -1873,7 +1900,11 @@ internal sealed class MetalShaderCache : IDisposable
         }
         catch
         {
-            lock (_manifestLock) { _manifestDirty = true; }
+            lock (_manifestLock)
+            {
+                _manifestDirty = true;
+                Interlocked.CompareExchange(ref _dirtyObservedPsos, 1, 0);
+            }
         }
     }
 
@@ -1939,6 +1970,7 @@ internal sealed class MetalShaderCache : IDisposable
             list.Add(entry);
             _observedTotalCount++;
             _manifestDirty = true;
+            Interlocked.Increment(ref _dirtyObservedPsos);
         }
     }
 
@@ -1984,17 +2016,24 @@ internal sealed class MetalShaderCache : IDisposable
     private const ulong HighHeadroomMinAvailableBytes = 2560UL * 1024UL * 1024UL;
     private const ulong HighHeadroomMaxDeviceBytes = 650UL * 1024UL * 1024UL;
     public const int MaxRetainedAotStageOnlyPrograms = 128;
+    public const int MaxRetainedAotStageOnlyProgramsHighHeadroom = 768;
     public int EffectiveMaxRetainedAotPrograms =>
         HostMemoryBudget.AvailableBytes >= HighHeadroomMinAvailableBytes &&
         (_getDeviceAllocatedBytes == null || _getDeviceAllocatedBytes() < HighHeadroomMaxDeviceBytes)
             ? MaxRetainedAotProgramsHighHeadroom
             : MaxRetainedAotPrograms;
+    public int EffectiveMaxRetainedAotStageOnlyPrograms =>
+        HostMemoryBudget.AvailableBytes >= HighHeadroomMinAvailableBytes &&
+        (_getDeviceAllocatedBytes == null || _getDeviceAllocatedBytes() < HighHeadroomMaxDeviceBytes)
+            ? MaxRetainedAotStageOnlyProgramsHighHeadroom
+            : MaxRetainedAotStageOnlyPrograms;
     public bool IsAotRetainedFull => Volatile.Read(ref _aotRetainedPrograms) >= EffectiveMaxRetainedAotPrograms;
-    public bool IsAotStageOnlyRetainedFull => Volatile.Read(ref _aotStageOnlyRetainedPrograms) >= MaxRetainedAotStageOnlyPrograms;
+    public bool IsAotStageOnlyRetainedFull => Volatile.Read(ref _aotStageOnlyRetainedPrograms) >= EffectiveMaxRetainedAotStageOnlyPrograms;
     public bool IsInitialized => Volatile.Read(ref _initialized) != 0;
     public ulong NativeHandle => Volatile.Read(ref _archiveHandle);
     public int DirtyCompiles => Volatile.Read(ref _dirtyCompiles);
     public int DirtyStages => Volatile.Read(ref _dirtyStages);
+    public int DirtyObservedPsos => Volatile.Read(ref _dirtyObservedPsos);
     internal MetalDeferredStagePool StagePool => _stagePool;
 
     public bool TryReserveAotRetainedSlot()
@@ -2015,10 +2054,11 @@ internal sealed class MetalShaderCache : IDisposable
 
     public bool TryReserveAotStageOnlyRetainedSlot()
     {
+        int limit = EffectiveMaxRetainedAotStageOnlyPrograms;
         while (true)
         {
             int cur = Volatile.Read(ref _aotStageOnlyRetainedPrograms);
-            if (cur >= MaxRetainedAotStageOnlyPrograms) return false;
+            if (cur >= limit) return false;
             if (Interlocked.CompareExchange(ref _aotStageOnlyRetainedPrograms, cur + 1, cur) == cur) return true;
         }
     }
@@ -2121,14 +2161,15 @@ internal sealed class MetalShaderCache : IDisposable
         Interlocked.Increment(ref _dirtyStages);
     }
 
-    public bool TryScheduleQuietCheckpoint(int minDirty = 32, int minStages = 64)
+    public bool TryScheduleQuietCheckpoint(int minDirty = 32, int minStages = 64, int minObserved = 32)
     {
         if (_disposed || Volatile.Read(ref _archiveHandle) == 0 || string.IsNullOrWhiteSpace(_archivePath))
         {
             return false;
         }
         if (Volatile.Read(ref _dirtyCompiles) < minDirty &&
-            Volatile.Read(ref _dirtyStages) < minStages)
+            Volatile.Read(ref _dirtyStages) < minStages &&
+            Volatile.Read(ref _dirtyObservedPsos) < minObserved)
         {
             return false;
         }
@@ -3320,11 +3361,12 @@ internal sealed class MetalProgram : IProgram
 
     private bool RunAotStageOnlyHydrate(bool flipVertY)
     {
+        bool gameplay = _isGameplayActive?.Invoke() == true;
         if (Volatile.Read(ref _disposed) != 0 ||
             Volatile.Read(ref _nativeReady) != 0 ||
             Volatile.Read(ref _everBound) != 0 ||
             Volatile.Read(ref _compileClaimed) != 0 ||
-            _isGameplayActive?.Invoke() == true ||
+            (gameplay && !_scheduler.CanRunMenuStageAot()) ||
             _isCompute ||
             _shaderCache == null ||
             !_shaderCache.StagePool.IsDiskBacked ||
@@ -3334,7 +3376,8 @@ internal sealed class MetalProgram : IProgram
         }
 
         int avail = HostMemoryBudget.DeviceAvailablePercent;
-        if (avail >= 0 && avail < 9)
+        int minAvail = gameplay ? 14 : 9;
+        if (avail >= 0 && avail < minAvail)
         {
             return false;
         }
