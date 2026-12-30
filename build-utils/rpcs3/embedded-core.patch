@@ -91755,10 +91755,10 @@ index 2533f93..e5481f0 100644
  		u32 count = 0;
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPI.h b/rpcs3/Emu/RSX/Metal/MTLAPI.h
 new file mode 100644
-index 0000000..82f669a
+index 0000000..139e1ae
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPI.h
-@@ -0,0 +1,771 @@
+@@ -0,0 +1,770 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -92274,7 +92274,6 @@ index 0000000..82f669a
 +	object new_timestamp_counter_heap(const object& device, u32 count);
 +	void write_timestamp(const object& command_buffer, const object& counter_heap, u32 index);
 +	bool resolve_timestamp_pair(const object& counter_heap, u32 begin_index, u64& begin_out, u64& end_out);
-+	u32 resolve_timestamps(const object& counter_heap, u32 start_index, u32 count, u64* out); // REWINDBOX_TEMP_GPUPASS_1006
 +	u64 query_timestamp_frequency(const object& device);
 +	bool sample_timestamps(const object& device, u64& cpu_ns_out, u64& gpu_ts_out);
 +
@@ -92532,10 +92531,10 @@ index 0000000..82f669a
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
 new file mode 100644
-index 0000000..ee235ee
+index 0000000..f5a7756
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
-@@ -0,0 +1,3236 @@
+@@ -0,0 +1,3208 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: MTLAPI.h on the Metal 4 and QuartzCore frameworks (iOS 26). Compiled with ARC.
 +//
@@ -93225,36 +93224,6 @@ index 0000000..ee235ee
 +			@catch (NSException*)
 +			{
 +				return false;
-+			}
-+		}
-+	}
-+
-+	// REWINDBOX_TEMP_GPUPASS_1006
-+	RBX_METAL4 u32 resolve_timestamps(const object& counter_heap, u32 start_index, u32 count, u64* out)
-+	{
-+		@autoreleasepool
-+		{
-+			if (!counter_heap || !out || count == 0)
-+			{
-+				return 0;
-+			}
-+			@try
-+			{
-+				NSData* data = [as<id<MTL4CounterHeap>>(counter_heap) resolveCounterRange:NSMakeRange(start_index, count)];
-+				if (!data || data.length < static_cast<NSUInteger>(count) * sizeof(MTL4TimestampHeapEntry))
-+				{
-+					return 0;
-+				}
-+				const auto* entries = static_cast<const MTL4TimestampHeapEntry*>(data.bytes);
-+				for (u32 i = 0; i < count; ++i)
-+				{
-+					out[i] = entries[i].timestamp;
-+				}
-+				return count;
-+			}
-+			@catch (NSException*)
-+			{
-+				return 0;
 +			}
 +		}
 +	}
@@ -94093,14 +94062,16 @@ index 0000000..ee235ee
 +				}
 +
 +				MTLCompileOptions* compile = [[MTLCompileOptions alloc] init];
-+				// Core 978 + Core 980: use Relaxed mathMode + Precise FP functions for RSX shaders (options.fast_math == true)
-+				// so Apple AGX keeps FMA/reassociation while preserving IEEE NaN/Inf checks in precision_clamp() and
-+				// _mtl_sanitize_color() and avoiding Fast SFU pow/log2/rsqrt overflows on grazing specular highlights.
-+				// Internal conversion/blit/present passes pass fast_math == false and stay Safe + Precise.
++				// Core 1007: when options.fast_math == true (RSX fragment shaders and floating-only compute blits),
++				// use MTLMathModeRelaxed (FMA + reassociation while preserving IEEE isnan/isinf checks for
++				// precision_clamp()) + MTLMathFloatingPointFunctionsFast (Apple AGX 1-cycle hardware SFU for
++				// pow/exp2/log2/rsqrt/sqrt/sin/cos/div). Vertex shaders and internal conversion/typeless/resolve/
++				// present/tile/framegen passes pass fast_math == false and stay strictly Safe + Precise;
++				// Core 988 integer-bit _mtl_sanitize_color (0x7F800000) + clamp(-64, 64) guards FP16 bloom outputs.
 +				if (options.fast_math)
 +				{
 +					compile.mathMode = MTLMathModeRelaxed;
-+					compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
++					compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
 +				}
 +				else
 +				{
@@ -95774,7 +95745,7 @@ index 0000000..ee235ee
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLBlit.cpp b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
 new file mode 100644
-index 0000000..877f1c7
+index 0000000..c09f02b
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
 @@ -0,0 +1,827 @@
@@ -95981,7 +95952,7 @@ index 0000000..877f1c7
 +		m_library = compile_library(compiler, blit_source, error);
 +		m_table = new_argument_table(device, 1, 1, 1);
 +		std::string cs_error;
-+		m_cs_library = compile_library(compiler, m4_shaders::blit_cs_library_source(), cs_error);
++		m_cs_library = compile_library(compiler, m4_shaders::blit_cs_library_source(), library_options{ true, false }, cs_error);
 +		m_cs_table = new_argument_table(device, 1, 2, 0);
 +		return m_library && m_table;
 +	}
@@ -96723,10 +96694,10 @@ index 0000000..c6993cb
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
 new file mode 100644
-index 0000000..6491437
+index 0000000..f48bed3
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
-@@ -0,0 +1,1097 @@
+@@ -0,0 +1,877 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): command recording, submission, residency and deferred release.
 +
@@ -96760,46 +96731,6 @@ index 0000000..6491437
 +	}
 +
 +#ifdef RPCS3_IOS
-+	static void fill_pass_probe_tag(char (&dst)[10], std::string_view label) noexcept
-+	{
-+		std::string_view src = label;
-+		if (src == "RSX pass") src = "rsx";
-+		else if (src == "RSX pass (clear)") src = "rsx_clr";
-+		else if (src == "RSX present") src = "present";
-+		else if (src == "RSX conversion") src = "conv";
-+		else if (src == "surface deferred clear") src = "def_clr";
-+		else if (src == "surface clear") src = "surf_clr";
-+		else if (src == "surface resolve clear") src = "res_clr";
-+		else if (src == "texture clear") src = "tex_clr";
-+		else if (src == "MSAA resolve") src = "msaa_res";
-+		else if (src == "MSAA unresolve") src = "msaa_unr";
-+		else if (src == "neutral depth") src = "ndepth";
-+
-+		usz n = 0;
-+		for (char ch : src)
-+		{
-+			if (n >= 9) break;
-+			if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')
-+			{
-+				dst[n++] = ch;
-+			}
-+			else if (ch == ' ')
-+			{
-+				dst[n++] = '_';
-+			}
-+		}
-+		dst[n] = '\0';
-+	}
-+
-+	u64 command_context::gpu_ts_to_ns(u64 raw) const noexcept
-+	{
-+		if (m_ts_gpu_freq == 1'000'000'000ull)
-+			return raw;
-+		if (m_ts_gpu_freq > 0)
-+			return static_cast<u64>((static_cast<unsigned __int128>(raw) * 1'000'000'000ull) / m_ts_gpu_freq);
-+		return static_cast<u64>((static_cast<unsigned __int128>(raw) * m_ts_tb_numer) / m_ts_tb_denom);
-+	}
-+
 +	rpcs3::ios::gpu_timing::sample command_context::read_gpu_timing_slot(u32 slot) const
 +	{
 +		rpcs3::ios::gpu_timing::sample result{};
@@ -96811,110 +96742,19 @@ index 0000000..6491437
 +		u64 end_ts = 0;
 +		if (resolve_timestamp_pair(m_ts_heap, slot * 2u, begin_ts, end_ts))
 +		{
++			const auto to_ns = [this](u64 raw) -> u64
++			{
++				if (m_ts_gpu_freq == 1'000'000'000ull)
++					return raw;
++				if (m_ts_gpu_freq > 0)
++					return static_cast<u64>((static_cast<unsigned __int128>(raw) * 1'000'000'000ull) / m_ts_gpu_freq);
++				return static_cast<u64>((static_cast<unsigned __int128>(raw) * m_ts_tb_numer) / m_ts_tb_denom);
++			};
 +			result.available = true;
-+			result.begin = gpu_ts_to_ns(begin_ts);
-+			result.end = gpu_ts_to_ns(end_ts);
++			result.begin = to_ns(begin_ts);
++			result.end = to_ns(end_ts);
 +		}
 +		return result;
-+	}
-+
-+	// REWINDBOX_TEMP_GPUPASS_1006
-+	void command_context::on_frame_begin(u64 flip_index)
-+	{
-+		if (m_pass_ts_heap && !m_pass_ts_pending && !m_pass_ts_active && (flip_index & 15u) == 0u)
-+		{
-+			m_pass_ts_active = true;
-+			m_pass_ts_count = 0;
-+			m_pass_ts_overflow = 0;
-+			m_pass_ts_enc_open = false;
-+		}
-+	}
-+
-+	void command_context::on_frame_end(u64 final_fence)
-+	{
-+		if (!m_pass_ts_active)
-+		{
-+			return;
-+		}
-+		m_pass_ts_active = false;
-+		m_pass_ts_enc_open = false;
-+		if (m_pass_ts_count > 0)
-+		{
-+			m_pass_ts_fence = final_fence;
-+			m_pass_ts_pending = true;
-+		}
-+	}
-+
-+	void command_context::collect_pass_ts(u64 done)
-+	{
-+		if (!m_pass_ts_pending || !m_pass_ts_heap || m_pass_ts_fence > done)
-+		{
-+			return;
-+		}
-+		const u32 count = std::min<u32>(m_pass_ts_count, pass_ts_max_encoders);
-+		std::array<u64, pass_ts_max_encoders * 2u> raw{};
-+		rpcs3::ios::gpu_timing::metal_pass_probe_window frame_sample{};
-+		frame_sample.frames = 1;
-+		frame_sample.overflow = m_pass_ts_overflow;
-+
-+		if (count > 0 && resolve_timestamps(m_pass_ts_heap, 0, count * 2u, raw.data()) == count * 2u)
-+		{
-+			u64 min_begin = umax;
-+			u64 max_end = 0;
-+			for (u32 i = 0; i < count; ++i)
-+			{
-+				const u64 b = gpu_ts_to_ns(raw[i * 2u]);
-+				const u64 e = gpu_ts_to_ns(raw[i * 2u + 1u]);
-+				if (b == 0 || e < b)
-+				{
-+					frame_sample.invalid_pairs++;
-+					continue;
-+				}
-+				const double dur_ms = static_cast<double>(e - b) / 1'000'000.0;
-+				if (b < min_begin) min_begin = b;
-+				if (e > max_end) max_end = e;
-+
-+				auto meta = m_pass_ts_meta[i];
-+				meta.ms = dur_ms;
-+				switch (meta.cat)
-+				{
-+				case 0: frame_sample.rsx_cnt++; frame_sample.rsx_ms += dur_ms; break;
-+				case 1: frame_sample.aux_cnt++; frame_sample.aux_ms += dur_ms; break;
-+				case 2: frame_sample.comp_cnt++; frame_sample.comp_ms += dur_ms; break;
-+				case 3: frame_sample.pres_cnt++; frame_sample.pres_ms += dur_ms; break;
-+				default: break;
-+				}
-+
-+				for (usz k = 0; k < frame_sample.top.size(); ++k)
-+				{
-+					if (meta.ms > frame_sample.top[k].ms)
-+					{
-+						for (usz j = frame_sample.top.size() - 1; j > k; --j)
-+						{
-+							frame_sample.top[j] = frame_sample.top[j - 1];
-+						}
-+						frame_sample.top[k] = meta;
-+						break;
-+					}
-+				}
-+			}
-+
-+			if (max_end > min_begin && min_begin != umax)
-+			{
-+				frame_sample.span_ms = static_cast<double>(max_end - min_begin) / 1'000'000.0;
-+				const double active_sum = frame_sample.rsx_ms + frame_sample.aux_ms + frame_sample.comp_ms + frame_sample.pres_ms;
-+				frame_sample.gap_ms = frame_sample.span_ms > active_sum ? (frame_sample.span_ms - active_sum) : 0.0;
-+			}
-+		}
-+		else
-+		{
-+			frame_sample.invalid_pairs = count;
-+		}
-+
-+		rpcs3::ios::gpu_timing::metal_pass_probe_bus::instance().add(frame_sample);
-+		m_pass_ts_pending = false;
-+		m_pass_ts_count = 0;
-+		m_pass_ts_overflow = 0;
 +	}
 +
 +	void command_context::sample_gpu_timing_calibration()
@@ -96953,7 +96793,6 @@ index 0000000..6491437
 +			return;
 +		}
 +		const u64 done = completed();
-+		collect_pass_ts(done); // REWINDBOX_TEMP_GPUPASS_1006
 +		tracker.collect(
 +			[this, done](u32 s) { return m_ts_slot_fence[s] <= done; },
 +			[this](u32 s) { return read_gpu_timing_slot(s); });
@@ -97008,14 +96847,6 @@ index 0000000..6491437
 +			{
 +				rsx_log.notice("Metal 4 GPUTIME621: timestamp_freq=%llu mach_timebase=%u/%u", m_ts_gpu_freq, m_ts_tb_numer, m_ts_tb_denom);
 +				sample_gpu_timing_calibration();
-+				// REWINDBOX_TEMP_GPUPASS_1006
-+				m_pass_ts_heap = new_timestamp_counter_heap(device, pass_ts_max_encoders * 2u);
-+				m_pass_ts_active = false;
-+				m_pass_ts_pending = false;
-+				m_pass_ts_enc_open = false;
-+				m_pass_ts_count = 0;
-+				m_pass_ts_overflow = 0;
-+				rpcs3::ios::gpu_timing::metal_pass_probe_bus::instance().reset();
 +			}
 +		}
 +#endif
@@ -97039,13 +96870,6 @@ index 0000000..6491437
 +				rpcs3::ios::gpu_timing::slot_count);
 +		}
 +		rpcs3::ios::gpu_timing::instance().end_session();
-+		m_pass_ts_active = false;
-+		m_pass_ts_pending = false;
-+		m_pass_ts_enc_open = false;
-+		m_pass_ts_count = 0;
-+		m_pass_ts_overflow = 0;
-+		m_pass_ts_heap.reset();
-+		rpcs3::ios::gpu_timing::metal_pass_probe_bus::instance().reset();
 +		m_ts_heap.reset();
 +		m_ts_active_slot = umax;
 +		m_ts_active_begun = false;
@@ -97155,50 +96979,12 @@ index 0000000..6491437
 +
 +		end_encoder();
 +
-+#ifdef RPCS3_IOS
-+		// REWINDBOX_TEMP_GPUPASS_1006
-+		bool pass_ts_begun = false;
-+		if (m_pass_ts_active && m_pass_ts_heap && m_command_buffer)
-+		{
-+			if (m_pass_ts_count < pass_ts_max_encoders)
-+			{
-+				write_timestamp(m_command_buffer, m_pass_ts_heap, m_pass_ts_count * 2u);
-+				pass_ts_begun = true;
-+			}
-+			else
-+			{
-+				m_pass_ts_overflow++;
-+			}
-+		}
-+#endif
-+
 +		m_encoder = begin_render_pass(m_command_buffer, pass, label);
 +		if (!m_encoder)
 +		{
 +			rsx_log.error("Metal: render encoder creation failed");
 +			return m_encoder;
 +		}
-+
-+#ifdef RPCS3_IOS
-+		if (pass_ts_begun)
-+		{
-+			auto& meta = m_pass_ts_meta[m_pass_ts_count++];
-+			meta = {};
-+			meta.cat = (pass_id != 0) ? 0u : (label == "RSX present" ? 3u : 1u);
-+			fill_pass_probe_tag(meta.tag, label);
-+			meta.width = static_cast<u16>(std::min<u32>(pass.render_target_width, 65535u));
-+			meta.height = static_cast<u16>(std::min<u32>(pass.render_target_height, 65535u));
-+			meta.samples = static_cast<u8>(std::clamp<u32>(pass.default_raster_sample_count, 1u, 255u));
-+			u8 mrt = 0;
-+			for (const auto& c : pass.color)
-+			{
-+				if (c.texture) mrt++;
-+			}
-+			meta.mrt = mrt;
-+			meta.has_depth = pass.depth.texture ? 1u : 0u;
-+			m_pass_ts_enc_open = true;
-+		}
-+#endif
 +
 +		const auto qb = m_barriers.begin_render_check(pass);
 +		if (qb.device_after)
@@ -97248,39 +97034,12 @@ index 0000000..6491437
 +		}
 +
 +		end_encoder();
-+#ifdef RPCS3_IOS
-+		// REWINDBOX_TEMP_GPUPASS_1006
-+		bool pass_ts_begun = false;
-+		if (m_pass_ts_active && m_pass_ts_heap && m_command_buffer)
-+		{
-+			if (m_pass_ts_count < pass_ts_max_encoders)
-+			{
-+				write_timestamp(m_command_buffer, m_pass_ts_heap, m_pass_ts_count * 2u);
-+				pass_ts_begun = true;
-+			}
-+			else
-+			{
-+				m_pass_ts_overflow++;
-+			}
-+		}
-+#endif
 +		m_encoder = begin_compute(m_command_buffer, label);
 +		if (!m_encoder)
 +		{
 +			rsx_log.error("Metal: compute encoder creation failed");
 +			return m_encoder;
 +		}
-+#ifdef RPCS3_IOS
-+		if (pass_ts_begun)
-+		{
-+			auto& meta = m_pass_ts_meta[m_pass_ts_count++];
-+			meta = {};
-+			meta.cat = 2u;
-+			fill_pass_probe_tag(meta.tag, label);
-+			meta.samples = 1u;
-+			m_pass_ts_enc_open = true;
-+		}
-+#endif
 +
 +		m_kind = encoder_kind::compute;
 +		m_counters.encoders_compute.fetch_add(1, std::memory_order_relaxed);
@@ -97404,14 +97163,6 @@ index 0000000..6491437
 +		{
 +			end_encoding(m_encoder);
 +			m_encoder.reset();
-+#ifdef RPCS3_IOS
-+			// REWINDBOX_TEMP_GPUPASS_1006
-+			if (m_pass_ts_enc_open && m_pass_ts_heap && m_command_buffer && m_pass_ts_count > 0)
-+			{
-+				write_timestamp(m_command_buffer, m_pass_ts_heap, (m_pass_ts_count - 1u) * 2u + 1u);
-+			}
-+			m_pass_ts_enc_open = false;
-+#endif
 +
 +			const u64 fence = recording_value();
 +			if (m_kind == encoder_kind::render)
@@ -97826,10 +97577,10 @@ index 0000000..6491437
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.h b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
 new file mode 100644
-index 0000000..e8b2a41
+index 0000000..b11ec2a
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
-@@ -0,0 +1,698 @@
+@@ -0,0 +1,667 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -98435,25 +98186,6 @@ index 0000000..e8b2a41
 +		void collect();
 +#ifdef RPCS3_IOS
 +		void collect_gpu_timing();
-+		// REWINDBOX_TEMP_GPUPASS_1006: temporary 1/16 sampled per-encoder timestamp probe.
-+		void on_frame_begin(u64 flip_index);
-+		void on_frame_end(u64 final_fence);
-+		bool pass_ts_active() const noexcept { return m_pass_ts_enc_open; }
-+		void note_render_draw(u32 fp_id) noexcept
-+		{
-+			if (m_pass_ts_enc_open && m_pass_ts_count > 0)
-+			{
-+				auto& meta = m_pass_ts_meta[m_pass_ts_count - 1u];
-+				if (meta.draws < 65535u)
-+				{
-+					meta.draws++;
-+				}
-+				if (fp_id != 0)
-+				{
-+					meta.fp_id = fp_id;
-+				}
-+			}
-+		}
 +#endif
 +
 +		const counters_t& counters() const { return m_counters; }
@@ -98508,18 +98240,6 @@ index 0000000..e8b2a41
 +		u32 m_ts_tb_denom = 1;
 +		void sample_gpu_timing_calibration();
 +		rpcs3::ios::gpu_timing::sample read_gpu_timing_slot(u32 slot) const;
-+		u64 gpu_ts_to_ns(u64 raw) const noexcept;
-+		// REWINDBOX_TEMP_GPUPASS_1006: per-encoder timestamp heap (256 encoders * 2 entries = 512).
-+		static constexpr u32 pass_ts_max_encoders = 256;
-+		object m_pass_ts_heap;
-+		std::array<rpcs3::ios::gpu_timing::metal_pass_probe_top_entry, pass_ts_max_encoders> m_pass_ts_meta{};
-+		u32 m_pass_ts_count = 0;
-+		u32 m_pass_ts_overflow = 0;
-+		u64 m_pass_ts_fence = 0;
-+		bool m_pass_ts_active = false;
-+		bool m_pass_ts_pending = false;
-+		bool m_pass_ts_enc_open = false;
-+		void collect_pass_ts(u64 done);
 +#endif
 +	};
 +
@@ -98694,10 +98414,10 @@ index 0000000..96aa7e8
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp
 new file mode 100644
-index 0000000..1f9d1db
+index 0000000..eb79912
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp
-@@ -0,0 +1,563 @@
+@@ -0,0 +1,603 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): conversion compute tasks of the native Metal 4 renderer (VKCompute.cpp).
 +
@@ -98788,10 +98508,8 @@ index 0000000..1f9d1db
 +		m_gpu_scratch_size = 0;
 +		m_typeless_pipelines.clear();
 +		m_typeless_ds_state.reset();
-+		m_typeless_cs_d2c.reset();
-+		m_typeless_cs_c2c.reset();
-+		m_typeless_cs_d2c_failed = false;
-+		m_typeless_cs_c2c_failed = false;
++		m_typeless_cs_pipelines = {};
++		m_typeless_cs_failed = {};
 +		m_typeless_cs_table.reset();
 +		m_typeless_table.reset();
 +		m_typeless_direct_library.reset();
@@ -98960,7 +98678,7 @@ index 0000000..1f9d1db
 +		if (m_typeless_direct_failed || !m_device || !m_compiler || !m_writer || !src || !dst ||
 +			!src->texture || !dst->texture || dst_z != 0 || sw == 0 || sh == 0 || dw == 0 || sh != dh ||
 +			src->type != texture_type::type_2d || dst->type != texture_type::type_2d ||
-+			src->sample_count != 1 || dst->sample_count != 1 || (dst->usage & usage_render_target) == 0)
++			src->sample_count != 1 || dst->sample_count != 1 || ((dst->usage & (usage_render_target | usage_shader_write)) == 0))
 +		{
 +			return false;
 +		}
@@ -99097,11 +98815,48 @@ index 0000000..1f9d1db
 +			(dst->usage & usage_shader_write) != 0 && m_typeless_cs_table;
 +		if (can_compute)
 +		{
-+			object& cs_pso = d_to_c ? m_typeless_cs_d2c : m_typeless_cs_c2c;
-+			bool& cs_failed = d_to_c ? m_typeless_cs_d2c_failed : m_typeless_cs_c2c_failed;
++			usz cs_idx = d_to_c ? 0u : 1u;
++			const char* cs_name = d_to_c ? "m4_typeless_cs_d32s8_to_color" : "m4_typeless_cs_color_to_color";
++			if (!shuffle.needed)
++			{
++				const bool is_float_d = (params.float_depth != 0u);
++				if (d_to_c)
++				{
++					if (dst_fmt_code == 1u)
++					{
++						cs_idx = is_float_d ? 4u : 2u;
++						cs_name = is_float_d ? "m4_typeless_cs_d32s8f_to_bgra8" : "m4_typeless_cs_d32s8u_to_bgra8";
++					}
++					else if (dst_fmt_code == 0u)
++					{
++						cs_idx = is_float_d ? 5u : 3u;
++						cs_name = is_float_d ? "m4_typeless_cs_d32s8f_to_rgba8" : "m4_typeless_cs_d32s8u_to_rgba8";
++					}
++				}
++				else
++				{
++					if ((src_fmt_code == 0u && dst_fmt_code == 1u) || (src_fmt_code == 1u && dst_fmt_code == 0u))
++					{
++						cs_idx = 6u;
++						cs_name = "m4_typeless_cs_swap_rb8";
++					}
++					else if (src_fmt_code == 4u && dst_fmt_code == 1u)
++					{
++						cs_idx = 7u;
++						cs_name = "m4_typeless_cs_r32f_to_bgra8";
++					}
++					else if (src_fmt_code == 1u && dst_fmt_code == 4u)
++					{
++						cs_idx = 8u;
++						cs_name = "m4_typeless_cs_bgra8_to_r32f";
++					}
++				}
++			}
++
++			object& cs_pso = m_typeless_cs_pipelines[cs_idx];
++			bool& cs_failed = m_typeless_cs_failed[cs_idx];
 +			if (!cs_pso && !cs_failed)
 +			{
-+				const char* cs_name = d_to_c ? "m4_typeless_cs_d32s8_to_color" : "m4_typeless_cs_color_to_color";
 +				std::string cs_err;
 +				cs_pso = new_compute_pipeline(m_compiler, m_typeless_direct_library, cs_name, cs_name, cs_err);
 +				if (!cs_pso)
@@ -99139,6 +98894,11 @@ index 0000000..1f9d1db
 +					return true;
 +				}
 +			}
++		}
++
++		if ((dst->usage & usage_render_target) == 0)
++		{
++			return false;
 +		}
 +
 +		// Core 1003: select zero-branch specialized fragment shaders for dominant PS3/GTA V typeless pairs (swap16 == 0).
@@ -99263,10 +99023,10 @@ index 0000000..1f9d1db
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h
 new file mode 100644
-index 0000000..d41fa06
+index 0000000..e89ea92
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,248 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -99504,10 +99264,9 @@ index 0000000..d41fa06
 +		transfer_pipeline_cache m_typeless_pipelines;
 +		object m_typeless_table;
 +		object m_typeless_cs_table;
-+		object m_typeless_cs_d2c;
-+		object m_typeless_cs_c2c;
-+		bool m_typeless_cs_d2c_failed = false;
-+		bool m_typeless_cs_c2c_failed = false;
++		static constexpr usz typeless_cs_variant_count = 9;
++		std::array<object, typeless_cs_variant_count> m_typeless_cs_pipelines{};
++		std::array<bool, typeless_cs_variant_count> m_typeless_cs_failed{};
 +		object m_typeless_ds_state;
 +		bool m_typeless_direct_failed = false;
 +	};
@@ -99613,10 +99372,10 @@ index 0000000..afe9a8f
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
 new file mode 100644
-index 0000000..14aa6d6
+index 0000000..b207660
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
-@@ -0,0 +1,3271 @@
+@@ -0,0 +1,3265 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): the draw path of the native Metal 4 renderer (VKDraw.cpp and the draw parts of
 +// VKGSRender.cpp ported to Metal 4 argument tables and render encoders).
@@ -102145,12 +101904,6 @@ index 0000000..14aa6d6
 +#endif
 +
 +	mtl::counters().draws_rendered.fetch_add(1, std::memory_order_relaxed);
-+#ifdef RPCS3_IOS
-+	if (m_commands.pass_ts_active())
-+	{
-+		m_commands.note_render_draw(m_fragment_prog ? m_fragment_prog->id : 0u);
-+	}
-+#endif
 +	m_subdraw_id++;
 +}
 +
@@ -103971,10 +103724,10 @@ index 0000000..a44594c
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
 new file mode 100644
-index 0000000..0541c62
+index 0000000..6a1e0de
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-@@ -0,0 +1,1599 @@
+@@ -0,0 +1,1595 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer (see MTLGSRender.h): device, frames, rings, presentation.
 +// The draw path is in MTLDraw.cpp, vertex and index uploads in MTLVertexBuffers.cpp.
@@ -104538,9 +104291,6 @@ index 0000000..0541c62
 +
 +	mtl::reset_command_allocator(slot.allocator);
 +	m_commands.begin(slot.allocator, "RSX frame");
-+#ifdef RPCS3_IOS
-+	m_commands.on_frame_begin(m_frame_index); // REWINDBOX_TEMP_GPUPASS_1006
-+#endif
 +	m_current_frame = &slot;
 +	m_render_pass_dirty = true;
 +	m_render_pass_has_visibility_buffer = false;
@@ -104785,7 +104535,6 @@ index 0000000..0541c62
 +		? m_commands.submit(false, drawable, m_frame_gen_handoff_event, fg_handoff)
 +		: m_commands.submit(false, drawable);
 +#ifdef RPCS3_IOS
-+	m_commands.on_frame_end(slot.fence); // REWINDBOX_TEMP_GPUPASS_1006
 +	slot.submit_tsc = utils::get_tsc();
 +	ios_on_submit();                     // M5
 +	m_ios_early_submits_this_frame = 0;  // M5: VKPresent.cpp, per frame
@@ -106666,10 +106415,10 @@ index 0000000..5f0ac13
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h b/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
 new file mode 100644
-index 0000000..1d45554
+index 0000000..46cac05
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
-@@ -0,0 +1,986 @@
+@@ -0,0 +1,1093 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -107460,6 +107209,113 @@ index 0000000..1d45554
 +{
 +	const uint2 sc = uint2(p.src_x + (uint(position.x) - p.dst_x), p.src_y + (uint(position.y) - p.dst_y));
 +	return float4(m4_as_float(m4_spec_pack_bgra8(c_tex.read(sc))), 0.0f, 0.0f, 1.0f);
++}
++
++// Core 1007: zero-branch specialized compute entry points matching Core 1003 fragment specializations (swap16 == 0).
++kernel void m4_typeless_cs_d32s8u_to_bgra8(uint2 gid [[thread_position_in_grid]],
++	depth2d<float, access::read> z_tex [[texture(0)]],
++	texture2d<uint, access::read> s_tex [[texture(1)]],
++	texture2d<float, access::write> dst_tex [[texture(2)]],
++	constant m4_typeless_params& p [[buffer(0)]])
++{
++	if (gid.x >= p.dst_w || gid.y >= p.dst_h)
++	{
++		return;
++	}
++	const uint2 sc = uint2(p.src_x + gid.x, p.src_y + gid.y);
++	const uint2 dc = uint2(p.dst_x + gid.x, p.dst_y + gid.y);
++	const uint d24 = m4_f32_to_d24(m4_as_uint(z_tex.read(sc)));
++	dst_tex.write(m4_spec_unpack_bgra8((d24 << 8) | (s_tex.read(sc).x & 0xFFu)), dc);
++}
++
++kernel void m4_typeless_cs_d32s8u_to_rgba8(uint2 gid [[thread_position_in_grid]],
++	depth2d<float, access::read> z_tex [[texture(0)]],
++	texture2d<uint, access::read> s_tex [[texture(1)]],
++	texture2d<float, access::write> dst_tex [[texture(2)]],
++	constant m4_typeless_params& p [[buffer(0)]])
++{
++	if (gid.x >= p.dst_w || gid.y >= p.dst_h)
++	{
++		return;
++	}
++	const uint2 sc = uint2(p.src_x + gid.x, p.src_y + gid.y);
++	const uint2 dc = uint2(p.dst_x + gid.x, p.dst_y + gid.y);
++	const uint d24 = m4_f32_to_d24(m4_as_uint(z_tex.read(sc)));
++	dst_tex.write(m4_spec_unpack_rgba8((d24 << 8) | (s_tex.read(sc).x & 0xFFu)), dc);
++}
++
++kernel void m4_typeless_cs_d32s8f_to_bgra8(uint2 gid [[thread_position_in_grid]],
++	depth2d<float, access::read> z_tex [[texture(0)]],
++	texture2d<uint, access::read> s_tex [[texture(1)]],
++	texture2d<float, access::write> dst_tex [[texture(2)]],
++	constant m4_typeless_params& p [[buffer(0)]])
++{
++	if (gid.x >= p.dst_w || gid.y >= p.dst_h)
++	{
++		return;
++	}
++	const uint2 sc = uint2(p.src_x + gid.x, p.src_y + gid.y);
++	const uint2 dc = uint2(p.dst_x + gid.x, p.dst_y + gid.y);
++	const uint d24 = m4_f32_to_d24f(m4_as_uint(z_tex.read(sc)));
++	dst_tex.write(m4_spec_unpack_bgra8((d24 << 8) | (s_tex.read(sc).x & 0xFFu)), dc);
++}
++
++kernel void m4_typeless_cs_d32s8f_to_rgba8(uint2 gid [[thread_position_in_grid]],
++	depth2d<float, access::read> z_tex [[texture(0)]],
++	texture2d<uint, access::read> s_tex [[texture(1)]],
++	texture2d<float, access::write> dst_tex [[texture(2)]],
++	constant m4_typeless_params& p [[buffer(0)]])
++{
++	if (gid.x >= p.dst_w || gid.y >= p.dst_h)
++	{
++		return;
++	}
++	const uint2 sc = uint2(p.src_x + gid.x, p.src_y + gid.y);
++	const uint2 dc = uint2(p.dst_x + gid.x, p.dst_y + gid.y);
++	const uint d24 = m4_f32_to_d24f(m4_as_uint(z_tex.read(sc)));
++	dst_tex.write(m4_spec_unpack_rgba8((d24 << 8) | (s_tex.read(sc).x & 0xFFu)), dc);
++}
++
++kernel void m4_typeless_cs_swap_rb8(uint2 gid [[thread_position_in_grid]],
++	texture2d<float, access::read> c_tex [[texture(0)]],
++	texture2d<float, access::write> dst_tex [[texture(2)]],
++	constant m4_typeless_params& p [[buffer(0)]])
++{
++	if (gid.x >= p.dst_w || gid.y >= p.dst_h)
++	{
++		return;
++	}
++	const uint2 sc = uint2(p.src_x + gid.x, p.src_y + gid.y);
++	const uint2 dc = uint2(p.dst_x + gid.x, p.dst_y + gid.y);
++	dst_tex.write(c_tex.read(sc).bgra, dc);
++}
++
++kernel void m4_typeless_cs_r32f_to_bgra8(uint2 gid [[thread_position_in_grid]],
++	texture2d<float, access::read> c_tex [[texture(0)]],
++	texture2d<float, access::write> dst_tex [[texture(2)]],
++	constant m4_typeless_params& p [[buffer(0)]])
++{
++	if (gid.x >= p.dst_w || gid.y >= p.dst_h)
++	{
++		return;
++	}
++	const uint2 sc = uint2(p.src_x + gid.x, p.src_y + gid.y);
++	const uint2 dc = uint2(p.dst_x + gid.x, p.dst_y + gid.y);
++	dst_tex.write(m4_spec_unpack_bgra8(m4_as_uint(c_tex.read(sc).x)), dc);
++}
++
++kernel void m4_typeless_cs_bgra8_to_r32f(uint2 gid [[thread_position_in_grid]],
++	texture2d<float, access::read> c_tex [[texture(0)]],
++	texture2d<float, access::write> dst_tex [[texture(2)]],
++	constant m4_typeless_params& p [[buffer(0)]])
++{
++	if (gid.x >= p.dst_w || gid.y >= p.dst_h)
++	{
++		return;
++	}
++	const uint2 sc = uint2(p.src_x + gid.x, p.src_y + gid.y);
++	const uint2 dc = uint2(p.dst_x + gid.x, p.dst_y + gid.y);
++	dst_tex.write(float4(m4_as_float(m4_spec_pack_bgra8(c_tex.read(sc))), 0.0f, 0.0f, 1.0f), dc);
 +}
 +)";
 +
@@ -109274,7 +109130,7 @@ index 0000000..8deb10a
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
 new file mode 100644
-index 0000000..7012912
+index 0000000..2844d14
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
 @@ -0,0 +1,639 @@
@@ -109324,7 +109180,7 @@ index 0000000..7012912
 +	// -----------------------------------------------------------------------------------------------------------------
 +	// Archive identity
 +
-+	constexpr u32 archive_format_version = 9;  // Core 1003: bump to reject pre-1003 archives (elide redundant post-ROP sanitize) and capture 100% of boot pipelines
++	constexpr u32 archive_format_version = 10;  // Core 1007: bump to rebuild RSX fragment pipelines with Relaxed + Fast SFU math
 +	constexpr std::string_view archive_prefix = "pipelines-";
 +	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
 +	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
@@ -110523,7 +110379,7 @@ index 0000000..4973e36
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
 new file mode 100644
-index 0000000..074c361
+index 0000000..8daf653
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
 @@ -0,0 +1,449 @@
@@ -110679,10 +110535,10 @@ index 0000000..074c361
 +				{
 +					if (!variant.library && variant.library_error.empty())
 +					{
-+						// Core 982: compile RSX fragment libraries with strict IEEE-754 math (MTLMathModeSafe +
-+						// MTLMathFloatingPointFunctionsPrecise), matching MoltenVK's MVK_CONFIG_FAST_MATH_ON_DEMAND.
-+						// MTLMathModeRelaxed allowed FMA/reassociation NaN/Inf explosions in GTA V Snow 16x16 HDR bloom.
-+						variant.library = compile_library(g_environment.compiler, variant.msl.msl, { false, false }, variant.library_error);
++						// Core 1007: honor g_environment.fast_math (!disable_msl_fast_math) for RSX fragment shaders
++						// (MTLMathModeRelaxed + MTLMathFloatingPointFunctionsFast) to unlock AGX hardware FMA + 1-cycle SFU
++						// while keeping strict IEEE-754 vertex shaders and Core 988 integer-bit _mtl_sanitize_color + [-64, 64] clamp.
++						variant.library = compile_library(g_environment.compiler, variant.msl.msl, { g_environment.fast_math, false }, variant.library_error);
 +						if (!variant.library)
 +						{
 +							g_counters.library_failures++;
@@ -119901,10 +119757,10 @@ index 0000000..0e7c126
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
 new file mode 100644
-index 0000000..e951469
+index 0000000..fc3e205
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
-@@ -0,0 +1,944 @@
+@@ -0,0 +1,955 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): host unit test of the pure logic of stage M4 (no Metal device, no emulator):
 +//   - the visibility slot pool, and the Vulkan renderer's occlusion query rules (check, gather) on segments, including
@@ -120539,7 +120395,18 @@ index 0000000..e951469
 +		check(compute.find(m4_source::conversion_math) != std::string::npos && resolve.find(m4_source::resolve_math) != std::string::npos,
 +			"the libraries hold the tested math");
 +
-+		for (const char* fn : { "m4_typeless_vertex", "m4_typeless_d32s8_to_color", "m4_typeless_color_to_d32s8", "m4_typeless_color_to_color" })
++		for (const char* fn : {
++			"m4_typeless_vertex",
++			"m4_typeless_d32s8_to_color",
++			"m4_typeless_color_to_d32s8",
++			"m4_typeless_color_to_color",
++			"m4_typeless_cs_d32s8u_to_bgra8",
++			"m4_typeless_cs_d32s8u_to_rgba8",
++			"m4_typeless_cs_d32s8f_to_bgra8",
++			"m4_typeless_cs_d32s8f_to_rgba8",
++			"m4_typeless_cs_swap_rb8",
++			"m4_typeless_cs_r32f_to_bgra8",
++			"m4_typeless_cs_bgra8_to_r32f" })
 +		{
 +			check(typeless_direct.find(std::string(" ") + fn + "(") != std::string::npos, "typeless direct function present");
 +		}
@@ -120851,7 +120718,7 @@ index 0000000..e951469
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 new file mode 100644
-index 0000000..59d29d7
+index 0000000..ed829ef
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 @@ -0,0 +1,577 @@
@@ -121409,8 +121276,8 @@ index 0000000..59d29d7
 +			"\tr0 = hdr_color;\n"
 +			"}\n", true, false) == (1u << 1),
 +			"condition-code writes rc0/hc0 do not fail-close to 0xF");
-+		// Archive format version bumped for Core 1003.
-+		check(archive_format_version == 9, "archive format version bumped to 9 for Core 1003");
++		// Archive format version bumped for Core 1007.
++		check(archive_format_version == 10, "archive format version bumped to 10 for Core 1007");
 +	}
 +}
 +
@@ -147959,10 +147826,10 @@ index 0000000..2bd4633
 +} // namespace rpcs3::ios::gpu_memory_packing
 diff --git a/rpcs3/ios/IOSGpuTiming.h b/rpcs3/ios/IOSGpuTiming.h
 new file mode 100644
-index 0000000..b207f34
+index 0000000..69ac6fa
 --- /dev/null
 +++ b/rpcs3/ios/IOSGpuTiming.h
-@@ -0,0 +1,994 @@
+@@ -0,0 +1,889 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -147972,9 +147839,6 @@ index 0000000..b207f34
 +#include <cstdint>
 +#include <cstring>
 +#include <limits>
-+#ifdef RPCS3_IOS
-+#include <mutex>
-+#endif
 +
 +// REWINDBOX_GPU_TIMING_621: GPU execution time of the RSX primary command
 +// buffers, read after their submission completed, never waited for.
@@ -148854,108 +148718,6 @@ index 0000000..b207f34
 +	static tracker s_tracker;
 +	return s_tracker;
 +}
-+
-+#ifdef RPCS3_IOS
-+// REWINDBOX_TEMP_GPUPASS_1006: temporary 1/16-sampled per-encoder Metal 4 GPU timestamp probe
-+// to attribute the Phase A->B/Vault 20->40 ms jump (DVFS clock drop vs specific pass/shader vs gap).
-+// Remove in Core 1007 immediately after Segment 48 analysis.
-+struct metal_pass_probe_top_entry
-+{
-+	std::uint8_t cat = 0; // 0=rsx, 1=aux, 2=comp, 3=pres
-+	char tag[10]{};
-+	std::uint16_t width = 0;
-+	std::uint16_t height = 0;
-+	std::uint8_t samples = 1;
-+	std::uint8_t mrt = 0;
-+	std::uint8_t has_depth = 0;
-+	std::uint16_t draws = 0;
-+	std::uint32_t fp_id = 0;
-+	double ms = 0.0;
-+};
-+
-+struct metal_pass_probe_window
-+{
-+	std::uint32_t frames = 0;
-+	std::uint32_t overflow = 0;
-+	std::uint32_t invalid_pairs = 0;
-+	std::uint64_t rsx_cnt = 0;
-+	std::uint64_t aux_cnt = 0;
-+	std::uint64_t comp_cnt = 0;
-+	std::uint64_t pres_cnt = 0;
-+	double rsx_ms = 0.0;
-+	double aux_ms = 0.0;
-+	double comp_ms = 0.0;
-+	double pres_ms = 0.0;
-+	double gap_ms = 0.0;
-+	double span_ms = 0.0;
-+	std::array<metal_pass_probe_top_entry, 5> top{};
-+};
-+
-+class metal_pass_probe_bus
-+{
-+public:
-+	static metal_pass_probe_bus& instance() noexcept
-+	{
-+		static metal_pass_probe_bus s_bus;
-+		return s_bus;
-+	}
-+
-+	void reset() noexcept
-+	{
-+		std::lock_guard lock(m_lock);
-+		m_window = {};
-+	}
-+
-+	void add(const metal_pass_probe_window& frame_sample) noexcept
-+	{
-+		std::lock_guard lock(m_lock);
-+		m_window.frames += frame_sample.frames;
-+		m_window.overflow += frame_sample.overflow;
-+		m_window.invalid_pairs += frame_sample.invalid_pairs;
-+		m_window.rsx_cnt += frame_sample.rsx_cnt;
-+		m_window.aux_cnt += frame_sample.aux_cnt;
-+		m_window.comp_cnt += frame_sample.comp_cnt;
-+		m_window.pres_cnt += frame_sample.pres_cnt;
-+		m_window.rsx_ms += frame_sample.rsx_ms;
-+		m_window.aux_ms += frame_sample.aux_ms;
-+		m_window.comp_ms += frame_sample.comp_ms;
-+		m_window.pres_ms += frame_sample.pres_ms;
-+		m_window.gap_ms += frame_sample.gap_ms;
-+		m_window.span_ms += frame_sample.span_ms;
-+		for (const auto& entry : frame_sample.top)
-+		{
-+			if (entry.ms <= 0.0)
-+			{
-+				continue;
-+			}
-+			for (std::size_t i = 0; i < m_window.top.size(); ++i)
-+			{
-+				if (entry.ms > m_window.top[i].ms)
-+				{
-+					for (std::size_t j = m_window.top.size() - 1; j > i; --j)
-+					{
-+						m_window.top[j] = m_window.top[j - 1];
-+					}
-+					m_window.top[i] = entry;
-+					break;
-+				}
-+			}
-+		}
-+	}
-+
-+	metal_pass_probe_window take_window() noexcept
-+	{
-+		std::lock_guard lock(m_lock);
-+		metal_pass_probe_window out = m_window;
-+		m_window = {};
-+		return out;
-+	}
-+
-+private:
-+	std::mutex m_lock;
-+	metal_pass_probe_window m_window{};
-+};
-+#endif
 +}
 diff --git a/rpcs3/ios/IOSGraphicsMemorySnapshot.h b/rpcs3/ios/IOSGraphicsMemorySnapshot.h
 new file mode 100644
@@ -174571,7 +174333,7 @@ index 0000000..cee4f58
 +	}
 +}
 diff --git a/rpcs3/ios/RPCS3IOSPerformance.cpp b/rpcs3/ios/RPCS3IOSPerformance.cpp
-index d800542..95b6656 100644
+index d800542..47f7b29 100644
 --- a/rpcs3/ios/RPCS3IOSPerformance.cpp
 +++ b/rpcs3/ios/RPCS3IOSPerformance.cpp
 @@ -1,26 +1,488 @@
@@ -175063,7 +174825,7 @@ index d800542..95b6656 100644
  
  u64 process_memory_footprint()
  {
-@@ -38,99 +500,2956 @@ u64 process_memory_footprint()
+@@ -38,99 +500,2919 @@ u64 process_memory_footprint()
  #endif
  }
  
@@ -176258,43 +176020,6 @@ index d800542..95b6656 100644
 +                ns_per_tick > 0.0 && gpu.period_ns > 0.0 ? ns_per_tick / gpu.period_ns : -1.0, gpu.calibration_uncertainty,
 +                gpu.calibrations, gpu.calibration_failures, gpu.tsc_us(gpu.probe_tsc) / 1000.0, gpu.probe_reads,
 +                gpu.timed * 2);
-+        }
-+        // REWINDBOX_TEMP_GPUPASS_1006: temporary 1/16 sampled per-encoder Metal 4 GPU breakdown.
-+        {
-+            const auto pp = rpcs3::ios::gpu_timing::metal_pass_probe_bus::instance().take_window();
-+            if (pp.frames > 0)
-+            {
-+                const double inv_f = 1.0 / static_cast<double>(pp.frames);
-+                constexpr const char* cat_names[4] = {"rsx", "aux", "comp", "pres"};
-+                std::string top_str;
-+                top_str.reserve(320);
-+                for (const auto& e : pp.top)
-+                {
-+                    if (e.ms <= 0.0)
-+                    {
-+                        continue;
-+                    }
-+                    if (!top_str.empty())
-+                    {
-+                        top_str.push_back(',');
-+                    }
-+                    const char* cn = (e.cat < 4) ? cat_names[e.cat] : "?";
-+                    fmt::append(top_str, "%s:%s:%ux%u:s%u:m%u:d%u:fp%u=%.2fms",
-+                        cn, e.tag[0] ? e.tag : "-", static_cast<unsigned>(e.width), static_cast<unsigned>(e.height),
-+                        static_cast<unsigned>(e.samples), static_cast<unsigned>(e.mrt),
-+                        static_cast<unsigned>(e.draws), static_cast<unsigned>(e.fp_id), e.ms);
-+                }
-+                ios_core_profiler.notice(
-+                    "COREPROF GPUPASS1006 session=%llu window=%llu frames=%u inv=%u ovf=%u "
-+                    "avg_span_ms=%.2f avg_gap_ms=%.2f rsx=%.1f:%.2fms aux=%.1f:%.2fms comp=%.1f:%.2fms pres=%.1f:%.2fms top=%s",
-+                    profile_session, profile_window, pp.frames, pp.invalid_pairs, pp.overflow,
-+                    pp.span_ms * inv_f, pp.gap_ms * inv_f,
-+                    static_cast<double>(pp.rsx_cnt) * inv_f, pp.rsx_ms * inv_f,
-+                    static_cast<double>(pp.aux_cnt) * inv_f, pp.aux_ms * inv_f,
-+                    static_cast<double>(pp.comp_cnt) * inv_f, pp.comp_ms * inv_f,
-+                    static_cast<double>(pp.pres_cnt) * inv_f, pp.pres_ms * inv_f,
-+                    top_str.empty() ? "-" : top_str.c_str());
-+            }
 +        }
 +        // REWINDBOX_PIPELINE_QUEUE_621 (ios/IOSPipelineQueue.h).
 +        ios_core_profiler.notice(
@@ -178078,7 +177803,7 @@ index d800542..95b6656 100644
  }
  
  void record_presented_frame(u32 rsx_load) noexcept
-@@ -138,6 +3457,137 @@ void record_presented_frame(u32 rsx_load) noexcept
+@@ -138,6 +3420,137 @@ void record_presented_frame(u32 rsx_load) noexcept
  	g_performance_registry.record_presented_frame(rsx_load);
  }
  
@@ -178216,7 +177941,7 @@ index d800542..95b6656 100644
  u64 available_process_memory_headroom() noexcept
  {
  #ifdef RPCS3_IOS
-@@ -147,6 +3597,41 @@ u64 available_process_memory_headroom() noexcept
+@@ -147,6 +3560,41 @@ u64 available_process_memory_headroom() noexcept
  #endif
  }
  
