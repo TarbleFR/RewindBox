@@ -4749,9 +4749,11 @@ internal sealed class MetalProgram : IProgram
 
                     if (fromWorker)
                     {
-                        bool gameplayDemanded = _isGameplayActive?.Invoke() == true &&
-                                                Volatile.Read(ref _demandEscalated) != 0 &&
-                                                _scheduler.ActiveDemandWork <= (fromWorker ? 1 : 0);
+                        bool syncPrewarm = !IsAsyncCompileEnabled && _scheduler.ActiveDemandWork <= 6;
+                        bool gameplayDemanded = syncPrewarm ||
+                                                (_isGameplayActive?.Invoke() == true &&
+                                                 Volatile.Read(ref _demandEscalated) != 0 &&
+                                                 _scheduler.ActiveDemandWork <= (fromWorker ? 1 : 0));
                         TryEnqueueStatePrewarmLocked(initFlipVertY, initVsIdx, useDemandLane: gameplayDemanded);
                     }
                 }
@@ -5043,9 +5045,11 @@ internal sealed class MetalProgram : IProgram
 
                 if (allOk && fromWorker)
                 {
-                    bool gameplayDemanded = _isGameplayActive?.Invoke() == true &&
-                                            Volatile.Read(ref _demandEscalated) != 0 &&
-                                            _scheduler.ActiveDemandWork <= (fromWorker ? 1 : 0);
+                    bool syncPrewarm = !IsAsyncCompileEnabled && _scheduler.ActiveDemandWork <= 6;
+                    bool gameplayDemanded = syncPrewarm ||
+                                            (_isGameplayActive?.Invoke() == true &&
+                                             Volatile.Read(ref _demandEscalated) != 0 &&
+                                             _scheduler.ActiveDemandWork <= (fromWorker ? 1 : 0));
                     TryEnqueueStatePrewarmLocked(
                         initFlipVertY,
                         initVsIdx,
@@ -5098,7 +5102,12 @@ internal sealed class MetalProgram : IProgram
         // Work-stealing urgent dispatch: RenderThread compiles VS on its own MTL4Compiler while an
         // idle DemandCompile worker compiles FS on its own MTL4Compiler. If both workers are busy
         // or the scheduler is shutting down, RenderThread steals FS inline with zero deadlock risk.
-        _scheduler.Enqueue(() =>
+        var fsTicket = new UrgentDemandTicket
+        {
+            LaneState = UrgentDemandTicket.LaneDemand,
+            Hits = int.MaxValue / 2,
+        };
+        _scheduler.EnqueueUrgent(() =>
         {
             if (Interlocked.CompareExchange(ref fsClaimed, 1, 0) != 0)
             {
@@ -5132,7 +5141,7 @@ internal sealed class MetalProgram : IProgram
                     Monitor.PulseAll(fsLock);
                 }
             }
-        }, demand: true, urgent: true);
+        }, fsTicket);
 
         bool vsOk = false;
         bool succeeded = false;
