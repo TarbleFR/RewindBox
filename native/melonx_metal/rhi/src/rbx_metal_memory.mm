@@ -2282,7 +2282,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                             /*dstMayAliasTexture=*/dstMayAliasTex,
                             /*srcIsImmutableStaging=*/true,
                             /*dstNoQueueHazard=*/dstNoQueueHazard,
-                            /*dstPureWarQueueHazard=*/!dstHasPendingGpuWrite)) {
+                            /*dstPureWarQueueHazard=*/!dstHasPendingGpuWrite,
+                            /*blitReason=*/1u)) {
                         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                         rbx_metal::TouchBufferInActiveCmdLocked(
                             ctx, it->second, nextSeq, offset, size, /*isWrite=*/true, /*forceAllDirty=*/false);
@@ -2314,7 +2315,9 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                             ctx, /*preload=*/true, preloadStaging, preloadOff, it->second.buffer, offset, size,
                             /*dstMayAliasTexture=*/dstMayAliasTex,
                             /*srcIsImmutableStaging=*/true,
-                            /*dstNoQueueHazard=*/dstNoQueueHazard)) {
+                            /*dstNoQueueHazard=*/dstNoQueueHazard,
+                            /*dstPureWarQueueHazard=*/false,
+                            /*blitReason=*/1u)) {
                         uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                         it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
                         rbx_metal::RecordBufferPreloadRangeLocked(
@@ -2388,7 +2391,9 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                         ctx, /*preload=*/true, preloadStaging, preloadOff, it->second.buffer, offset, size,
                         /*dstMayAliasTexture=*/dstMayAliasTex,
                         /*srcIsImmutableStaging=*/true,
-                        /*dstNoQueueHazard=*/dstNoQueueHazard)) {
+                        /*dstNoQueueHazard=*/dstNoQueueHazard,
+                        /*dstPureWarQueueHazard=*/false,
+                        /*blitReason=*/1u)) {
                     uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                     it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
                     rbx_metal::RecordBufferPreloadRangeLocked(
@@ -2465,7 +2470,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                     /*dstMayAliasTexture=*/dstMayAliasTex,
                     /*srcIsImmutableStaging=*/true,
                     /*dstNoQueueHazard=*/dstNoQueueHazard,
-                    /*dstPureWarQueueHazard=*/!dstHasPendingGpuWrite)) {
+                    /*dstPureWarQueueHazard=*/!dstHasPendingGpuWrite,
+                    /*blitReason=*/1u)) {
                 if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                     *out_ended_render_pass = 1u;
                 }

@@ -84,6 +84,15 @@ int32_t rbx_metal_format_memory_summary(
     uint64_t m4CiOpq = 0ull;
     uint64_t m4CiRaw = 0ull;
     uint64_t m4CiWar = 0ull;
+    uint64_t m4CiRawBlit = 0ull;
+    uint64_t m4CiRawBlitToDisp = 0ull;
+    uint64_t m4CiRawDispRead = 0ull;
+    uint64_t m4CiRawDispWaw = 0ull;
+    uint64_t m4BqBufWrite = 0ull;
+    uint64_t m4BqShadow = 0ull;
+    uint64_t m4BqTex = 0ull;
+    uint64_t m4BqOther = 0ull;
+    uint64_t m4BqCompDisp = 0ull;
     uint64_t m4RqR = 0ull;
     uint64_t m4RqC = 0ull;
     uint64_t m4RqB = 0ull;
@@ -124,6 +133,15 @@ int32_t rbx_metal_format_memory_summary(
         m4CiOpq = ctx->m4CiOpq.load(std::memory_order_relaxed);
         m4CiRaw = ctx->m4CiRaw.load(std::memory_order_relaxed);
         m4CiWar = ctx->m4CiWar.load(std::memory_order_relaxed);
+        m4CiRawBlit = ctx->m4CiRawBlit.load(std::memory_order_relaxed);
+        m4CiRawBlitToDisp = ctx->m4CiRawBlitToDisp.load(std::memory_order_relaxed);
+        m4CiRawDispRead = ctx->m4CiRawDispRead.load(std::memory_order_relaxed);
+        m4CiRawDispWaw = ctx->m4CiRawDispWaw.load(std::memory_order_relaxed);
+        m4BqBufWrite = ctx->m4BqBufWrite.load(std::memory_order_relaxed);
+        m4BqShadow = ctx->m4BqShadow.load(std::memory_order_relaxed);
+        m4BqTex = ctx->m4BqTex.load(std::memory_order_relaxed);
+        m4BqOther = ctx->m4BqOther.load(std::memory_order_relaxed);
+        m4BqCompDisp = ctx->m4BqCompDisp.load(std::memory_order_relaxed);
         m4RqR = ctx->m4RqR.load(std::memory_order_relaxed);
         m4RqC = ctx->m4RqC.load(std::memory_order_relaxed);
         m4RqB = ctx->m4RqB.load(std::memory_order_relaxed);
@@ -161,7 +179,7 @@ int32_t rbx_metal_format_memory_summary(
         "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
         "shaders=%u pso=%u (shared=%u archiveHit=%u archiveMiss=%u); draws=%u dropDraw=%u compute=%u present=%u; "
         "trims=%u (%.1f MiB); metal4=%u/%u m4=%llu/%llu m4Fb=%u m4PFb=%u m4SlotW=%llu/%.1f mfx=%u/%u hz=%u; "
-        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u mb=%llu/%llu/%llu/%llu ci=%llu/%llu/%llu/%llu rq=%llu/%llu/%llu/%llu",
+        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u mb=%llu/%llu/%llu/%llu ci=%llu/%llu/%llu/%llu rq=%llu/%llu/%llu/%llu ciD=%llu/%llu/%llu/%llu bq=%llu/%llu/%llu/%llu/%llu",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
         s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
@@ -196,7 +214,16 @@ int32_t rbx_metal_format_memory_summary(
         static_cast<unsigned long long>(m4RqR),
         static_cast<unsigned long long>(m4RqC),
         static_cast<unsigned long long>(m4RqB),
-        static_cast<unsigned long long>(m4RqP));
+        static_cast<unsigned long long>(m4RqP),
+        static_cast<unsigned long long>(m4CiRawBlit),
+        static_cast<unsigned long long>(m4CiRawBlitToDisp),
+        static_cast<unsigned long long>(m4CiRawDispRead),
+        static_cast<unsigned long long>(m4CiRawDispWaw),
+        static_cast<unsigned long long>(m4BqBufWrite),
+        static_cast<unsigned long long>(m4BqShadow),
+        static_cast<unsigned long long>(m4BqTex),
+        static_cast<unsigned long long>(m4BqOther),
+        static_cast<unsigned long long>(m4BqCompDisp));
 
     if (written < 0) return -1;
     if (output && capacity > 0) {

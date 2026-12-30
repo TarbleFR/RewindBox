@@ -1100,6 +1100,16 @@ struct DeviceContext {
     std::atomic<uint64_t> m4CiOpq{0};
     std::atomic<uint64_t> m4CiRaw{0};
     std::atomic<uint64_t> m4CiWar{0};
+    // [temp-probe] Seg 100 attribution: split m4CiRaw and m4BarCompQ by exact emitter/reason.
+    std::atomic<uint64_t> m4CiRawBlit{0};
+    std::atomic<uint64_t> m4CiRawBlitToDisp{0};
+    std::atomic<uint64_t> m4CiRawDispRead{0};
+    std::atomic<uint64_t> m4CiRawDispWaw{0};
+    std::atomic<uint64_t> m4BqBufWrite{0};
+    std::atomic<uint64_t> m4BqShadow{0};
+    std::atomic<uint64_t> m4BqTex{0};
+    std::atomic<uint64_t> m4BqOther{0};
+    std::atomic<uint64_t> m4BqCompDisp{0};
     std::atomic<uint64_t> m4RqR{0};
     std::atomic<uint64_t> m4RqC{0};
     std::atomic<uint64_t> m4RqB{0};
@@ -2038,7 +2048,8 @@ bool EncodeCopyBufferLocked(
     bool dstMayAliasTexture = false,
     bool srcIsImmutableStaging = false,
     bool dstNoQueueHazard = false,
-    bool dstPureWarQueueHazard = false);
+    bool dstPureWarQueueHazard = false,
+    uint8_t blitReason = 0u);
 bool EncodeFillBufferLocked(
     DeviceContext *ctx,
     id<MTLBuffer> dst,
