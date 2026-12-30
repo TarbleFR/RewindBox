@@ -547,6 +547,31 @@ public:
     /// Zero-copy deferred blit & ring slot helpers
     bool HasDeferredBlit() const noexcept { return deferred_blit.pin != nullptr; }
     void ClearDeferredBlit() noexcept { deferred_blit.pin.reset(); }
+    bool HasPartialFallback() const noexcept { return partial_fallback_pin != nullptr; }
+    void ClearPartialFallback() noexcept {
+        partial_fallback_pin.reset();
+        partial_valid_w = 0u;
+        partial_valid_h = 0u;
+    }
+    bool PartialFallbackCoversRead(u32 read_r, u32 read_t) const noexcept {
+        if (!partial_fallback_pin) {
+            return true;
+        }
+        u32 eff_w = partial_valid_w;
+        u32 eff_h = partial_valid_h;
+        if (!IsCustom() && !has_upper_pad_write && levels == 1u &&
+            texture_type == VideoCore::TextureType::Texture2D && width == 256u &&
+            (height == 416u || height == 512u)) {
+            if (eff_w >= 240u * res_scale) {
+                eff_w = GetScaledWidth();
+            }
+            if (eff_h >= 400u * res_scale) {
+                eff_h = GetScaledHeight();
+            }
+        }
+        return read_r <= eff_w && read_t <= eff_h;
+    }
+    void MaterializePartialFallback();
     bool IsPinned() const noexcept { return current_pin && current_pin.use_count() > 1; }
     void EnsureCurrentHandle();
     void MaterializeDeferredBlit();
@@ -634,24 +659,90 @@ public:
             }
         }
     }
+    u8 FindOrCreateBlitDetachSlot(u32 dst_w, u32 dst_h) noexcept {
+        const u16 w = static_cast<u16>(std::min<u32>(dst_w, 0xFFFFu));
+        const u16 h = static_cast<u16>(std::min<u32>(dst_h, 0xFFFFu));
+        u8 free_idx = 0xFFu;
+        for (u8 i = 0u; i < kMaxBlitDetachSlots; ++i) {
+            if (blit_detach_slots[i].dst_w == w && blit_detach_slots[i].dst_h == h) {
+                return i;
+            }
+            if (free_idx == 0xFFu && blit_detach_slots[i].dst_w == 0u) {
+                free_idx = i;
+            }
+        }
+        const u8 idx = (free_idx != 0xFFu) ? free_idx : 0u;
+        blit_detach_slots[idx] = BlitDetachSlot{.dst_w = w, .dst_h = h};
+        return idx;
+    }
+    u8 BlitDetachStreak(u32 dst_w, u32 dst_h) const noexcept {
+        const u16 w = static_cast<u16>(std::min<u32>(dst_w, 0xFFFFu));
+        const u16 h = static_cast<u16>(std::min<u32>(dst_h, 0xFFFFu));
+        for (u8 i = 0u; i < kMaxBlitDetachSlots; ++i) {
+            if (blit_detach_slots[i].dst_w == w && blit_detach_slots[i].dst_h == h) {
+                return blit_detach_slots[i].partial_detach_streak;
+            }
+        }
+        return 0u;
+    }
+    bool AllBlitDetachSlotsBypassed() const noexcept {
+        bool any = false;
+        for (u8 i = 0u; i < kMaxBlitDetachSlots; ++i) {
+            if (blit_detach_slots[i].dst_w == 0u) {
+                continue;
+            }
+            any = true;
+            if (blit_detach_slots[i].partial_detach_streak < 2u) {
+                return false;
+            }
+        }
+        return any;
+    }
+    void NoteBlitAwaitingFirstWrite(u32 dst_w, u32 dst_h) noexcept {
+        const u8 idx = FindOrCreateBlitDetachSlot(dst_w, dst_h);
+        blit_detach_slots[idx].awaiting_first_write = true;
+        last_blit_detach_slot = idx;
+    }
     void NoteFullClearWrite() noexcept {
-        if (!awaiting_first_write_after_blit) {
+        if (last_blit_detach_slot >= kMaxBlitDetachSlots) {
             return;
         }
-        awaiting_first_write_after_blit = false;
-        if (partial_detach_streak > 0u) {
-            if (clean_clear_before_partial_streak < 32u) {
-                ++clean_clear_before_partial_streak;
+        BlitDetachSlot& slot = blit_detach_slots[last_blit_detach_slot];
+        if (!slot.awaiting_first_write) {
+            return;
+        }
+        slot.awaiting_first_write = false;
+        if (slot.partial_detach_streak > 0u) {
+            if (slot.clean_clear_streak < 32u) {
+                ++slot.clean_clear_streak;
             }
-            if (clean_clear_before_partial_streak >= 16u) {
-                partial_detach_streak = 0u;
-                clean_clear_before_partial_streak = 0u;
+            if (slot.clean_clear_streak >= 16u) {
+                slot.partial_detach_streak = 0u;
+                slot.clean_clear_streak = 0u;
             }
         }
     }
     void NotePartialWrite() noexcept {
-        awaiting_first_write_after_blit = false;
-        clean_clear_before_partial_streak = 0u;
+        if (last_blit_detach_slot >= kMaxBlitDetachSlots) {
+            return;
+        }
+        BlitDetachSlot& slot = blit_detach_slots[last_blit_detach_slot];
+        slot.awaiting_first_write = false;
+        slot.clean_clear_streak = 0u;
+    }
+    void NotePartialDetach() noexcept {
+        NotePartialWrite();
+        if (last_blit_detach_slot >= kMaxBlitDetachSlots) {
+            return;
+        }
+        BlitDetachSlot& slot = blit_detach_slots[last_blit_detach_slot];
+        if (slot.partial_detach_streak < 16u) {
+            ++slot.partial_detach_streak;
+        }
+    }
+    void ResetAllBlitDetachStreaks() noexcept {
+        blit_detach_slots.fill(BlitDetachSlot{});
+        last_blit_detach_slot = 0xFFu;
     }
 
 #ifdef __OBJC__
@@ -751,9 +842,19 @@ public:
     std::array<u32, kMaxDepthPassSlots> full_clear_dead_store_streak{};
     u64 last_full_clear_discard_frame{0};
     bool has_upper_pad_write{false};
-    u32 partial_detach_streak{0};
-    bool awaiting_first_write_after_blit{false};
-    u32 clean_clear_before_partial_streak{0};
+    static constexpr u32 kMaxBlitDetachSlots = 4u;
+    struct BlitDetachSlot {
+        u16 dst_w{0};
+        u16 dst_h{0};
+        u8 partial_detach_streak{0};
+        u8 clean_clear_streak{0};
+        bool awaiting_first_write{false};
+    };
+    std::array<BlitDetachSlot, kMaxBlitDetachSlots> blit_detach_slots{};
+    u8 last_blit_detach_slot{0xFFu};
+    std::shared_ptr<TextureRuntime::PinnedTexture> partial_fallback_pin{};
+    u32 partial_valid_w{0};
+    u32 partial_valid_h{0};
     u64 last_identity_pin_frame{0};
     u32 identity_pin_detach_streak{0};
     u64 last_render_frame{~u64{0}};

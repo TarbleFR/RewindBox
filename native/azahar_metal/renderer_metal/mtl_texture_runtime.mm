@@ -1093,7 +1093,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
             const bool active_identity_pin =
                 (s->last_identity_pin_frame != 0u &&
                  frame_number <= s->last_identity_pin_frame + 60u);
-            const bool bypass_tier2 = (s->partial_detach_streak >= 2u) && !active_identity_pin;
+            const bool bypass_tier2 = s->AllBlitDetachSlotsBypassed() && !active_identity_pin;
             const bool trim_extra_slots =
                 is_idle || bypass_tier2 ||
                 (frame_number >= s->last_slot_alloc_frame + extra_slot_frames);
@@ -1334,7 +1334,8 @@ bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_leve
     dest.populated_by_copy = false;
     dest.MarkCopyViewDirty();
     dest.ClearDeferredBlit();
-    dest.partial_detach_streak = 0;
+    dest.ClearPartialFallback();
+    dest.ResetAllBlitDetachStreaks();
     if (dest.IsPinned()) {
         dest.RotateSlot();
     }
@@ -1349,6 +1350,7 @@ bool TextureRuntime::TryZeroCopyIdentityPin(Surface& source, Surface& dest) {
     if (&source == &dest) {
         return false;
     }
+    source.MaterializePartialFallback();
     source.EnsureMaterialized();
     id<MTLTexture> src_tex = source.Texture();
     if (!src_tex) {
@@ -1371,6 +1373,7 @@ bool TextureRuntime::TryZeroCopyIdentityPin(Surface& source, Surface& dest) {
     dest.pending_clear_w = 0u;
     dest.pending_clear_h = 0u;
     dest.ClearDeferredBlit();
+    dest.ClearPartialFallback();
     dest.InvalidateUniformClear();
     dest.InvalidateOuterPadClear();
     dest.InvalidateUploadedAlpha();
@@ -1411,10 +1414,8 @@ void TextureRuntime::DetachAndCopyForPartialWrite(Surface& surface) {
     if (!surface.IsPinned()) {
         return;
     }
-    surface.NotePartialWrite();
-    if (surface.partial_detach_streak < 16u) {
-        ++surface.partial_detach_streak;
-    }
+    surface.MaterializePartialFallback();
+    surface.NotePartialDetach();
     if (surface.last_identity_pin_frame != 0u &&
         current_frame <= surface.last_identity_pin_frame + 2u &&
         surface.identity_pin_detach_streak < 16u) {
@@ -1560,8 +1561,9 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
     // MTLLoadActionClear (and avoid allocating scaled handles for clear-only surfaces!).
     if (full_surface) {
         surface.NoteFullClearWrite();
-        surface.partial_detach_streak = 0;
+        surface.ResetAllBlitDetachStreaks();
         surface.ClearDeferredBlit();
+        surface.ClearPartialFallback();
         if (surface.IsPinned()) {
             surface.RotateSlot();
         }
@@ -1584,6 +1586,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
     surface.NotePartialWrite();
     surface.NoteWriteRect(clear.texture_rect.top, true);
     surface.MaterializeDeferredBlit();
+    surface.MaterializePartialFallback();
     if (surface.IsPinned()) {
         DetachAndCopyForPartialWrite(surface);
     }
@@ -1792,9 +1795,11 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
         return true;
     }
 
+    source.MaterializePartialFallback();
     source.EnsureMaterialized();
     if (whole_dest) {
         dest.ClearDeferredBlit();
+        dest.ClearPartialFallback();
         dest.has_pending_clear = false;
         if (dest.IsPinned()) {
             dest.RotateSlot();
@@ -1802,6 +1807,7 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
         dest.EnsureCurrentHandle();
     } else {
         dest.MaterializeDeferredBlit();
+        dest.MaterializePartialFallback();
         if (dest.IsPinned()) {
             DetachAndCopyForPartialWrite(dest);
         }
@@ -2039,10 +2045,15 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         (is_rgb_only(source.pixel_format) && is_rgb_only(dest.pixel_format));
     if (exact_color_copy && whole_dest && format_compat &&
         source.levels == 1) {
-        source.awaiting_first_write_after_blit = true;
+        source.NoteBlitAwaitingFirstWrite(dest.width, dest.height);
     }
     if (exact_color_copy && whole_dest && format_compat &&
-        source.levels == 1 && source.partial_detach_streak < 2u) {
+        source.levels == 1 && source.BlitDetachStreak(dest.width, dest.height) < 2u) {
+        const u32 src_max_r = std::max(src.left, src.right);
+        const u32 src_max_t = std::max(src.bottom, src.top);
+        if (!source.PartialFallbackCoversRead(src_max_r, src_max_t)) {
+            source.MaterializePartialFallback();
+        }
         source.EnsureMaterialized();
         id<MTLTexture> src_tex = source.Texture();
         if (src_tex) {
@@ -2053,6 +2064,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
             dest.populated_by_copy = false;
             dest.has_pending_clear = false;
             dest.ClearDeferredBlit();
+            dest.ClearPartialFallback();
             if (dest.IsPinned()) {
                 dest.RotateSlot();
             }
@@ -2078,6 +2090,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         dest.ClearPreStagedDepth();
         dest.populated_by_copy = false;
         dest.ClearDeferredBlit();
+        dest.ClearPartialFallback();
         dest.has_pending_clear = false;
         if (dest.IsPinned()) {
             dest.RotateSlot();
@@ -2085,10 +2098,15 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         dest.EnsureCurrentHandle();
     } else {
         dest.MaterializeDeferredBlit();
+        dest.MaterializePartialFallback();
         if (dest.IsPinned()) {
             DetachAndCopyForPartialWrite(dest);
         }
         dest.EnsureMaterialized();
+    }
+    if (!source.PartialFallbackCoversRead(std::max(src.left, src.right),
+                                          std::max(src.bottom, src.top))) {
+        source.MaterializePartialFallback();
     }
 
     // Tier 3: unflipped 1:1 color copy uses native Metal DMA blit instead of a fragment pass.
@@ -2153,6 +2171,7 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
         copy.dst_offset.y == 0 && copy.extent.width >= dest.GetScaledWidth() &&
         copy.extent.height >= dest.GetScaledHeight() && dest.levels == 1 &&
         dest.texture_type == TextureType::Texture2D;
+    source.MaterializePartialFallback();
     source.EnsureMaterialized();
     dest.InvalidateUniformClear();
     dest.InvalidateOuterPadClear();
@@ -2162,6 +2181,7 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
         dest.ClearPreStagedDepth();
         dest.populated_by_copy = false;
         dest.ClearDeferredBlit();
+        dest.ClearPartialFallback();
         dest.has_pending_clear = false;
         if (dest.IsPinned()) {
             dest.RotateSlot();
@@ -2169,6 +2189,7 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
         dest.EnsureCurrentHandle();
     } else {
         dest.MaterializeDeferredBlit();
+        dest.MaterializePartialFallback();
         if (dest.IsPinned()) {
             DetachAndCopyForPartialWrite(dest);
         }
@@ -2339,9 +2360,11 @@ Surface::Surface(Surface&& other) noexcept
       full_clear_dead_store_streak{std::exchange(other.full_clear_dead_store_streak, {})},
       last_full_clear_discard_frame{std::exchange(other.last_full_clear_discard_frame, 0)},
       has_upper_pad_write{std::exchange(other.has_upper_pad_write, false)},
-      partial_detach_streak{std::exchange(other.partial_detach_streak, 0)},
-      awaiting_first_write_after_blit{std::exchange(other.awaiting_first_write_after_blit, false)},
-      clean_clear_before_partial_streak{std::exchange(other.clean_clear_before_partial_streak, 0u)},
+      blit_detach_slots{std::exchange(other.blit_detach_slots, {})},
+      last_blit_detach_slot{std::exchange(other.last_blit_detach_slot, 0xFFu)},
+      partial_fallback_pin{std::move(other.partial_fallback_pin)},
+      partial_valid_w{std::exchange(other.partial_valid_w, 0u)},
+      partial_valid_h{std::exchange(other.partial_valid_h, 0u)},
       last_identity_pin_frame{std::exchange(other.last_identity_pin_frame, 0u)},
       identity_pin_detach_streak{std::exchange(other.identity_pin_detach_streak, 0u)},
       last_render_frame{std::exchange(other.last_render_frame, ~u64{0})},
@@ -2364,6 +2387,7 @@ Surface::~Surface() {
     }
     ClearPreStagedDepth();
     ClearDeferredBlit();
+    ClearPartialFallback();
     id<MTLTexture> pinned_current_tex = nil;
     if (current_pin) {
         if (current_pin.use_count() > 1) {
@@ -2508,6 +2532,89 @@ void Surface::MaterializeDeferredBlit() {
         const bool linear = (sw != dw || sh != dh);
         runtime.blit_helper.BlitColorTexture(pin->texture, 0, 0, dst_tex, 0, 0, blit, linear, 0);
         pin->last_read_tick = scheduler.CurrentTick();
+    }
+}
+
+void Surface::MaterializePartialFallback() {
+    if (!partial_fallback_pin) {
+        return;
+    }
+    auto pin = std::move(partial_fallback_pin);
+    const u32 vw = partial_valid_w;
+    const u32 vh = partial_valid_h;
+    partial_valid_w = 0u;
+    partial_valid_h = 0u;
+    FlushPendingClearIfAny();
+    EnsureCurrentHandle();
+    id<MTLTexture> src_tex = pin->texture;
+    id<MTLTexture> dst_tex = handles[current].Texture();
+    if (!src_tex || !dst_tex || src_tex == dst_tex ||
+        src_tex.width != dst_tex.width || src_tex.height != dst_tex.height ||
+        src_tex.pixelFormat != dst_tex.pixelFormat) {
+        return;
+    }
+    const u32 tw = static_cast<u32>(dst_tex.width);
+    const u32 th = static_cast<u32>(dst_tex.height);
+    const u32 cw = std::min(vw, tw);
+    const u32 ch = std::min(vh, th);
+    if (cw >= tw && ch >= th) {
+        return;
+    }
+    runtime.renderpass_cache.EndRendering();
+    MarkCopyViewDirty();
+    InvalidateUniformClear();
+    InvalidateOuterPadClear();
+    @autoreleasepool {
+        scheduler.NoteTextureTouchedInCb4(src_tex);
+        scheduler.NoteTextureTouchedInCb4(dst_tex);
+        const auto encode_strips = [&](auto enc) {
+            if (cw < tw && ch > 0u) {
+                [enc copyFromTexture:src_tex
+                         sourceSlice:0
+                         sourceLevel:0
+                        sourceOrigin:MTLOriginMake(cw, 0, 0)
+                          sourceSize:MTLSizeMake(tw - cw, ch, 1)
+                           toTexture:dst_tex
+                    destinationSlice:0
+                    destinationLevel:0
+                   destinationOrigin:MTLOriginMake(cw, 0, 0)];
+            }
+            if (ch < th) {
+                [enc copyFromTexture:src_tex
+                         sourceSlice:0
+                         sourceLevel:0
+                        sourceOrigin:MTLOriginMake(0, ch, 0)
+                          sourceSize:MTLSizeMake(tw, th - ch, 1)
+                           toTexture:dst_tex
+                    destinationSlice:0
+                    destinationLevel:0
+                   destinationOrigin:MTLOriginMake(0, ch, 0)];
+            }
+        };
+        bool copied = false;
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                if (id<MTL4ComputeCommandEncoder> enc4 =
+                        (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                            @"AzaharMetal.PartialFallbackCopy4")) {
+                    encode_strips(enc4);
+                    scheduler.EndComputeOrBlit4(enc4);
+                    copied = true;
+                }
+            }
+#endif
+        } else if (id<MTLCommandBuffer> cmd = scheduler.CommandBuffer()) {
+            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            blit.label = @"AzaharMetal.PartialFallbackCopy";
+            encode_strips(blit);
+            [blit endEncoding];
+            scheduler.NoteNonPassCommand();
+            copied = true;
+        }
+        if (copied) {
+            pin->last_read_tick = scheduler.CurrentTick();
+        }
     }
 }
 
@@ -2691,7 +2798,7 @@ void Surface::ClearPreStagedDepth() noexcept {
 }
 
 bool Surface::CanRecycle() const noexcept {
-    if (IsPinned()) {
+    if (IsPinned() || HasPartialFallback()) {
         return false;
     }
     for (const auto& slot : ring_slots) {
@@ -2716,6 +2823,7 @@ void Surface::PrepareForRecycle() noexcept {
     runtime.FlushDeferredDepthCopiesForTexture(Texture());
     ClearPreStagedDepth();
     ClearDeferredBlit();
+    ClearPartialFallback();
     DetachAllPins();
     populated_by_copy = false;
     has_pending_clear = false;
@@ -2741,9 +2849,7 @@ void Surface::PrepareForRecycle() noexcept {
     ResetFullClearDeadStoreStreaks();
     last_full_clear_discard_frame = 0u;
     has_upper_pad_write = false;
-    partial_detach_streak = 0;
-    awaiting_first_write_after_blit = false;
-    clean_clear_before_partial_streak = 0u;
+    ResetAllBlitDetachStreaks();
     last_identity_pin_frame = 0u;
     identity_pin_detach_streak = 0u;
     last_render_frame = ~u64{0};
@@ -2910,8 +3016,10 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
     runtime.NoteShaderStorage(addr, width, height);
     if (preserve_contents) {
         MaterializeDeferredBlit();
+        MaterializePartialFallback();
     } else {
         ClearDeferredBlit();
+        ClearPartialFallback();
         InvalidateUniformClear();
     }
     InvalidateUploadedAlpha();
@@ -3001,9 +3109,11 @@ bool Surface::EnsureStencilView(bool preserve_contents) {
     runtime.NoteStencilView(addr, width, height);
     stencil_view_capable = true;
     if (preserve_contents) {
+        MaterializePartialFallback();
         EnsureMaterialized();
     } else {
         ClearDeferredBlit();
+        ClearPartialFallback();
         InvalidateUniformClear();
     }
     DetachAllPins();
@@ -3141,6 +3251,7 @@ id<MTLTexture> Surface::SampleView(Type view_type) noexcept {
             return db.pin->texture;
         }
     }
+    MaterializePartialFallback();
     EnsureMaterialized();
     if (view_type == Type::Base) {
         EnsureBaseHandle();
@@ -3173,6 +3284,7 @@ id<MTLTexture> Surface::RawStencilView() noexcept {
 
 id<MTLTexture> Surface::StorageView() noexcept {
     EnsureShaderStorage(true);
+    MaterializePartialFallback();
     EnsureMaterialized();
     is_storage = true;
     InvalidateUploadedAlpha();
@@ -3184,6 +3296,7 @@ id<MTLTexture> Surface::ShadowRenderView() noexcept {
     flags |= VideoCore::SurfaceFlagBits::ShadowSource;
     EnsureShaderStorage(true);
     MaterializeDeferredBlit();
+    MaterializePartialFallback();
     EnsureCurrentHandle();
     is_storage = true;
     InvalidateUploadedAlpha();
@@ -3194,6 +3307,7 @@ id<MTLTexture> Surface::ShadowRenderView() noexcept {
 id<MTLTexture> Surface::CopyImageView() noexcept {
     last_used_frame = runtime.CurrentFrame();
     copy_handle_last_used_frame = runtime.CurrentFrame();
+    MaterializePartialFallback();
     EnsureMaterialized();
     id<MTLTexture> src = Texture();
     if (!src) return nil;
@@ -3319,7 +3433,8 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
 id<MTLTexture> Surface::TrySwapFeedbackCopy(bool& swapped_out) noexcept {
     swapped_out = false;
     if (IsCustom() || is_memoryless || is_storage || shader_storage || IsPinned() ||
-        HasDeferredBlit() || texture_type != TextureType::Texture2D || levels != 1u) {
+        HasDeferredBlit() || HasPartialFallback() || texture_type != TextureType::Texture2D ||
+        levels != 1u) {
         return CopyImageView();
     }
     EnsureMaterialized();
@@ -3374,6 +3489,9 @@ void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
     }
     MarkCopyViewDirty();
     if (is_memoryless || !up_scale) {
+        if (!up_scale) {
+            MaterializePartialFallback();
+        }
         EnsureMaterialized();
     }
     if (IsDepthFormat(traits.native) && !stencil_virtual) {
@@ -3412,14 +3530,16 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
         upload.texture_level == 0 && rect.left == 0 && rect.bottom == 0 &&
         rect.right >= width && rect.top >= height && texture_type == TextureType::Texture2D;
     if (full_level0_upload) {
-        partial_detach_streak = 0;
+        ResetAllBlitDetachStreaks();
         ClearDeferredBlit();
+        ClearPartialFallback();
         has_pending_clear = false;
         if (IsPinned()) {
             RotateSlot();
         }
     } else {
         MaterializeDeferredBlit();
+        MaterializePartialFallback();
         if (IsPinned()) {
             runtime.DetachAndCopyForPartialWrite(*this);
         }
@@ -4015,6 +4135,9 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     }
 
     // Series 13 fast path: learned pre-staged small D24S8 readback (e.g. MK7 sun occlusion).
+    if (!PartialFallbackCoversRead(drect.right * res_scale, drect.top * res_scale)) {
+        MaterializePartialFallback();
+    }
     if (pixel_format == PixelFormat::D24S8 && pre_staged_depth && pre_staged_depth->valid &&
         download.texture_level == 0 && drect.right > drect.left && drect.top > drect.bottom &&
         drect.left >= pre_staged_depth->rect.left &&
@@ -4263,6 +4386,7 @@ void Surface::ScaleUp(u32 new_scale, u8) {
     ClearPreStagedDepth();
     InvalidateUniformClear();
     MarkCopyViewDirty();
+    MaterializePartialFallback();
     EnsureMaterialized();
     DetachAllPins();
 

@@ -3648,6 +3648,44 @@ bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
     return true;
 }
 
+bool RasterizerMetal::ResolveSmallDrawPrimaryColorAlpha(bool is_indexed, u8& out_lo,
+                                                        u8& out_hi) noexcept {
+    const u32 num_vertices = regs.pipeline.num_vertices;
+    if (num_vertices == 0u || num_vertices > 16u) {
+        return false;
+    }
+    u8 lo = 255u;
+    u8 hi = 0u;
+    const bool ok = ReadAndEvalSmallDrawVS(
+        is_indexed, num_vertices,
+        [&](u32, const std::array<Vec4f, 16>& reg_out, auto&& read_sem, const auto&,
+            u32) noexcept -> bool {
+            using Sem = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
+            const f32 ca = read_sem(reg_out, Sem::COLOR_A);
+            if (!std::isfinite(ca)) {
+                return false;
+            }
+            const f32 c = std::clamp(ca, 0.0f, 1.0f);
+            const f32 scaled = c * 255.0f;
+            const u8 rounded = RoundUnitToU8(c);
+            u8 v_lo = rounded;
+            u8 v_hi = rounded;
+            if (std::fabs(scaled - std::round(scaled)) > 0.45f) {
+                v_lo = (rounded > 0u) ? static_cast<u8>(rounded - 1u) : u8{0};
+                v_hi = (rounded < 255u) ? static_cast<u8>(rounded + 1u) : u8{255};
+            }
+            lo = std::min(lo, v_lo);
+            hi = std::max(hi, v_hi);
+            return true;
+        });
+    if (!ok || lo > hi) {
+        return false;
+    }
+    out_lo = lo;
+    out_hi = hi;
+    return true;
+}
+
 bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h,
                                                      bool depth_clamp,
                                                      FullscreenClearInfo* out_clear,
@@ -4651,7 +4689,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                     if (accelerate) {
                         u8 pa_lo = 0u;
                         u8 pa_hi = 255u;
-                        if (ResolvePrimaryColorAlpha(accelerate, pa_lo, pa_hi)) {
+                        if (ResolvePrimaryColorAlpha(accelerate, pa_lo, pa_hi) ||
+                            ResolveSmallDrawPrimaryColorAlpha(is_indexed, pa_lo, pa_hi)) {
                             primary_alpha = AlphaRange{pa_lo, pa_hi};
                         }
                     } else if (!vertex_batch.empty() && vertex_batch.size() <= 256u) {
@@ -5090,6 +5129,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     }
 
     PassLoadOverrides load_overrides{};
+    bool subrect_pinned_discard = false;
     if (!shadow_rendering && (color_surf || depth_surf)) {
         const auto& ds = pipeline_info.state.depth_stencil;
         using CF = Pica::FramebufferRegs::CompareFunc;
@@ -5164,6 +5204,28 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 if (starting_new_pass) {
                     if (can_discard_color && check_cov_cached(color_surf, color_lvl)) {
                         load_overrides.discard_color_load = true;
+                    } else if (can_discard_color && color_surf && color_surf->IsPinned() &&
+                               color_lvl == 0u && color_surf->levels == 1u &&
+                               !color_surf->IsCustom() &&
+                               color_surf->texture_type == VideoCore::TextureType::Texture2D &&
+                               !color_surf->HasDeferredBlit() &&
+                               !color_surf->HasPartialFallback() &&
+                               accelerate &&
+                               scissor_mode != Pica::RasterizerRegs::ScissorMode::Exclude &&
+                               alpha_always_draw &&
+                               regs.texturing.fog_mode != Pica::TexturingRegs::FogMode::Gas &&
+                               pipeline_info.state.blending.rgb_blend_emulation == 0 &&
+                               pipeline_info.state.blending.alpha_blend_emulation == 0 &&
+                               scissor.left == 0u && scissor.bottom == 0u &&
+                               scissor.right >= 240u * color_surf->res_scale &&
+                               scissor.top >= 320u * color_surf->res_scale &&
+                               scissor.right <= color_surf->GetScaledWidth() &&
+                               scissor.top <= color_surf->GetScaledHeight() &&
+                               EvaluateFullscreenQuadCoverage(
+                                   is_indexed, scissor.right, scissor.top,
+                                   pipeline_info.dynamic_info.depth_clamp)) {
+                        load_overrides.discard_color_load = true;
+                        subrect_pinned_discard = true;
                     }
                     if (can_discard_depth && check_cov_cached(depth_surf, depth_lvl)) {
                         load_overrides.discard_depth_load = true;
@@ -5199,6 +5261,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                         if (tev_ok) {
                             if (write_color_fb && color_surf) {
                                 color_surf->ClearDeferredBlit();
+                                color_surf->ClearPartialFallback();
                                 if (id<MTLTexture> ctex = color_surf->Texture();
                                     ctex && renderpass_cache.UsesTexture(ctex)) {
                                     renderpass_cache.EndRenderingAndFlushIfMajor();
@@ -5271,18 +5334,32 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 color_surf->MaterializeDeferredBlit();
             }
         }
-        if (!shadow_rendering &&
-            (color_surf->HasPendingClear() || load_overrides.discard_color_load)) {
+        if (subrect_pinned_discard && color_surf->IsPinned()) {
+            auto old_pin = color_surf->current_pin;
             color_surf->NoteFullClearWrite();
+            color_surf->RotateSlot();
+            color_surf->partial_fallback_pin = std::move(old_pin);
+            color_surf->partial_valid_w = scissor.right;
+            color_surf->partial_valid_h = scissor.top;
         } else {
-            color_surf->NotePartialWrite();
-        }
-        if (color_surf->IsPinned()) {
             if (!shadow_rendering &&
                 (color_surf->HasPendingClear() || load_overrides.discard_color_load)) {
-                color_surf->RotateSlot();
+                color_surf->ClearPartialFallback();
+                color_surf->NoteFullClearWrite();
             } else {
-                runtime.DetachAndCopyForPartialWrite(*color_surf);
+                if (color_surf->HasPartialFallback() &&
+                    !color_surf->PartialFallbackCoversRead(scissor.right, scissor.top)) {
+                    color_surf->MaterializePartialFallback();
+                }
+                color_surf->NotePartialWrite();
+            }
+            if (color_surf->IsPinned()) {
+                if (!shadow_rendering &&
+                    (color_surf->HasPendingClear() || load_overrides.discard_color_load)) {
+                    color_surf->RotateSlot();
+                } else {
+                    runtime.DetachAndCopyForPartialWrite(*color_surf);
+                }
             }
         }
         if (color_surf->view_generation != framebuffer->color_generation) {
@@ -5650,7 +5727,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
         const bool wait_built =
-            !async_shaders || tex0_fb_fetch ||
+            !async_shaders || tex0_fb_fetch || subrect_pinned_discard ||
             (num_vertices <= 6u && ((!is_display_fb && !recurring_rt) || is_depth_only_clear));
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built, tex0_is_2d,
                                         fallback_alpha_test)) {
