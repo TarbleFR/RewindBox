@@ -1,0 +1,91 @@
+RewindBox (patch 0579): raise NVN2 follow-up inter-pass cut threshold to 512 draws
+
+Seg 104 (Fire Emblem 04007EF01F8AE000, IPA 998): F1200 logged splits=1001,
+bfull=2501 (=1500+1001 exact invariant), replay=24.44 ms, 18.40 FPS. Each physical
+sub_cut() calls arena_cut() (g_arena_gen++, invalidating 14 arena caches),
+main_barrier_reset() (+1 full barrier), and a CB commit (3.52-6.14 ms GPU gap).
+Unlike reverted 0551, keep cut_draws()=64 for the first physical segment of each
+submission (preserving early GPU kick-off) and raise follow-up inter-pass segments
+(g_sub_phys_cuts > 0) on NVN2 to 512 draws.
+- Reset g_sub_phys_cuts=0 in nvn_be_sub_begin() and increment it only on actual
+  physical CB commits in sub_cut() (after busy skip) and sub_cut_dlss() (after empty
+  CB skip).
+- Preserve DM_NVN_CUT override, Switch 1 (!nvn2_on()), cut_draws()=64,
+  cut_pass_draws()=1024, g_cut_copy, and ARENA_CUT.
+- Override: S2A_RB_CUT_FOLLOWUP_DRAWS (default 512, clamp 0..4096; 64 restores legacy).
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 89bfbfb0..8d39ac0c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1647,6 +1647,7 @@ int mtl_gpu_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_
+ static void defer_reset(void); static void defer_fallback(void);
+ typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; void *vis; uint32_t seg; } post_op;   // vis: the visibility slot table for kind 3; seg: the segment it was encoded in (sub_cut)
+ static uint32_t g_seg;   // Index of the segment being encoded in this submission (0 until the first sub_cut)
++static uint32_t g_sub_phys_cuts;   // RewindBox (patch 0579): physical CB commits in this submission
+ typedef struct seg_clk seg_clk; static seg_clk *g_sclk; static void seg_clk_put(seg_clk *c);   // Counter timestamps by segment (see gpu_ticks)
+ // ---------- Conditional rendering (profile render_cond) ----------
+ // SetRenderEnableConditional(mode, rec) enables rendering if the 64-bit counter of the report at rec equals (RENDER_IF_EQUAL) or differs from (RENDER_IF_NOT_EQUAL) the one at
+@@ -2147,7 +2148,7 @@ void nvn_be_sub_begin(void) {
+ #endif
+     rb_fair_sample();
+     rb_audit_sub_begin();   // RewindBox (patch 0322)
+-    g_sub_serial++; g_pkg_epoch++; g_sub_vgen = nvn_sparse_gen(); wd_sub_begin(); g_seg = 0; seg_clk_put(g_sclk); g_sclk = NULL; rc_retire(); g_rc_npend = 0; g_rc_skip = 0;   // RewindBox (patch 0031): g_sub_vgen
++    g_sub_serial++; g_pkg_epoch++; g_sub_vgen = nvn_sparse_gen(); wd_sub_begin(); g_seg = 0; g_sub_phys_cuts = 0; seg_clk_put(g_sclk); g_sclk = NULL; rc_retire(); g_rc_npend = 0; g_rc_skip = 0;   // RewindBox (patch 0031): g_sub_vgen
+     rb_lc_prune_released();
+     defer_drain();
+     rh_trim();
+@@ -37378,6 +37379,29 @@ static int cut_pass_draws(void) {
+     }
+     return v;
+ }
++// RewindBox (patch 0579): keep cut_draws()=64 for the first physical segment of each
++// submission (early GPU kick-off), and raise follow-up inter-pass segments on NVN2 to 512
++// draws (Seg 104 F1200: 1001 splits, bfull=2501=1500+1001, replay=24.44 ms, 18.40 FPS).
++// Preserves DM_NVN_CUT override, Switch 1 (!nvn2_on()), g_cut_copy, ARENA_CUT, and
++// cut_pass_draws()=1024. Set S2A_RB_CUT_FOLLOWUP_DRAWS=64 to restore legacy behaviour.
++static int rb_cut_followup_draws(void) {
++    if (!nvn2_on()) return cut_draws();
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        if (getenv("DM_NVN_CUT")) {
++            r = cut_draws();
++        } else {
++            const char *e = getenv("S2A_RB_CUT_FOLLOWUP_DRAWS");
++            r = (e && *e) ? atoi(e) : 512;
++            if (r < 0) r = 0;
++            if (r > 4096) r = 4096;
++            MLOG("RewindBox (patch 0579): NVN2 follow-up inter-pass cut threshold %d draws (S2A_RB_CUT_FOLLOWUP_DRAWS)", r);
++        }
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static uint64_t g_cut_draw0, g_cuts, g_copy_cuts, g_cut_busy;   // g_cut_busy: boundaries kept without a commit (GPU still busy)
+ // The count starts with the submission (nvn_be_sub_begin; upstream reference implementation, MIT). It used to start at the submission's first sub_cut, which only a render target change reaches (OP_SET_RT):
+ // the draws a submission makes into the target it inherited, before its first target change, were never counted, and the first segment came that many draws late
+@@ -37418,7 +37442,7 @@ static void ts_boundary(void) {   // the end of a segment and the start of the n
+     ts_clk(); if (g_sclk->nb <= SEG_CLK_N) g_sclk->b[g_sclk->nb++] = (uint16_t)ts_stamp();
+ }
+ static int sub_cut_due(void) {
+-    int n = cut_draws();
++    int n = g_sub_phys_cuts ? rb_cut_followup_draws() : cut_draws();
+     return g_cut_copy || g_arena_seg >= ARENA_CUT ||
+            (n > 0 && g_stat_draw - g_cut_draw0 >= (uint64_t)n);
+ }
+@@ -37466,6 +37490,7 @@ static void sub_cut(void) {
+         [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];   // one allocator encodes several command buffers in sequence; it is reset only once its fence (the last segment) has passed, when a later submission starts
+     }
+     g_cut_draw0 = g_stat_draw;
++    g_sub_phys_cuts++;
+     if (!g_cuts++) MLOG("segmented submission: first segment submitted at frame %llu pass %llu", (unsigned long long)f, (unsigned long long)g_stat_pass);
+ }
+ // RewindBox (patch 0497): skip committing an empty Metal 4 command buffer before
+@@ -37523,6 +37548,7 @@ static BOOL sub_cut_dlss(void) {
+     g_cb = rb_new_main_cb();
+     [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];
+     g_cut_draw0 = g_stat_draw;
++    g_sub_phys_cuts++;
+     g_cuts++;
+     return YES;
+ }
