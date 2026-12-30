@@ -5042,12 +5042,19 @@ private:
         }
         if (activeVisualTheme_ == 4u && !has3DGroundFloor_ && backdropTileBatchesThisFrame_ >= 4u) {
             double areaSum = 0.0;
+            double coveredArea = 0.0;
             double wLuma = 0.0;
             double wDark = 0.0;
             double wBlack = 0.0;
             double wBright = 0.0;
-            for (const DrawBatch& b : batches_) {
-                if (!b.isBackdropTile || b.vertexCount < 3u) continue;
+            for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+                const DrawBatch& b = batches_[bi];
+                if (b.vertexCount < 3u) continue;
+                const bool isFlatTile =
+                    b.isBackdropTile ||
+                    (batchMeta[bi].isFlatConstW && batchMeta[bi].isAxisAlignedQuad &&
+                     !b.wireframe && !b.isShadow && !b.blobShadowCandidate);
+                if (!isFlatTile) continue;
                 float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
                 const uint32_t end = b.firstVertex + b.vertexCount;
                 for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
@@ -5059,6 +5066,8 @@ private:
                 }
                 const double area = double(std::max(0.0f, maxX - minX)) * double(std::max(0.0f, maxY - minY));
                 if (area <= 1e-6) continue;
+                coveredArea += area;
+                if (!b.isBackdropTile) continue;
                 const uint32_t st = b.texLumaStats;
                 areaSum += area;
                 wLuma   += area * (double(st & 0xFFu) / 255.0);
@@ -5072,14 +5081,14 @@ private:
                 const float bgBrightFrac = float(wBright / areaSum);
                 float bgBlackVoidFrac = float(wBlack / areaSum);
                 const float clearLuma = 0.25f * clearColor_[0] + 0.50f * clearColor_[1] + 0.25f * clearColor_[2];
-                if (clearColor_[3] > 0.5f && clearLuma <= 0.05f && areaSum < 3.60) {
-                    const float uncovFrac = std::clamp(float((4.0 - areaSum) / 4.0), 0.0f, 1.0f);
+                if (clearColor_[3] > 0.5f && clearLuma <= 0.05f && coveredArea < 3.45) {
+                    const float uncovFrac = std::clamp(float((4.0 - coveredArea) / 4.0), 0.0f, 1.0f);
                     bgBlackVoidFrac = std::max(bgBlackVoidFrac, uncovFrac);
                 }
                 const bool rawSunlessIndoor =
-                    (bgBlackVoidFrac >= 0.025f) ||
-                    (bgAvgLuma < 0.33f) ||
-                    (bgDarkFrac > 0.56f && bgBrightFrac < 0.20f);
+                    (bgBlackVoidFrac >= 0.022f) ||
+                    (bgAvgLuma < 0.32f) ||
+                    (bgDarkFrac > 0.58f && bgBrightFrac < 0.18f);
                 if (rawSunlessIndoor) {
                     indoorSunlessStreak_ = std::min<uint32_t>(indoorSunlessStreak_ + 1u, 100u);
                     outdoorSunlitStreak_ = 0u;
@@ -6820,7 +6829,7 @@ private:
                 sumLuma += lum;
                 if (lum > maxLuma) maxLuma = lum;
                 if (lum < 76u) darkPx++;
-                if (mx <= 12u) blackPx++;
+                if (mx <= 6u) blackPx++;
                 if (lum >= 128u) brightPx++;
                 const uint32_t ch = mx - mn;
                 if (ch > maxChroma) maxChroma = ch;
