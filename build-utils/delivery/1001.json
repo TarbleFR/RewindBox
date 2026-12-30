@@ -526,6 +526,10 @@
       {
         "commit": "f609f62720a61c246038196486c2478b7e829af4",
         "reason": "chore(dolphin): pin 97398ab2a (run 52767365935, fp 20cd3222eb6c) and update Seg 95 task board [skip ci]"
+      },
+      {
+        "commit": "578490a35ea880ae95d0df60cf89b3da43ac5a9c",
+        "reason": "fix(hinoki): sync Hinoki THIRD_PARTY_NOTICES sha256 in license-sources.json [skip ci]"
       }
     ]
   },
