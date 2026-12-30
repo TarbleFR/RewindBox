@@ -205,6 +205,7 @@ struct NeoDesmumeMetalInstance {
     std::atomic<uint32_t> smaaPreset{0};
     std::atomic<uint32_t> visualTheme{0};     // 0=Auto, 1..5=Manual override
     std::atomic<uint32_t> autoVisualTheme{3}; // Detected from ROM header/title (1..5)
+    std::atomic<uint32_t> autoGameProfile{DesmumeMetal::METAL3D_GAME_PROFILE_DEFAULT};
     std::atomic<bool> hasLightingConfig{false};
     std::atomic<uint32_t> lightingAoMode{0};
     std::atomic<float> lightingAoDistance{1.2f};
@@ -1330,6 +1331,39 @@ static uint32_t DetectAutoVisualTheme(const std::string& ndsPath, std::string& o
     return NEO_NDS_THEME_ADVENTURE_3D;
 }
 
+static uint32_t DetectAutoGameProfile(const std::string& ndsPath, const std::string& gameCode) {
+    if (gameCode.size() >= 3) {
+        const std::string pfx = gameCode.substr(0, 3);
+        if (pfx == "YG4") {
+            return DesmumeMetal::METAL3D_GAME_PROFILE_SUIKODEN_TIERKREIS;
+        }
+        if (pfx == "AJR" || pfx == "CJR") {
+            return DesmumeMetal::METAL3D_GAME_PROFILE_DQM_JOKER;
+        }
+    }
+    std::string internalTitle;
+    if (FILE* f = std::fopen(ndsPath.c_str(), "rb")) {
+        uint8_t hdr[12] = {0};
+        if (std::fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr)) {
+            for (int i = 0; i < 12; ++i) {
+                const uint8_t ch = hdr[i];
+                if (ch == 0) break;
+                if (ch >= 0x20 && ch <= 0x7E) internalTitle.push_back(char(ch));
+            }
+        }
+        std::fclose(f);
+    }
+    const std::string hay = ToLowerAscii(internalTitle + " " + ndsPath);
+    if (hay.find("suikoden") != std::string::npos) {
+        return DesmumeMetal::METAL3D_GAME_PROFILE_SUIKODEN_TIERKREIS;
+    }
+    if (hay.find("dragon quest monsters") != std::string::npos ||
+        hay.find("dqm") != std::string::npos) {
+        return DesmumeMetal::METAL3D_GAME_PROFILE_DQM_JOKER;
+    }
+    return DesmumeMetal::METAL3D_GAME_PROFILE_DEFAULT;
+}
+
 static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceInitial) {
     NeoDesmumeMetalGraphicsConfig cfg{};
     {
@@ -1351,6 +1385,7 @@ static void ApplyCoreSettingsLocked(NeoDesmumeMetalInstance* inst, bool forceIni
     m3d.shadowMode = inst->shadowMode.load(std::memory_order_relaxed);
     m3d.smaaPreset = inst->smaaPreset.load(std::memory_order_relaxed);
     m3d.visualTheme = ResolveEffectiveVisualTheme(inst);
+    m3d.gameProfile = inst->autoGameProfile.load(std::memory_order_relaxed);
     m3d.textureFilterMode = inst->lightingTexFilterMode.load(std::memory_order_relaxed);
     m3d.hasExplicitLighting = inst->hasLightingConfig.load(std::memory_order_acquire);
     m3d.aoMode = inst->lightingAoMode.load(std::memory_order_relaxed);
@@ -2283,6 +2318,8 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
 
     inst->autoVisualTheme.store(DetectAutoVisualTheme(loadRomPath, inst->romGameCode),
                                 std::memory_order_release);
+    inst->autoGameProfile.store(DetectAutoGameProfile(loadRomPath, inst->romGameCode),
+                                std::memory_order_release);
     ApplyCoreSettingsLocked(inst, true);
 
     // 5. Ensure compatible battery saves (.dsv/.sav/.srm) are ready and load DS ROM
@@ -2298,11 +2335,12 @@ static int Core_Create(const NeoDesmumeMetalCreateParams* params, char* errBuf, 
     execute = true;
 
     WriteSessionLog(inst,
-                    "created rom=%s code=%s visual_theme=%u->%u gpu=%s metal4=%d mfx_spatial_req=%u fi_req=%u cpu=%s scale=%ux",
+                    "created rom=%s code=%s visual_theme=%u->%u profile=%u gpu=%s metal4=%d mfx_spatial_req=%u fi_req=%u cpu=%s scale=%ux",
                     loadRomPath.c_str(),
                     inst->romGameCode.empty() ? "UNKNOWN" : inst->romGameCode.c_str(),
                     inst->visualTheme.load(std::memory_order_relaxed),
                     ResolveEffectiveVisualTheme(inst),
+                    inst->autoGameProfile.load(std::memory_order_relaxed),
                     inst->gpuDeviceName.c_str(),
                     inst->runtime.IsMetal4Active() ? 1 : 0,
                     inst->graphics.metalfxSpatial, inst->graphics.frameInterpMode,

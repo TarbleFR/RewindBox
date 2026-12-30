@@ -820,6 +820,7 @@ public:
         activeShadowMode_ = (s.shadowMode >= 2u) ? 2u : s.shadowMode;
         activeSmaaPreset_ = (s.smaaPreset >= 2u) ? 2u : s.smaaPreset;
         activeVisualTheme_ = (s.visualTheme >= 1u && s.visualTheme <= 5u) ? s.visualTheme : 3u;
+        activeGameProfile_ = s.gameProfile;
         if (s.hasExplicitLighting) {
             activeAoMode_ = (s.aoMode <= 2u) ? s.aoMode : 0u;
             activeAoDistance_ = std::clamp(s.aoDistance, 0.4f, 3.0f);
@@ -5121,13 +5122,19 @@ private:
             smoothTunnelBlend_ = 0.0f;
         }
 
+        const bool isDqmJoker = (activeGameProfile_ == METAL3D_GAME_PROFILE_DQM_JOKER);
         const bool strong3DFloor = (opaqueGroundNdcArea >= 0.35f);
         const bool closeUp3DCombatFloor =
             (activeVisualTheme_ == 4u) && (backdropTileBatchesThisFrame_ < 4u) &&
             ((opaqueGroundNdcArea >= 0.14f && casterWs_.size() >= 1800u) ||
              (prevHas3DGroundFloor_ && opaqueGroundNdcArea >= 0.06f && casterWs_.size() >= 1200u));
+        const bool full3DWBufFloor =
+            !useClearImage_ && (backdropTileBatchesThisFrame_ == 0u) &&
+            (uniforms_.useWBuffer != 0u) && (wP92 > wP05 * 1.015f) &&
+            (opaqueGroundNdcArea >= 0.08f || (isDqmJoker && hasShadowVolumeThisFrame_));
         has3DGroundFloor_ =
-            !useClearImage_ && (wP92 > wP05 * 1.35f) && (strong3DFloor || closeUp3DCombatFloor);
+            (!useClearImage_ && (wP92 > wP05 * 1.35f) && (strong3DFloor || closeUp3DCombatFloor)) ||
+            full3DWBufFloor;
         if (activeVisualTheme_ == 4u && !has3DGroundFloor_) {
             bool excludedAny = false;
             for (size_t bi = 0u; bi < batches_.size(); ++bi) {
@@ -5483,7 +5490,9 @@ private:
         if (activeVisualTheme_ == 4u) {
             // Static eye-space afternoon sun (matches Animal Crossing's locked sun angle):
             // shadows never rotate or swim when the camera changes angle.
-            const float sx = -0.80f, sy = 0.56f, sz = -0.22f;
+            const float sx = isDqmJoker ? -0.62f : -0.80f;
+            const float sy = isDqmJoker ? 0.72f : 0.56f;
+            const float sz = isDqmJoker ? -0.32f : -0.22f;
             const float sInv = 1.0f / std::sqrt(sx * sx + sy * sy + sz * sz);
             L[0] = sx * sInv; L[1] = sy * sInv; L[2] = sz * sInv;
             F[0] = -L[0]; F[1] = -L[1]; F[2] = -L[2];
@@ -6168,7 +6177,7 @@ private:
 
                 float combatActorMaxW = 0.0f;
                 for (const DrawBatch& b : batches_) {
-                    if (!b.blobShadowCandidate || b.vertexCount < 3u) continue;
+                    if ((!b.blobShadowCandidate && !(isDqmJoker && b.isShadow && b.polyID != 0u)) || b.vertexCount < 3u) continue;
                     float minNx = 1e30f, maxNx = -1e30f;
                     float minNy = 1e30f, maxNy = -1e30f;
                     float bMaxW = 0.0f;
@@ -6284,19 +6293,31 @@ private:
                         ? float(nonFloorAreaSum / double(nonFloorTriCount))
                         : 0.0f;
                     const float batchNonFloorFrac = float(nonFloorTriCount) / float(std::max(totalTris, 1u));
-                    const bool isLargeCeil =
-                        (ceilTriCount * 2u >= totalTris && ceilTriCount > 0u) &&
-                        (batchSpan > arenaEyeSpan * 0.20f ||
-                         batchNonFloorAvgArea > p35TriArea * 28.0f ||
-                         (batchMinNdcY > 0.20f && batchMinW > wP50 * 1.10f));
-                    const bool isEnvBackdropBatch =
-                        isLargeCeil ||
-                        (batchMinW > actorCastMaxW) ||
-                        (batchSpan > std::max(arenaEyeSpan * 0.45f, sceneSpan * 0.75f)) ||
-                        (nonFloorTriCount > 0u && batchNonFloorAvgArea > p35TriArea * 55.0f) ||
-                        (batchMaxNdcY > 0.68f && batchMinNdcY > 0.15f && batchNonFloorFrac > 0.55f &&
-                         batchSpan > arenaEyeSpan * 0.22f &&
-                         (batchMinW > actorCastMaxW * 0.85f || batchNonFloorAvgArea > p35TriArea * 18.0f));
+                    const bool isLargeCeil = isDqmJoker
+                        ? ((ceilTriCount * 2u >= totalTris && ceilTriCount > 0u) &&
+                           (batchSpan > arenaEyeSpan * 0.16f ||
+                            batchNonFloorAvgArea > p35TriArea * 16.0f ||
+                            batchMaxNdcY > 0.55f))
+                        : ((ceilTriCount * 2u >= totalTris && ceilTriCount > 0u) &&
+                           (batchSpan > arenaEyeSpan * 0.20f ||
+                            batchNonFloorAvgArea > p35TriArea * 28.0f ||
+                            (batchMinNdcY > 0.20f && batchMinW > wP50 * 1.10f)));
+                    const bool isTallRoomWall = isDqmJoker &&
+                        (batchMaxNdcY > 0.62f && batchNonFloorFrac > 0.55f &&
+                         ((batchSpan > arenaEyeSpan * 0.24f && batchNonFloorAvgArea > p35TriArea * 20.0f) ||
+                          batchNonFloorAvgArea > p35TriArea * 45.0f));
+                    const bool isEnvBackdropBatch = isDqmJoker
+                        ? (isLargeCeil ||
+                           (batchMinW > actorCastMaxW) ||
+                           (batchSpan > std::max(arenaEyeSpan * 0.45f, sceneSpan * 0.75f)) ||
+                           isTallRoomWall)
+                        : (isLargeCeil ||
+                           (batchMinW > actorCastMaxW) ||
+                           (batchSpan > std::max(arenaEyeSpan * 0.45f, sceneSpan * 0.75f)) ||
+                           (nonFloorTriCount > 0u && batchNonFloorAvgArea > p35TriArea * 55.0f) ||
+                           (batchMaxNdcY > 0.68f && batchMinNdcY > 0.15f && batchNonFloorFrac > 0.55f &&
+                            batchSpan > arenaEyeSpan * 0.22f &&
+                            (batchMinW > actorCastMaxW * 0.85f || batchNonFloorAvgArea > p35TriArea * 18.0f)));
                     if (isEnvBackdropBatch) {
                         b.isShadowCaster = false;
                         if (dstVerts) {
@@ -6330,7 +6351,11 @@ private:
                                                       std::min(std::max(clipPos[vi + 1u].w, 1e-4f),
                                                                std::max(clipPos[vi + 2u].w, 1e-4f)));
                                 uint32_t mask = (1u << 19u);
-                                if (triUpDot < 0.55f || triMinW > floorRecvMaxW) {
+                                if (isDqmJoker) {
+                                    if (triUpDot < -0.35f || triMinW > floorRecvMaxW) {
+                                        mask |= (1u << 23u);
+                                    }
+                                } else if (triUpDot < 0.55f || triMinW > floorRecvMaxW) {
                                     mask |= (1u << 23u);
                                 }
                                 dstVerts[vi].polyFlags |= mask;
@@ -6372,6 +6397,8 @@ private:
                             const float nx1 = clipPos[vi + 1u].x / w1, ny1 = clipPos[vi + 1u].y / w1;
                             const float nx2 = clipPos[vi + 2u].x / w2, ny2 = clipPos[vi + 2u].y / w2;
                             const float triNdcArea = 0.5f * std::fabs((nx1 - nx0) * (ny2 - ny0) - (nx2 - nx0) * (ny1 - ny0));
+                            const float triMinNdcY = std::min(ny0, std::min(ny1, ny2));
+                            const float triMaxNdcY = std::max(ny0, std::max(ny1, ny2));
                             const float u0 = e0[0] * W_up[0] + e0[1] * W_up[1] + e0[2] * W_up[2];
                             const float u1 = e1[0] * W_up[0] + e1[1] * W_up[1] + e1[2] * W_up[2];
                             const float u2 = e2[0] * W_up[0] + e2[1] * W_up[1] + e2[2] * W_up[2];
@@ -6383,6 +6410,25 @@ private:
                                 dstVerts[vi].polyFlags |= mask;
                                 dstVerts[vi + 1u].polyFlags |= mask;
                                 dstVerts[vi + 2u].polyFlags |= mask;
+                            } else if (isDqmJoker) {
+                                const bool isCeilTri =
+                                    (triUpDot < -0.35f && triArea > p35TriArea * 12.0f) ||
+                                    (triUpDot < -0.25f && triMinNdcY > 0.40f);
+                                const bool isFarTri = (triMinW > actorCastMaxW);
+                                const bool isTallWallTri =
+                                    (triUpDot < 0.65f && triMaxNdcY > 0.62f &&
+                                     triArea > p35TriArea * 45.0f && triNdcArea >= 0.05f);
+                                if (isCeilTri || isFarTri || isTallWallTri) {
+                                    uint32_t mask = (1u << 19u);
+                                    if (triUpDot < -0.35f || triMinW > floorRecvMaxW) {
+                                        mask |= (1u << 23u);
+                                    }
+                                    dstVerts[vi].polyFlags |= mask;
+                                    dstVerts[vi + 1u].polyFlags |= mask;
+                                    dstVerts[vi + 2u].polyFlags |= mask;
+                                } else if (triArea > 1e-6f) {
+                                    activeCasterTris++;
+                                }
                             } else if ((triUpDot < -0.55f && triArea > p35TriArea * 30.0f) ||
                                        triMinW > actorCastMaxW ||
                                        (triUpDot < 0.65f && triArea > p35TriArea * 55.0f && triNdcArea >= 0.06f)) {
@@ -6639,7 +6685,7 @@ private:
                              ((activeVisualTheme_ == 1u) ? 8u : 0u) |
                              (activeBillboardModels_ ? 16u : 0u) |
                              (enableVertexAoAtten ? 32u : 0u) |
-                             (isRpg3DEnvScene ? 64u : 0u) |
+                             ((isRpg3DEnvScene && !isDqmJoker) ? 64u : 0u) |
                              (useOrthoEye ? 128u : 0u) |
                              (enableSculptedKeyLight ? 256u : 0u);
         // Scale-invariant camera-distance falloff: exclude distant sky/hills/backdrop from shadow & lighting tint.
@@ -7456,6 +7502,7 @@ private:
     uint32_t activeShadowMode_ = 0;
     uint32_t activeSmaaPreset_ = 0;
     uint32_t activeVisualTheme_ = 3;
+    uint32_t activeGameProfile_ = METAL3D_GAME_PROFILE_DEFAULT;
     uint32_t activeAoMode_ = 0;
     float activeAoDistance_ = 1.2f;
     bool activeSmoothedModels_ = true;
