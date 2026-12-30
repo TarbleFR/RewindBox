@@ -2234,7 +2234,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                                 !ctx->inPassComputeHasUntrackedBinds &&
                                 !dstMayAliasTex &&
                                 it->second.nonAliasSourceBufTexHandles.empty() &&
-                                !rbx_metal::IsBufferActiveComputeWriteLocked(ctx, buffer) &&
+                                (!rbx_metal::IsBufferActiveComputeWriteLocked(ctx, buffer) ||
+                                 !rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size)) &&
                                 size <= rbx_metal::kInPassShadowMaxWriteBytes &&
                                 ctx->inPassShadowTotalBytes + size <= rbx_metal::kInPassShadowMaxTotalBytes &&
                                 !backgrounded;
@@ -2328,7 +2329,8 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                          !ctx->inPassHasUntrackedStageBinds &&
                          !dstMayAliasTex &&
                          it->second.nonAliasSourceBufTexHandles.empty() &&
-                         !rbx_metal::IsBufferActiveRenderWriteLocked(ctx, buffer) &&
+                         (!rbx_metal::IsBufferActiveRenderWriteLocked(ctx, buffer) ||
+                          !rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size)) &&
                          size <= rbx_metal::kInPassShadowMaxWriteBytes &&
                          ctx->inPassShadowTotalBytes + size <= rbx_metal::kInPassShadowMaxTotalBytes &&
                          !backgrounded;
