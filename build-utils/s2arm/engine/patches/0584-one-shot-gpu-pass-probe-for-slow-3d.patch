@@ -1,0 +1,72 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -39038,12 +39038,34 @@
+     uint8_t valid[120];
+     uint64_t count, duration_sum, draws_sum, gpu_sum, started, last;
+     unsigned valid_sum, taken;
+-    double baseline_gpu;
++    double baseline_gpu, baseline_draws;
+ } g_race_probe;
++// RewindBox (patch 0584 — TEMPORARY diagnostic, revert after next IPA measurement):
++// Arm existing single-frame, zero-suspension Metal 4 [gpuprof] counter-heap readout
++// (g_rb_race_gp_req -> gp_print on QOS_CLASS_UTILITY) for at most 3 heavy-GPU 3D frames
++// (>=200 draws/f, >=22 ms mean GPU, >=20 s apart) outside course-exact mode on iOS devices
++// to attribute Ville haute (31 ms) & Saramis (33 ms / 93 ms) GPU passes. S2A_RB_GPU_PASS_PROBE=0 disables.
++static int rb_gpu_pass_probe_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_GPU_PASS_PROBE");
++#if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++        r = (e && !strcmp(e, "0")) ? 0 : 1;
++#else
++        r = (e && !strcmp(e, "1")) ? 1 : 0;
++#endif
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static void rb_race_gpu_probe(uint64_t f, uint32_t dur_us, uint32_t draws) {
++    const int course_exact = rb_course_exact();
+     static int enabled = -1;
+     if (enabled < 0) enabled = rb_env_on("S2A_RB_RACE_GPU_PROBE");
+-    if (!enabled || !rb_course_exact() || !dur_us) return;
++    const int course_probe = enabled && course_exact;
++    const int pass_probe = !course_exact && !g_m3 && !rb_ref_profile_on() && rb_gpu_pass_probe_on();
++    if ((!course_probe && !pass_probe) || !dur_us) return;
+     unsigned k = (unsigned)(g_race_probe.count++ % 120);
+     double ms = f > 4 ? nvn_be_gpu_ms(f - 4) : -1;
+     uint32_t gpu = ms >= 0 ? (uint32_t)MIN(ms * 1000.0, 1e9) : 0;
+@@ -39053,6 +39075,31 @@
+     g_race_probe.valid_sum += ms >= 0; g_race_probe.valid_sum -= g_race_probe.valid[k];
+     g_race_probe.duration[k] = dur_us; g_race_probe.draws[k] = draws;
+     g_race_probe.gpu[k] = gpu; g_race_probe.valid[k] = ms >= 0;
++    if (pass_probe) {
++        if (g_race_probe.count < 120 || f < 900 || f % 120 || g_race_probe.taken >= 3 ||
++            g_race_probe.valid_sum < 60) return;
++        double dm = g_race_probe.draws_sum / 120.0;
++        double gm = (double)g_race_probe.gpu_sum / (double)g_race_probe.valid_sum;
++        if (dm < 200.0 || gm < 22000.0) return;
++        uint64_t now = now_ns();
++        if (!g_race_probe.started) g_race_probe.started = now;
++        if (g_race_probe.last && now - g_race_probe.last < 20000000000ull) return;
++        const char *reason = !g_race_probe.taken ? "initial heavy 3D GPU window" :
++            g_race_probe.taken == 1 && (gm >= 28000.0 || gm > g_race_probe.baseline_gpu * 1.25 ||
++                                        dm < g_race_probe.baseline_draws * 0.5 ||
++                                        dm > g_race_probe.baseline_draws * 1.8) ? "heavy GPU or scene regime change" :
++            g_race_probe.taken == 2 && (gm >= 28000.0 || dm < g_race_probe.baseline_draws * 0.5 ||
++                                        dm > g_race_probe.baseline_draws * 1.8) ? "sustained heavy GPU window" : NULL;
++        if (!reason || g_cap_dir[0] || atomic_load(&g_cap_req) || atomic_load(&g_rb_gp_req) >= 0 ||
++            atomic_load(&g_gp_state) != 0 || (long)f <= g_gp_f1) return;
++        if (!g_race_probe.taken) { g_race_probe.baseline_gpu = gm; g_race_probe.baseline_draws = dm; }
++        g_race_probe.taken++; g_race_probe.last = now;
++        atomic_store(&g_rb_race_gp_req, (long)f + 1);
++        MLOG("RewindBox GPU-pass probe %u/3 (temporary; S2A_RB_GPU_PASS_PROBE=0 disables) request_frame=%llu reason=%s frame_mean_ms=%.3f gpu_mean_ms=%.3f draws_mean=%.1f; one frame, no thread suspension",
++             g_race_probe.taken, (unsigned long long)f, reason, g_race_probe.duration_sum / 120000.0,
++             gm / 1000.0, dm);
++        return;
++    }
+     if (g_race_probe.count < 120 || f < 1200 || f % 120 || g_race_probe.taken >= 3 ||
+         g_race_probe.draws_sum / 120 < 800 || g_race_probe.valid_sum < 60) return;
+     uint64_t now = now_ns();
