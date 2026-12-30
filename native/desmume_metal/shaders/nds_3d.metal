@@ -1411,7 +1411,9 @@ kernel void nds3d_shadow_depth_down(
         : ((themeId == 1u) ? (1.0f - smoothstep(0.972f, 0.994f, dC))
                            : ((themeId == 4u) ? (1.0f - smoothstep(0.962f, 0.986f, dC))
                                               : (1.0f - smoothstep(0.975f, 0.995f, dC))));
-    const float nearFade = smoothstep(0.0015f, 0.015f, dC) * farFade;
+    const float nearFade = ((p.useWBuffer != 0u)
+        ? smoothstep(0.00004f, 0.00025f, dC)
+        : smoothstep(0.0015f, 0.015f, dC)) * farFade;
     outLinDepth.write(half4(half(nearFade), half(zC), 0.0h, 1.0h), gid);
 }
 
