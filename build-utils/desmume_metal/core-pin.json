@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 52741950265,
-  "job": 163237104143,
+  "run": 52745663024,
+  "job": 163249622637,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18238215057,
-  "name": "DesmumeMetalCore-e0428f723e8afe39996da74332b2b72e199bd0bf",
-  "bytes": 1800990,
-  "sha256": "12da83d753e382fe55ccd3e899d9c8f0a656c39da88b0e9249c7e06f81bfa043",
-  "expiresAt": "2027-01-13T11:42:28Z",
+  "artifact": 18238542268,
+  "name": "DesmumeMetalCore-e47da70f095d02b8b773a098939b52997dc87e45",
+  "bytes": 1804616,
+  "sha256": "fadd12d9a12a243eb30991e05c30afbf8405fe6cd557f6ead305444ccd6b5569",
+  "expiresAt": "2027-01-13T12:05:50Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "8d2e09d9e401d43aef226ae32cc24210b5a2ba2ab3b7de13e0300aac488481fc",
-      "bytes": 5213824
+      "sha256": "3475977049e7ddb7f79bd6a275146cfe0c84af814bec5e102632dc11a8f50322",
+      "bytes": 5230504
     }
   },
   "metallib": {
-    "sha256": "1067c646fd35b804491cd2023922bbbd1cc0dacf1542ef302ca96ff48cde6c77",
-    "bytes": 696738
+    "sha256": "a420694216971cdf24ffead60a7901fc7d77d4d0cd8523ca00c98fb2d57698b0",
+    "bytes": 696530
   },
-  "packagedFingerprint": "cae22c09085d7e8a10eb7531c962b0e7e160f2c7e4e6e711558befc47c231c77",
+  "packagedFingerprint": "cb163b564a13aad99eb84b501507d4ed656b7dc42e95875393fe26c8c63f8b31",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 52642555312,
-    "artifact": 18195258891,
-    "packagedFingerprint": "6581b4d6e4f68ab4a7e6b6c92723885e15f024ecf2b3f13948e01c444db38534",
-    "reason": "Reconstruct orthographic eye-space depth for Theme 4 2D exploration cast shadows (Flesaria, Nord, Segment 51)"
+    "run": 52741950265,
+    "artifact": 18238215057,
+    "packagedFingerprint": "cae22c09085d7e8a10eb7531c962b0e7e160f2c7e4e6e711558befc47c231c77",
+    "reason": "Static Theme 4 sun, full combat monster shadows, directional shadow-corridor catchers, and sunless indoor suppression (Segment 51 user report)"
   }
 }
