@@ -100,7 +100,9 @@ internal sealed class MetalRenderer : IRenderer
         MarkGameplayEntered();
         Volatile.Write(ref _lastPresentTicks, Stopwatch.GetTimestamp());
         _pipeline.TakeFrameActivityCounters(out int frameDraws, out int frameComputes);
-        bool heavyFrame = frameDraws >= 80 || frameComputes >= 1;
+        // 2D menus (e.g. SSBU stage/fighter select) emit ~140-225 draws / 0 compute at <10% RT load;
+        // 3D combat emits >=300 draws plus compute passes, so heavy-rendering pause stays intact.
+        bool heavyFrame = frameDraws >= 300 || frameComputes >= 1;
         if (heavyFrame)
         {
             _activeLightStreak = 0;
@@ -133,13 +135,14 @@ internal sealed class MetalRenderer : IRenderer
         }
         _isGameplayActiveDelegate = () => HasEnteredGameplay;
         _isActiveHeavyRenderingDelegate = () => IsActiveHeavyRendering;
+        Func<ulong> getDeviceAllocatedBytes = () => (ulong)Math.Max(0L, Volatile.Read(ref _lastDeviceAllocatedBytes));
         _compileScheduler = new MetalCompileScheduler(
             _isGameplayActiveDelegate,
-            () => (ulong)Math.Max(0L, Volatile.Read(ref _lastDeviceAllocatedBytes)),
+            getDeviceAllocatedBytes,
             _isActiveHeavyRenderingDelegate);
         // Defer archive open until CreateProgram/PreFrame after LoadApplication sets GraphicsConfig.TitleId,
         // preventing every fresh process from colliding in games/default/cache/metal/.
-        _shaderCache = new MetalShaderCache(device);
+        _shaderCache = new MetalShaderCache(device, getDeviceAllocatedBytes);
         _shaderCache.SetMetal4Mode(_caps.SupportsMetal4Queue);
         _counterPool = new MetalCounterPool(this, device);
         _pipeline = new MetalPipeline(this, device);

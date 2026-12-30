@@ -683,7 +683,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         skipUnderPressure = true;
                         break;
                     }
-                    long quietMs = gameplay ? 1000L : 50L;
+                    long quietMs = gameplay ? 250L : 50L;
                     bool memAllowed = IsAotAllowedByMemory(isStageOnly, secondaryWorker: false);
                     if (isStageOnly && !memAllowed)
                     {
@@ -726,7 +726,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     else
                     {
                         consecutiveHits = 0;
-                        int paceMs = 15;
+                        int paceMs = 6;
                         if (_shutdownCts.Token.WaitHandle.WaitOne(paceMs)) return;
                     }
                 }
@@ -1963,6 +1963,7 @@ internal sealed class MetalShaderCache : IDisposable
     }
 
     private readonly ulong _device;
+    private readonly Func<ulong> _getDeviceAllocatedBytes;
     private string _archivePath;
     private readonly object _sync = new();
     private readonly MetalDeferredStagePool _stagePool = new();
@@ -1979,8 +1980,16 @@ internal sealed class MetalShaderCache : IDisposable
     private bool _disposed;
 
     public const int MaxRetainedAotPrograms = 768;
+    public const int MaxRetainedAotProgramsHighHeadroom = 1280;
+    private const ulong HighHeadroomMinAvailableBytes = 2560UL * 1024UL * 1024UL;
+    private const ulong HighHeadroomMaxDeviceBytes = 650UL * 1024UL * 1024UL;
     public const int MaxRetainedAotStageOnlyPrograms = 128;
-    public bool IsAotRetainedFull => Volatile.Read(ref _aotRetainedPrograms) >= MaxRetainedAotPrograms;
+    public int EffectiveMaxRetainedAotPrograms =>
+        HostMemoryBudget.AvailableBytes >= HighHeadroomMinAvailableBytes &&
+        (_getDeviceAllocatedBytes == null || _getDeviceAllocatedBytes() < HighHeadroomMaxDeviceBytes)
+            ? MaxRetainedAotProgramsHighHeadroom
+            : MaxRetainedAotPrograms;
+    public bool IsAotRetainedFull => Volatile.Read(ref _aotRetainedPrograms) >= EffectiveMaxRetainedAotPrograms;
     public bool IsAotStageOnlyRetainedFull => Volatile.Read(ref _aotStageOnlyRetainedPrograms) >= MaxRetainedAotStageOnlyPrograms;
     public bool IsInitialized => Volatile.Read(ref _initialized) != 0;
     public ulong NativeHandle => Volatile.Read(ref _archiveHandle);
@@ -1990,10 +1999,11 @@ internal sealed class MetalShaderCache : IDisposable
 
     public bool TryReserveAotRetainedSlot()
     {
+        int limit = EffectiveMaxRetainedAotPrograms;
         while (true)
         {
             int cur = Volatile.Read(ref _aotRetainedPrograms);
-            if (cur >= MaxRetainedAotPrograms) return false;
+            if (cur >= limit) return false;
             if (Interlocked.CompareExchange(ref _aotRetainedPrograms, cur + 1, cur) == cur) return true;
         }
     }
@@ -2018,9 +2028,10 @@ internal sealed class MetalShaderCache : IDisposable
         Interlocked.Decrement(ref _aotStageOnlyRetainedPrograms);
     }
 
-    public MetalShaderCache(ulong device)
+    public MetalShaderCache(ulong device, Func<ulong> getDeviceAllocatedBytes = null)
     {
         _device = device;
+        _getDeviceAllocatedBytes = getDeviceAllocatedBytes;
     }
 
     public unsafe void EnsureInitialized(string titleId)
