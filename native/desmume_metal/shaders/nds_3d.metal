@@ -2125,6 +2125,76 @@ fragment half4 nds3d_post_enhance_fragment(
     return half4(clamp(rgb, half3(0.0h), half3(1.0h)), cM.a);
 }
 
+struct Nds3DIndoorProbeParams {
+    uint clearIsBlack;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+kernel void nds3d_probe_indoor_void(
+    texture2d<half, access::sample>  inColor  [[texture(0)]],
+    device uint*                     outStats [[buffer(0)]],
+    constant Nds3DIndoorProbeParams& p        [[buffer(1)]],
+    uint2 lid [[thread_position_in_threadgroup]]) {
+    threadgroup atomic_uint sAcc[6];
+    const uint tid = lid.y * 16u + lid.x;
+    if (tid < 6u) {
+        atomic_store_explicit(&sAcc[tid], 0u, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+    uint lSumL = 0u, lBright = 0u, lBlk6 = 0u, lBdr6 = 0u, lBlk12 = 0u, lBdr12 = 0u;
+    for (uint sy = 0u; sy < 2u; ++sy) {
+        const uint gy = lid.y * 2u + sy;
+        const float v = (float(gy) + 0.5f) * (1.0f / 24.0f);
+        const bool bdrY = (gy < 2u || gy >= 22u);
+        for (uint sx = 0u; sx < 2u; ++sx) {
+            const uint gx = lid.x * 2u + sx;
+            const float u = (float(gx) + 0.5f) * (1.0f / 32.0f);
+            const bool isBdr = bdrY || (gx < 3u || gx >= 29u);
+            const half4 c = inColor.sample(sNear, float2(u, v));
+            uint r8, g8, b8;
+            if (c.a >= 0.05h) {
+                r8 = uint(clamp(c.r, 0.0h, 1.0h) * 255.0h + 0.5h);
+                g8 = uint(clamp(c.g, 0.0h, 1.0h) * 255.0h + 0.5h);
+                b8 = uint(clamp(c.b, 0.0h, 1.0h) * 255.0h + 0.5h);
+            } else if (p.clearIsBlack != 0u) {
+                r8 = 0u; g8 = 0u; b8 = 0u;
+            } else {
+                r8 = 128u; g8 = 128u; b8 = 128u;
+            }
+            const uint lum = (r8 + 2u * g8 + b8) >> 2u;
+            const uint mx = max(r8, max(g8, b8));
+            lSumL += lum;
+            if (lum >= 128u) lBright++;
+            if (mx <= 6u) {
+                lBlk6++;
+                if (isBdr) lBdr6++;
+            }
+            if (mx <= 12u) {
+                lBlk12++;
+                if (isBdr) lBdr12++;
+            }
+        }
+    }
+    if (lSumL   > 0u) atomic_fetch_add_explicit(&sAcc[0], lSumL,   memory_order_relaxed);
+    if (lBright > 0u) atomic_fetch_add_explicit(&sAcc[1], lBright, memory_order_relaxed);
+    if (lBlk6   > 0u) atomic_fetch_add_explicit(&sAcc[2], lBlk6,   memory_order_relaxed);
+    if (lBdr6   > 0u) atomic_fetch_add_explicit(&sAcc[3], lBdr6,   memory_order_relaxed);
+    if (lBlk12  > 0u) atomic_fetch_add_explicit(&sAcc[4], lBlk12,  memory_order_relaxed);
+    if (lBdr12  > 0u) atomic_fetch_add_explicit(&sAcc[5], lBdr12,  memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (tid == 0u) {
+        for (uint k = 0u; k < 6u; ++k) {
+            outStats[k] = atomic_load_explicit(&sAcc[k], memory_order_relaxed);
+        }
+        outStats[6] = 0x52424950u;
+    }
+}
+
 // ============================================================================
 // RewindBox HD Max: True 3D Sun Shadow Map (1024x1024 PCF), Crease-Aware
 // Smooth Vertex Normals Shading & Subtle Rim Light (Metal 4 & Metal 3)

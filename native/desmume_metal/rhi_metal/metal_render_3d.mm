@@ -129,6 +129,14 @@ struct alignas(16) Nds3DShadowParams {
 };
 static_assert(sizeof(Nds3DShadowParams) == 48, "Nds3DShadowParams must match MSL layout");
 
+struct alignas(16) Nds3DIndoorProbeParams {
+    uint32_t clearIsBlack = 0u;
+    uint32_t pad0 = 0u;
+    uint32_t pad1 = 0u;
+    uint32_t pad2 = 0u;
+};
+static_assert(sizeof(Nds3DIndoorProbeParams) == 16, "Nds3DIndoorProbeParams must match MSL layout");
+
 struct alignas(16) Nds3DEnhanceUniforms {
     float sunVP[16];     // offset   0 (64 B): column-major eye-space E -> Sun clip [-1..1, -1..1, 0..1]
     float sunDir[4];     // offset  64 (16 B): xyz = unit dir toward Sun in E space, w = shadowStrength
@@ -1033,6 +1041,11 @@ public:
         backdropTileBatchesThisFrame_ = 0u;
         billboardSpans_.clear();
         if (!_clippedPolyList || _clippedPolyCount == 0 || !gRuntime || !gRuntime->Device()) {
+            indoorSunlessActive_ = false;
+            indoorSunlessStreak_ = 0u;
+            outdoorSunlitStreak_ = 0u;
+            slotIndoorProbePending_[0] = false;
+            slotIndoorProbePending_[1] = false;
             return RENDER3DERROR_NOERR;
         }
 
@@ -1834,6 +1847,21 @@ public:
                     std::memcpy(enhSlice.cpuPtr, &enhUniforms_, sizeof(enhUniforms_));
                 }
             }
+            const bool needIndoorProbe =
+                useEnhLighting && (activeVisualTheme_ == 4u) && !has3DGroundFloor_ &&
+                (backdropTileBatchesThisFrame_ >= 4u) && (indoorProbePso_ != nil) &&
+                EnsureIndoorProbeBuffers() && (indoorProbeBuf_[slot] != nil);
+            Nds3DIndoorProbeParams probeParams{};
+            UniformSlice probeSlice{};
+            if (needIndoorProbe) {
+                const float clearLuma = 0.25f * clearColor_[0] + 0.50f * clearColor_[1] + 0.25f * clearColor_[2];
+                probeParams.clearIsBlack = (clearLuma <= 0.05f) ? 1u : 0u;
+                static_cast<uint32_t*>(indoorProbeBuf_[slot].contents)[6] = 0u;
+                probeSlice = gRuntime->Alloc3DUniform(slot, sizeof(probeParams));
+                if (probeSlice.cpuPtr) {
+                    std::memcpy(probeSlice.cpuPtr, &probeParams, sizeof(probeParams));
+                }
+            }
             gDiag.lastUseEnh.store(useEnhLighting ? 1u : 0u, std::memory_order_relaxed);
             gDiag.lastUse1Mrt.store(use1Mrt ? 1u : 0u, std::memory_order_relaxed);
             gDiag.lastShadowMode.store(needShadows ? activeShadowMode_ : 0u, std::memory_order_relaxed);
@@ -2367,6 +2395,7 @@ public:
                     //   - useRenderEnhance: EdgeMark/Fog & quarter-res shadow compute -> compressed fullscreen
                     //     PostEnhance render pass (NO ShaderWrite!) -> optional CPU copy.
                     bool usedPostTexThisFrame = false;
+                    bool didIndoorProbe = false;
                     if (runTexPostChain && (postTex || fusedEnhanceThisFrame) && gpuPostStages > 0u && useRenderEnhance && shSlice.cpuPtr) {
                         id<MTLTexture> curTex = cTex;
                         bool didCompute = false;
@@ -2376,7 +2405,7 @@ public:
                         const bool needEdgeCompute = needEdgeOrFog && (activePostTexPso != nil);
                         const bool needShadowCompute = needShadows && (activeShadowTexA != nil) && (shadowTexB_ != nil);
 
-                        if (needEdgeCompute || needShadowCompute) {
+                        if (needEdgeCompute || needShadowCompute || (needIndoorProbe && probeSlice.cpuPtr)) {
                             const int tsTok = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::ShadowMxao);
                             id<MTL4ComputeCommandEncoder> cenc = [cb4 computeCommandEncoder];
                             if (cenc) {
@@ -2386,6 +2415,17 @@ public:
                                             visibilityOptions:MTL4VisibilityOptionDevice];
                                 id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
                                 [cenc setArgumentTable:tc];
+
+                                if (needIndoorProbe && probeSlice.cpuPtr) {
+                                    [cenc setComputePipelineState:indoorProbePso_];
+                                    [tc setTexture:cTex.gpuResourceID atIndex:0];
+                                    [tc setAddress:indoorProbeBuf_[slot].gpuAddress atIndex:0];
+                                    [tc setAddress:probeSlice.gpuAddress atIndex:1];
+                                    [cenc dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+                                         threadsPerThreadgroup:MTLSizeMake(16, 12, 1)];
+                                    didIndoorProbe = true;
+                                    slotIndoorProbePending_[slot] = true;
+                                }
 
                                 if (needEdgeCompute) {
                                     [cenc setComputePipelineState:activePostTexPso];
@@ -2646,6 +2686,27 @@ public:
                                      threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                             }
                             [cenc endEncoding];
+                        }
+                    }
+
+                    if (needIndoorProbe && !didIndoorProbe && probeSlice.cpuPtr) {
+                        id<MTL4ComputeCommandEncoder> penc4 = [cb4 computeCommandEncoder];
+                        if (penc4) {
+                            penc4.label = @"DesmumeMetal.3D.IndoorProbe4";
+                            [penc4 barrierAfterQueueStages:MTLStageFragment
+                                              beforeStages:MTLStageDispatch
+                                         visibilityOptions:MTL4VisibilityOptionDevice];
+                            id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
+                            [penc4 setArgumentTable:tc];
+                            [penc4 setComputePipelineState:indoorProbePso_];
+                            [tc setTexture:cTex.gpuResourceID atIndex:0];
+                            [tc setAddress:indoorProbeBuf_[slot].gpuAddress atIndex:0];
+                            [tc setAddress:probeSlice.gpuAddress atIndex:1];
+                            [penc4 dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+                                  threadsPerThreadgroup:MTLSizeMake(16, 12, 1)];
+                            [penc4 endEncoding];
+                            didIndoorProbe = true;
+                            slotIndoorProbePending_[slot] = true;
                         }
                     }
 
@@ -3024,6 +3085,7 @@ public:
                 }
 
                 bool usedPostTexThisFrame = false;
+                bool didIndoorProbe = false;
                 if (runTexPostChain && (postTex || fusedEnhanceThisFrame) && gpuPostStages > 0u && useRenderEnhance) {
                     id<MTLTexture> curTex = cTex;
                     const MTLSize fullGroups = MTLSizeMake((_framebufferWidth + 15u) / 16u,
@@ -3032,10 +3094,20 @@ public:
                     const bool needEdgeCompute = needEdgeOrFog && (activePostTexPso != nil);
                     const bool needShadowCompute = needShadows && (activeShadowTexA != nil) && (shadowTexB_ != nil);
 
-                    if (needEdgeCompute || needShadowCompute) {
+                    if (needEdgeCompute || needShadowCompute || needIndoorProbe) {
                         id<MTLComputeCommandEncoder> cenc = [pkt.m3CmdBuf computeCommandEncoder];
                         if (cenc) {
                             cenc.label = @"DesmumeMetal.3D.PostShadow3";
+                            if (needIndoorProbe) {
+                                [cenc setComputePipelineState:indoorProbePso_];
+                                [cenc setTexture:cTex atIndex:0];
+                                [cenc setBuffer:indoorProbeBuf_[slot] offset:0 atIndex:0];
+                                [cenc setBytes:&probeParams length:sizeof(probeParams) atIndex:1];
+                                [cenc dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+                                     threadsPerThreadgroup:MTLSizeMake(16, 12, 1)];
+                                didIndoorProbe = true;
+                                slotIndoorProbePending_[slot] = true;
+                            }
                             if (needEdgeCompute) {
                                 [cenc setComputePipelineState:activePostTexPso];
                                 [cenc setTexture:curTex atIndex:0];
@@ -3227,6 +3299,22 @@ public:
                                  threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                         }
                         [cenc endEncoding];
+                    }
+                }
+
+                if (needIndoorProbe && !didIndoorProbe) {
+                    id<MTLComputeCommandEncoder> penc3 = [pkt.m3CmdBuf computeCommandEncoder];
+                    if (penc3) {
+                        penc3.label = @"DesmumeMetal.3D.IndoorProbe3";
+                        [penc3 setComputePipelineState:indoorProbePso_];
+                        [penc3 setTexture:cTex atIndex:0];
+                        [penc3 setBuffer:indoorProbeBuf_[slot] offset:0 atIndex:0];
+                        [penc3 setBytes:&probeParams length:sizeof(probeParams) atIndex:1];
+                        [penc3 dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+                              threadsPerThreadgroup:MTLSizeMake(16, 12, 1)];
+                        [penc3 endEncoding];
+                        didIndoorProbe = true;
+                        slotIndoorProbePending_[slot] = true;
                     }
                 }
 
@@ -4142,6 +4230,8 @@ private:
         };
         clearShadowCatcherPso_ = makeClearCatcherPso(true);
         clearShadowCatcher1MrtPso_ = makeClearCatcherPso(false);
+        id<MTLFunction> cIndoorProbe = [gLibrary newFunctionWithName:@"nds3d_probe_indoor_void"];
+        indoorProbePso_ = cIndoorProbe ? gRuntime->NewComputePSO(cIndoorProbe, gArchive, &err) : nil;
         MTLStencilDescriptor* cscSt = [MTLStencilDescriptor new];
         cscSt.stencilCompareFunction = MTLCompareFunctionNotEqual;
         cscSt.readMask = 0x80u;
@@ -4177,6 +4267,24 @@ private:
             gRuntime->TrackResource(dummySunDepthTex_);
         }
         return dummySunDepthTex_ != nil;
+    }
+
+    bool EnsureIndoorProbeBuffers() {
+        if (indoorProbeBuf_[0] && indoorProbeBuf_[1]) return true;
+        if (!gRuntime || !gRuntime->Device()) return false;
+        for (int i = 0; i < 2; ++i) {
+            if (!indoorProbeBuf_[i]) {
+                indoorProbeBuf_[i] = [gRuntime->Device() newBufferWithLength:32u
+                                                                     options:MTLResourceStorageModeShared];
+                if (indoorProbeBuf_[i]) {
+                    indoorProbeBuf_[i].label = (i == 0) ? @"DesmumeMetal.3D.IndoorProbe.0"
+                                                        : @"DesmumeMetal.3D.IndoorProbe.1";
+                    std::memset(indoorProbeBuf_[i].contents, 0, 32u);
+                    gRuntime->TrackResource(indoorProbeBuf_[i]);
+                }
+            }
+        }
+        return indoorProbeBuf_[0] != nil && indoorProbeBuf_[1] != nil;
     }
 
     bool EnsureSunShadowTarget() {
@@ -5049,95 +5157,37 @@ private:
             sunOffscreenClipPos_.clear();
         }
         if (activeVisualTheme_ == 4u && !has3DGroundFloor_ && backdropTileBatchesThisFrame_ >= 4u) {
-            double areaSum = 0.0;
-            double borderAreaSum = 0.0;
-            double wLuma = 0.0;
-            double wDark = 0.0;
-            double wBlack = 0.0;
-            double wBorderBlack = 0.0;
-            double wBright = 0.0;
-            uint8_t covGrid[16u * 12u] = {};
-            for (size_t bi = 0u; bi < batches_.size(); ++bi) {
-                const DrawBatch& b = batches_[bi];
-                if (b.vertexCount < 3u) continue;
-                const bool isFlatTile =
-                    b.isBackdropTile ||
-                    (batchMeta[bi].isFlatConstW && batchMeta[bi].isAxisAlignedQuad &&
-                     !b.wireframe && !b.isShadow && !b.blobShadowCandidate);
-                if (!isFlatTile) continue;
-                const float minX = std::clamp(batchMeta[bi].minNx, -1.0f, 1.0f);
-                const float maxX = std::clamp(batchMeta[bi].maxNx, -1.0f, 1.0f);
-                const float minY = std::clamp(batchMeta[bi].minNy, -1.0f, 1.0f);
-                const float maxY = std::clamp(batchMeta[bi].maxNy, -1.0f, 1.0f);
-                const double area = double(std::max(0.0f, maxX - minX)) * double(std::max(0.0f, maxY - minY));
-                if (area <= 1e-6) continue;
-                const int gx0 = std::clamp(int((minX + 1.0f) * 8.0f), 0, 15);
-                const int gx1 = std::clamp(int(std::ceil((maxX + 1.0f) * 8.0f)) - 1, gx0, 15);
-                const int gy0 = std::clamp(int((minY + 1.0f) * 6.0f), 0, 11);
-                const int gy1 = std::clamp(int(std::ceil((maxY + 1.0f) * 6.0f)) - 1, gy0, 11);
-                for (int gy = gy0; gy <= gy1; ++gy) {
-                    for (int gx = gx0; gx <= gx1; ++gx) {
-                        covGrid[gy * 16 + gx] = 1u;
-                    }
-                }
-                if (!b.isBackdropTile) continue;
-                const uint32_t st = b.texLumaStats;
-                const double blackFrac = double((st >> 16u) & 0xFFu) / 255.0;
-                areaSum += area;
-                wLuma   += area * (double(st & 0xFFu) / 255.0);
-                wDark   += area * (double((st >> 8u) & 0xFFu) / 255.0);
-                wBlack  += area * blackFrac;
-                wBright += area * (double((st >> 24u) & 0xFFu) / 255.0);
-                if (minX <= -0.82f || maxX >= 0.82f || minY <= -0.82f || maxY >= 0.82f) {
-                    borderAreaSum += area;
-                    wBorderBlack += area * blackFrac;
-                }
-            }
-            uint32_t uncoveredCells = 0u;
-            uint32_t uncoveredBorderCells = 0u;
-            for (int gy = 0; gy < 12; ++gy) {
-                for (int gx = 0; gx < 16; ++gx) {
-                    if (covGrid[gy * 16 + gx] == 0u) {
-                        uncoveredCells++;
-                        if (gx == 0 || gx == 15 || gy == 0 || gy == 11) {
-                            uncoveredBorderCells++;
+            const uint32_t probeSlot = drawSlot_ & 1u;
+            if (slotIndoorProbePending_[probeSlot] && indoorProbeBuf_[probeSlot] != nil &&
+                (slotSeq_[probeSlot] == 0 || gRuntime->Is3DComplete(slotSeq_[probeSlot]))) {
+                slotIndoorProbePending_[probeSlot] = false;
+                const uint32_t* p = static_cast<const uint32_t*>(indoorProbeBuf_[probeSlot].contents);
+                if (p && p[6] == 0x52424950u) {
+                    const float avgL = float(p[0]) / (768.0f * 255.0f);
+                    if (avgL > 0.04f) {
+                        const float br = float(p[1]) / 768.0f;
+                        const float blk6 = float(p[2]) / 768.0f;
+                        const float bdr6 = float(p[3]) / 248.0f;
+                        const float blk12 = float(p[4]) / 768.0f;
+                        const float bdr12 = float(p[5]) / 248.0f;
+                        const bool rawSunlessIndoor =
+                            (bdr6 >= 0.045f && blk6 >= 0.015f) ||
+                            (blk6 >= 0.035f) ||
+                            (bdr12 >= 0.095f && blk12 >= 0.038f && avgL < 0.34f && br < 0.24f) ||
+                            (avgL < 0.24f && br < 0.15f);
+                        if (rawSunlessIndoor) {
+                            indoorSunlessStreak_ = std::min<uint32_t>(indoorSunlessStreak_ + 1u, 100u);
+                            outdoorSunlitStreak_ = 0u;
+                            if (indoorSunlessStreak_ >= 2u) {
+                                indoorSunlessActive_ = true;
+                            }
+                        } else {
+                            outdoorSunlitStreak_ = std::min<uint32_t>(outdoorSunlitStreak_ + 1u, 100u);
+                            indoorSunlessStreak_ = 0u;
+                            if (outdoorSunlitStreak_ >= 2u) {
+                                indoorSunlessActive_ = false;
+                            }
                         }
-                    }
-                }
-            }
-            if (areaSum > 0.25) {
-                const float bgAvgLuma = float(wLuma / areaSum);
-                const float bgDarkFrac = float(wDark / areaSum);
-                const float bgBrightFrac = float(wBright / areaSum);
-                float bgBlackVoidFrac = float(wBlack / areaSum);
-                float bgBorderBlackFrac = (borderAreaSum > 0.10) ? float(wBorderBlack / borderAreaSum) : 0.0f;
-                const float clearLuma = 0.25f * clearColor_[0] + 0.50f * clearColor_[1] + 0.25f * clearColor_[2];
-                if (clearColor_[3] > 0.5f && clearLuma <= 0.05f) {
-                    const float uncovFrac = float(uncoveredCells) / 192.0f;
-                    const float borderUncovFrac = float(uncoveredBorderCells) / 52.0f;
-                    if (uncovFrac >= 0.04f) {
-                        bgBlackVoidFrac = std::max(bgBlackVoidFrac, uncovFrac);
-                    }
-                    if (borderUncovFrac >= 0.06f) {
-                        bgBorderBlackFrac = std::max(bgBorderBlackFrac, borderUncovFrac);
-                    }
-                }
-                const bool rawSunlessIndoor =
-                    (bgBlackVoidFrac >= 0.035f) ||
-                    (bgBorderBlackFrac >= 0.055f && bgBlackVoidFrac >= 0.018f) ||
-                    (bgAvgLuma < 0.30f) ||
-                    (bgDarkFrac > 0.60f && bgBrightFrac < 0.16f);
-                if (rawSunlessIndoor) {
-                    indoorSunlessStreak_ = std::min<uint32_t>(indoorSunlessStreak_ + 1u, 100u);
-                    outdoorSunlitStreak_ = 0u;
-                    if (indoorSunlessStreak_ >= 2u) {
-                        indoorSunlessActive_ = true;
-                    }
-                } else {
-                    outdoorSunlitStreak_ = std::min<uint32_t>(outdoorSunlitStreak_ + 1u, 100u);
-                    indoorSunlessStreak_ = 0u;
-                    if (outdoorSunlitStreak_ >= 4u) {
-                        indoorSunlessActive_ = false;
                     }
                 }
             }
@@ -5145,6 +5195,8 @@ private:
             indoorSunlessActive_ = false;
             indoorSunlessStreak_ = 0u;
             outdoorSunlitStreak_ = 0u;
+            slotIndoorProbePending_[0] = false;
+            slotIndoorProbePending_[1] = false;
         }
         const bool floorStateChanged = hasPrev3DGroundFloor_ && (has3DGroundFloor_ != prevHas3DGroundFloor_);
         prevHas3DGroundFloor_ = has3DGroundFloor_;
@@ -6765,10 +6817,13 @@ private:
             if (colorTex_[i]) gRuntime->UntrackAndDeferRelease(colorTex_[i]);
             if (postColorTex_[i]) gRuntime->UntrackAndDeferRelease(postColorTex_[i]);
             if (outColor8888Buf_[i]) gRuntime->UntrackAndDeferRelease(outColor8888Buf_[i]);
+            if (indoorProbeBuf_[i]) gRuntime->UntrackAndDeferRelease(indoorProbeBuf_[i]);
             colorTex_[i] = nil;
             postColorTex_[i] = nil;
             postColorWritable_[i] = false;
             outColor8888Buf_[i] = nil;
+            indoorProbeBuf_[i] = nil;
+            slotIndoorProbePending_[i] = false;
             slotToken_[i] = 0;
             slotSeq_[i] = 0;
             slotReadyEventVal_[i] = 0;
@@ -7365,6 +7420,7 @@ private:
     id<MTLDepthStencilState> dssShadowCatcher_ = nil;
     id<MTLRenderPipelineState> clearShadowCatcherPso_ = nil;
     id<MTLRenderPipelineState> clearShadowCatcher1MrtPso_ = nil;
+    id<MTLComputePipelineState> indoorProbePso_ = nil;
     id<MTLDepthStencilState> dssClearShadowCatcher_ = nil;
     id<MTLDepthStencilState> dssSunDepth_ = nil;
     id<MTLDepthStencilState> dssOpaque_[4] = {nil, nil, nil, nil};
@@ -7407,6 +7463,8 @@ private:
     bool activeRimLight_ = true;
     id<MTLBuffer> outColor8888Buf_[2] = {nil, nil};
     id<MTLBuffer> outColor5551Buf_ = nil;
+    id<MTLBuffer> indoorProbeBuf_[2] = {nil, nil};
+    bool slotIndoorProbePending_[2] = {false, false};
     bool polyInfoMemoryless_ = false;
     bool depthMemoryless_ = false;
     uint32_t drawSlot_ = 0;
