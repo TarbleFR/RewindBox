@@ -45,7 +45,12 @@ class _HinokiInternalPlaylistActionsState
       if (action == 'firmware') {
         final res = await HinokiInternalService.installFirmware();
         if (res != null) {
-          _notice(res.ok ? _t('firmwareInstalled') : _tf('failed', {'reason': res.message}));
+          if (res.ok) {
+            final hasFonts = await HinokiInternalService.fontPackageInstalled();
+            _notice(_t(hasFonts ? 'firmwareInstalled' : 'firmwareFontsMissing'));
+          } else {
+            _notice(_tf('failed', {'reason': res.message}));
+          }
         }
       } else if (action == 'games') {
         final results = await HinokiInternalService.importGames();

@@ -96,6 +96,16 @@ abstract final class HinokiInternalService {
     );
   }
 
+  /// Checks whether the PS Vita font package (`PSP2UPDAT.PUP`) has extracted
+  /// `sa0/data/font/pvf/ltn0.pvf` into `Documents/Hinoki/Vita`.
+  static Future<bool> fontPackageInstalled() async {
+    final vitaDir = await vitaDirectory();
+    final ltnFont = File(
+      path.join(vitaDir.path, 'sa0', 'data', 'font', 'pvf', 'ltn0.pvf'),
+    );
+    return ltnFont.exists();
+  }
+
   /// Syncs installed titles inside `Documents/Hinoki/Vita/ux0/app` into
   /// `.psvita` stub entries in `Documents/Hinoki/Games` so RewindBox's scanner
   /// displays them naturally in the PS Vita playlist.
@@ -151,33 +161,42 @@ abstract final class HinokiInternalService {
       StorageImportActivity.run(() async {
         await ensureLayout();
         final picked = await FilePicker.pickFiles(
-          allowMultiple: false,
+          allowMultiple: true,
           type: FileType.custom,
           allowedExtensions: const <String>['pup', 'PUP'],
           withData: false,
           lockParentWindow: true,
         );
-        if (picked == null ||
-            picked.files.isEmpty ||
-            picked.files.first.path == null) {
+        if (picked == null || picked.files.isEmpty) {
           return null;
         }
-        final sourcePath = picked.files.first.path!;
-        final file = File(sourcePath);
-        final expectedLength = await file.exists() ? await file.length() : -1;
-        final res = await HinokiInternalBridge.installContent(
-          path: sourcePath,
-          storageRoot: (await engineDirectory()).path,
-          vitaRoot: (await vitaDirectory()).path,
-          cacheRoot: (await cacheDirectory()).path,
-        );
-        if (res.ok && expectedLength >= 0) {
-          await StoragePickerCopies.discardAfterVerifiedImport(
-            sourcePath,
-            expectedLength: expectedLength,
+        final storageRoot = (await engineDirectory()).path;
+        final vitaRoot = (await vitaDirectory()).path;
+        final cacheRoot = (await cacheDirectory()).path;
+        HinokiInstallResult? lastResult;
+        for (final f in picked.files) {
+          final sourcePath = f.path;
+          if (sourcePath == null) continue;
+          final file = File(sourcePath);
+          final expectedLength = await file.exists() ? await file.length() : -1;
+          final res = await HinokiInternalBridge.installContent(
+            path: sourcePath,
+            storageRoot: storageRoot,
+            vitaRoot: vitaRoot,
+            cacheRoot: cacheRoot,
           );
+          if (res.ok && expectedLength >= 0) {
+            await StoragePickerCopies.discardAfterVerifiedImport(
+              sourcePath,
+              expectedLength: expectedLength,
+            );
+          }
+          lastResult = res;
+          if (!res.ok) {
+            return res;
+          }
         }
-        return res;
+        return lastResult;
       });
 
   static Future<List<HinokiInstallResult>?> importGames({String zrif = ''}) =>
