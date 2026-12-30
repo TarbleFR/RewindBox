@@ -957,21 +957,30 @@ int api_install_content(const char *path, const char *zrif,
 
     try {
         if (ext == ".pup") {
+            const auto fw_before = app::get_firmware_state(*g_emuenv);
             LOG_INFO("Installing PS Vita firmware PUP: '{}' -> '{}'",
                      input.string(), vita_root.string());
             flush_vita_log();
             const auto res = install_pup(
                 vita_root, input,
                 [&report_float](uint32_t pct) { report_float(static_cast<float>(pct)); });
-            if (res.empty()) {
-                LOG_ERROR("PS Vita firmware installation failed for '{}'", input.string());
+            const auto fw_after = app::get_firmware_state(*g_emuenv);
+            const bool installed_font_pkg = fw_after.font_package;
+            const bool installed_main_fw = !fw_before.main_firmware && fw_after.main_firmware;
+            if (res.empty() && !installed_font_pkg && !installed_main_fw) {
+                LOG_ERROR("PS Vita firmware installation failed for '{}' (main_fw={}, font_pkg={})",
+                          input.string(), fw_after.main_firmware, fw_after.font_package);
                 flush_vita_log();
                 copy_str(out_message, capacity, "PS Vita firmware installation failed");
                 return 0;
             }
-            LOG_INFO("PS Vita firmware installed: {}", res);
+            const std::string msg = !res.empty()
+                ? ("Firmware installed: " + res)
+                : (installed_font_pkg ? "PS Vita font package installed" : "Firmware installed");
+            LOG_INFO("PS Vita PUP installed: version='{}' main_fw={} font_pkg={}",
+                     res, fw_after.main_firmware, fw_after.font_package);
             flush_vita_log();
-            copy_str(out_message, capacity, "Firmware installed: " + res);
+            copy_str(out_message, capacity, msg);
             return 1;
         }
         if (ext == ".vpk" || ext == ".zip") {
