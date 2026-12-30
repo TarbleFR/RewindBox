@@ -2372,6 +2372,13 @@ internal sealed class MetalProgram : IProgram
     private ConcurrentDictionary<GraphicsPipelineKey, UrgentDemandTicket> _pendingGraphicsPipelines;
     private ConcurrentDictionary<GraphicsPipelineKey, byte> _archiveMissedPipelines;
     private UrgentDemandTicket _urgentProgramTicket;
+    private Action _pendingParallelStageHelp;
+
+    private void TryHelpPendingParallelStage()
+    {
+        Action help = Interlocked.Exchange(ref _pendingParallelStageHelp, null);
+        help?.Invoke();
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private UrgentDemandTicket GetOrCreateUrgentProgramTicket()
@@ -3763,13 +3770,26 @@ internal sealed class MetalProgram : IProgram
             _scheduler.EnterSyncCompile();
             try
             {
-                lock (_waitLock)
+                while (Volatile.Read(ref _nativeReady) == 0 &&
+                       Volatile.Read(ref _nativeFailed) == 0 &&
+                       Volatile.Read(ref _disposed) == 0)
                 {
-                    while (Volatile.Read(ref _nativeReady) == 0 &&
-                           Volatile.Read(ref _nativeFailed) == 0 &&
-                           Volatile.Read(ref _disposed) == 0)
+                    TryHelpPendingParallelStage();
+                    if (Volatile.Read(ref _nativeReady) != 0 ||
+                        Volatile.Read(ref _nativeFailed) != 0 ||
+                        Volatile.Read(ref _disposed) != 0)
                     {
-                        Monitor.Wait(_waitLock, 50);
+                        break;
+                    }
+                    lock (_waitLock)
+                    {
+                        if (Volatile.Read(ref _nativeReady) == 0 &&
+                            Volatile.Read(ref _nativeFailed) == 0 &&
+                            Volatile.Read(ref _disposed) == 0 &&
+                            Volatile.Read(ref _pendingParallelStageHelp) == null)
+                        {
+                            Monitor.Wait(_waitLock, 50);
+                        }
                     }
                 }
             }
@@ -4124,11 +4144,21 @@ internal sealed class MetalProgram : IProgram
                 }
                 else
                 {
-                    lock (_waitLock)
+                    while (_status == ProgramLinkStatus.Incomplete && Volatile.Read(ref _disposed) == 0)
                     {
-                        while (_status == ProgramLinkStatus.Incomplete && Volatile.Read(ref _disposed) == 0)
+                        TryHelpPendingParallelStage();
+                        if (_status != ProgramLinkStatus.Incomplete || Volatile.Read(ref _disposed) != 0)
                         {
-                            Monitor.Wait(_waitLock, 50);
+                            break;
+                        }
+                        lock (_waitLock)
+                        {
+                            if (_status == ProgramLinkStatus.Incomplete &&
+                                Volatile.Read(ref _disposed) == 0 &&
+                                Volatile.Read(ref _pendingParallelStageHelp) == null)
+                            {
+                                Monitor.Wait(_waitLock, 50);
+                            }
                         }
                     }
                 }
@@ -5165,20 +5195,23 @@ internal sealed class MetalProgram : IProgram
         object fsLock = new();
         bool fsFinished = false;
 
-        // Work-stealing urgent dispatch: RenderThread compiles VS on its own MTL4Compiler while an
-        // idle DemandCompile worker compiles FS on its own MTL4Compiler. If both workers are busy
-        // or the scheduler is shutting down, RenderThread steals FS inline with zero deadlock risk.
+        // Work-stealing urgent dispatch: the caller compiles VS on its own MTL4Compiler while an
+        // idle DemandCompile worker OR a blocking RenderThread waiter (via TryHelpPendingParallelStage)
+        // compiles FS in parallel on its own MTL4Compiler. If neither claims FS before VS finishes,
+        // the caller steals FS inline with zero deadlock risk.
         var fsTicket = new UrgentDemandTicket
         {
             LaneState = UrgentDemandTicket.LaneDemand,
             Hits = int.MaxValue / 2,
         };
-        _scheduler.EnqueueUrgent(() =>
+        Action fsWork = null;
+        fsWork = () =>
         {
             if (Interlocked.CompareExchange(ref fsClaimed, 1, 0) != 0)
             {
                 return;
             }
+            Interlocked.CompareExchange(ref _pendingParallelStageHelp, null, fsWork);
             try
             {
                 if (Volatile.Read(ref _disposed) == 0)
@@ -5207,7 +5240,10 @@ internal sealed class MetalProgram : IProgram
                     Monitor.PulseAll(fsLock);
                 }
             }
-        }, fsTicket);
+        };
+        Volatile.Write(ref _pendingParallelStageHelp, fsWork);
+        SignalWaiters();
+        _scheduler.EnqueueUrgent(fsWork, fsTicket);
 
         bool vsOk = false;
         bool succeeded = false;
@@ -5224,6 +5260,7 @@ internal sealed class MetalProgram : IProgram
                 out vsNeedsSizes,
                 out _);
 
+            Interlocked.CompareExchange(ref _pendingParallelStageHelp, null, fsWork);
             if (Interlocked.CompareExchange(ref fsClaimed, 1, 0) == 0)
             {
                 fsJoined = true;
@@ -5265,6 +5302,7 @@ internal sealed class MetalProgram : IProgram
         }
         finally
         {
+            Interlocked.CompareExchange(ref _pendingParallelStageHelp, null, fsWork);
             if (!fsJoined && Interlocked.CompareExchange(ref fsClaimed, 1, 0) != 0)
             {
                 lock (fsLock)
