@@ -158,12 +158,12 @@ class _LibretroDsMetalSettingsScreenState
           //     (Anime4K HD texture filter, lighting, AO, shadows, rim light, smoothing, and text stay internal)
           _sectionCard(
             theme,
-            _tr('RewindBox Préréglages', 'RewindBox Presets'),
+            _tr('RewindBox Préréglages (expérimental)', 'RewindBox Presets (experimental)'),
             [
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(
-                  _tr('RewindBox Préréglages', 'RewindBox Presets'),
+                  _tr('RewindBox Préréglages (expérimental)', 'RewindBox Presets (experimental)'),
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
                 subtitle: Text(
