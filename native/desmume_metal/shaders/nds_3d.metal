@@ -2214,7 +2214,13 @@ vertex Nds3DShadowCatcherVOut nds3d_shadow_catcher_vertex(
     constant Nds3DEnhanceUniforms& enh [[buffer(2)]]) {
     const Nds3DVertex v = verts[vid];
     Nds3DShadowCatcherVOut o;
-    o.position = float4(v.position.x, v.position.y, 0.5f * (v.position.z + v.position.w), v.position.w);
+    const float rawZ = 0.5f * (v.position.z + v.position.w);
+    float posZ = rawZ;
+    if ((enh.flags & 128u) != 0u && v.polyFlags != 0u) {
+        const float footDepth = as_type<float>(v.polyFlags);
+        posZ = min(rawZ, footDepth * v.position.w);
+    }
+    o.position = float4(v.position.x, v.position.y, posZ, v.position.w);
     const float3 eyePos = nds3d_eye_pos(v.position, enh);
     const float3 Esh = eyePos + enh.groundUp.xyz * (enh.params.w * 0.65f) + enh.sunDir.xyz * (enh.params.w * 0.45f);
     const float3 sp = (enh.sunVP * float4(Esh, 1.0f)).xyz;

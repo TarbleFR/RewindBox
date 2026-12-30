@@ -5504,6 +5504,13 @@ private:
                 return true;
             };
 
+            auto packFootDepthBits = [](float clipZ, float clipW) -> uint32_t {
+                const float d = std::clamp(0.5f * (clipZ / std::max(clipW, 1e-4f) + 1.0f), 0.001f, 0.9999f);
+                uint32_t bits = 0u;
+                std::memcpy(&bits, &d, sizeof(uint32_t));
+                return bits;
+            };
+
             auto emitOrthoGroundPlaneQuad = [&](const float centerEye[3], float halfExtent, uint32_t viewportVal) -> bool {
                 if (!dstVerts || !useOrthoEye || orthoZScale <= 1e-4f || halfExtent <= 1e-4f || vtxWrite + 6u > totalBufVerts) {
                     return false;
@@ -5520,6 +5527,8 @@ private:
                              ((ez - 2.0f) / orthoZScale + orthoZCenter) * orthoBlobW,
                              orthoBlobW};
                 }
+                const float footClipZ = ((centerEye[2] - 2.0f) / orthoZScale + orthoZCenter) * orthoBlobW;
+                const uint32_t footBits = packFootDepthBits(footClipZ, orthoBlobW);
                 static constexpr int kTriIdx[6] = {0, 1, 2, 0, 2, 3};
                 const uint32_t firstCatcherVtx = uint32_t(vtxWrite);
                 for (int t = 0; t < 6; ++t) {
@@ -5532,7 +5541,7 @@ private:
                     mv.texCoord[0] = kSx[ci];
                     mv.texCoord[1] = kSz[ci];
                     mv.colorRgba8 = 0xFFFFFFFFu;
-                    mv.polyFlags = 0u;
+                    mv.polyFlags = footBits;
                     shadowCatcherClipPos_.push_back(cc[ci]);
                 }
                 shadowCatcherBatches_.push_back({firstCatcherVtx, 6u, viewportVal});
@@ -5744,6 +5753,7 @@ private:
                         for (uint32_t t = 3u; t + 2u < b.vertexCount; t += 3u) {
                             accFit(b.firstVertex + t + 2u);
                         }
+                        const uint32_t catcherPolyFlags = useOrthoEye ? packFootDepthBits(mZ, mW) : 0u;
                         const double det = sUU * sVV - sUV * sUV;
                         if (det > 1e-12 && rOrig > 1e-5f) {
                             float clipPerSd[4];
@@ -5791,7 +5801,7 @@ private:
                                 mv.texCoord[0] = kSx[ci];
                                 mv.texCoord[1] = kSz[ci];
                                 mv.colorRgba8 = 0xFFFFFFFFu;
-                                mv.polyFlags = 0u;
+                                mv.polyFlags = catcherPolyFlags;
                                 shadowCatcherClipPos_.push_back(cc[ci]);
                             }
                             shadowCatcherBatches_.push_back({firstCatcherVtx, 6u, b.viewportVal});
@@ -5827,7 +5837,7 @@ private:
                                 mv.texCoord[0] = ru;
                                 mv.texCoord[1] = rv;
                                 mv.colorRgba8 = 0xFFFFFFFFu;
-                                mv.polyFlags = 0u;
+                                mv.polyFlags = catcherPolyFlags;
                                 shadowCatcherClipPos_.push_back(ec);
                             }
                             shadowCatcherBatches_.push_back({firstCatcherVtx, b.vertexCount, b.viewportVal});
@@ -6193,6 +6203,22 @@ private:
                 }
             }
 
+            float focusMinW = 1e-4f;
+            float effFocusMaxW = focusMaxW;
+            const bool boundTheme4CatcherW = isTheme4Exp && !shadowCatcherBatches_.empty();
+            if (boundTheme4CatcherW) {
+                float catcherMinW = 1e30f, catcherMaxW = -1e30f;
+                for (const CachedClipPos& sc : shadowCatcherClipPos_) {
+                    if (sc.w <= 1e-4f) continue;
+                    catcherMinW = std::min(catcherMinW, sc.w);
+                    catcherMaxW = std::max(catcherMaxW, sc.w);
+                }
+                if (catcherMaxW >= catcherMinW && catcherMinW > 1e-4f) {
+                    focusMinW = useOrthoEye ? (orthoBlobW * 0.70f) : (catcherMinW * 0.55f);
+                    effFocusMaxW = useOrthoEye ? (orthoBlobW * 1.35f) : std::min(focusMaxW, catcherMaxW * 1.65f);
+                }
+            }
+
             const float ndcLimX = (activeVisualTheme_ == 1u) ? 0.85f : 1.55f;
             const float ndcLimY = (activeVisualTheme_ == 1u) ? 0.95f : 1.55f;
             float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
@@ -6203,7 +6229,7 @@ private:
                 for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                     if (dstVerts && ((dstVerts[vi].polyFlags >> 19u) & 1u) != 0u) continue;
                     const float w = clipPos[vi].w;
-                    if (w <= 1e-4f || w > focusMaxW) continue;
+                    if (w < focusMinW || w > effFocusMaxW) continue;
                     const float invW = 1.0f / w;
                     if (std::fabs(clipPos[vi].x * invW) > ndcLimX ||
                         std::fabs(clipPos[vi].y * invW) > ndcLimY) {
@@ -6283,6 +6309,7 @@ private:
                     const uint32_t end = b.firstVertex + b.vertexCount;
                     for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                         if (dstVerts && ((dstVerts[vi].polyFlags >> 19u) & 1u) != 0u) continue;
+                        if (boundTheme4CatcherW && (clipPos[vi].w < focusMinW || clipPos[vi].w > effFocusMaxW)) continue;
                         float e[3];
                         toEye(clipPos[vi], e);
                         const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
