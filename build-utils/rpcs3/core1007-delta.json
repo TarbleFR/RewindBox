@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core1007-delta.patch",
-  "patch_sha256": "87233e09efabe527c3d43b7aa2fd4aa73e394383643b2b32f915d797c115bffc",
+  "patch_sha256": "467b22f4f3f54a3503adb2cb1edcc91482a5f60d0121ad0b92017df4e59a268b",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -266,7 +266,7 @@
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp": "ff56d4926ae38c09c71ee37ccc9c36fc248ef8886672c92f128677f693e82938",
     "rpcs3/Emu/RSX/Metal/MTLVertexProgram.h": "974de74f52b0d2691262b452182afd52eb15031ab6283377b81504673879b828",
     "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "c77a08ae07da5d8513f9201395665afe6a2b97f894ef7f63a0ff1ed59d646d16",
-    "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "96266f76d02c27e54ddeec81d3582e6bc9d541d2b90d445a0098ddc714d53d1d",
+    "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "31af3c6096be2b84f2495018b1d18b38ba0271f1e81fd0a34f013cfeb6359a27",
     "rpcs3/Emu/RSX/Metal/tests/mtl_texture_formats_test.cpp": "f5a462e8cab28723a416f67328ed124af4157cd18728b1960503ffe8c20eebdb",
     "rpcs3/Emu/RSX/NV47/FW/draw_call.cpp": "c663f5c87b83df5dc205d4b0bd79925dad94acca6ba807fdb0db9a158a50b2d5",
     "rpcs3/Emu/RSX/NV47/HW/nv0039.cpp": "cfacb8cc5fdbf93cafcbcdaaa7f6116d6902a1033713515e4ad57232191b68d0",
@@ -1112,7 +1112,7 @@
   },
   "increment_from_core1006": {
     "patch": "build-utils/rpcs3/core1007-from-1006.patch",
-    "patch_sha256": "1b41a47106220268b29c0e4fa4bc48524a8a341e07109828cd9393cae2df216a",
+    "patch_sha256": "aa09ae709b576f0de9e173b9cc6593e87d023756e6db6c6765b38fbea4b6eb0a",
     "review": "Core 1007 (Seg 48 / IPA 1001 Metal 4 GPU structural fixes + GPUPASS1006 probe removal on Core 1006 across 16 existing canonical files, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU 16118aca7c404271 unchanged, SPU 2b1a873b2bcb8ecc unchanged for warm SPU cache boot, archive_format_version=10 (rebuilds RSX fragment pipelines), Vulkan default, FrameGen OFF, SPU Safe, PPU LLVM Extended, IEEE-safe VS math and Core 988 _mtl_sanitize_color preserved): (1) Probe removal (b23d4c4, revert 977ae52): cleanly removed temporary REWINDBOX_TEMP_GPUPASS_1006 probe; (2) Metal 4 fragment fast math (2030436, MTLAPIApple.mm, MTLProgramBuffer.cpp, MTLPipelineCache.h, mtl_m5_unit_test.cpp): restore g_environment.fast_math (MTLMathModeRelaxed + MTLMathFloatingPointFunctionsFast) for RSX fragment shaders to unlock A18 Pro AGX hardware FMA + 1-cycle SFU (VS and internal conversion/typeless/resolve/present/tile/framegen stay Safe+Precise; Core 988 integer-bit 0x7F800000 sanitize + clamp[-64,64] retained), bump archive_format_version=10; (3) Compute typeless specialization & floating blit CS (9447d94, MTLM4Shaders.h, MTLComputeTasks.h/.cpp, MTLBlit.cpp, mtl_m4_unit_test.cpp): add 7 zero-branch specialized m4_typeless_cs_* kernels matching Core 1003 fragments, allow non-RT compute-writable destinations in run_direct_depth_color_typeless, and compile floating-only blit_cs_library_source with fast_math=true. Reuses verified MoltenVK dep 52107629429 (5aba309c) for unchanged host bridge f1adbcca. Compile only, nothing measured on a device.",
     "files_modified": [
       "rpcs3/Emu/RSX/Metal/MTLAPI.h",
@@ -1146,7 +1146,7 @@
       "rpcs3/Emu/RSX/Metal/MTLPipelineCache.h": "3319ec657aeedc6116ceea607cbbd18e326b46ff327ae677fae2fafbe88b5b3c",
       "rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp": "0cf3c444e76ed3adca53da5eea9b4e0298d064857250174994e6233922b9fd73",
       "rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp": "c77a08ae07da5d8513f9201395665afe6a2b97f894ef7f63a0ff1ed59d646d16",
-      "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "96266f76d02c27e54ddeec81d3582e6bc9d541d2b90d445a0098ddc714d53d1d",
+      "rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp": "31af3c6096be2b84f2495018b1d18b38ba0271f1e81fd0a34f013cfeb6359a27",
       "rpcs3/ios/IOSGpuTiming.h": "6e799803fd67aa160baf2e6a8327e3e5129783728bf80e19f002383254337494",
       "rpcs3/ios/RPCS3IOSPerformance.cpp": "f8d5843d06ed7897e000be7ff123252ff2e3dcd8d0404baf70da3c99b25c884e"
     },
