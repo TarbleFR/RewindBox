@@ -1280,7 +1280,9 @@ ProcessStats process_stats() {
     s.memory_used = v3k_memory_footprint();
     return s;
 }
-bool volume_capacity(const std::string &, uint64_t &, uint64_t &) { return false; }
+bool volume_capacity(const std::string &path, uint64_t &total, uint64_t &available) {
+    return neo_hinoki_apple::volume_capacity(path, total, available);
+}
 int interface_rotation() { return -1; }
 void save_image_to_photos(const std::string &) {}
 bool portrait_mode_enabled() { return false; }

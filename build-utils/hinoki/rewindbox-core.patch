@@ -77,3 +77,195 @@ index 00000000..11111111 100644
              if (after > 0.0)
                  [copy presentDrawable:drawable afterMinimumDuration:after];
              else
+diff --git a/vita3k/io/src/io.cpp b/vita3k/io/src/io.cpp
+index 00000000..11111111 100644
+--- a/vita3k/io/src/io.cpp
++++ b/vita3k/io/src/io.cpp
+@@ -80,10 +80,18 @@ bool read_app_file(FileBuffer &buf, const fs::path &vita_fs_path, const std::str
+ SceSize get_directory_used_size(const VitaIoDevice device, const std::string &vfs_path, const fs::path &vita_fs_path) {
+     const auto emuenv_path = device::construct_emulated_path(device, vfs_path, vita_fs_path);
+ 
++    std::error_code ec;
++    if (!fs::is_directory(emuenv_path, ec) || ec)
++        return 0;
++
+     SceSize total_size = 0;
+-    for (const auto &entry : fs::recursive_directory_iterator(emuenv_path)) {
+-        if (fs::is_regular_file(entry.path()))
+-            total_size += fs::file_size(entry.path());
++    const fs::recursive_directory_iterator end;
++    for (fs::recursive_directory_iterator it(emuenv_path, ec); !ec && it != end; it.increment(ec)) {
++        std::error_code entry_ec;
++        if (fs::is_regular_file(it->path(), entry_ec) && !entry_ec) {
++            const auto sz = fs::file_size(it->path(), entry_ec);
++            if (!entry_ec)
++                total_size += static_cast<SceSize>(sz);
++        }
+     }
+ 
+     return total_size;
+diff --git a/vita3k/modules/SceAppUtil/SceAppUtil.cpp b/vita3k/modules/SceAppUtil/SceAppUtil.cpp
+index 00000000..11111111 100644
+--- a/vita3k/modules/SceAppUtil/SceAppUtil.cpp
++++ b/vita3k/modules/SceAppUtil/SceAppUtil.cpp
+@@ -356,13 +356,22 @@ EXPORT(int, sceAppUtilSaveDataGetQuota, SceSize *quotaSizeKiB, SceSize *usedSize
+         return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
+ 
+     // Quota from SFO
++    uint64_t savedata_max_size_raw = 0;
+     if (quotaSizeKiB) {
+         std::string savedata_max_size;
+ 
+         if (!sfo::get_data_by_key(savedata_max_size, emuenv.sfo_handle, "SAVEDATA_MAX_SIZE"))
+             savedata_max_size = "0";
+ 
+-        *quotaSizeKiB = static_cast<SceSize>(std::strtoul(savedata_max_size.c_str(), nullptr, 10));
++        savedata_max_size_raw = std::strtoull(savedata_max_size.c_str(), nullptr, 10);
++        constexpr SceSize DEFAULT_SAVEDATA_QUOTA_KIB = 64 * 1024;
++        if (savedata_max_size_raw == 0) {
++            *quotaSizeKiB = DEFAULT_SAVEDATA_QUOTA_KIB;
++            LOG_INFO_ONCE("sceAppUtilSaveDataGetQuota: SAVEDATA_MAX_SIZE missing/0, using default {} KiB", DEFAULT_SAVEDATA_QUOTA_KIB);
++        } else {
++            *quotaSizeKiB = static_cast<SceSize>(savedata_max_size_raw);
++        }
+     }
+ 
+     // Used size from VFS
+diff --git a/vita3k/modules/SceCommonDialog/SceCommonDialog.cpp b/vita3k/modules/SceCommonDialog/SceCommonDialog.cpp
+index 00000000..11111111 100644
+--- a/vita3k/modules/SceCommonDialog/SceCommonDialog.cpp
++++ b/vita3k/modules/SceCommonDialog/SceCommonDialog.cpp
+@@ -1077,6 +1077,7 @@ static void handle_sys_message(EmuEnvState &emuenv) {
+         emuenv.common_dialog.savedata.btn_val[1] = SCE_SAVEDATA_DIALOG_BUTTON_ID_YES;
+         break;
+     case SCE_SAVEDATA_DIALOG_SYSMSG_TYPE_NOSPACE:
++        LOG_WARN("SaveDataDialog: game requested SCE_SAVEDATA_DIALOG_SYSMSG_TYPE_NOSPACE");
+         emuenv.common_dialog.savedata.msg = fmt::format(fmt::runtime(lang::get(lang::str::not_free_space)), "8000 KB");
+         emuenv.common_dialog.savedata.btn_num = 0;
+         break;
+diff --git a/vita3k/modules/SceDriverUser/SceAppMgrUser.cpp b/vita3k/modules/SceDriverUser/SceAppMgrUser.cpp
+index 00000000..11111111 100644
+--- a/vita3k/modules/SceDriverUser/SceAppMgrUser.cpp
++++ b/vita3k/modules/SceDriverUser/SceAppMgrUser.cpp
+@@ -252,6 +252,13 @@ EXPORT(int, sceAppMgrGetCurrentBgmState2) {
+     return UNIMPLEMENTED();
+ }
+ 
++#if defined(VITA3K_PLATFORM_IOS)
++namespace ios {
++bool volume_capacity(const std::string &path, uint64_t &total, uint64_t &available);
++}
++#endif
++
+ EXPORT(int, sceAppMgrGetDevInfo, const char *dev, uint64_t *max_size, uint64_t *free_size) {
+     TRACY_FUNC(sceAppMgrGetDevInfo, dev, max_size, free_size);
+     if (dev == nullptr) {
+@@ -265,15 +272,38 @@ EXPORT(int, sceAppMgrGetDevInfo, const char *dev, uint64_t *max_size, uint64_t *
+     }
+ 
+     fs::path dev_path = boost::describe::enum_to_string(device, "");
++    if (device == VitaIoDevice::savedata0 || device == VitaIoDevice::savedata1
++        || device == VitaIoDevice::app0 || device == VitaIoDevice::addcont0) {
++        dev_path = "ux0";
++    }
+     fs::path path = emuenv.vita_fs_path / dev_path;
+-    fs::space_info space = fs::space(path);
++    std::error_code exists_ec;
++    if (!fs::exists(path, exists_ec) || exists_ec)
++        path = emuenv.vita_fs_path;
++
++    uint64_t total_bytes = 0;
++    uint64_t avail_bytes = 0;
++    bool got_space = false;
++#if defined(VITA3K_PLATFORM_IOS)
++    got_space = ios::volume_capacity(path.string(), total_bytes, avail_bytes);
++#endif
++    if (!got_space) {
++        std::error_code ec;
++        const fs::space_info space = fs::space(path, ec);
++        if (ec) {
++            LOG_WARN("sceAppMgrGetDevInfo: failed to query space for '{}': {}", path.string(), ec.message());
++            return RET_ERROR(SCE_ERROR_ERRNO_ENOENT);
++        }
++        total_bytes = space.capacity;
++        avail_bytes = space.available;
++    }
+ 
+-    // TODO: Use free or available?
+-    // free = free space available on the whole partition
+-    // available = free space available to a non-privileged process
+-    // Using available in case the drive is nearly full and the game tries to write since available will always be smaller
+-    *free_size = space.available;
+-    *max_size = space.capacity;
++    constexpr uint64_t MAX_VITA_REPORTED_BYTES = 0x7FFF0000ULL;
++    const uint64_t reported_max = (total_bytes > MAX_VITA_REPORTED_BYTES) ? MAX_VITA_REPORTED_BYTES : total_bytes;
++    const uint64_t reported_free = (avail_bytes > reported_max) ? reported_max : avail_bytes;
++    LOG_INFO_ONCE("sceAppMgrGetDevInfo: dev={} free={} max={} (raw free={} max={})", dev, reported_free, reported_max, avail_bytes, total_bytes);
++
++    if (free_size)
++        *free_size = reported_free;
++    if (max_size)
++        *max_size = reported_max;
+ 
+     return 0;
+ }
+diff --git a/vita3k/modules/SceLibKernel/SceLibKernel.cpp b/vita3k/modules/SceLibKernel/SceLibKernel.cpp
+index 00000000..11111111 100644
+--- a/vita3k/modules/SceLibKernel/SceLibKernel.cpp
++++ b/vita3k/modules/SceLibKernel/SceLibKernel.cpp
+@@ -542,6 +542,13 @@ EXPORT(int, sceIoCompleteMultiple) {
+     return UNIMPLEMENTED();
+ }
+ 
++#if defined(VITA3K_PLATFORM_IOS)
++namespace ios {
++bool volume_capacity(const std::string &path, uint64_t &total, uint64_t &available);
++}
++#endif
++
+ EXPORT(int, sceIoDevctl, const char *dev, SceInt cmd, const void *indata, SceSize inlen, void *outdata, SceSize outlen) {
+     TRACY_FUNC(sceIoDevctl, dev, cmd, indata, inlen, outdata, outlen);
+     if (!dev || !outdata)
+@@ -559,11 +566,38 @@ EXPORT(int, sceIoDevctl, const char *dev, SceInt cmd, const void *indata, SceSiz
+         }
+ 
+         fs::path dev_path = boost::describe::enum_to_string(device, "");
++        if (device == VitaIoDevice::savedata0 || device == VitaIoDevice::savedata1
++            || device == VitaIoDevice::app0 || device == VitaIoDevice::addcont0) {
++            dev_path = "ux0";
++        }
+         fs::path path = emuenv.vita_fs_path / dev_path;
+-        fs::space_info space = fs::space(path);
++        std::error_code exists_ec;
++        if (!fs::exists(path, exists_ec) || exists_ec)
++            path = emuenv.vita_fs_path;
++
++        uint64_t total_bytes = 0;
++        uint64_t avail_bytes = 0;
++        bool got_space = false;
++#if defined(VITA3K_PLATFORM_IOS)
++        got_space = ios::volume_capacity(path.string(), total_bytes, avail_bytes);
++#endif
++        if (!got_space) {
++            std::error_code ec;
++            const fs::space_info space = fs::space(path, ec);
++            if (ec) {
++                LOG_WARN("sceIoDevctl: failed to query space for '{}': {}", path.string(), ec.message());
++                return RET_ERROR(SCE_ERROR_ERRNO_ENOENT);
++            }
++            total_bytes = space.capacity;
++            avail_bytes = space.available;
++        }
+ 
+-        ((SceIoDevInfo *)outdata)->max_size = space.capacity;
+-        ((SceIoDevInfo *)outdata)->free_size = space.available;
++        constexpr uint64_t MAX_VITA_REPORTED_BYTES = 0x7FFF0000ULL;
++        const uint64_t reported_max = (total_bytes > MAX_VITA_REPORTED_BYTES) ? MAX_VITA_REPORTED_BYTES : total_bytes;
++        const uint64_t reported_free = (avail_bytes > reported_max) ? reported_max : avail_bytes;
++        LOG_INFO_ONCE("sceIoDevctl(12289): dev={} free={} max={} (raw free={} max={})", dev, reported_free, reported_max, avail_bytes, total_bytes);
++
++        ((SceIoDevInfo *)outdata)->max_size = reported_max;
++        ((SceIoDevInfo *)outdata)->free_size = reported_free;
+         STUBBED("cluster size = 4096");
+         ((SceIoDevInfo *)outdata)->cluster_size = 4096;
+         break;
