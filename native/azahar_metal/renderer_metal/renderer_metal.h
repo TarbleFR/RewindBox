@@ -11,6 +11,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "common/common_types.h"
@@ -190,6 +191,16 @@ private:
     double render_flush_ms{0.0};
     u32 fb_cpu_uploads_frame{0};
     std::chrono::steady_clock::time_point last_swap_time{};
+    u64 diag_prev_passes{0};
+    u64 diag_prev_draws{0};
+    u64 diag_prev_g3_ns{0};
+    u64 diag_prev_gfi_ns{0};
+    u64 diag_frame_seq{0};
+    u64 diag_last_capture_frame{0};
+    double diag_ema_g3_ms{0.0};
+    double diag_ema_gfi_ms{0.0};
+    std::array<bool, 6> diag_buckets_done{};
+    std::unordered_set<u64> diag_dumped_msl_hashes;
 
 #ifdef __OBJC__
     CAMetalLayer* main_layer{nil};

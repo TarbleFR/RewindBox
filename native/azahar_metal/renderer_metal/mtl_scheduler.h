@@ -16,6 +16,7 @@
 #include "common/common_funcs.h"
 #include "common/common_types.h"
 #include "video_core/renderer_metal/mtl_master_semaphore.h"
+#include "video_core/renderer_metal/mtl_mk7_diag.h"
 
 #ifdef __OBJC__
 #import <Metal/Metal.h>
@@ -204,6 +205,16 @@ public:
     void NoteTextureTouchedInCb4(id<MTLTexture> tex) noexcept;
     [[nodiscard]] bool IsTextureTouchedInCb4(id<MTLTexture> tex) const noexcept;
     bool SubmitPrePassUpload4(id<MTLTexture> dst, const std::function<void(id)>& encode_cb);
+
+    /// Temporary 1-shot MK7 menu GPU wall profiler hooks ([rb-metal-mk7prof]).
+    [[nodiscard]] bool IsMk7DiagActive() const noexcept { return active_mk7_diag != nullptr; }
+    [[nodiscard]] Mk7DiagCapture* ActiveMk7Diag() noexcept { return active_mk7_diag.get(); }
+    void BeginMk7DiagFrame4(std::shared_ptr<Mk7DiagCapture> cap);
+    void SetPendingMk7DiagOp(int op_idx) noexcept { pending_mk7_diag_op = op_idx; }
+    [[nodiscard]] u8 ConsumeLastEntryBarrierKind4() noexcept {
+        return std::exchange(last_entry_barrier_kind4, 0u);
+    }
+    void FinishMk7DiagFrame4();
 #endif
 
     /// Invokes on_submit (closes open render pass) before blit/compute encoders start.
@@ -264,6 +275,9 @@ private:
     u32 inline_cursor4{0};
     std::array<u64, 4> inline_quarter_ticks4{0, 0, 0, 0};
     u8* inline_mapped4{nullptr};
+    std::shared_ptr<Mk7DiagCapture> active_mk7_diag;
+    int pending_mk7_diag_op{-1};
+    u8 last_entry_barrier_kind4{0};
 
 #ifdef __OBJC__
     struct CmdSlot4 {

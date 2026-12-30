@@ -41,6 +41,13 @@ void RenderManager::EmitMidPassBlitBarrier4() {
                 barrierAfterQueueStages:(MTLStageDispatch | MTLStageBlit)
                            beforeStages:MTLStageFragment
                       visibilityOptions:MTL4VisibilityOptionDevice];
+            if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag()) {
+                ++diag->mid_barriers;
+                if (diag->active_pass_op >= 0 &&
+                    static_cast<std::size_t>(diag->active_pass_op) < diag->ops.size()) {
+                    ++diag->ops[static_cast<std::size_t>(diag->active_pass_op)].mid_barriers;
+                }
+            }
         }
     }
 #endif
@@ -648,6 +655,44 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 if (depth_tex) {
                     scheduler.NoteTextureTouchedInCb4(depth_tex);
                 }
+                if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag()) {
+                    Mk7DiagOp op{};
+                    op.kind = Mk7DiagOp::Kind::Pass;
+                    op.w = std::max<u32>(1u, target_w);
+                    op.h = std::max<u32>(1u, target_h);
+                    op.full_w = std::max<u32>(1u, full_w);
+                    op.full_h = std::max<u32>(1u, full_h);
+                    op.color_fmt = static_cast<u32>(color_fmt);
+                    op.depth_fmt = static_cast<u32>(depth_fmt);
+                    op.color_addr = shadow_rendering
+                                        ? (color_surf_in ? static_cast<u32>(color_surf_in->addr) : 0u)
+                                        : (color_surf ? static_cast<u32>(color_surf->addr) : 0u);
+                    op.depth_addr = depth_surf ? static_cast<u32>(depth_surf->addr) : 0u;
+                    op.trimmed = is_trimmed;
+                    op.fcdc = full_clear_dontcare;
+                    op.ent_bar_kind = scheduler.ConsumeLastEntryBarrierKind4();
+                    auto la_ch = [](MTLLoadAction a) noexcept -> char {
+                        return (a == MTLLoadActionClear) ? 'C'
+                               : (a == MTLLoadActionLoad ? 'L' : 'D');
+                    };
+                    auto sa_ch = [](MTLStoreAction a) noexcept -> char {
+                        return (a == MTLStoreActionStore) ? 'S' : 'D';
+                    };
+                    if (shadow_rendering || color_tex) {
+                        op.la[0] = la_ch(desc4.colorAttachments[0].loadAction);
+                        op.sa[0] = sa_ch(desc4.colorAttachments[0].storeAction);
+                    }
+                    if (!shadow_rendering && depth_tex) {
+                        op.la[1] = la_ch(desc4.depthAttachment.loadAction);
+                        op.sa[1] = sa_ch(desc4.depthAttachment.storeAction);
+                        if (stencil_fmt != MTLPixelFormatInvalid) {
+                            op.la[2] = la_ch(desc4.stencilAttachment.loadAction);
+                            op.sa[2] = sa_ch(desc4.stencilAttachment.storeAction);
+                        }
+                    }
+                    diag->ops.push_back(std::move(op));
+                    diag->active_pass_op = static_cast<int>(diag->ops.size() - 1u);
+                }
             }
 #endif
         } else {
@@ -793,6 +838,15 @@ void RenderManager::EndRendering() {
     }
     id<MTLTexture> closed_depth_tex = current_depth;
     const u32 closed_pass_draws = pass_draws;
+    bool want_iso_flush = false;
+    if (active_encoder4) {
+        if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag();
+            diag && diag->active_pass_op >= 0) {
+            const int closed_diag_op = std::exchange(diag->active_pass_op, -1);
+            scheduler.SetPendingMk7DiagOp(closed_diag_op);
+            want_iso_flush = diag->isolate_flushes && (diag->ops.size() <= 10u);
+        }
+    }
     @autoreleasepool {
         if (active_encoder4) {
 #if RB_HAS_METAL4_SDK
@@ -918,6 +972,9 @@ void RenderManager::EndRendering() {
         instance.Metrics().flush_on_end_ns.fetch_add(cb_ns, std::memory_order_relaxed);
     }
     last_closed_depth_tex = nil;
+    if (want_iso_flush && !scheduler.IsSubmitting() && !in_end_rendering_callback) {
+        scheduler.Flush();
+    }
 }
 
 } // namespace Metal

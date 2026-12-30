@@ -113,7 +113,16 @@ private:
     bool ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& out_hi) noexcept;
     bool EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h, bool depth_clamp,
                                         FullscreenClearInfo* out_clear = nullptr,
-                                        Tex0IdentityQuery* out_tex0_id = nullptr) noexcept;
+                                        Tex0IdentityQuery* out_tex0_id = nullptr,
+                                        const char** out_fail_reason = nullptr,
+                                        std::array<f32, 8>* out_pts = nullptr,
+                                        f32* out_z_lo = nullptr,
+                                        f32* out_z_hi = nullptr) noexcept;
+    void RecordDrawForMk7Diag(bool accelerate, bool is_indexed,
+                              const Common::Rectangle<u32>& scissor,
+                              const Surface* color_surf, const Surface* depth_surf,
+                              u32 color_level, bool discard_c, bool discard_d,
+                              bool pure_cand, bool alpha_always_draw, u8 tex0_diag_kind);
     void UploadUniforms(bool accelerate_draw);
     bool Draw(bool accelerate, bool is_indexed);
     bool SetupVertexArray();
