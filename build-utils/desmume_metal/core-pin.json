@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 52786206801,
-  "job": 163387489263,
+  "run": 52824094933,
+  "job": 163516936749,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18254972950,
-  "name": "DesmumeMetalCore-d171078f0034a56d4ca340aa2e1b303bac9d4898",
-  "bytes": 1809577,
-  "sha256": "4f00c6ff4d9d44bf0f49573fddc23e6f10000906b4be6b47beeecaace4fa702c",
-  "expiresAt": "2027-01-13T16:01:53Z",
+  "artifact": 18271906481,
+  "name": "DesmumeMetalCore-a664c13b07334f8ad05f56bba6b8bed68e43341c",
+  "bytes": 1811081,
+  "sha256": "4ee9cbafdfdf2a38f193d56e62fb5c4853f29fbcfbd00183999e06e1349d1154",
+  "expiresAt": "2027-01-13T19:35:34Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "cbb7e753bfc7fbc1eb8bae24b8adf3626c97ac4bb40fcf0f40704196a6cd0cb9",
-      "bytes": 5230800
+      "sha256": "f6412571f65397afef421061e8a7d4072a4f13d93a0051806482e7cf171b8292",
+      "bytes": 5230968
     }
   },
   "metallib": {
-    "sha256": "8e430b229252c512d1a297d7699bd110e09190e919024a2e9fea22cf332c7836",
-    "bytes": 702943
+    "sha256": "a33d3d5b8cc0ccd6de086bbed8ccbbeb49ea272a43864b993f1e46f169e84a30",
+    "bytes": 703007
   },
-  "packagedFingerprint": "7f5947ef8c777f6860776a6ff70dfde3ad338d1942b8ab09c8bf9862c320aba5",
+  "packagedFingerprint": "ba74059ffa32363e3ddece2380f9db366f820ea55ecdd50b4959a9613d67fa04",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 52764858992,
-    "artifact": 18246058997,
-    "packagedFingerprint": "9db92c2ece2256b76236775bdbfc44345760cf0fae270881b18c17ca72407b88",
-    "reason": "Theme 4 single-character frustum maxZ clamp, GPU 32x24 indoor void probe, and sculpted MXAO/indoor key shading"
+    "run": 52786206801,
+    "artifact": 18254972950,
+    "packagedFingerprint": "7f5947ef8c777f6860776a6ff70dfde3ad338d1942b8ab09c8bf9862c320aba5",
+    "reason": "W-buffer MXAO nearFade fix, per-game Metal3DGameProfile, and DQM Joker shadow/wall/halo/torch fixes"
   }
 }
