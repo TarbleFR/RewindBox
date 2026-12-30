@@ -224,7 +224,7 @@ inline constexpr uint64_t kPrivateScratchRingChunkBytes = 4ull * 1024ull * 1024u
 inline constexpr uint64_t kMaxReadbackStagingBytes      = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kInPassShadowMaxWriteBytes    = 256ull * 1024ull;
 inline constexpr uint64_t kInPassShadowMaxTotalBytes    = 2ull * 1024ull * 1024ull;
-inline constexpr size_t   kInPassShadowMaxPerBuffer     = 128u;
+inline constexpr size_t   kInPassShadowMaxPerBuffer     = 64u;
 inline constexpr uint32_t kMaxFramesInFlight            = 2u;
 #if TARGET_OS_OSX
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
