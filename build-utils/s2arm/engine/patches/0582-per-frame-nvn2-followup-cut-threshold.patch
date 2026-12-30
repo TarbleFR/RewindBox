@@ -1,0 +1,98 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 07bf6e224..ce90e82e4 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1647,7 +1647,13 @@ int mtl_gpu_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_
+ static void defer_reset(void); static void defer_fallback(void);
+ typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; void *vis; uint32_t seg; } post_op;   // vis: the visibility slot table for kind 3; seg: the segment it was encoded in (sub_cut)
+ static uint32_t g_seg;   // Index of the segment being encoded in this submission (0 until the first sub_cut)
+-static uint32_t g_sub_phys_cuts;   // RewindBox (patch 0579): physical CB commits in this submission
++static uint32_t g_sub_phys_cuts;    // RewindBox (patch 0579): physical CB commits in this submission
++static uint32_t g_frame_phys_cuts;  // RewindBox (patch 0582): physical CB commits in this frame
++static uint64_t g_cut_phys_frame = UINT64_MAX;   // frame index of g_frame_phys_cuts
++static uint64_t g_frame_committed_draws;         // cumulative draws committed in this frame
++static uint64_t g_stat_draw;                     // tentative forward declaration for nvn_be_sub_begin/commit
++static uint64_t g_sub_draw0;                     // g_stat_draw at nvn_be_sub_begin
++static int cut_draws(void);                      // forward declaration for nvn_be_sub_commit
+ typedef struct seg_clk seg_clk; static seg_clk *g_sclk; static void seg_clk_put(seg_clk *c);   // Counter timestamps by segment (see gpu_ticks)
+ // ---------- Conditional rendering (profile render_cond) ----------
+ // SetRenderEnableConditional(mode, rec) enables rendering if the 64-bit counter of the report at rec equals (RENDER_IF_EQUAL) or differs from (RENDER_IF_NOT_EQUAL) the one at
+@@ -2149,6 +2155,9 @@ void nvn_be_sub_begin(void) {
+     rb_fair_sample();
+     rb_audit_sub_begin();   // RewindBox (patch 0322)
+     g_sub_serial++; g_pkg_epoch++; g_sub_vgen = nvn_sparse_gen(); wd_sub_begin(); g_seg = 0; g_sub_phys_cuts = 0; seg_clk_put(g_sclk); g_sclk = NULL; rc_retire(); g_rc_npend = 0; g_rc_skip = 0;   // RewindBox (patch 0031): g_sub_vgen
++    { uint64_t rb_cf = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
++      if (rb_cf != g_cut_phys_frame) { g_cut_phys_frame = rb_cf; g_frame_phys_cuts = 0; g_frame_committed_draws = 0; } }
++    g_sub_draw0 = g_stat_draw;
+     rb_lc_prune_released();
+     defer_drain();
+     rh_trim();
+@@ -5662,6 +5671,12 @@ uint64_t nvn_be_sub_commit(void) {
+         if (!g_rb_started || rb_piece_end_waits(&g_rb_piece)) rec_drain(); else rec_handover();   // RewindBox (patch 0337): another piece of this submit call may follow; the call's end waits (no encode thread: nothing to hand over or count)
+     }
+     g_alloc_fence[g_alloc_cur] = fence;
++    {
++        uint64_t sub_draws = g_stat_draw >= g_sub_draw0 ? g_stat_draw - g_sub_draw0 : 0;
++        g_frame_committed_draws += sub_draws;
++        int cd = cut_draws();
++        if (cd > 0 && g_frame_committed_draws >= (uint64_t)cd) g_frame_phys_cuts++;
++    }
+     main_barrier_reset(); g_cb = nil; g_cb_has_work = 0;
+     g_commit_blocks = nil;
+     objc_autoreleasePoolPop(g_sub_pool); g_sub_pool = NULL;
+@@ -37475,6 +37490,29 @@ static int rb_cut_followup_draws(void) {
+     }
+     return r;
+ }
++// RewindBox (patch 0582): scope the 64-draw kick-off / 512-draw follow-up inter-pass cut
++// gate (patch 0579) per frame instead of per submission on NVN2. Fire Emblem submits
++// 6 pieces/frame; resetting g_sub_phys_cuts on every piece kept pieces #2..#6 cutting at
++// 64 draws when g_seg_inflight==0 (Seg 105 F1200: 843 splits, bfull=2342, replay=22.45 ms).
++// Preserves first 64-draw kick-off per frame, DM_NVN_CUT override, Switch 1 (!nvn2_on()),
++// g_cut_copy, ARENA_CUT, and cut_pass_draws()=1024. Opt-out: S2A_RB_CUT_FOLLOWUP_PER_FRAME=0.
++static int rb_cut_followup_per_frame_on(void) {
++    if (!nvn2_on()) return 0;
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        if (getenv("DM_NVN_CUT")) {
++            r = 0;
++        } else {
++            const char *e = getenv("S2A_RB_CUT_FOLLOWUP_PER_FRAME");
++            r = !(e && !strcmp(e, "0"));
++            MLOG("RewindBox (patch 0582): NVN2 follow-up cut threshold scope: %s (S2A_RB_CUT_FOLLOWUP_PER_FRAME)",
++                 r ? "per-frame" : "per-submission");
++        }
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static uint64_t g_cut_draw0, g_cuts, g_copy_cuts, g_cut_busy;   // g_cut_busy: boundaries kept without a commit (GPU still busy)
+ // The count starts with the submission (nvn_be_sub_begin; upstream reference implementation, MIT). It used to start at the submission's first sub_cut, which only a render target change reaches (OP_SET_RT):
+ // the draws a submission makes into the target it inherited, before its first target change, were never counted, and the first segment came that many draws late
+@@ -37515,7 +37553,8 @@ static void ts_boundary(void) {   // the end of a segment and the start of the n
+     ts_clk(); if (g_sclk->nb <= SEG_CLK_N) g_sclk->b[g_sclk->nb++] = (uint16_t)ts_stamp();
+ }
+ static int sub_cut_due(void) {
+-    int n = g_sub_phys_cuts ? rb_cut_followup_draws() : cut_draws();
++    uint32_t cuts = rb_cut_followup_per_frame_on() ? g_frame_phys_cuts : g_sub_phys_cuts;
++    int n = cuts ? rb_cut_followup_draws() : cut_draws();
+     return g_cut_copy || g_arena_seg >= ARENA_CUT ||
+            (n > 0 && g_stat_draw - g_cut_draw0 >= (uint64_t)n);
+ }
+@@ -37564,6 +37603,7 @@ static void sub_cut(void) {
+     }
+     g_cut_draw0 = g_stat_draw;
+     g_sub_phys_cuts++;
++    g_frame_phys_cuts++;
+     if (!g_cuts++) MLOG("segmented submission: first segment submitted at frame %llu pass %llu", (unsigned long long)f, (unsigned long long)g_stat_pass);
+ }
+ // RewindBox (patch 0497): skip committing an empty Metal 4 command buffer before
+@@ -37622,6 +37662,7 @@ static BOOL sub_cut_dlss(void) {
+     [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];
+     g_cut_draw0 = g_stat_draw;
+     g_sub_phys_cuts++;
++    g_frame_phys_cuts++;
+     g_cuts++;
+     return YES;
+ }
