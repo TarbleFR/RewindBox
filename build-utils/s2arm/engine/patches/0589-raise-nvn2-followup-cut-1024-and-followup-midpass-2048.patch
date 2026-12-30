@@ -1,0 +1,80 @@
+RewindBox (patch 0589): raise NVN2 follow-up inter-pass cut threshold to 1024 and mid-pass follow-up to 2048
+
+Seg 110 (Fire Emblem 04007EF01F8AE000, IPA 1002): after 0579+0582, heavy scenes
+(1,830-2,329 draws/f) still split ~2x/frame (F1200=600, F1500=461, F2100=566 with
+29 mid-pass cuts; bfull=1500+splits in every window) whenever g_seg_inflight==0.
+Each physical sub_cut() calls arena_cut() (invalidating 14 arena caches),
+main_barrier_reset() (+1 full barrier), and an extra CB commit (plus MRT store+load
+for mid-pass cuts).
+- Raise rb_cut_followup_draws() default 512 -> 1024 draws (S2A_RB_CUT_FOLLOWUP_DRAWS).
+- Add rb_cut_pass_followup_draws() default 2048 draws (S2A_RB_CUT_PASS_FOLLOWUP_DRAWS)
+  and apply it in both rb_next_draw_may_cut() and sub_cut_pass() after the first cut.
+- Preserves first 64-draw kick-off per frame, DM_NVN_CUT / DM_NVN_CUT_PASS overrides,
+  Switch 1 (!nvn2_on()), g_cut_copy, and ARENA_CUT.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index f3d42ab..30212db 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -37637,6 +37637,10 @@ static int cut_pass_draws(void) {
+ // draws (Seg 104 F1200: 1001 splits, bfull=2501=1500+1001, replay=24.44 ms, 18.40 FPS).
+ // Preserves DM_NVN_CUT override, Switch 1 (!nvn2_on()), g_cut_copy, ARENA_CUT, and
+ // cut_pass_draws()=1024. Set S2A_RB_CUT_FOLLOWUP_DRAWS=64 to restore legacy behaviour.
++// RewindBox (patch 0589): raise NVN2 follow-up inter-pass cut threshold 512 -> 1024 draws
++// and add follow-up mid-pass threshold 2048 draws (Seg 110: F1200=600, F1500=461, F2100=566
++// with 29 mid-pass cuts; bfull=1500+splits). Keeps first 64-draw kick-off per frame,
++// DM_NVN_CUT / DM_NVN_CUT_PASS overrides, Switch 1 (!nvn2_on()), g_cut_copy, and ARENA_CUT.
+ static int rb_cut_followup_draws(void) {
+     if (!nvn2_on()) return cut_draws();
+     static _Atomic int v = -1;
+@@ -37646,10 +37650,28 @@ static int rb_cut_followup_draws(void) {
+             r = cut_draws();
+         } else {
+             const char *e = getenv("S2A_RB_CUT_FOLLOWUP_DRAWS");
+-            r = (e && *e) ? atoi(e) : 512;
++            r = (e && *e) ? atoi(e) : 1024;
+             if (r < 0) r = 0;
+             if (r > 4096) r = 4096;
+-            MLOG("RewindBox (patch 0579): NVN2 follow-up inter-pass cut threshold %d draws (S2A_RB_CUT_FOLLOWUP_DRAWS)", r);
++            MLOG("RewindBox (patch 0579/0589): NVN2 follow-up inter-pass cut threshold %d draws (S2A_RB_CUT_FOLLOWUP_DRAWS)", r);
++        }
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static int rb_cut_pass_followup_draws(void) {
++    if (!nvn2_on()) return cut_pass_draws();
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        if (getenv("DM_NVN_CUT") || getenv("DM_NVN_CUT_PASS")) {
++            r = cut_pass_draws();
++        } else {
++            const char *e = getenv("S2A_RB_CUT_PASS_FOLLOWUP_DRAWS");
++            r = (e && *e) ? atoi(e) : 2048;
++            if (r < 0) r = 0;
++            if (r > 8192) r = 8192;
++            MLOG("RewindBox (patch 0589): NVN2 follow-up mid-pass cut threshold %d draws (S2A_RB_CUT_PASS_FOLLOWUP_DRAWS)", r);
+         }
+         atomic_store_explicit(&v, r, memory_order_relaxed);
+     }
+@@ -37684,7 +37706,8 @@ static uint64_t g_cut_draw0, g_cuts, g_copy_cuts, g_cut_busy;   // g_cut_busy: b
+ static int rb_next_draw_may_cut(void) {
+     // The current draw is counted after its PSO lookup. The following recorded
+     // draw calls sub_cut_pass before it chooses its actual attachments.
+-    int limit=cut_pass_draws();
++    uint32_t cuts = rb_cut_followup_per_frame_on() ? g_frame_phys_cuts : g_sub_phys_cuts;
++    int limit = cuts ? rb_cut_pass_followup_draws() : cut_pass_draws();
+     return limit>0 && g_stat_draw-g_cut_draw0>=(uint64_t)(limit-1);
+ }
+ static void sub_cut_begin(void) { g_cut_draw0 = g_stat_draw; }
+@@ -37838,7 +37861,8 @@ static BOOL sub_cut_dlss(void) {
+ //   不拆：合并 / 提前 / 推迟中的遍（g_fz、g_hoist_n、g_defer_*：它们的跳过表跨编码器边界就错），与 sub_cut 自己的守卫一致。DM_NVN_CUT=0 时同样关闭
+ static uint64_t g_pass_cuts;   // 遍内切段次数（hle_nvn.c 的 split submits 行）
+ static void sub_cut_pass(void) {   // 一笔绘制之前（nvn_be_exec 的 OP_DRAW / OP_DRAW_IDX）
+-    int n = cut_pass_draws();
++    uint32_t cuts = rb_cut_followup_per_frame_on() ? g_frame_phys_cuts : g_sub_phys_cuts;
++    int n = cuts ? rb_cut_pass_followup_draws() : cut_pass_draws();
+     if (!g_enc || !g_cb || n <= 0 || g_stat_draw - g_cut_draw0 < (uint64_t)n) return;
+     if (atomic_load_explicit(&g_seg_inflight, memory_order_relaxed) > 0) return;
+     if (g_hoist_n || g_defer_nact || g_defer_pend || g_fz.active) return;
