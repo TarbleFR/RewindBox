@@ -693,6 +693,11 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('u16vec4(round(f16vec4(val) * float16_t(255.0)))', patch_src)
         self.assertIn('u16vec4(round(f16vec4(val) * float16_t(63.0)))', patch_src)
         self.assertIn('ocol0 = float4(dst6) * (1.0f / 63.0f);', patch_src)
+        # Segment 97 GPU fix #1: 1x filtering across all 8 sampler slots on 2D orthographic single-mip draws
+        self.assertNotIn('m_m4_slot0_no_aniso', patch_src)
+        self.assertIn('u8 m_m4_no_aniso_mask = 0;', patch_src)
+        self.assertIn('#include "VideoCommon/XFMemory.h"', patch_src)
+        self.assertIn('xfmem.projection.type == ProjectionType::Orthographic', patch_src)
 
 
 if __name__ == '__main__':
