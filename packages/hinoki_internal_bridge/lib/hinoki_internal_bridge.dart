@@ -356,10 +356,14 @@ abstract final class HinokiInternalBridge {
     required Map<String, String> settings,
     required String overlay,
     required Map<String, String> texts,
+    String title = '',
+    String locale = 'en',
   }) async {
     _ensureHandler();
     final map = await _channel.invokeMapMethod<String, dynamic>('launch', {
       'titleId': titleId,
+      'title': title,
+      'locale': locale,
       'storageRoot': storageRoot,
       'vitaRoot': vitaRoot,
       'cacheRoot': cacheRoot,

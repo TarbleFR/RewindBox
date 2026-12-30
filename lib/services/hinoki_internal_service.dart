@@ -273,18 +273,48 @@ abstract final class HinokiInternalService {
     final resolved = await settings.resolveForGame(gameKey);
     final overlay = await settings.overlayLevel();
 
+    final localeTag = (uiLocale.languageCode.toLowerCase() == 'zh' &&
+            (uiLocale.scriptCode?.toLowerCase() == 'hant' ||
+                const <String>{'TW', 'HK', 'MO'}
+                    .contains(uiLocale.countryCode?.toUpperCase())))
+        ? 'zh_Hant'
+        : uiLocale.languageCode.toLowerCase();
+
     final texts = <String, String>{
       'resume': HinokiLocale.forLocale(uiLocale, 'resume'),
       'quit': HinokiLocale.forLocale(uiLocale, 'quit'),
-      'saveState': HinokiLocale.forLocale(uiLocale, 'saveState'),
-      'loadState': HinokiLocale.forLocale(uiLocale, 'loadState'),
+      'saveStates': HinokiLocale.forLocale(uiLocale, 'saveStates'),
+      'saveStateMenu': HinokiLocale.forLocale(uiLocale, 'saveStateMenu'),
+      'loadStateMenu': HinokiLocale.forLocale(uiLocale, 'loadStateMenu'),
+      'slotLabel': HinokiLocale.forLocale(uiLocale, 'slotLabel'),
+      'slotEmpty': HinokiLocale.forLocale(uiLocale, 'slotEmpty'),
+      'displaySection': HinokiLocale.forLocale(uiLocale, 'displaySection'),
+      'appliesNow': HinokiLocale.forLocale(uiLocale, 'appliesNow'),
+      'appliesNextLaunch': HinokiLocale.forLocale(uiLocale, 'appliesNextLaunch'),
+      'gameScope': HinokiLocale.forLocale(uiLocale, 'gameScope'),
       'rearTouch': HinokiLocale.forLocale(uiLocale, 'rearTouch'),
       'overlay': HinokiLocale.forLocale(uiLocale, 'overlay'),
       'renderer': HinokiLocale.forLocale(uiLocale, 'renderer'),
+      'rendererMetalNative': HinokiLocale.forLocale(uiLocale, 'rendererMetalNative'),
+      'rendererVulkanMoltenVk': HinokiLocale.forLocale(uiLocale, 'rendererVulkanMoltenVk'),
+      'resolution': HinokiLocale.forLocale(uiLocale, 'resolution'),
+      'screenFilter': HinokiLocale.forLocale(uiLocale, 'screenFilter'),
+      'anisotropic': HinokiLocale.forLocale(uiLocale, 'anisotropic'),
+      'volume': HinokiLocale.forLocale(uiLocale, 'volume'),
+      'vsync': HinokiLocale.forLocale(uiLocale, 'vsync'),
+      'highAccuracy': HinokiLocale.forLocale(uiLocale, 'highAccuracy'),
+      'textureCache': HinokiLocale.forLocale(uiLocale, 'textureCache'),
+      'stretch': HinokiLocale.forLocale(uiLocale, 'stretch'),
+      'ngs': HinokiLocale.forLocale(uiLocale, 'ngs'),
+      'pstv': HinokiLocale.forLocale(uiLocale, 'pstv'),
+      'asyncShaders': HinokiLocale.forLocale(uiLocale, 'asyncShaders'),
+      'cpuOpt': HinokiLocale.forLocale(uiLocale, 'cpuOpt'),
+      'fpsHack': HinokiLocale.forLocale(uiLocale, 'fpsHack'),
       'on': HinokiLocale.forLocale(uiLocale, 'on'),
       'off': HinokiLocale.forLocale(uiLocale, 'off'),
       'simple': HinokiLocale.forLocale(uiLocale, 'simple'),
       'detailed': HinokiLocale.forLocale(uiLocale, 'detailed'),
+      'back': HinokiLocale.forLocale(uiLocale, 'back'),
     };
 
     final sub = HinokiInternalBridge.settingChanges.listen((change) {
@@ -300,6 +330,8 @@ abstract final class HinokiInternalService {
 
     final result = await HinokiInternalBridge.launch(
       titleId: titleId,
+      title: title,
+      locale: localeTag,
       storageRoot: storageRoot,
       vitaRoot: (await vitaDirectory()).path,
       cacheRoot: (await cacheDirectory()).path,

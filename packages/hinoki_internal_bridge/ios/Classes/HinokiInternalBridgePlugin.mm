@@ -222,10 +222,13 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
 
 // ------------------------------------------------------------------ Session VC
 
-@interface RBHinokiSessionController : UIViewController
+@interface RBHinokiSessionController : UIViewController <RBHinokiSessionMenuHost>
 @property(nonatomic, assign) const NeoHinokiAPI* api;
 @property(nonatomic, assign) uint64_t transaction;
 @property(nonatomic, copy) NSString* titleId;
+@property(nonatomic, copy) NSString* gameTitle;
+@property(nonatomic, copy) NSString* storageRoot;
+@property(nonatomic, copy) NSString* locale;
 @property(nonatomic, copy) NSDictionary<NSString*, NSString*>* texts;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, NSString*>* settings;
 @property(nonatomic, copy) NSString* overlayLevel;
@@ -243,6 +246,10 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
 @property(nonatomic, assign) uint32_t touchMask;
 @property(nonatomic, assign) uint32_t padMask;
 @property(nonatomic, assign) BOOL rearTouch;
+@property(nonatomic, assign) BOOL menuOpen;
+@property(nonatomic, strong, nullable) UINavigationController* menuNav;
+@property(nonatomic, strong, nullable) RBMenuGamepadTrigger* menuTrigger;
+@property(nonatomic, strong, nullable) GCController* boundController;
 @property(nonatomic, copy) dispatch_block_t onQuit;
 @property(nonatomic, copy) void (^onSettingChanged)(NSString*, NSString*);
 @property(nonatomic, copy) void (^onOverlayChanged)(NSString*);
@@ -319,6 +326,13 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
   NSNotificationCenter* nc = NSNotificationCenter.defaultCenter;
   [nc addObserver:self selector:@selector(controllerChanged:) name:GCControllerDidConnectNotification object:nil];
   [nc addObserver:self selector:@selector(controllerChanged:) name:GCControllerDidDisconnectNotification object:nil];
+  __weak __typeof__(self) weakSelf = self;
+  self.menuTrigger = [RBMenuGamepadTrigger watchWithIsMenuOpen:^BOOL {
+    __strong __typeof__(weakSelf) s = weakSelf;
+    return !s || s.menuOpen || s.presentedViewController != nil;
+  } onOpenMenu:^{
+    [weakSelf openMenu];
+  }];
   [self attachCurrentController];
 }
 
@@ -327,11 +341,23 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
 }
 
 - (void)attachCurrentController {
+  if (self.boundController && self.boundController.extendedGamepad) {
+    self.boundController.extendedGamepad.valueChangedHandler = nil;
+  }
   GCController* ctrl = GCController.controllers.firstObject;
+  self.boundController = ctrl;
   [self.controlsView setPhysicalControllerConnected:(ctrl != nil)];
   if (!ctrl || !ctrl.extendedGamepad) return;
   __weak __typeof__(self) weakSelf = self;
   ctrl.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad* pad, GCControllerElement* elem) {
+    __strong __typeof__(weakSelf) s = weakSelf;
+    if (!s || s.menuOpen) return;
+    if (RBMenuGamepadShortcutMatchesPad(pad)) {
+      s.padMask = 0;
+      [s pushButtons];
+      if (s.api && s.api->set_axes) s.api->set_axes(0, 0, 0, 0);
+      return;
+    }
     uint32_t m = 0;
     if (pad.buttonA.pressed) m |= NEO_HINOKI_BTN_CROSS;
     if (pad.buttonB.pressed) m |= NEO_HINOKI_BTN_CIRCLE;
@@ -347,16 +373,13 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
     if (pad.rightThumbstickButton.pressed) m |= NEO_HINOKI_BTN_R3;
     if (pad.buttonMenu.pressed) m |= NEO_HINOKI_BTN_START;
     if (pad.buttonOptions.pressed) m |= NEO_HINOKI_BTN_SELECT;
-    weakSelf.padMask = m;
-    [weakSelf pushButtons];
-    if (weakSelf.api && weakSelf.api->set_axes) {
-      weakSelf.api->set_axes(pad.leftThumbstick.xAxis.value,
-                             -pad.leftThumbstick.yAxis.value,
-                             pad.rightThumbstick.xAxis.value,
-                             -pad.rightThumbstick.yAxis.value);
-    }
-    if (pad.buttonHome.pressed) {
-      dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf openMenu]; });
+    s.padMask = m;
+    [s pushButtons];
+    if (s.api && s.api->set_axes) {
+      s.api->set_axes(pad.leftThumbstick.xAxis.value,
+                      -pad.leftThumbstick.yAxis.value,
+                      pad.rightThumbstick.xAxis.value,
+                      -pad.rightThumbstick.yAxis.value);
     }
   };
 }
@@ -479,60 +502,119 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
 }
 
 - (void)openMenu {
-  if (self.presentedViewController) return;
+  if (self.menuOpen || self.presentedViewController) return;
+  self.menuOpen = YES;
   if (self.api && self.api->set_paused) self.api->set_paused(1);
-  if (self.api && self.api->set_buttons) self.api->set_buttons(0);
-  __weak __typeof__(self) weakSelf = self;
+  self.touchMask = 0;
+  self.padMask = 0;
+  [self pushButtons];
+  if (self.api && self.api->set_axes) self.api->set_axes(0, 0, 0, 0);
+
   RBHinokiSessionMenuController* menu = [[RBHinokiSessionMenuController alloc]
-         initWithTexts:self.texts
-       currentSettings:self.settings
-        currentOverlay:self.overlayLevel
-             rearTouch:self.rearTouch
-              onResume:^{
-                if (weakSelf.api && weakSelf.api->set_paused) weakSelf.api->set_paused(0);
-              }
-                onQuit:^{
-                  if (weakSelf.onQuit) weakSelf.onQuit();
-                }
-           onSaveState:^(NSInteger slot) {
-             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-               char err[256] = {0};
-               if (weakSelf.api && weakSelf.api->save_state)
-                 weakSelf.api->save_state((int)slot, err, sizeof(err));
-               if (weakSelf.api && weakSelf.api->set_paused) weakSelf.api->set_paused(0);
-             });
-           }
-           onLoadState:^(NSInteger slot) {
-             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-               char err[256] = {0};
-               if (weakSelf.api && weakSelf.api->load_state)
-                 weakSelf.api->load_state((int)slot, err, sizeof(err));
-               if (weakSelf.api && weakSelf.api->set_paused) weakSelf.api->set_paused(0);
-             });
-           }
-      onSettingChanged:^(NSString* key, NSString* value) {
-        weakSelf.settings[key] = value;
-        if (weakSelf.onSettingChanged) weakSelf.onSettingChanged(key, value);
-      }
-      onOverlayChanged:^(NSString* level) {
-        weakSelf.overlayLevel = level;
-        weakSelf.overlayLabel.hidden = [level isEqualToString:@"off"];
-        if (weakSelf.onOverlayChanged) weakSelf.onOverlayChanged(level);
-      }
-           onRearTouch:^(BOOL enabled) {
-             weakSelf.rearTouch = enabled;
-             weakSelf.metalView.rearTouchEnabled = enabled;
-             weakSelf.controlsView.rearTouchActive = enabled;
-             if (weakSelf.api && weakSelf.api->set_rear_touch)
-               weakSelf.api->set_rear_touch(enabled ? 1 : 0);
-           }
-        onEditControls:^{
-          [weakSelf.controlsView openLayoutEditorFrom:weakSelf];
-        }];
-  [self presentViewController:menu animated:YES completion:nil];
+        initWithTitle:self.gameTitle
+              titleId:self.titleId
+          storageRoot:self.storageRoot
+               locale:self.locale
+                texts:self.texts
+      currentSettings:self.settings
+       currentOverlay:self.overlayLevel
+            rearTouch:self.rearTouch
+                 host:self];
+  UINavigationController* nav = [[UINavigationController alloc] initWithRootViewController:menu];
+  nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+  nav.modalPresentationStyle = UIModalPresentationFormSheet;
+  nav.presentationController.delegate = menu;
+  self.menuNav = nav;
+
+  __weak __typeof__(self) weakSelf = self;
+  __weak UINavigationController* weakNav = nav;
+  [self presentViewController:nav animated:YES completion:nil];
+  [RBMenuGamepadNavigator attachToMenuRoot:nav onRequestClose:^{
+    __strong __typeof__(weakSelf) s = weakSelf;
+    UINavigationController* n = weakNav;
+    if (!s) return;
+    if (n && n.presentingViewController) {
+      [n dismissViewControllerAnimated:YES completion:^{ [s hinokiMenuResume]; }];
+    } else {
+      [s hinokiMenuResume];
+    }
+  }];
+}
+
+- (void)detachMenuNavigator {
+  [RBMenuGamepadNavigator detachFromMenuRoot:self.menuNav];
+  self.menuOpen = NO;
+  self.menuNav = nil;
+}
+
+- (void)hinokiMenuResume {
+  [self detachMenuNavigator];
+  if (self.api && self.api->set_paused) self.api->set_paused(0);
+}
+
+- (void)hinokiMenuQuit {
+  [self detachMenuNavigator];
+  [[RBVideoRecordingController sharedController] stopIfActiveForEngine:@"PSVita"];
+  if (self.onQuit) self.onQuit();
+}
+
+- (void)hinokiMenuSaveStateSlot:(NSInteger)slot {
+  [self detachMenuNavigator];
+  __weak __typeof__(self) weakSelf = self;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    __strong __typeof__(weakSelf) s = weakSelf;
+    if (!s) return;
+    char err[256] = {0};
+    int ok = (s.api && s.api->save_state) ? s.api->save_state((int)slot, err, sizeof(err)) : 0;
+    HinokiDiagLog([NSString stringWithFormat:@"saveState slot=%ld ok=%d msg=%s",
+        (long)slot, ok, err[0] ? err : ""]);
+    if (s.api && s.api->set_paused) s.api->set_paused(0);
+  });
+}
+
+- (void)hinokiMenuLoadStateSlot:(NSInteger)slot {
+  [self detachMenuNavigator];
+  __weak __typeof__(self) weakSelf = self;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    __strong __typeof__(weakSelf) s = weakSelf;
+    if (!s) return;
+    char err[256] = {0};
+    int ok = (s.api && s.api->load_state) ? s.api->load_state((int)slot, err, sizeof(err)) : 0;
+    HinokiDiagLog([NSString stringWithFormat:@"loadState slot=%ld ok=%d msg=%s",
+        (long)slot, ok, err[0] ? err : ""]);
+    if (s.api && s.api->set_paused) s.api->set_paused(0);
+  });
+}
+
+- (void)hinokiMenuSetOverlayLevel:(NSString*)level {
+  self.overlayLevel = level;
+  self.overlayLabel.hidden = [level isEqualToString:@"off"];
+  if (self.onOverlayChanged) self.onOverlayChanged(level);
+}
+
+- (void)hinokiMenuSetRearTouch:(BOOL)enabled {
+  self.rearTouch = enabled;
+  self.metalView.rearTouchEnabled = enabled;
+  self.controlsView.rearTouchActive = enabled;
+  if (self.api && self.api->set_rear_touch)
+    self.api->set_rear_touch(enabled ? 1 : 0);
+}
+
+- (void)hinokiMenuSetGameSetting:(NSString*)key value:(NSString*)value {
+  if (!key.length || !value) return;
+  self.settings[key] = value;
+  if (self.onSettingChanged) self.onSettingChanged(key, value);
 }
 
 - (void)dealloc {
+  [RBMenuGamepadNavigator detachFromMenuRoot:nil];
+  [self.menuTrigger invalidate];
+  self.menuTrigger = nil;
+  if (self.boundController && self.boundController.extendedGamepad) {
+    self.boundController.extendedGamepad.valueChangedHandler = nil;
+  }
+  self.boundController = nil;
+  [[RBVideoRecordingController sharedController] stopIfActiveForEngine:@"PSVita"];
   [self stopLiveTelemetry];
   [self.overlayTimer invalidate];
   [NSNotificationCenter.defaultCenter removeObserver:self];
@@ -679,7 +761,17 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
 - (void)teardownSession {
   RBHinokiSessionController* vc = self.session;
   self.session = nil;
+  [RBMenuGamepadNavigator detachFromMenuRoot:nil];
+  [[RBVideoRecordingController sharedController] stopIfActiveForEngine:@"PSVita"];
   if (vc) {
+    vc.menuOpen = NO;
+    vc.menuNav = nil;
+    [vc.menuTrigger invalidate];
+    vc.menuTrigger = nil;
+    if (vc.boundController && vc.boundController.extendedGamepad) {
+      vc.boundController.extendedGamepad.valueChangedHandler = nil;
+    }
+    vc.boundController = nil;
     [vc stopLiveTelemetry];
     [vc.controlsView resetState];
     [vc dismissViewControllerAnimated:YES completion:nil];
@@ -901,6 +993,9 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
     vc.api = self.api;
     vc.transaction = tx;
     vc.titleId = titleId;
+    vc.gameTitle = [args[@"title"] isKindOfClass:NSString.class] ? args[@"title"] : titleId;
+    vc.storageRoot = [args[@"storageRoot"] isKindOfClass:NSString.class] ? args[@"storageRoot"] : @"";
+    vc.locale = [args[@"locale"] isKindOfClass:NSString.class] ? args[@"locale"] : @"en";
     vc.texts = [args[@"texts"] isKindOfClass:NSDictionary.class] ? args[@"texts"] : @{};
     vc.settings = [NSMutableDictionary dictionaryWithDictionary:
         ([args[@"settings"] isKindOfClass:NSDictionary.class] ? args[@"settings"] : @{})];
