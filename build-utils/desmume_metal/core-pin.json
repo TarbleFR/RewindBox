@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 52642555312,
-  "job": 162907697624,
+  "run": 52741950265,
+  "job": 163237104143,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18195258891,
-  "name": "DesmumeMetalCore-ead07aba0732f21f7aeaa47239338a28e551d1c0",
-  "bytes": 1793549,
-  "sha256": "a3bae173e018d3561f9d6b4c35b359ec6124826ce984f9593bc91b07fb15604e",
-  "expiresAt": "2027-01-13T00:09:54Z",
+  "artifact": 18238215057,
+  "name": "DesmumeMetalCore-e0428f723e8afe39996da74332b2b72e199bd0bf",
+  "bytes": 1800990,
+  "sha256": "12da83d753e382fe55ccd3e899d9c8f0a656c39da88b0e9249c7e06f81bfa043",
+  "expiresAt": "2027-01-13T11:42:28Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "e819bcf114b0e8a0994ef020f268afbdd82148cee7ee8c4b1dd535815d491d7e",
-      "bytes": 5213664
+      "sha256": "8d2e09d9e401d43aef226ae32cc24210b5a2ba2ab3b7de13e0300aac488481fc",
+      "bytes": 5213824
     }
   },
   "metallib": {
-    "sha256": "30aec7135f009c6906ab4e9f10aa187111355aae864b442fd1b3d09316442ad3",
-    "bytes": 695970
+    "sha256": "1067c646fd35b804491cd2023922bbbd1cc0dacf1542ef302ca96ff48cde6c77",
+    "bytes": 696738
   },
-  "packagedFingerprint": "6581b4d6e4f68ab4a7e6b6c92723885e15f024ecf2b3f13948e01c444db38534",
+  "packagedFingerprint": "cae22c09085d7e8a10eb7531c962b0e7e160f2c7e4e6e711558befc47c231c77",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 52621494787,
-    "artifact": 18185539950,
-    "packagedFingerprint": "931bdf69063da4ab9a84db18b3634e472d567c329fbfcf42f586aadf342b4988",
-    "reason": "Skip MXAO and enh PSO on Theme 4 2D exploration, skip flat 2D remake enhancement on overTex/mode1, protect character stencil for 2D tile-seam shadows, fix Flesaria telephoto shadow detection (Segment 50)"
+    "run": 52642555312,
+    "artifact": 18195258891,
+    "packagedFingerprint": "6581b4d6e4f68ab4a7e6b6c92723885e15f024ecf2b3f13948e01c444db38534",
+    "reason": "Reconstruct orthographic eye-space depth for Theme 4 2D exploration cast shadows (Flesaria, Nord, Segment 51)"
   }
 }
