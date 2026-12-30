@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "8199c1d1ef53ee81159d341e7c2e30694c54b266",
-  "run": 52768669291,
-  "job": 163327515885,
+  "source": "ef94b97975ab0dd17acd31d8ef21d22522e3df66",
+  "run": 52784784755,
+  "job": 163382603251,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18249583066,
-  "name": "MeloNX-engine-8199c1d1ef53ee81159d341e7c2e30694c54b266",
-  "bytes": 105880643,
-  "sha256": "fa338e5ad583dece3633cede25acd5f59726ca0f38b798a9d31e933d853207b6",
-  "expiresAt": "2027-03-30T14:20:15Z",
+  "artifact": 18255477576,
+  "name": "MeloNX-engine-ef94b97975ab0dd17acd31d8ef21d22522e3df66",
+  "bytes": 105884154,
+  "sha256": "5bc9560bcc33703ef1c213fa05ca59ac76fc5fcf865e0d4ee163b231b8f65b1b",
+  "expiresAt": "2027-03-30T15:49:55Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "c4ca5e645a6c7fcfba4abfec06f68f05ab384190330149e6801f2dd71d3a2362",
+      "sha256": "a9b2ac856bcc8b31adc902ca70177fe8d8e74c5b784785d2e0354426373696a1",
       "bytes": 43238280
     },
     "iossimulator-arm64": {
-      "sha256": "a6167f43915b2e410135bcdf276748fa32684177868ffdcb279a5d28e35a9adb",
+      "sha256": "f80e57c8612be702a10db4e2ee27744863b3e5c0d5e6948a96342d789aecef31",
       "bytes": 43475480
     }
   },
   "identities": {
-    "ios-arm64": "5bcdd19ab016ec4ffb5cd2ca8f566d6871454f78fa62908e42f51ac8a00b1cb4",
-    "iossimulator-arm64": "1dd425ed26a977c3957d64b38bba54696c3a463ac04bfdadb888ac05aa0d39c5"
+    "ios-arm64": "db10fadad6b9f1599916389557a7dba1841b1dbd8a96419e2379dcdef603e74d",
+    "iossimulator-arm64": "43380c4e4a00b9d6b0c77c7b9b51d8b7e5021d80e8ca06b507a733edf70f855e"
   },
-  "contractSha256": "892cb752d020c950279d1a5c9fb5fbb0ab0f3a388b7a76334c675fa537e934a4",
-  "resultSha256": "51774bef778f1a3570019721f2ecdc2ce9f3046f8bb0c4d3a43d991c323f3dc8",
-  "packagedFingerprint": "50e7a642917853b2b32a160d4f4bf72805c0f058e8b3ba42938167740f61e14b",
+  "contractSha256": "4f60cb8e69ce91355283e51493c35cc2751e3453aa3c704cb1b1f86fe1ba09ca",
+  "resultSha256": "415a0bd9be14f0fad9e1938f4f19be895410436ae50329af7c5661f0e9be37e7",
+  "packagedFingerprint": "f9481c7f48093d881871af2eaaa60080a0bf1fcc8b8fa825678b7dfe3afb6083",
   "replaces": {
-    "source": "08db0f20e3625907c1647c571f463bd265049cd8",
-    "run": 52756523785,
-    "artifact": 18244002652,
-    "packagedFingerprint": "fc2a8249a81775a862c8899c90cb203aff160ca96b15eca1049f9a877d23d555",
-    "reason": "Per-title TXM JIT arena sizing and chunked SOH PartitionHashTable RAM optimization lot (30 Dec 2026): (1) 0b47ef125 (adapt_txm_jit_arena_per_title.py) stops expanding titleHint < 1 GiB to 1 GiB on >= 6 GiB processes so SSBU and all titles except Hogwarts Legacy with its update keep the 512 MiB default TXM arena (saves 512 MiB of phys_footprint and post-close compressed TXM carryover; Hogwarts Legacy with its update still maps 1,024 MiB when launched first and refuses cleanly with jitRestartRequired if launched after a 512 MiB title without quarantining JIT); (2) 4f542dc47 (adapt_chunked_partition_hashtable.py) stores PartitionHashTable<T> entries in fixed 1,024-entry chunks (24 KiB SOH, well below the 85 KB .NET LOH threshold) instead of a single growing Entry[] array, removing LOH allocations and resize copies on large shader caches (SSBU 15,966 programs / 13,153 distinct stage codes); (3) 8199c1d1e wires both adapters into prepare_embedded.py, test/melonx_dma_core_contract_test.py, and dma-core-contract.json (401 preparationInputs, 317 preparedMembers, pure LF). Also uses the verified normalized packagedFingerprint (@rpath/MeloNXCore.framework/MeloNXCore, cross-checked against IPA 1000 5c1d11545). Note: prior pin db53045c7 (08db0f20e) recorded fc2a8249... computed with @rpath/Ryujinx.Library.dylib instead of 21fca2bd... (@rpath/MeloNXCore.framework/MeloNXCore). Verified CI run 52768669291 (MeloNX embedded engine, success in 16m17s, job 163327515885, 2/2 sim sessions, 2/2 backing release, 2/2 perfDiag). Preserves Hogwarts Legacy 1,024 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, Metal 4 barriers, and 94 C-ABI exports. Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "8199c1d1ef53ee81159d341e7c2e30694c54b266",
+    "run": 52768669291,
+    "artifact": 18249583066,
+    "packagedFingerprint": "50e7a642917853b2b32a160d4f4bf72805c0f058e8b3ba42938167740f61e14b",
+    "reason": "Segment 102 post-analysis lot on SSBU 01006A800016E000 Mishima Dojo (IPA 1001 8199c1d1ef53, th=0 Nominal, P-core med 1.68 GHz, active median 54.6 FPS, p10 24.5, p90 60.1, >50 ms 1.7%, fp_max 2385 MiB [-658 MiB vs IPA 1000 / -1045 MiB vs Golden Baseline IPA 991], compressed 1092 MiB, device_avail_min 18%, 0 memoryWarning, 0 fullBlocking GC, lohFree 0.72 MiB, 0 crash, 0 visual defect across 3 MP4s). Probe 5c1d11545 verdict: 99.0% of compI (127694/128901) is m4CiRawDispRead (real RAW/WAW compute skinning/morph overlaps; m4CiWar=206) and 65.7% of compQ (35645/54284, 4.0-13.0/f, med 8.2/f) is m4BqShadow driving rq_b=5.6-14.7/f 1:1. Confirmed 2-IPA regression from ee1834968 (canInterPassShadow): Seg 100 rQ 46.5->Seg 101 54.7/f, Seg 97 Mishima 60-80->Seg 102 66.8-86.5 bar/f. Four isolated commits: (1) 7a422369c retires temporary probe 5c1d11545; (2) c8bb537d3 reverts inter-pass canInterPassShadow deferral (ee1834968, kInPassShadowMaxPerBuffer 128->64) while preserving 2874f91ce active-write byte-range guards and defensive TryFastSignalSyncWithoutCmdLocked check; (3) d3c9baab9 raises IsActiveHeavyRendering draw threshold 80->300 (computes>=1 unchanged) so Metal.AotPreload.0 hydrates cached shaders during 2D menus (140-225 draws/0 compute/<10% RT) while staying paused during 3D combat, lowers non-heavy gameplay quietMs 1000->250 / paceMs 15->6, and adds adaptive MaxRetainedAotProgramsHighHeadroom=1280 gated on >=2.5 GiB free & <650 MiB device (Hogwarts stays at 768); (4) ef94b9797 gives blocking parallel FS compiles top priority (Hits=int.MaxValue/2) via EnqueueUrgent, enables sync-mode PSO prewarm on DemandCompile when !IsAsyncCompileEnabled && ActiveDemandWork<=6, and syncs dma-core-contract.json (401 preparationInputs, 317 preparedMembers, pure LF). Preserves Hogwarts Legacy 1024 MiB TXM arena, SSBU 512 MiB arena, PartitionHashTable SOH chunks, MTLMathModeSafe, MoltenVK default/fallback, Metal 4 barrier safety, and 84 C-ABI exports (ios-arm64/exports.txt). Verified CI runs 52784784775 (MeloNX Metal RHI checks, success in 7m13s, macOS GPU probe Phases 0-4 + iOS/sim archives + .NET 10) and 52784784755 (MeloNX embedded engine, success in 15m46s, job 163382603251, build-smoke, 2/2 sim sessions, 2/2 backing release, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
