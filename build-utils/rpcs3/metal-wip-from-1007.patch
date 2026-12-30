@@ -1,0 +1,533 @@
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index f33729a..69e25f0 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -1612,7 +1612,10 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+ 		{
+ 			// A nonlocal interrupt escape discards LLVM temporaries. Materialize all
+ 			// live registers, including loop PHIs whose normal stores were elided.
+-			ensure_gpr_stores();
++			// Core 1008: only registers not directly materialized here need a GPR store
++			// barrier; materialized registers already emit a volatile store before
++			// m_test_state, unblocking RPCS3's cross-block DSE and loop store sinker
++			// to eliminate redundant per-iteration spu->gpr[] stores in non-reduced loops.
+ 			for (u32 index = 0; index < s_reg_max; index++)
+ 			{
+ 				if (const auto value = m_block->reg[index])
+@@ -1621,6 +1624,11 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+ 						? double_to_xfloat(value) : bitcast(value, get_reg_type(index));
+ 					spu_context_attr(m_ir->CreateStore(saved, init_reg_fixed(index)))->setVolatile(true);
+ 				}
++				else
++				{
++					m_block->store_context_ctr[index]++;
++					m_block->has_gpr_memory_barriers = true;
++				}
+ 			}
+ 			may_be_unsafe_for_savestate = false;
+ 		}
+@@ -3502,8 +3510,8 @@ public:
+ 		const auto escape_no = BasicBlock::Create(m_context, "", m_test_state);
+ 		m_ir->CreateCondBr(call("spu_exec_check_state", &exec_check_state, m_test_state->getArg(0)), escape_yes, escape_no);
+ 		m_ir->SetInsertPoint(escape_yes);
+-		call("spu_escape", spu_runtime::g_escape, m_test_state->getArg(0));
+-		m_ir->CreateRetVoid();
++		call("spu_escape", spu_runtime::g_escape, m_test_state->getArg(0))->setDoesNotReturn();
++		m_ir->CreateUnreachable();
+ 		m_ir->SetInsertPoint(escape_no);
+ 		m_ir->CreateRetVoid();
+ 
+@@ -4677,7 +4685,7 @@ public:
+ 							{
+ 								auto ins = &*b2->block->getFirstNonPHIIt();
+ 
+-								if (b2->bb->preds.size() == 1)
++								if (b2->bb->preds.size() == 1 && a2 != m_entry)
+ 								{
+ 									if (!dt.dominates(bs->getOperand(0), ins))
+ 										continue;
+@@ -4764,6 +4772,34 @@ public:
+ 								break;
+ 							}
+ 						}
++
++						// Core 1008: also sink loop-body stores into a unique post-dominating
++						// external tail-call exit block (created by add_block() outside m_blocks).
++						if (bs && bqbi->block_end)
++						{
++							for (auto* succ : llvm::successors(bqbi->block_end))
++							{
++								if (succ == bqbi->block || bb_to_info.contains(succ))
++									continue;
++								if (succ->getSinglePredecessor() != bqbi->block_end)
++									continue;
++								auto* ins = &*succ->getFirstNonPHIIt();
++								if (!dt.dominates(bs->getOperand(0), ins))
++									continue;
++								if (!pdt.dominates(ins, bs))
++									continue;
++
++								m_ir->SetInsertPoint(ins);
++								m_ir->Insert(spu_context_attr(bs->clone()));
++								bs->eraseFromParent();
++								bs = nullptr;
++
++								pdt.recalculate(*m_function);
++								dt.recalculate(*m_function);
++								spu_log.trace("Postponed r%u store from block 0x%x (external exit)", i, block_q[bi].first);
++								break;
++							}
++						}
+ 					}
+ 				}
+ 			}
+diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
+index 33abdc9..cc2bae1 100644
+--- a/rpcs3/Emu/RSX/Common/texture_cache.h
++++ b/rpcs3/Emu/RSX/Common/texture_cache.h
+@@ -2485,6 +2485,67 @@ namespace rsx
+ 			return true;
+ 		}
+ 
++		// Core 1008: RSX-side DMA preparation for deferred guest faults. Records and submits any
++		// missing GPU->DMA readbacks without blocking on the GPU fence, allowing the faulting guest
++		// thread to wait for completion and finish the CPU flush outside all locks.
++		template <typename CanDefer, typename OnPrepared, typename ...Args>
++		bool prepare_set_dma_transfers(commandbuffer_type& cmd, thrashed_set& data, CanDefer&& can_defer, OnPrepared&& on_prepared, Args&&... extras)
++		{
++			std::lock_guard lock(m_cache_mutex);
++
++			AUDIT(data.cause.deferred_flush());
++			AUDIT(!data.flushed);
++
++			if (m_cache_update_tag.load() != data.cache_tag)
++			{
++				auto fresh = invalidate_range_impl_base(cmd, data.fault_range, data.cause, {}, std::forward<Args>(extras)...);
++				if (fresh.num_flushable == 0)
++				{
++					data.clear_sections();
++					data.num_flushable = 0;
++					data.flushed = true;
++					return true;
++				}
++				data = std::move(fresh);
++			}
++
++			if (!can_defer(data))
++			{
++				return false;
++			}
++
++			rsx::simple_array<section_storage_type*> sections_to_transfer;
++			for (auto& surface : data.sections_to_flush)
++			{
++				if (!surface->is_synchronized())
++				{
++					sections_to_transfer.push_back(surface);
++				}
++				else if (surface->get_memory_read_flags() == rsx::memory_read_flags::flush_always)
++				{
++					const auto ROP_timestamp = rsx::get_current_renderer()->ROP_sync_timestamp;
++					if (ROP_timestamp > surface->get_sync_timestamp())
++					{
++						sections_to_transfer.push_back(surface);
++					}
++				}
++			}
++
++			if (!sections_to_transfer.empty())
++			{
++				prepare_for_dma_transfers(cmd);
++
++				for (auto& surface : sections_to_transfer)
++				{
++					surface->copy_texture(cmd, true, std::forward<Args>(extras)...);
++				}
++
++				cleanup_after_dma_transfers(cmd);
++			}
++
++			return on_prepared(data);
++		}
++
+ 		template <typename ...Args>
+ 		bool flush_all(commandbuffer_type& cmd, thrashed_set& data, std::function<void()> on_data_transfer_completed = {}, Args&&... extras)
+ 		{
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+index 6a1e0de..1b5750e 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+@@ -1209,32 +1209,83 @@ bool MTLGSRender::post_flush_request(flush_request&& request)
+ 	// its vm lock held (M4 review).
+ 	vm::temporary_unlock();
+ 
+-	flush_request* task;
++	const bool is_writing = request.is_writing;
++	for (int attempt = 0; attempt < 2; ++attempt)
+ 	{
+-		std::lock_guard lock(m_flush_queue_guard);
+-		if (m_exiting.load(std::memory_order_acquire) || Emu.IsStopped())
++		flush_request* task = nullptr;
+ 		{
+-			return false;
++			std::lock_guard lock(m_flush_queue_guard);
++			if (m_exiting.load(std::memory_order_acquire) || Emu.IsStopped())
++			{
++				return false;
++			}
++			task = &m_flush_queue.emplace_back();
++			task->section_data = std::move(request.section_data);
++			task->replay = request.replay;
++			task->is_writing = request.is_writing;
++			task->fault_address = request.fault_address;
++			task->allow_deferred = request.allow_deferred;
+ 		}
+-		task = &m_flush_queue.emplace_back();
+-		task->section_data = std::move(request.section_data);
+-		task->replay = request.replay;
+-		task->is_writing = request.is_writing;
+-		task->fault_address = request.fault_address;
+-	}
+ 
+-	mtl::counters().flush_requests.fetch_add(1, std::memory_order_relaxed);
+-	m_eng_interrupt_mask |= rsx::backend_interrupt;
++		mtl::counters().flush_requests.fetch_add(1, std::memory_order_relaxed);
++		m_eng_interrupt_mask |= rsx::backend_interrupt;
+ #ifdef RPCS3_IOS
+-	rpcs3::ios::rsx_idle_park::wake(); // CELL565_RSX_IDLE_PARK: this thread waits until the RSX thread serves it
++		rpcs3::ios::rsx_idle_park::wake(); // CELL565_RSX_IDLE_PARK: this thread waits until the RSX thread serves it
+ #endif
+ 
+-	// GLGSRender work_item::producer_wait: until the RSX thread has served it (no timeout: the data is needed).
+-	utils::spin_wait(task->processed, [](auto v) { return v; });
+-	// Read before 'received': the RSX thread releases the entry once it is received.
+-	const bool handled = task->handled;
+-	task->received = true;
+-	return handled;
++		// GLGSRender work_item::producer_wait: until the RSX thread has served it (no timeout: the data is needed).
++		utils::spin_wait(task->processed, [](auto v) { return v; });
++		// Read and move before 'received': the RSX thread releases the entry once it is received.
++		const bool handled = task->handled;
++		const bool deferred = task->deferred_guest_flush;
++		const u64 wait_fence = task->wait_fence;
++		mtl::texture_cache::thrashed_set deferred_data;
++		if (deferred)
++		{
++			deferred_data = std::move(task->section_data);
++		}
++		task->received = true;
++
++		if (!deferred)
++		{
++			return handled;
++		}
++
++		if (m_exiting.load(std::memory_order_acquire) || Emu.IsStopped())
++		{
++			return false;
++		}
++
++		// Core 1008: wait for the submitted DMA readback on the faulting guest thread OUTSIDE all locks
++		// so the RSX thread continues encoding draws without 20-32 ms GPU fence stalls.
++		if (wait_fence > 0)
++		{
++			m_commands.wait(wait_fence, false, false);
++		}
++
++		if (m_exiting.load(std::memory_order_acquire) || Emu.IsStopped())
++		{
++			return false;
++		}
++
++		if (m_texture_cache.try_flush_completed_on_caller(m_commands, deferred_data))
++		{
++			{
++				std::lock_guard lock(m_sampler_mutex);
++				m_samplers_dirty.store(true);
++			}
++			mtl::get_texture_counters().faults_guest_flushed.fetch_add(1, std::memory_order_relaxed);
++			return handled;
++		}
++
++		// Rare fallback: a concurrent RSX mutation changed the section while waiting; let RSX flush synchronously once.
++		request = flush_request{};
++		request.is_writing = is_writing;
++		request.section_data = std::move(deferred_data);
++		request.allow_deferred = false;
++	}
++
++	return true;
+ }
+ 
+ bool MTLGSRender::on_access_violation(u32 address, bool is_writing)
+@@ -1352,6 +1403,7 @@ bool MTLGSRender::flush_pending_requests()
+ 	m_flush_queue.remove_if([](auto& q) { return q.received.load(); });
+ 
+ 	bool flushed = false;
++	bool any_submitted = false;
+ 	for (auto& q : m_flush_queue)
+ 	{
+ 		if (q.processed.load())
+@@ -1366,9 +1418,16 @@ bool MTLGSRender::flush_pending_requests()
+ #endif
+ 		if (q.replay)
+ 		{
+-			// The guest thread's fault, handled here: the RSX thread flushes in place.
+-			const auto cause = q.is_writing ? rsx::invalidation_cause::write : rsx::invalidation_cause::read;
+-			const auto result = m_texture_cache.invalidate_address(m_commands, q.fault_address, cause);
++			// Core 1008: submit any pending DMA copy recorded in the open CB first, then scan with a deferred
++			// cause so non-flush_always readbacks can hand their GPU fence wait off to the faulting guest thread.
++			if (m_commands.has_dma_transfer() && m_commands.recording())
++			{
++				flush_command_queue(false);
++			}
++			const auto deferred_cause = q.is_writing
++				? rsx::invalidation_cause::deferred_write
++				: rsx::invalidation_cause::deferred_read;
++			auto result = m_texture_cache.invalidate_address(m_commands, q.fault_address, deferred_cause);
+ 			if (result.invalidate_samplers)
+ 			{
+ 				std::lock_guard sampler_lock(m_sampler_mutex);
+@@ -1376,17 +1435,65 @@ bool MTLGSRender::flush_pending_requests()
+ 				// Core 978: same scoped TEXMEMO660 invalidation invariant as on_access_violation().
+ 			}
+ 			q.handled = result.violation_handled;
++			if (result.violation_handled && result.num_flushable > 0)
++			{
++				u64 wait_fence = 0;
++				bool submitted = false;
++				if (q.allow_deferred &&
++					m_texture_cache.prepare_deferred_readbacks(m_commands, result, wait_fence, submitted))
++				{
++					any_submitted |= submitted;
++					if (result.num_flushable > 0 && !result.flushed)
++					{
++						q.section_data = std::move(result);
++						q.wait_fence = wait_fence;
++						q.deferred_guest_flush = true;
++					}
++				}
++				else
++				{
++					any_submitted |= submitted;
++					m_texture_cache.flush_all(m_commands, result);
++					flushed = true;
++				}
++			}
+ 		}
+ 		else
+ 		{
+-			m_texture_cache.flush_all(m_commands, q.section_data);
++			u64 wait_fence = 0;
++			bool submitted = false;
++			if (q.allow_deferred &&
++				m_texture_cache.prepare_deferred_readbacks(m_commands, q.section_data, wait_fence, submitted))
++			{
++				any_submitted |= submitted;
++				q.handled = true;
++				if (q.section_data.num_flushable > 0 && !q.section_data.flushed)
++				{
++					q.wait_fence = wait_fence;
++					q.deferred_guest_flush = true;
++				}
++			}
++			else
++			{
++				any_submitted |= submitted;
++				m_texture_cache.flush_all(m_commands, q.section_data);
++				q.handled = true;
++				flushed = true;
++			}
+ 		}
+ 
+ 		q.processed = true;
+-		flushed = true;
+ 	}
+ 
+-	if (flushed)
++	if (any_submitted)
++	{
++#ifdef RPCS3_IOS
++		ios_on_submit();
++#endif
++		m_render_pass_dirty = true;
++		m_render_pass_has_visibility_buffer = false;
++	}
++	else if (flushed)
+ 	{
+ 		// The flush submitted and waited: the next draw opens its render pass again.
+ 		m_render_pass_dirty = true;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+index 5481cf2..13d7c9f 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.h
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+@@ -427,6 +427,9 @@ private:
+ 		bool replay = false;
+ 		bool is_writing = false;
+ 		u32 fault_address = 0;
++		bool allow_deferred = true;          // Core 1008: allow RSX to submit DMA and hand fence wait off to caller
++		bool deferred_guest_flush = false;   // Core 1008: RSX prepared/submitted DMA; guest waits on wait_fence and flushes
++		u64 wait_fence = 0;
+ 		bool handled = false;                // replay: the texture cache handled the violation
+ 		atomic_t<bool> processed = false;
+ 		atomic_t<bool> received = false;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
+index 26d48b4..692bf3f 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
+@@ -5,6 +5,7 @@
+ #include "stdafx.h"
+ #include "MTLGSRender.h"
+ 
++#include "Emu/Memory/vm.h"
+ #include "Emu/system_config.h"
+ #ifdef RPCS3_IOS
+ #include "ios/IOSEarlySubmit.h"     // M5
+@@ -335,7 +336,24 @@ void MTLGSRender::sync_hint(rsx::FIFO::interrupt_hint hint, rsx::reports::sync_h
+ 
+ 		// If the result is not going to be read by CELL, do nothing
+ 		const auto ref_addr = static_cast<u32>(payload.address);
+-		if (!zcull_ctrl->is_query_result_urgent(ref_addr))
++		bool need_flush = zcull_ctrl->is_query_result_urgent(ref_addr);
++
++		// Core 1008: Metal 4 has supports_hw_conditional_render=false, so begin() will
++		// synchronously call zcull_ctrl->read_barrier() whenever cond_previous sees
++		// report->value == 0 (hidden/unset report). Flush the unsubmitted query CB early
++		// here instead of letting begin() stall 5-14.5 ms on cond_render (Seg 49 W24: 879 ms/5s).
++		if (!need_flush && !backend_config.supports_hw_conditional_render && payload.query)
++		{
++			const auto& record = m_query_records[payload.query->driver_handle];
++			if (record.has_data && record.last_fence > m_commands.last_submitted() &&
++				vm::check_addr(ref_addr, 0, sizeof(CellGcmReportData)) &&
++				vm::get_super_ptr<CellGcmReportData>(ref_addr)->value == 0u)
++			{
++				need_flush = true;
++			}
++		}
++
++		if (!need_flush)
+ 		{
+ 			// No effect on CELL behaviour, it will be faster to handle this in RSX code
+ 			return;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+index b3a3367..eb1c643 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+@@ -1690,6 +1690,78 @@ namespace mtl
+ 		});
+ 	}
+ 
++	bool texture_cache::prepare_deferred_readbacks(command_context& cmd, thrashed_set& data, u64& out_max_fence, bool& out_submitted)
++	{
++		out_max_fence = 0;
++		out_submitted = false;
++		const u64 submitted_before = cmd.last_submitted();
++
++		const bool prepared = prepare_set_dma_transfers(cmd, data,
++			[](const thrashed_set& active_set) -> bool
++			{
++				// Never defer when excluded framebuffer_storage sections need RSX-side sync_surface_memory().
++				for (const auto* excluded : active_set.sections_to_exclude)
++				{
++					if (excluded->get_context() == rsx::texture_upload_context::framebuffer_storage)
++					{
++						return false;
++					}
++				}
++				// Active RTTs with flush_always are invalidated by the next RSX draw (ROP_sync_timestamp);
++				// keep them synchronous on RSX so subsequent draws cannot overwrite the target before flush.
++				for (const auto* surface : active_set.sections_to_flush)
++				{
++					if (surface->get_memory_read_flags() == rsx::memory_read_flags::flush_always)
++					{
++						return false;
++					}
++				}
++				return true;
++			},
++			[&](const thrashed_set& active_set) -> bool
++			{
++				u64 max_fence = 0;
++				bool need_submit = false;
++
++				for (const auto* surface : active_set.sections_to_flush)
++				{
++					if (!surface->is_synchronized())
++					{
++						return false;
++					}
++					if (!surface->readback_keeps_memory())
++					{
++						const u64 fence = surface->readback_fence();
++						if (!fence)
++						{
++							return false;
++						}
++						if (fence > cmd.last_submitted())
++						{
++							need_submit = true;
++						}
++						max_fence = std::max(max_fence, fence);
++					}
++				}
++
++				if (need_submit && cmd.recording())
++				{
++					cmd.submit_and_continue();
++				}
++
++				if (max_fence > cmd.last_submitted())
++				{
++					return false;
++				}
++
++				out_max_fence = max_fence;
++				return true;
++			});
++
++		out_submitted = (cmd.last_submitted() != submitted_before);
++		return prepared;
++	}
++
+ 	bool texture_cache::try_async_memory_copy(command_context& cmd, const utils::address_range32& src_range, const utils::address_range32& dst_range,
+ 		u32 line_length, u32 line_count, u32 in_pitch, u32 out_pitch)
+ 	{
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+index 06c09d5..53fe834 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+@@ -251,6 +251,8 @@ namespace mtl
+ 		// Core 979: lock-free guest readback wait & direct flush for already-synchronized speculative copies.
+ 		bool inspect_synchronized_readback_fence(const command_context& cmd, const thrashed_set& data, u64& out_max_fence);
+ 		bool try_flush_completed_on_caller(command_context& cmd, thrashed_set& data);
++		// Core 1008: RSX-side non-blocking readback DMA preparation handing fence wait + flush back to the faulting guest thread.
++		bool prepare_deferred_readbacks(command_context& cmd, thrashed_set& data, u64& out_max_fence, bool& out_submitted);
+ 		// Core 982/983: async GPU->DMA handoff for NV0039 linear/2D-pitched transfers reading an in-flight GPU framebuffer section.
+ 		bool try_async_memory_copy(command_context& cmd, const utils::address_range32& src_range, const utils::address_range32& dst_range,
+ 			u32 line_length, u32 line_count, u32 in_pitch, u32 out_pitch);
+diff --git a/rpcs3/ios/IOSZcullPolicy953.h b/rpcs3/ios/IOSZcullPolicy953.h
+index 864ae4c..40878b8 100644
+--- a/rpcs3/ios/IOSZcullPolicy953.h
++++ b/rpcs3/ios/IOSZcullPolicy953.h
+@@ -17,14 +17,18 @@
+ // - Core 1005 (native Metal 4, Segment 46 proof): critical_age dropped -70% in Phase B, but RSXZCULL.cpp:513
+ //   sync()->update(ptimer, 0, true) absorbed deferred flushes into queue_depth=146-193/5s keeping submits/f=6.03
+ //   while gpu_waits=1/20649 (0.005%). Keep Vulkan untouched (200/2000 us and sync() hint=true); on native Metal 4
+-//   avoid forced sync() hint=true and raise critical_age to 16000/24000 us.
++//   avoid forced sync() hint=true.
++// - Core 1008 (native Metal 4, 2-IPA proof Seg 47 Core 1005 + Seg 49 Core 1007): keeping relaxed_sync_forces_hint=false
++//   eliminated queue_depth flushes (146-193 -> 0) and dropped submits/f (6.03 -> 4.14), but 16/24 ms critical_age
++//   starved fast Vault frames (34.8 ms) causing ZCULLWAIT616 cond_render = 879.4 ms/5s (115 waits, gpu_waits 2 -> 211).
++//   Restore native Metal 4 critical_age to 8000/12000 us while keeping relaxed_sync_forces_hint() == false.
+ namespace rpcs3::ios::zcull_policy_953
+ {
+ 	inline constexpr std::uint64_t critical_age_delay_us = 1000ull;
+ 	inline constexpr std::uint64_t critical_age_delay_closed_us = 200ull;
+ 	inline constexpr std::uint64_t critical_age_delay_open_us = 2000ull;
+-	inline constexpr std::uint64_t critical_age_delay_metal4_closed_us = 16000ull;
+-	inline constexpr std::uint64_t critical_age_delay_metal4_open_us = 24000ull;
++	inline constexpr std::uint64_t critical_age_delay_metal4_closed_us = 8000ull;
++	inline constexpr std::uint64_t critical_age_delay_metal4_open_us = 12000ull;
+ 	inline constexpr std::uint64_t poll_tick_us = 100ull;
+ 	inline std::atomic<bool> metal4_pacing{false};
+ 
