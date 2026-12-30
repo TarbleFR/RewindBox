@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52641032264,
-  "job": 162902592926,
+  "run": 52742441016,
+  "job": 163238774454,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 18194588259,
-  "name": "AzaharMetalCore-8ca7e3e171de29b73a58baafa69dd907db06cdaa",
-  "bytes": 7572174,
-  "sha256": "29e6b7f990cf555ae6e88f97027a20675f7aa7bc636e116e7f2c0b4c4c6f4173",
-  "expiresAt": "2027-01-13T00:00:38Z",
+  "artifact": 18236793285,
+  "name": "AzaharMetalCore-c6570e1069f958f99d408377a0fdb9af6eb43a0c",
+  "bytes": 7606579,
+  "sha256": "1e0f5c8a4296b4b4e079d54ec853b30ae5e222dec314b29f09da724d3da90b0a",
+  "expiresAt": "2027-01-13T11:47:06Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "7b8dd0987bda92eeca4c1474053a06de1cee784bb03a56bc102b7d513c136a2c",
-      "bytes": 26849432
+      "sha256": "31245928a3f5f8273c1f00ec2dc098a992be0e06897bedd6a5afa4b7b03b4a52",
+      "bytes": 26923032
     }
   },
   "metallib": {
     "sha256": "fdce1b8f7bc8f7ced1966c16c0428d555007ca82ab0dbe152c8438abadfeaaaf",
     "bytes": 188193
   },
-  "packagedFingerprint": "49583d0ed9f2e19156b505f9296681f3389e70d5c8dfd13900346ce3eef9d75c",
+  "packagedFingerprint": "ac6de5a824bb4c948640ae8e1b9fefa73969537c4b09492ab726756c54984de8",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52624913040,
-    "artifact": 18189666315,
-    "packagedFingerprint": "39f2a19bf30290e4757099bb9297ba635633a7c87fdf63093eaaead9828d7044",
-    "reason": "rc100: map PF::RGB565 natively to 16-bit MTLPixelFormatB5G6R5Unorm (bpp=2, convert=false, storage=false; halves MK7 color DRAM/TBDR tile bandwidth), allow cross-format RGB-only PropagateClear and Tier-2 deferred_blit, add B5G6R5 uniform upload/download/alpha-tracking + BlitHelper prewarm + manifest stale color_fmt filter, and retire MetalFX spatial slots asynchronously instead of blocking scheduler.Finish() on mfx 1->0"
+    "run": 52641032264,
+    "artifact": 18194588259,
+    "packagedFingerprint": "49583d0ed9f2e19156b505f9296681f3389e70d5c8dfd13900346ce3eef9d75c",
+    "reason": ""
   }
 }
