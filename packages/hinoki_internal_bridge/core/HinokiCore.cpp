@@ -22,10 +22,12 @@
 #include <config/functions.h>
 #include <config/settings.h>
 #include <config/state.h>
+#include <ctrl/functions.h>
 #include <ctrl/state.h>
 #include <display/state.h>
 #include <emuenv/app_launch_request.h>
 #include <emuenv/state.h>
+#include <mem/functions.h>
 #include <modules/module_parent.h>
 #include <packages/functions.h>
 #include <packages/pkg.h>
@@ -39,11 +41,14 @@
 #include <util/string_utils.h>
 #include <util/sysinfo.h>
 
+#define SDL_MAIN_HANDLED
+#include <SDL3/SDL_main.h>
 #include <SDL3/SDL.h>
 #include <fmt/format.h>
 #include <mach/mach.h>
 #include <os/proc.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <time.h>
 
@@ -187,14 +192,80 @@ std::string read_zrif_sidecar(const fs::path &pkg_path) {
     return line;
 }
 
-bool ensure_sdl_headless() {
+void flush_vita_log();
+
+void remove_stale_pref_path(const fs::path &config_dir) {
+    const fs::path cfg_file = config_dir / "config.yml";
+    std::error_code ec;
+    if (!fs::is_regular_file(cfg_file, ec))
+        return;
+    std::ifstream in(cfg_file);
+    if (!in)
+        return;
+    std::vector<std::string> lines;
+    std::string line;
+    bool removed = false;
+    while (std::getline(in, line)) {
+        std::string trimmed = line;
+        const size_t first = trimmed.find_first_not_of(" \t");
+        if (first != std::string::npos)
+            trimmed = trimmed.substr(first);
+        if (trimmed.rfind("pref-path:", 0) == 0) {
+            std::string val = trimmed.substr(std::strlen("pref-path:"));
+            const size_t vs = val.find_first_not_of(" \t\"'");
+            const size_t ve = val.find_last_not_of(" \t\r\n\"'");
+            if (vs != std::string::npos && ve != std::string::npos && ve >= vs)
+                val = val.substr(vs, ve - vs + 1);
+            else
+                val.clear();
+            if (!val.empty() && !fs::exists(fs::path(val), ec)) {
+                removed = true;
+                continue;
+            }
+        }
+        lines.push_back(std::move(line));
+    }
+    in.close();
+    if (!removed)
+        return;
+    std::ofstream out(cfg_file, std::ios::trunc);
+    if (!out)
+        return;
+    for (const auto &l : lines)
+        out << l << '\n';
+}
+
+bool ensure_sdl_headless(std::string *error_out = nullptr) {
     if (g_sdl_initialized)
         return true;
-    // Never initialize SDL_INIT_VIDEO: RewindBox owns UIApplication, UIWindow,
-    // and the CAMetalLayer rendered by Metal/MoltenVK.
-    if (!SDL_InitSubSystem(SDL_INIT_EVENTS | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD)) {
-        const std::string msg = std::string("[Hinoki] SDL_InitSubSystem failed: ") + SDL_GetError();
-        neo_hinoki_apple::log_line(msg.c_str());
+    struct InitCtx {
+        bool ok = false;
+        std::string err;
+    } ctx;
+    neo_hinoki_apple::run_on_main_sync(
+        [](void *opaque) {
+            auto *c = static_cast<InitCtx *>(opaque);
+            // Embedded inside RewindBox's UIApplication: mark main ready so SDL3
+            // permits subsystem initialization without SDL_main owning main().
+            SDL_SetMainReady();
+            SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
+            // Never initialize SDL_INIT_VIDEO: RewindBox owns UIApplication,
+            // UIWindow, and the CAMetalLayer rendered by Metal/MoltenVK.
+            if (!SDL_InitSubSystem(SDL_INIT_EVENTS | SDL_INIT_AUDIO |
+                                   SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD)) {
+                c->err = std::string("[Hinoki] SDL_InitSubSystem failed: ") + SDL_GetError();
+                c->ok = false;
+                return;
+            }
+            c->ok = true;
+        },
+        &ctx);
+    if (!ctx.ok) {
+        LOG_ERROR("{}", ctx.err);
+        flush_vita_log();
+        neo_hinoki_apple::log_line(ctx.err.c_str());
+        if (error_out)
+            *error_out = ctx.err;
         return false;
     }
     g_sdl_initialized = true;
@@ -400,6 +471,24 @@ int api_prepare(const NeoHinokiConfiguration *config, uint32_t /*timeout_ms*/,
             return 0;
         }
 
+        // Raise open-file limit above iOS's 256 default (games keep archives open).
+        {
+            rlimit limit{};
+            if (getrlimit(RLIMIT_NOFILE, &limit) == 0) {
+                const rlim_t wanted = std::min<rlim_t>(limit.rlim_max, 8192);
+                if (limit.rlim_cur < wanted) {
+                    const rlim_t before = limit.rlim_cur;
+                    limit.rlim_cur = wanted;
+                    if (setrlimit(RLIMIT_NOFILE, &limit) == 0)
+                        LOG_INFO("Open file limit raised from {} to {}",
+                                 static_cast<uint64_t>(before), static_cast<uint64_t>(wanted));
+                }
+            }
+        }
+
+        // Drop stale pref-path left by a previous container UUID across IPA reinstalls.
+        remove_stale_pref_path(storage_path);
+
         auto emuenv = std::make_unique<EmuEnvState>();
         Config cfg{};
         char arg0[] = "hinoki";
@@ -509,15 +598,16 @@ void run_session_loop(std::string title_id) {
         return;
     }
 
-    if (!ensure_sdl_headless()) {
-        emit_event("error", "SDL audio/input subsystem initialization failed");
-        g_running.store(false, std::memory_order_release);
-        return;
-    }
+    LOG_INFO("Starting PS Vita session loop for title '{}'", title_id);
+    flush_vita_log();
     v3k_pad_attach();
+    refresh_controllers(emuenv->ctrl, *emuenv);
     save_signal_handlers();
 
     bool launch_failed = false;
+    AppLaunchRequest next_request{};
+    next_request.app_path = title_id;
+    next_request.reason = AppLaunchReason::User;
     do {
         g_relaunch_requested.store(false, std::memory_order_release);
         g_stop_requested.store(false, std::memory_order_release);
@@ -530,55 +620,113 @@ void run_session_loop(std::string title_id) {
             restore_path = std::move(g_pending_restore_path);
             g_pending_restore_path.clear();
         }
+        if (!restore_path.empty()) {
+            next_request.app_path = title_id;
+            next_request.reason = AppLaunchReason::User;
+            next_request.restore_state_path = restore_path;
+        }
 
-        AppLaunchRequest request{};
-        request.app_path = title_id;
-        request.reason = AppLaunchReason::User;
-        request.restore_state_path = restore_path;
+        // Reserve guest address range before renderer/runtime allocation (matches main_ios.cpp).
+        if (!prereserve_guest_memory()) {
+            LOG_WARN("prereserve_guest_memory() returned false");
+            flush_vita_log();
+        }
+
+        AppLaunchRequest request = next_request;
+        next_request = AppLaunchRequest{};
+        next_request.app_path = title_id;
+        next_request.reason = AppLaunchReason::User;
 
         if (!session->begin_launch(request)) {
-            emit_event("error", "Failed to begin PS Vita launch for " + title_id);
-            launch_failed = true;
-            break;
-        }
-
-        if (!session->initialize_renderer(g_frame_host)) {
-            session->stop(app::AppSessionStopReason::LaunchFailure);
-            emit_event("error", "Failed to initialize PS Vita renderer");
-            launch_failed = true;
-            break;
-        }
-
-        if (!session->initialize_runtime()) {
-            session->stop(app::AppSessionStopReason::LaunchFailure);
-            emit_event("error", "Failed to initialize PS Vita runtime");
-            launch_failed = true;
-            break;
-        }
-
-        if (!session->load_and_run()) {
-            const std::string detail = !session->last_restore_error.empty()
-                ? session->last_restore_error
-                : ("Failed to load or start PS Vita title " + title_id);
-            session->stop(app::AppSessionStopReason::LaunchFailure);
+            const std::string detail = "Failed to begin PS Vita launch for " + request.app_path;
+            LOG_ERROR("{}", detail);
+            flush_vita_log();
             emit_event("error", detail);
             launch_failed = true;
             break;
         }
+        LOG_INFO("begin_launch ok for '{}'", request.app_path);
+        flush_vita_log();
+
+        if (!session->initialize_renderer(g_frame_host)) {
+            session->stop(app::AppSessionStopReason::LaunchFailure);
+            const std::string detail = "Failed to initialize PS Vita renderer";
+            LOG_ERROR("{}", detail);
+            flush_vita_log();
+            emit_event("error", detail);
+            launch_failed = true;
+            break;
+        }
+        LOG_INFO("initialize_renderer ok");
+        flush_vita_log();
+
+        if (!session->initialize_runtime()) {
+            session->stop(app::AppSessionStopReason::LaunchFailure);
+            const std::string detail = "Failed to initialize PS Vita runtime";
+            LOG_ERROR("{}", detail);
+            flush_vita_log();
+            emit_event("error", detail);
+            launch_failed = true;
+            break;
+        }
+        LOG_INFO("initialize_runtime ok");
+        flush_vita_log();
+
+        if (!session->load_and_run()) {
+            const std::string detail = !session->last_restore_error.empty()
+                ? session->last_restore_error
+                : ("Failed to load or start PS Vita title " + request.app_path);
+            session->stop(app::AppSessionStopReason::LaunchFailure);
+            LOG_ERROR("{}", detail);
+            flush_vita_log();
+            emit_event("error", detail);
+            launch_failed = true;
+            break;
+        }
+        LOG_INFO("load_and_run ok for '{}'", request.app_path);
+        flush_vita_log();
 
         {
             std::lock_guard<std::mutex> lock(g_mutex);
-            g_active_title_id = title_id;
+            g_active_title_id = request.app_path;
         }
-        ios::crash::session_started(title_id, emuenv->current_app_title);
+        ios::crash::session_started(request.app_path, emuenv->current_app_title);
 
         while (!g_stop_requested.load(std::memory_order_acquire) && !session->stop_requested()) {
             SDL_Event event;
             while (SDL_PollEvent(&event)) {
-                if (event.type == SDL_EVENT_QUIT) {
+                switch (event.type) {
+                case SDL_EVENT_QUIT:
+                    g_stop_requested.store(true, std::memory_order_release);
+                    break;
+                case SDL_EVENT_GAMEPAD_ADDED:
+                case SDL_EVENT_GAMEPAD_REMOVED:
+                    refresh_controllers(emuenv->ctrl, *emuenv);
+                    break;
+                case SDL_EVENT_WILL_ENTER_BACKGROUND:
+                    session->set_pause_reason(app::AppSessionPauseReason::Background, true);
+                    if (emuenv->renderer)
+                        emuenv->renderer->save_caches();
+                    break;
+                case SDL_EVENT_DID_ENTER_FOREGROUND:
+                    session->set_pause_reason(app::AppSessionPauseReason::Background, false);
+                    break;
+                default:
+                    break;
+                }
+            }
+            if (auto pending = emuenv->take_app_launch_request()) {
+                if (pending->reason == AppLaunchReason::ProcessExit) {
+                    LOG_INFO("PS Vita app requested process exit (code {})", pending->exit_code);
+                    flush_vita_log();
                     g_stop_requested.store(true, std::memory_order_release);
                     break;
                 }
+                LOG_INFO("PS Vita app requested in-process relaunch: '{}'", pending->self_path);
+                flush_vita_log();
+                next_request = std::move(*pending);
+                g_relaunch_requested.store(true, std::memory_order_release);
+                break;
             }
             touch_vsync_update(*emuenv);
             if (!session->is_running())
@@ -587,9 +735,11 @@ void run_session_loop(std::string title_id) {
         }
 
         const bool relaunch = g_relaunch_requested.load(std::memory_order_acquire);
+        LOG_INFO("Stopping PS Vita session for '{}' (relaunch={})", request.app_path, relaunch);
+        flush_vita_log();
         session->stop(relaunch ? app::AppSessionStopReason::Relaunch
                                : app::AppSessionStopReason::UserRequest);
-        ios::crash::session_ended_of(title_id);
+        ios::crash::session_ended_of(request.app_path);
         v3k_pad_release_all();
     } while (g_relaunch_requested.load(std::memory_order_acquire));
 
@@ -620,6 +770,12 @@ int api_boot_title(const char *title_id, uint32_t /*timeout_ms*/,
     }
     if (!ios::jit_available()) {
         copy_str(error, capacity, ios::jit_status_text());
+        return 0;
+    }
+    std::string sdl_err;
+    if (!ensure_sdl_headless(&sdl_err)) {
+        copy_str(error, capacity,
+                 sdl_err.empty() ? "SDL audio/input subsystem initialization failed" : sdl_err);
         return 0;
     }
     if (g_session_thread.joinable())
@@ -712,7 +868,11 @@ int api_get_stats(NeoHinokiStats *out) {
     if (!out || out->size < sizeof(NeoHinokiStats))
         return 0;
     out->reserved = 0;
-    out->guest_frames = g_guest_frames.load(std::memory_order_relaxed);
+    const uint64_t metal_swaps = g_guest_frames.load(std::memory_order_relaxed);
+    const uint64_t display_frames = g_emuenv
+        ? g_emuenv->display.frames_set.load(std::memory_order_relaxed)
+        : 0;
+    out->guest_frames = (metal_swaps > 0) ? metal_swaps : display_frames;
     out->sample_ns = uptime_ns();
     return 1;
 }

@@ -51,6 +51,18 @@ void set_screen_always_on(bool on) {
     });
 }
 
+void run_on_main_sync(void (*fn)(void *), void *ctx) {
+    if (!fn)
+        return;
+    if ([NSThread isMainThread]) {
+        fn(ctx);
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            fn(ctx);
+        });
+    }
+}
+
 void log_line(const char *msg) {
     NSLog(@"%s", msg ? msg : "");
 }
