@@ -33,6 +33,7 @@ extern "C" void neostation_dolphin_metal4_prof_snapshot(
     bool* gpu_ts_avail, uint64_t* gpu_ts_frames, uint64_t* gpu_stage_us_out6,
     uint64_t* gpu_wall_us, uint64_t* ad_tex, uint64_t* ad_ras, uint64_t* ad_other,
     uint64_t* dc_uber, uint64_t* barriers_dev_vis);
+extern "C" void neostation_dolphin_metal4_summary_line(char* out_buf, size_t out_cap);
 #pragma GCC visibility pop
 
 namespace
@@ -542,6 +543,23 @@ char* neostation_dolphin_performance_snapshot(void)
         const std::string hot_report = CIRProfiler::BuildSliceSampleReport(12, 4000);
         if (!hot_report.empty())
           Log("cir.hot_blocks", hot_report);
+      }
+    }
+    if (g_running.load(std::memory_order_relaxed) && neostation_dolphin_is_metal4_active())
+    {
+      static int64_t s_last_m4_summary_log_ms = 0;
+      if (s_last_m4_summary_log_ms == 0 || timestamp < s_last_m4_summary_log_ms)
+      {
+        s_last_m4_summary_log_ms = timestamp;
+      }
+      else if (timestamp - s_last_m4_summary_log_ms >= 30000)
+      {
+        s_last_m4_summary_log_ms = timestamp;
+        char m4_sum[256];
+        m4_sum[0] = '\0';
+        neostation_dolphin_metal4_summary_line(m4_sum, sizeof(m4_sum));
+        if (m4_sum[0] != '\0')
+          Log("m4.summary", m4_sum);
       }
     }
     NSString* cpu_core_label = is_jit_arm64
