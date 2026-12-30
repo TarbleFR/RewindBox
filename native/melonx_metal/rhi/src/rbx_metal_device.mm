@@ -2636,7 +2636,7 @@ rbx_metal_status_t rbx_metal_device_create(
         if (caps.supports_bc_formats == 0u) {
             std::shared_ptr<rbx_metal::BcTranscodeState> bcState = ctx->bcTranscode;
             std::shared_ptr<rbx_metal::AsyncDeviceState> warmAsync = ctx->asyncState;
-            id<MTLDevice> warmDev = device;
+            auto warmDev = device;
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                 if (!warmAsync || warmAsync->destroyed.load(std::memory_order_acquire)) return;
                 rbx_metal::EnsureBcTranscodePipelines(bcState, warmDev);
