@@ -458,9 +458,9 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private const ulong AotComfortableHeadroomBytes = 1024UL * 1024UL * 1024UL;
     private const ulong AotComfortableMaxDeviceAllocatedBytes = 900UL * 1024UL * 1024UL;
     private const ulong AotMaxDeviceAllocatedBytes = 700UL * 1024UL * 1024UL;
-    private const ulong AotSecondaryMaxDeviceAllocatedBytes = 512UL * 1024UL * 1024UL;
+    private const ulong AotSecondaryMaxDeviceAllocatedBytes = 800UL * 1024UL * 1024UL;
     private const ulong HighHeadroomMenuAvailableBytes = 2560UL * 1024UL * 1024UL;
-    private const ulong HighHeadroomMenuMaxDeviceBytes = 650UL * 1024UL * 1024UL;
+    private const ulong HighHeadroomMenuMaxDeviceBytes = 850UL * 1024UL * 1024UL;
     private const int MaxPendingAotStageQueue = 4096;
 
     private static ulong GetAotMaxDeviceAllocatedBytes()
@@ -505,7 +505,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             {
                 return false;
             }
-            return avail < 0 || avail >= 18;
+            if (HostMemoryBudget.AvailableBytes < HighHeadroomMenuAvailableBytes)
+            {
+                return false;
+            }
+            return avail < 0 || avail >= 14;
         }
         if (avail < 0) return true;
         // On 8 GiB iOS devices, heavy titles sit at 6-7% system availability while still keeping
@@ -702,12 +706,13 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         continue;
                     }
                     bool gameplay = _isGameplayActive?.Invoke() == true;
+                    bool inMenuFastLane = !gameplay || CanRunMenuStageAot();
                     if (gameplay && isStageOnly && !CanRunMenuStageAot())
                     {
                         skipUnderPressure = true;
                         break;
                     }
-                    long quietMs = gameplay ? 250L : 50L;
+                    long quietMs = inMenuFastLane ? 50L : 250L;
                     bool memAllowed = IsAotAllowedByMemory(isStageOnly, secondaryWorker: false);
                     if (isStageOnly && !memAllowed)
                     {
@@ -718,7 +723,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     }
                     if (HasHighPriorityCompile || !IsQuietSinceForeground(quietMs))
                     {
-                        if (_shutdownCts.Token.WaitHandle.WaitOne(50)) return;
+                        if (_shutdownCts.Token.WaitHandle.WaitOne(inMenuFastLane ? 15 : 50)) return;
                         continue;
                     }
                     if (memAllowed) break;
@@ -739,8 +744,8 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 if (didCompile)
                 {
                     consecutiveSkips = 0;
-                    bool gameplay = _isGameplayActive?.Invoke() == true;
-                    if (!gameplay)
+                    bool inMenuFastLane = _isGameplayActive?.Invoke() != true || CanRunMenuStageAot();
+                    if (inMenuFastLane)
                     {
                         if ((++consecutiveHits & 1) == 0)
                         {
@@ -2014,7 +2019,7 @@ internal sealed class MetalShaderCache : IDisposable
     public const int MaxRetainedAotPrograms = 768;
     public const int MaxRetainedAotProgramsHighHeadroom = 1280;
     private const ulong HighHeadroomMinAvailableBytes = 2560UL * 1024UL * 1024UL;
-    private const ulong HighHeadroomMaxDeviceBytes = 650UL * 1024UL * 1024UL;
+    private const ulong HighHeadroomMaxDeviceBytes = 850UL * 1024UL * 1024UL;
     public const int MaxRetainedAotStageOnlyPrograms = 128;
     public const int MaxRetainedAotStageOnlyProgramsHighHeadroom = 768;
     public int EffectiveMaxRetainedAotPrograms =>
@@ -2758,7 +2763,7 @@ internal sealed class MetalProgram : IProgram
         _vertexSpirvFallback = null;
     }
 
-    private unsafe bool TryProbeVertexStageCached(ReadOnlySpan<byte> vsSpirv, bool flipVertY, out uint firstVbSlot)
+    private unsafe bool TryProbeVertexStageCached(ReadOnlySpan<byte> vsSpirv, bool flipVertY, out uint firstVbSlot, bool enablePointSize = false)
     {
         fixed (byte* vsPtr = vsSpirv)
         fixed (byte* entryPtr = MainEntryUtf8)
@@ -2775,7 +2780,7 @@ internal sealed class MetalProgram : IProgram
                 PreciseMath = _preciseMath ? (byte)1 : (byte)0,
                 FlipVertY = flipVertY ? (byte)1 : (byte)0,
                 AllowDiscreteSets0To3 = 0,
-                Reserved0 = 0,
+                Reserved0 = enablePointSize ? MetalRhiNative.ShaderFlagEnablePointSize : (byte)0,
             };
             return MetalRhiNative.StageCacheProbe(_device, ref vsDesc, out firstVbSlot) == (int)RbxMetalStatus.Ok;
         }
@@ -2982,18 +2987,55 @@ internal sealed class MetalProgram : IProgram
         StageBytesLease fsLease = default;
         try
         {
-            // Zero-XPC gate: check StageDiskCache for either VS flip orientation before reading FS
-            // from SSD or invoking MTL4Compiler. Skips ~90% of unarchived programs in microseconds.
+            // Zero-XPC gate: check StageDiskCache for any matching VS variant (including EnablePointSize
+            // variants recorded in observed_pso_v2.manifest for Draw(Points) particle effects) before
+            // reading FS from SSD or invoking MTL4Compiler. Skips ~90% of unarchived programs in us.
             ReadOnlySpan<byte> vsSpan = vsLease.Span;
-            bool hasVsTrue = TryProbeVertexStageCached(vsSpan, flipVertY: true, out uint firstVbTrue);
-            bool hasVsFalse = false;
-            uint firstVbFalse = 0u;
-            if (!hasVsTrue)
+            Span<bool> vsProbed = stackalloc bool[4];
+            Span<bool> vsCached = stackalloc bool[4];
+            Span<uint> vsFirstVb = stackalloc uint[4];
+
+            MetalShaderCache.ObservedPsoEntry[] manifestEntries = null;
+            bool hasManifest = _hasStagePairKey && !_shaderCache.IsAotRetainedFull &&
+                               _shaderCache.TryGetObservedPsos(_stagePairKey, out manifestEntries, out _);
+
+            bool anyVsCached = false;
+            if (hasManifest && manifestEntries != null)
             {
-                hasVsFalse = TryProbeVertexStageCached(vsSpan, flipVertY: false, out firstVbFalse);
-                if (!hasVsFalse)
+                for (int mi = 0; mi < manifestEntries.Length; mi++)
                 {
-                    return false;
+                    var me = manifestEntries[mi];
+                    bool mFlip = me.FlipVertY != 0;
+                    bool mPoint = me.EnablePointSize != 0;
+                    int vIdx = GetVertexVariantIndex(mPoint, mFlip);
+                    if (!vsProbed[vIdx])
+                    {
+                        vsProbed[vIdx] = true;
+                        vsCached[vIdx] = TryProbeVertexStageCached(vsSpan, mFlip, out vsFirstVb[vIdx], enablePointSize: mPoint);
+                    }
+                    if (vsCached[vIdx]) anyVsCached = true;
+                }
+            }
+            int idxNoPtTrue = GetVertexVariantIndex(enablePointSize: false, flipVertY: true);
+            int idxNoPtFalse = GetVertexVariantIndex(enablePointSize: false, flipVertY: false);
+            if (!anyVsCached)
+            {
+                if (!vsProbed[idxNoPtTrue])
+                {
+                    vsProbed[idxNoPtTrue] = true;
+                    vsCached[idxNoPtTrue] = TryProbeVertexStageCached(vsSpan, flipVertY: true, out vsFirstVb[idxNoPtTrue]);
+                }
+                if (!vsCached[idxNoPtTrue])
+                {
+                    if (!vsProbed[idxNoPtFalse])
+                    {
+                        vsProbed[idxNoPtFalse] = true;
+                        vsCached[idxNoPtFalse] = TryProbeVertexStageCached(vsSpan, flipVertY: false, out vsFirstVb[idxNoPtFalse]);
+                    }
+                    if (!vsCached[idxNoPtFalse])
+                    {
+                        return false;
+                    }
                 }
             }
 
@@ -3005,45 +3047,21 @@ internal sealed class MetalProgram : IProgram
 
             ReadOnlySpan<byte> fsSpan = fsRef.HasValue ? fsLease.Span : ReadOnlySpan<byte>.Empty;
             bool archiveMatched = false;
-            bool matchedFlipVertY = hasVsTrue;
+            bool matchedFlipVertY = vsCached[idxNoPtTrue];
+            bool matchedPointSize = false;
             ProgramPipelineState st = default;
             List<MetalShaderCache.ObservedPsoEntry> matchedManifestEntries = null;
-            if (_hasStagePairKey && !_shaderCache.IsAotRetainedFull &&
-                _shaderCache.TryGetObservedPsos(_stagePairKey, out var manifestEntries, out _))
+            if (hasManifest && manifestEntries != null)
             {
-                bool probedFlipTrue = true;
-                bool probedFlipFalse = !hasVsTrue;
-                if (!hasVsTrue && hasVsFalse)
-                {
-                    probedFlipFalse = true;
-                }
                 for (int mi = 0; mi < manifestEntries.Length; mi++)
                 {
                     var me = manifestEntries[mi];
-                    if (me.EnablePointSize != 0) continue;
                     bool mFlip = me.FlipVertY != 0;
-                    bool mHasVs;
-                    if (mFlip)
-                    {
-                        if (!probedFlipTrue)
-                        {
-                            hasVsTrue = TryProbeVertexStageCached(vsSpan, flipVertY: true, out firstVbTrue);
-                            probedFlipTrue = true;
-                        }
-                        mHasVs = hasVsTrue;
-                    }
-                    else
-                    {
-                        if (!probedFlipFalse)
-                        {
-                            hasVsFalse = TryProbeVertexStageCached(vsSpan, flipVertY: false, out firstVbFalse);
-                            probedFlipFalse = true;
-                        }
-                        mHasVs = hasVsFalse;
-                    }
-                    if (!mHasVs) continue;
+                    bool mPoint = me.EnablePointSize != 0;
+                    int vIdx = GetVertexVariantIndex(mPoint, mFlip);
+                    if (!vsCached[vIdx]) continue;
                     RbxMetalRenderPipelineDesc mDesc = me.ToDesc(_shaderCache.NativeHandle);
-                    if (TryProbeArchivedRenderDesc(vsSpan, fsSpan, fsRef.HasValue, ref mDesc, mFlip, me.EnablePointSize != 0))
+                    if (TryProbeArchivedRenderDesc(vsSpan, fsSpan, fsRef.HasValue, ref mDesc, mFlip, mPoint))
                     {
                         matchedManifestEntries ??= new List<MetalShaderCache.ObservedPsoEntry>(manifestEntries.Length);
                         matchedManifestEntries.Add(me);
@@ -3052,26 +3070,35 @@ internal sealed class MetalProgram : IProgram
                 if (matchedManifestEntries != null && matchedManifestEntries.Count > 0)
                 {
                     matchedFlipVertY = matchedManifestEntries[0].FlipVertY != 0;
+                    matchedPointSize = matchedManifestEntries[0].EnablePointSize != 0;
                     archiveMatched = true;
                 }
             }
             if (!archiveMatched && _info.State.HasValue && !_shaderCache.IsAotRetainedFull)
             {
                 st = _info.State.Value;
-                if (hasVsTrue && TryProbeArchivedRenderStage(vsSpan, fsSpan, fsRef.HasValue, in st, flipVertY: true, firstVbTrue))
+                if (!vsProbed[idxNoPtTrue])
+                {
+                    vsProbed[idxNoPtTrue] = true;
+                    vsCached[idxNoPtTrue] = TryProbeVertexStageCached(vsSpan, flipVertY: true, out vsFirstVb[idxNoPtTrue]);
+                }
+                if (vsCached[idxNoPtTrue] && TryProbeArchivedRenderStage(vsSpan, fsSpan, fsRef.HasValue, in st, flipVertY: true, vsFirstVb[idxNoPtTrue]))
                 {
                     matchedFlipVertY = true;
+                    matchedPointSize = false;
                     archiveMatched = true;
                 }
                 else
                 {
-                    if (hasVsTrue)
+                    if (!vsProbed[idxNoPtFalse])
                     {
-                        hasVsFalse = TryProbeVertexStageCached(vsSpan, flipVertY: false, out firstVbFalse);
+                        vsProbed[idxNoPtFalse] = true;
+                        vsCached[idxNoPtFalse] = TryProbeVertexStageCached(vsSpan, flipVertY: false, out vsFirstVb[idxNoPtFalse]);
                     }
-                    if (hasVsFalse && TryProbeArchivedRenderStage(vsSpan, fsSpan, fsRef.HasValue, in st, flipVertY: false, firstVbFalse))
+                    if (vsCached[idxNoPtFalse] && TryProbeArchivedRenderStage(vsSpan, fsSpan, fsRef.HasValue, in st, flipVertY: false, vsFirstVb[idxNoPtFalse]))
                     {
                         matchedFlipVertY = false;
+                        matchedPointSize = false;
                         archiveMatched = true;
                     }
                 }
@@ -3088,21 +3115,29 @@ internal sealed class MetalProgram : IProgram
                     (avail < 0 || avail >= 9) &&
                     (!fsRef.HasValue || TryProbeFragmentStageCached(fsSpan)))
                 {
-                    bool stageFlip = hasVsTrue;
-                    _scheduler.EnqueueAotStage(() => RunAotStageOnlyHydrate(stageFlip));
+                    if (!vsProbed[idxNoPtTrue])
+                    {
+                        vsProbed[idxNoPtTrue] = true;
+                        vsCached[idxNoPtTrue] = TryProbeVertexStageCached(vsSpan, flipVertY: true, out vsFirstVb[idxNoPtTrue]);
+                    }
+                    if (vsCached[idxNoPtTrue] || vsCached[idxNoPtFalse])
+                    {
+                        bool stageFlip = vsCached[idxNoPtTrue];
+                        _scheduler.EnqueueAotStage(() => RunAotStageOnlyHydrate(stageFlip));
+                    }
                 }
                 return false;
             }
 
             // Confirmed Metal 4 archive hit: hydrate MTLLibrary (from SSD MSL, zero SPIRV-Cross)
-            // and look up the archived PSO outside _compileSync so QOS_CLASS_BACKGROUND never
+            // and look up the archived PSO outside _compileSync so QOS_CLASS_UTILITY never
             // priority-inverts RenderThread, then hold _compileSync only for the 1 us swap.
-            ulong vsHandle = 0;
-            ulong altVsHandle = 0;
-            RbxMetalShaderBinding[] altVsBindings = null;
-            uint altFirstVb = 0;
-            bool altVsNeedsSizes = false;
-            bool altFlipVertY = !matchedFlipVertY;
+            ulong[] vsHandles = new ulong[4];
+            RbxMetalShaderBinding[][] vsBindingsArr = new RbxMetalShaderBinding[4][];
+            uint[] vsFirstVbArr = new uint[4];
+            bool[] vsNeedsSizesArr = new bool[4];
+            bool[] vsCompiledTried = new bool[4];
+            int initVsIdx = GetVertexVariantIndex(enablePointSize: matchedPointSize, flipVertY: matchedFlipVertY);
             ulong fsHandle = 0;
             ulong pso = 0;
             bool retained = false;
@@ -3117,16 +3152,17 @@ internal sealed class MetalProgram : IProgram
                     return false;
                 }
 
+                vsCompiledTried[initVsIdx] = true;
                 if (!CompileSingleStage(
                         vsSpan,
                         RbxMetalShaderStage.Vertex,
-                        enablePointSize: false,
+                        enablePointSize: matchedPointSize,
                         flipVertY: matchedFlipVertY,
-                        out vsHandle,
-                        out RbxMetalShaderBinding[] vsBindings,
-                        out uint firstVb,
-                        out bool vsNeedsSizes,
-                        out _) || vsHandle == 0)
+                        out vsHandles[initVsIdx],
+                        out vsBindingsArr[initVsIdx],
+                        out vsFirstVbArr[initVsIdx],
+                        out vsNeedsSizesArr[initVsIdx],
+                        out _) || vsHandles[initVsIdx] == 0)
                 {
                     return true;
                 }
@@ -3172,15 +3208,15 @@ internal sealed class MetalProgram : IProgram
                 {
                     var me0 = matchedManifestEntries[0];
                     desc = me0.ToDesc(_shaderCache.NativeHandle);
-                    desc.VertexShader = vsHandle;
+                    desc.VertexShader = vsHandles[initVsIdx];
                     desc.FragmentShader = fsHandle;
                     desc.ArchiveOnlyFastLookup = 1;
                     key = BuildKeyFromDescAndClass(in desc, (RbxMetalTopologyClass)me0.TopologyClass, flipVertY: matchedFlipVertY, isMetal4: _shaderCache.IsMetal4);
                 }
                 else
                 {
-                    desc = BuildPipelineDescFromProgramState(in st, firstVb);
-                    desc.VertexShader = vsHandle;
+                    desc = BuildPipelineDescFromProgramState(in st, vsFirstVbArr[initVsIdx]);
+                    desc.VertexShader = vsHandles[initVsIdx];
                     desc.FragmentShader = fsHandle;
                     desc.BinaryArchive = _shaderCache.NativeHandle;
                     desc.ArchiveOnlyFastLookup = 1;
@@ -3195,40 +3231,35 @@ internal sealed class MetalProgram : IProgram
                         Volatile.Read(ref _nativeReady) == 0 &&
                         Volatile.Read(ref _compileClaimed) == 0)
                     {
-                        // Pre-create remaining observed PSOs (including the opposite FlipVertY orientation
-                        // when present in the manifest) BEFORE publishing _nativeReady=1 so Dispose/eviction
-                        // can never race or leak native handles.
+                        // Pre-create remaining observed PSOs (including opposite FlipVertY and EnablePointSize
+                        // particle variants recorded in the manifest) BEFORE publishing _nativeReady=1.
                         extraPsos = new List<(GraphicsPipelineKey, ulong)>(matchedManifestEntries.Count - 1);
-                        bool altVsTried = false;
                         for (int mi = 1; mi < matchedManifestEntries.Count; mi++)
                         {
                             var me = matchedManifestEntries[mi];
-                            if (me.EnablePointSize != 0) continue;
                             bool meFlip = me.FlipVertY != 0;
+                            bool mePoint = me.EnablePointSize != 0;
                             if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _nativeReady) != 0) break;
-                            ulong useVs = vsHandle;
-                            if (meFlip != matchedFlipVertY)
+                            int vIdx = GetVertexVariantIndex(enablePointSize: mePoint, flipVertY: meFlip);
+                            if (!vsCompiledTried[vIdx])
                             {
-                                if (!altVsTried)
+                                vsCompiledTried[vIdx] = true;
+                                if (!CompileSingleStage(
+                                        vsSpan,
+                                        RbxMetalShaderStage.Vertex,
+                                        enablePointSize: mePoint,
+                                        flipVertY: meFlip,
+                                        out vsHandles[vIdx],
+                                        out vsBindingsArr[vIdx],
+                                        out vsFirstVbArr[vIdx],
+                                        out vsNeedsSizesArr[vIdx],
+                                        out _))
                                 {
-                                    altVsTried = true;
-                                    if (!CompileSingleStage(
-                                            vsSpan,
-                                            RbxMetalShaderStage.Vertex,
-                                            enablePointSize: false,
-                                            flipVertY: altFlipVertY,
-                                            out altVsHandle,
-                                            out altVsBindings,
-                                            out altFirstVb,
-                                            out altVsNeedsSizes,
-                                            out _))
-                                    {
-                                        altVsHandle = 0;
-                                    }
+                                    vsHandles[vIdx] = 0;
                                 }
-                                if (altVsHandle == 0) continue;
-                                useVs = altVsHandle;
                             }
+                            ulong useVs = vsHandles[vIdx];
+                            if (useVs == 0) continue;
                             RbxMetalRenderPipelineDesc extraDesc = me.ToDesc(_shaderCache.NativeHandle);
                             extraDesc.VertexShader = useVs;
                             extraDesc.FragmentShader = fsHandle;
@@ -3261,30 +3292,20 @@ internal sealed class MetalProgram : IProgram
                                 _deferredStages != null &&
                                 Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
                             {
-                                int initVsIdx = GetVertexVariantIndex(enablePointSize: false, flipVertY: matchedFlipVertY);
-                                PrepareBindingLayout(vsBindings, out uint vsSetsMask, out uint vsTboSetsMask, out int[] vsSetOffsets);
-                                _vertexVariantBindings[initVsIdx] = vsBindings;
-                                _vertexVariantSetsMasks[initVsIdx] = vsSetsMask;
-                                _vertexVariantTboSetsMasks[initVsIdx] = vsTboSetsMask;
-                                _vertexVariantSetOffsets[initVsIdx] = vsSetOffsets;
-                                _vertexVariantFirstVbSlots[initVsIdx] = firstVb;
-                                _vertexVariantNeedsSizes[initVsIdx] = vsNeedsSizes;
-                                Volatile.Write(ref _initialVertexVariantIdx, initVsIdx);
-                                Volatile.Write(ref _vertexVariantHandles[initVsIdx], vsHandle);
-                                Volatile.Write(ref _vertexVariantAttempted[initVsIdx], 1);
-                                if (altVsHandle != 0)
+                                for (int vi = 0; vi < 4; vi++)
                                 {
-                                    int altVsIdx = GetVertexVariantIndex(enablePointSize: false, flipVertY: altFlipVertY);
-                                    PrepareBindingLayout(altVsBindings, out uint altVsSetsMask, out uint altVsTboSetsMask, out int[] altVsSetOffsets);
-                                    _vertexVariantBindings[altVsIdx] = altVsBindings;
-                                    _vertexVariantSetsMasks[altVsIdx] = altVsSetsMask;
-                                    _vertexVariantTboSetsMasks[altVsIdx] = altVsTboSetsMask;
-                                    _vertexVariantSetOffsets[altVsIdx] = altVsSetOffsets;
-                                    _vertexVariantFirstVbSlots[altVsIdx] = altFirstVb;
-                                    _vertexVariantNeedsSizes[altVsIdx] = altVsNeedsSizes;
-                                    Volatile.Write(ref _vertexVariantHandles[altVsIdx], altVsHandle);
-                                    Volatile.Write(ref _vertexVariantAttempted[altVsIdx], 1);
+                                    if (vsHandles[vi] == 0) continue;
+                                    PrepareBindingLayout(vsBindingsArr[vi], out uint vSetsMask, out uint vTboSetsMask, out int[] vSetOffsets);
+                                    _vertexVariantBindings[vi] = vsBindingsArr[vi];
+                                    _vertexVariantSetsMasks[vi] = vSetsMask;
+                                    _vertexVariantTboSetsMasks[vi] = vTboSetsMask;
+                                    _vertexVariantSetOffsets[vi] = vSetOffsets;
+                                    _vertexVariantFirstVbSlots[vi] = vsFirstVbArr[vi];
+                                    _vertexVariantNeedsSizes[vi] = vsNeedsSizesArr[vi];
+                                    Volatile.Write(ref _vertexVariantHandles[vi], vsHandles[vi]);
+                                    Volatile.Write(ref _vertexVariantAttempted[vi], 1);
                                 }
+                                Volatile.Write(ref _initialVertexVariantIdx, initVsIdx);
                                 _vertexDeclaresPointSize = vsRef.Value.Entry.DeclaresPointSize;
                                 _vertexStageKey = vsRef.Value.Key;
                                 _vertexStageEntry = vsRef.Value.Entry;
@@ -3343,8 +3364,10 @@ internal sealed class MetalProgram : IProgram
                 {
                     if (pso != 0) MetalRhiNative.PipelineDestroy(_device, pso);
                     if (fsHandle != 0) MetalRhiNative.ShaderDestroy(_device, fsHandle);
-                    if (altVsHandle != 0) MetalRhiNative.ShaderDestroy(_device, altVsHandle);
-                    if (vsHandle != 0) MetalRhiNative.ShaderDestroy(_device, vsHandle);
+                    for (int vi = 0; vi < 4; vi++)
+                    {
+                        if (vsHandles[vi] != 0) MetalRhiNative.ShaderDestroy(_device, vsHandles[vi]);
+                    }
                 }
             }
         }
