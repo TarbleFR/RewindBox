@@ -4245,10 +4245,22 @@ private:
         }
         if (!nBuf) return;
 
-        auto toEye = [](const CachedClipPos& p, float out[3]) {
-            out[0] = 1.333333f * p.x;
-            out[1] = p.y;
-            out[2] = 2.0f * std::max(p.w, 1e-4f);
+        bool useOrthoEye = false;
+        float orthoZScale = 1.0f;
+        float orthoZCenter = 0.0f;
+        float orthoBlobW = 1.0f;
+        auto toEye = [&](const CachedClipPos& p, float out[3]) {
+            const float w = std::max(p.w, 1e-4f);
+            if (useOrthoEye) {
+                const float iw = 1.0f / w;
+                out[0] = 1.333333f * p.x * iw;
+                out[1] = p.y * iw;
+                out[2] = orthoZScale * (p.z * iw - orthoZCenter) + 2.0f;
+            } else {
+                out[0] = 1.333333f * p.x;
+                out[1] = p.y;
+                out[2] = 2.0f * w;
+            }
         };
 
         // Pre-Pass 0: Deterministic consensus perspective depth fit (d = alpha + beta / w)
@@ -4557,6 +4569,129 @@ private:
             }
         }
 
+        // Theme 4: reconstruct orthographic / ultra-telephoto eye-space depth when perspective OLS fails
+        // (e.g., Flesaria, Nord where hero shadow disc & meshes share near-constant clip W).
+        if (activeVisualTheme_ == 4u && !useClearImage_ && uniforms_.useWBuffer == 0u && !hasZProjFitThisFrame_) {
+            uint32_t preBackdropTiles = 0u;
+            for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+                const DrawBatch& b = batches_[bi];
+                if (b.isShadowCaster && !b.wireframe &&
+                    batchMeta[bi].isFlatConstW && batchMeta[bi].isAxisAlignedQuad) {
+                    preBackdropTiles++;
+                }
+            }
+            if (preBackdropTiles >= 4u) {
+                bool foundTilted = false;
+                float bestDx = 0.0f, bestDy = 0.0f, bestDz = 0.0f;
+                float bestAvgNz = 0.0f, bestAvgW = 1.0f;
+                float bestMinNx = 0.0f, bestMaxNx = 0.0f, bestMinNy = 0.0f, bestMaxNy = 0.0f;
+
+                bool foundFlat = false;
+                float fbBestDx = 0.0f, fbAvgNz = 0.0f, fbAvgW = 1.0f;
+
+                for (const DrawBatch& b : batches_) {
+                    if (!b.blobShadowCandidate || b.vertexCount < 3u) continue;
+                    float minW = 1e30f, maxW = -1e30f;
+                    float minNx = 1e30f, maxNx = -1e30f;
+                    float minNy = 1e30f, maxNy = -1e30f;
+                    float minNz = 1e30f, maxNz = -1e30f;
+                    double sumW = 0.0, sumNz = 0.0;
+                    uint32_t cnt = 0u;
+                    const uint32_t end = b.firstVertex + b.vertexCount;
+                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                        const float w = clipPos[vi].w;
+                        if (w <= 1e-4f) continue;
+                        const float iw = 1.0f / w;
+                        const float nx = clipPos[vi].x * iw;
+                        const float ny = clipPos[vi].y * iw;
+                        const float nz = clipPos[vi].z * iw;
+                        minW = std::min(minW, w); maxW = std::max(maxW, w);
+                        minNx = std::min(minNx, nx); maxNx = std::max(maxNx, nx);
+                        minNy = std::min(minNy, ny); maxNy = std::max(maxNy, ny);
+                        minNz = std::min(minNz, nz); maxNz = std::max(maxNz, nz);
+                        sumW += double(w);
+                        sumNz += double(nz);
+                        cnt++;
+                    }
+                    if (cnt < 3u || (maxW - minW) > maxW * 0.0025f) continue;
+                    const float dx = 1.333333f * (maxNx - minNx);
+                    const float dy = maxNy - minNy;
+                    const float dz = maxNz - minNz;
+                    const float avgNz = float(sumNz / double(cnt));
+                    const float avgW = float(sumW / double(cnt));
+                    if (dx > 0.004f && dy > 0.002f && dz > 1e-6f && dx > bestDx) {
+                        foundTilted = true;
+                        bestDx = dx; bestDy = dy; bestDz = dz;
+                        bestAvgNz = avgNz; bestAvgW = avgW;
+                        bestMinNx = minNx; bestMaxNx = maxNx;
+                        bestMinNy = minNy; bestMaxNy = maxNy;
+                    } else if (dx > 0.004f && dy > 0.002f && dx > fbBestDx) {
+                        foundFlat = true;
+                        fbBestDx = dx; fbAvgNz = avgNz; fbAvgW = avgW;
+                    }
+                }
+
+                if (foundTilted) {
+                    const float sinT = std::clamp(bestDy / std::max(bestDx, 1e-5f), 0.25f, 0.92f);
+                    const float cosT = std::sqrt(std::max(1.0f - sinT * sinT, 0.08f));
+                    float candScale = std::clamp((bestDx * cosT) / bestDz, 0.25f, 8192.0f);
+                    const bool unclipped = (bestMinNx > -0.96f && bestMaxNx < 0.96f &&
+                                            bestMinNy > -0.96f && bestMaxNy < 0.96f);
+                    if (unclipped) {
+                        lastOrthoZScale_ = candScale;
+                        hasLastOrthoZScale_ = true;
+                    } else if (hasLastOrthoZScale_) {
+                        candScale = lastOrthoZScale_;
+                    }
+                    useOrthoEye = true;
+                    orthoZScale = candScale;
+                    orthoZCenter = bestAvgNz;
+                    orthoBlobW = bestAvgW;
+                } else if (foundFlat) {
+                    float heroMinNy = 1e30f, heroMaxNy = -1e30f;
+                    float heroMinNz = 1e30f, heroMaxNz = -1e30f;
+                    for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+                        const DrawBatch& b = batches_[bi];
+                        if (!b.isShadowCaster || b.wireframe || batchMeta[bi].isFlatConstW) continue;
+                        const uint32_t end = b.firstVertex + b.vertexCount;
+                        for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                            const float w = clipPos[vi].w;
+                            if (w < 0.75f * fbAvgW || w > 1.35f * fbAvgW) continue;
+                            const float iw = 1.0f / std::max(w, 1e-4f);
+                            const float ny = clipPos[vi].y * iw;
+                            const float nz = clipPos[vi].z * iw;
+                            heroMinNy = std::min(heroMinNy, ny); heroMaxNy = std::max(heroMaxNy, ny);
+                            heroMinNz = std::min(heroMinNz, nz); heroMaxNz = std::max(heroMaxNz, nz);
+                        }
+                    }
+                    if ((heroMaxNz - heroMinNz) > 1e-5f && (heroMaxNy - heroMinNy) > 0.01f) {
+                        orthoZScale = std::clamp((0.55f * (heroMaxNy - heroMinNy)) / (heroMaxNz - heroMinNz), 0.25f, 8192.0f);
+                        useOrthoEye = true;
+                        orthoZCenter = fbAvgNz;
+                        orthoBlobW = fbAvgW;
+                    }
+                }
+
+                if (useOrthoEye) {
+                    for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+                        DrawBatch& b = batches_[bi];
+                        if (!b.isShadowCaster || b.wireframe || !batchMeta[bi].isFlatConstW) continue;
+                        if (std::fabs(batchMeta[bi].avgW - orthoBlobW) > orthoBlobW * 0.25f) {
+                            b.isBackdropTile = true;
+                            b.isShadowCaster = false;
+                            backdropTileBatchesThisFrame_++;
+                            if (dstVerts) {
+                                const uint32_t end = b.firstVertex + b.vertexCount;
+                                for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                                    dstVerts[vi].polyFlags &= ~(1u << 20u);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Pass 1: Scale-invariant depth percentiles across opaque & strong-alpha translucent casters
         float maxW = 0.0f;
         float wP05 = 1.0f, wP50 = 4.0f, wP92 = 16.0f;
@@ -4587,7 +4722,7 @@ private:
                 std::nth_element(casterWs_.begin() + i50, casterWs_.begin() + i92, casterWs_.end());
                 wP92 = casterWs_[i92];
             }
-            sceneSpan = std::max(std::max(wP92 - wP05, wP50 * 0.15f), 1e-4f);
+            sceneSpan = useOrthoEye ? 1.0f : std::max(std::max(wP92 - wP05, wP50 * 0.15f), 1e-4f);
             lastCasterWRatioX1000_ = uint32_t(std::clamp((wP92 / std::max(wP05, 1e-4f)) * 1000.0f, 0.0f, 65535.0f));
         };
         recomputeCasterDepthStats();
@@ -5208,17 +5343,20 @@ private:
                 ? (!has3DGroundFloor_ ? 1.0008f : 1.004f)
                 : 1.015f;
         hasSunShadowThisFrame_ =
-            activeSunShadows_ && (finalCasterVerts >= 3u) && (wP92 > wP05 * minDepthRatio);
+            activeSunShadows_ && (finalCasterVerts >= 3u) &&
+            (useOrthoEye ? (finalCasterVerts >= 24u) : (wP92 > wP05 * minDepthRatio));
         bool isRpg3DEnvScene = false;
         float maxSpan = sceneSpan;
         float texelWorld = maxSpan / float(kSunShadowMapSize);
         float racingFocusMaxW = wP50 * 1.5f;
         if (hasSunShadowThisFrame_) {
-            const float focusMaxW = (activeVisualTheme_ == 1u)
-                ? std::min(maxW, std::max(wP05 * 3.6f, wP05 + sceneSpan * 0.14f))
-                : ((activeVisualTheme_ == 4u)
-                    ? std::min(maxW, std::max(wP92 * 1.20f, wP50 * 3.0f))
-                    : std::min(maxW, std::max(wP92 * 1.35f, wP50 * 4.0f)));
+            const float focusMaxW = useOrthoEye
+                ? (orthoBlobW * 1.50f)
+                : ((activeVisualTheme_ == 1u)
+                       ? std::min(maxW, std::max(wP05 * 3.6f, wP05 + sceneSpan * 0.14f))
+                       : ((activeVisualTheme_ == 4u)
+                              ? std::min(maxW, std::max(wP92 * 1.20f, wP50 * 3.0f))
+                              : std::min(maxW, std::max(wP92 * 1.35f, wP50 * 4.0f))));
             if (activeVisualTheme_ == 1u) {
                 racingFocusMaxW = focusMaxW;
             }
@@ -5247,6 +5385,41 @@ private:
                     if (w <= 1e-3f) return false;
                     const float d = std::clamp(projAlpha + projBeta / w, 0.0f, 1.0f);
                     cc[c] = {ex * 0.75f, ey, (2.0f * d - 1.0f) * w, w};
+                }
+                static constexpr int kTriIdx[6] = {0, 1, 2, 0, 2, 3};
+                const uint32_t firstCatcherVtx = uint32_t(vtxWrite);
+                for (int t = 0; t < 6; ++t) {
+                    const int ci = kTriIdx[t];
+                    Nds3DVertex& mv = dstVerts[vtxWrite++];
+                    mv.position[0] = cc[ci].x;
+                    mv.position[1] = cc[ci].y;
+                    mv.position[2] = cc[ci].z;
+                    mv.position[3] = cc[ci].w;
+                    mv.texCoord[0] = kSx[ci];
+                    mv.texCoord[1] = kSz[ci];
+                    mv.colorRgba8 = 0xFFFFFFFFu;
+                    mv.polyFlags = 0u;
+                    shadowCatcherClipPos_.push_back(cc[ci]);
+                }
+                shadowCatcherBatches_.push_back({firstCatcherVtx, 6u, viewportVal});
+                return true;
+            };
+
+            auto emitOrthoGroundPlaneQuad = [&](const float centerEye[3], float halfExtent, uint32_t viewportVal) -> bool {
+                if (!dstVerts || !useOrthoEye || orthoZScale <= 1e-4f || halfExtent <= 1e-4f || vtxWrite + 6u > totalBufVerts) {
+                    return false;
+                }
+                static constexpr float kSx[4] = {-1.0f, 1.0f, 1.0f, -1.0f};
+                static constexpr float kSz[4] = {-1.0f, -1.0f, 1.0f, 1.0f};
+                CachedClipPos cc[4];
+                for (int c = 0; c < 4; ++c) {
+                    const float ex = centerEye[0] + halfExtent * (kSx[c] * W_right[0] + kSz[c] * W_fwd[0]);
+                    const float ey = centerEye[1] + halfExtent * (kSx[c] * W_right[1] + kSz[c] * W_fwd[1]);
+                    const float ez = centerEye[2] + halfExtent * (kSx[c] * W_right[2] + kSz[c] * W_fwd[2]);
+                    cc[c] = {ex * 0.75f * orthoBlobW,
+                             ey * orthoBlobW,
+                             ((ez - 2.0f) / orthoZScale + orthoZCenter) * orthoBlobW,
+                             orthoBlobW};
                 }
                 static constexpr int kTriIdx[6] = {0, 1, 2, 0, 2, 3};
                 const uint32_t firstCatcherVtx = uint32_t(vtxWrite);
@@ -5367,9 +5540,11 @@ private:
                     const float ndcDx = maxNx - minNx;
                     const float ndcDy = maxNy - minNy;
                     const float ndcDiag = std::sqrt(ndcDx * ndcDx + ndcDy * ndcDy);
-                    const float maxBlobDiag = isTheme4Exp
-                        ? std::max(sceneSpan * 0.28f, mW * 0.95f)
-                        : std::max(sceneSpan * 0.16f, mW * 0.42f);
+                    const float maxBlobDiag = useOrthoEye
+                        ? 0.85f
+                        : (isTheme4Exp
+                               ? std::max(sceneSpan * 0.28f, mW * 0.95f)
+                               : std::max(sceneSpan * 0.16f, mW * 0.42f));
                     const float maxBlobNdcDiag = isTheme4Exp ? 0.60f : 0.55f;
                     const bool blobLooksHorizontal = isTheme4Exp
                         ? (std::fabs(bNx) < 0.60f && bNy > 0.08f && bNz < 0.30f && bNz > -0.997f)
@@ -5377,6 +5552,14 @@ private:
                     const float minUpDot = has3DGroundFloor_ ? 0.82f : (isTheme4Exp ? 0.48f : 0.65f);
                     const bool orientOk = (upDot >= minUpDot) || (isTheme4Exp && blobLooksHorizontal);
                     const bool sizeOk = (diag > 1e-5f && diag <= maxBlobDiag && ndcDiag <= maxBlobNdcDiag);
+                    if (useOrthoEye && !orientOk && sizeOk) {
+                        if (emitOrthoGroundPlaneQuad(mEye, std::max(diag * 7.0f, 0.35f), b.viewportVal)) {
+                            b.suppressBlobShadow = true;
+                            b.isShadowCaster = false;
+                            b.isTranslucentCaster = false;
+                        }
+                        continue;
+                    }
                     if (!orientOk || !sizeOk) continue;
 
                     const float invMW = 1.0f / std::max(mW, 1e-4f);
@@ -5493,7 +5676,7 @@ private:
 
                 // Theme 4 RPG fallback: pure 2D pre-rendered room with no detected blob or shadow volume.
                 if (activeVisualTheme_ == 4u && !has3DGroundFloor_ && !useClearImageShadowCatcher_ &&
-                    shadowCatcherBatches_.empty() && hasZProjFitThisFrame_ && finalCasterVerts >= 24u) {
+                    shadowCatcherBatches_.empty() && (hasZProjFitThisFrame_ || useOrthoEye) && finalCasterVerts >= 24u) {
                     float minR = 1e30f, maxR = -1e30f;
                     float minUp = 1e30f, maxUp = -1e30f;
                     float minF = 1e30f, maxF = -1e30f;
@@ -5534,8 +5717,12 @@ private:
                         };
                         const float halfExt = std::max(
                             0.5f * std::max(maxR - minR, maxF - minF) + (maxUp - minUp) * 2.2f,
-                            wP50 * 0.35f);
-                        emitGroundPlaneQuad(footCenter, halfExt, vpVal);
+                            useOrthoEye ? 0.35f : (wP50 * 0.35f));
+                        if (useOrthoEye) {
+                            emitOrthoGroundPlaneQuad(footCenter, halfExt, vpVal);
+                        } else {
+                            emitGroundPlaneQuad(footCenter, halfExt, vpVal);
+                        }
                     }
                 }
             }
@@ -5942,11 +6129,15 @@ private:
                              ((activeVisualTheme_ == 1u) ? 8u : 0u) |
                              (activeBillboardModels_ ? 16u : 0u) |
                              (enableVertexAoAtten ? 32u : 0u) |
-                             (isRpg3DEnvScene ? 64u : 0u);
+                             (isRpg3DEnvScene ? 64u : 0u) |
+                             (useOrthoEye ? 128u : 0u);
         // Scale-invariant camera-distance falloff: exclude distant sky/hills/backdrop from shadow & lighting tint.
         float farStart = wP50 * 1.85f;
         float farEnd = wP50 * 3.40f;
-        if (activeVisualTheme_ == 1u) {
+        if (useOrthoEye) {
+            farStart = 1e5f;
+            farEnd = 2e5f;
+        } else if (activeVisualTheme_ == 1u) {
             farStart = racingFocusMaxW * 0.65f;
             farEnd = racingFocusMaxW * 1.10f;
         } else if (activeVisualTheme_ == 2u) {
@@ -5970,8 +6161,8 @@ private:
         enhUniforms_.farStartW = std::max(farStart, 1e-4f);
         enhUniforms_.farEndW = std::max(farEnd, enhUniforms_.farStartW * 1.15f + 1e-3f);
         enhUniforms_.tunnelBlend = (activeVisualTheme_ == 1u) ? smoothTunnelBlend_ : 0.0f;
-        enhUniforms_.depthProj[0] = projAlpha;
-        enhUniforms_.depthProj[1] = projBeta;
+        enhUniforms_.depthProj[0] = useOrthoEye ? orthoZScale : projAlpha;
+        enhUniforms_.depthProj[1] = useOrthoEye ? orthoZCenter : projBeta;
         enhUniforms_.depthProj[2] = (uniforms_.useWBuffer != 0u) ? 1.0f : 0.0f;
         enhUniforms_.depthProj[3] = useClearImage_ ? 0.9992f : std::max(uniforms_.clearDepth - 1e-4f, 0.0f);
     }
@@ -6799,6 +6990,8 @@ private:
     bool hasSmoothGroundUp_ = false;
     float lastExpGroundUp_[3] = {0.0f, 0.643f, -0.766f};
     bool hasLastExpGroundUp_ = false;
+    float lastOrthoZScale_ = 16.0f;
+    bool hasLastOrthoZScale_ = false;
     float smoothShadowSpan_ = 0.0f;
     float shadowSpanBucket_ = 0.0f;
     uint32_t shadowSpanShrinkFrames_ = 0u;

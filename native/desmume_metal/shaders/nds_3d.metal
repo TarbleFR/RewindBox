@@ -2143,8 +2143,15 @@ struct Nds3DEnhanceUniforms {
     float4   depthProj;   // offset 144 (16 B): x = projAlpha (Z-buf), y = projBeta (Z-buf), z = useWBuffer, w = skyDepthCutoff
 };
 
-static inline float3 nds3d_eye_pos(float4 clipPos) {
-    return float3(1.333333f * clipPos.x, clipPos.y, 2.0f * max(clipPos.w, 1e-4f));
+static inline float3 nds3d_eye_pos(float4 clipPos, constant Nds3DEnhanceUniforms& enh) {
+    const float w = max(clipPos.w, 1e-4f);
+    if ((enh.flags & 128u) != 0u) {
+        const float iw = 1.0f / w;
+        return float3(1.333333f * clipPos.x * iw,
+                      clipPos.y * iw,
+                      enh.depthProj.x * (clipPos.z * iw - enh.depthProj.y) + 2.0f);
+    }
+    return float3(1.333333f * clipPos.x, clipPos.y, 2.0f * w);
 }
 
 struct Nds3DSunVOut {
@@ -2164,7 +2171,7 @@ vertex Nds3DSunVOut nds3d_shadow_depth_vertex(uint vid [[vertex_id]],
         o.polyFlags = 0u;
         return o;
     }
-    float4 sp = enh.sunVP * float4(nds3d_eye_pos(v.position), 1.0f);
+    float4 sp = enh.sunVP * float4(nds3d_eye_pos(v.position, enh), 1.0f);
     // Depth pancaking: clamp vertices closer than sun near plane so tall roofs/trees never clip
     sp.z = max(sp.z, 0.0f);
     Nds3DSunVOut o;
@@ -2208,7 +2215,7 @@ vertex Nds3DShadowCatcherVOut nds3d_shadow_catcher_vertex(
     const Nds3DVertex v = verts[vid];
     Nds3DShadowCatcherVOut o;
     o.position = float4(v.position.x, v.position.y, 0.5f * (v.position.z + v.position.w), v.position.w);
-    const float3 eyePos = nds3d_eye_pos(v.position);
+    const float3 eyePos = nds3d_eye_pos(v.position, enh);
     const float3 Esh = eyePos + enh.groundUp.xyz * (enh.params.w * 0.65f) + enh.sunDir.xyz * (enh.params.w * 0.45f);
     const float3 sp = (enh.sunVP * float4(Esh, 1.0f)).xyz;
     o.sunUvZ = float3(sp.x * 0.5f + 0.5f, 0.5f - sp.y * 0.5f, sp.z - 0.00045f);
@@ -2389,7 +2396,7 @@ vertex Nds3DVOutEnh nds3d_geometry_vertex_enh(uint vid [[vertex_id]],
     }
     o.color = half4(half3(vc), half(float(v.color.a) * (1.0f / 255.0f)));
     o.clipW = v.position.w;
-    const float3 eyePos = nds3d_eye_pos(v.position);
+    const float3 eyePos = nds3d_eye_pos(v.position, enh);
     const char4 pn = smoothNormals[vid];
     const float3 snRaw = float3(pn.xyz) * (1.0f / 127.0f);
     const float snLenSq = dot(snRaw, snRaw);
