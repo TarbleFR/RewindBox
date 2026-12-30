@@ -1193,6 +1193,7 @@ void PipelineCache::PrewarmFromManifest() {
     // Compile all vertex shaders first at high priority so every VS library is ready immediately
     // for both specialized PSOs and AOT lit 3D fallbacks across boot and door transitions.
     for (auto& vs_e : vs_entries) {
+        vs_e->queued.store(true, std::memory_order_release);
         workers.QueueWork([this, entry = std::move(vs_e)]() {
             EnsureWorkerUserInitiatedQoS();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
@@ -1937,6 +1938,7 @@ void PipelineCache::TrimTransientMemory() {
                             e->msl_source = std::move(src);
                             e->has_source.store(true, std::memory_order_release);
                             e->started.store(false, std::memory_order_release);
+                            e->queued.store(false, std::memory_order_release);
                             e->ready.store(false, std::memory_order_release);
                         }
                     }
@@ -2370,9 +2372,22 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     }
 
     if (!entry->ready.load(std::memory_order_acquire)) {
-        // Compile VS immediately on the dedicated non-blocked foreground slot so current_vs is
-        // always ready before BindPipeline() and AOT lit 3D fallbacks never silently return nil.
-        EnsureVertexCompiled(entry, false);
+        if (async_shaders) {
+            // Queue cold VS Metal 4 library compilation asynchronously at USER_INITIATED QoS so
+            // AzaharMetal.Emu never stalls 80-850 ms mid-gameplay on new vertex shaders.
+            // Any must_wait PSO still compiles the VS synchronously inside BindPipeline(), and
+            // warm manifest VS remain prewarmed at boot for AOT lit 3D fallbacks.
+            if (!entry->started.load(std::memory_order_acquire) &&
+                !entry->queued.exchange(true, std::memory_order_acq_rel)) {
+                workers.QueueWork([this, vs_entry = entry]() {
+                    EnsureWorkerUserInitiatedQoS();
+                    if (stop_prewarm.load(std::memory_order_acquire)) return;
+                    EnsureVertexCompiled(vs_entry, true);
+                });
+            }
+        } else {
+            EnsureVertexCompiled(entry, false);
+        }
     }
     if (entry->failed.load(std::memory_order_acquire)) {
         current_vs_color_alpha_map = {};
@@ -3963,11 +3978,24 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
         auto finish_pso_build = [this, key, is_m4, st, pso_entry, vs_ref, fs_ref, is_trivial,
                                  color_fmt, depth_fmt, stencil_fmt, archivable,
                                  uses_fb_fetch](bool is_async) {
-            if (vs_ref && !is_trivial) {
-                EnsureVertexCompiled(vs_ref, is_async);
-            }
-            if (fs_ref) {
+            const bool defer_vs_wait =
+                vs_ref && !is_trivial && fs_ref &&
+                !vs_ref->ready.load(std::memory_order_acquire) &&
+                (vs_ref->started.load(std::memory_order_acquire) ||
+                 vs_ref->queued.load(std::memory_order_acquire)) &&
+                !fs_ref->ready.load(std::memory_order_acquire);
+            if (defer_vs_wait) {
+                // Overlap FS compilation with the in-flight VS compile on a peer worker instead
+                // of sleeping idle on vs_ref->compile_cv before starting FS codegen.
                 EnsureFragmentCompiled(fs_ref, is_async);
+                EnsureVertexCompiled(vs_ref, is_async);
+            } else {
+                if (vs_ref && !is_trivial) {
+                    EnsureVertexCompiled(vs_ref, is_async);
+                }
+                if (fs_ref) {
+                    EnsureFragmentCompiled(fs_ref, is_async);
+                }
             }
             id<MTLRenderPipelineState> built = nil;
             if (is_m4) {
@@ -4142,9 +4170,12 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
             // produces bright flashes. Opaque lit 3D geometry uses the AOT bloom-safe lit fallback
             // (supporting tex0, tex1 when tex0=Shadow2D, or untextured) so characters, rooms, and
             // door transitions never go pitch black while the exact PSO compiles.
+            const bool vs_ready =
+                is_trivial || (vs_ref && vs_ref->ready.load(std::memory_order_acquire));
             const bool allow_async_fallback =
-                !st.is_shadow_rendering && !uses_fb_fetch && !st.blending.blend_enable &&
-                fallback_has_albedo && (uses_lighting || !fallback_alpha_test || is_single_or_notex);
+                vs_ready && !st.is_shadow_rendering && !uses_fb_fetch &&
+                !st.blending.blend_enable && fallback_has_albedo &&
+                (uses_lighting || !fallback_alpha_test || is_single_or_notex);
             if (!active_pso && allow_async_fallback) {
                 active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
                                                          fb_mode, fallback_alpha_test, false);
