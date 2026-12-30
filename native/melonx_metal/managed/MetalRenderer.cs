@@ -46,7 +46,6 @@ internal sealed class MetalRenderer : IRenderer
     private long _lastMemSummaryTick;
     private long _lastArchiveCheckpointTick;
     private long _lastPauseCompactTick;
-    private long _lastComputeWriteCommitTicks;
     private long _lastBufferCopyCommitTicks;
     private long _lastCounterPollTicks;
     private int _mathModeLogged;
@@ -692,40 +691,24 @@ internal sealed class MetalRenderer : IRenderer
         }
         else if (!strict && _pipeline.IsRenderPassActive)
         {
-            // Never split an open TBDR pass for non-strict WaitForIdle syncs; defer commit to
-            // render-pass end when a runtime-writable Compute+StorageWrite is pending (>= 0.5 ms).
+            // Never split an open TBDR pass for non-strict WaitForIdle syncs; always defer commit
+            // to natural render-pass end when a runtime-writable Compute+StorageWrite is pending.
             if (_pipeline.HasPendingComputeWrite)
             {
-                long nowCompute = Stopwatch.GetTimestamp();
-                long lastComputeCommit = Volatile.Read(ref _lastComputeWriteCommitTicks);
-                long minComputeWriteInterval = Stopwatch.Frequency / 2000L; // 0.5 ms decoupled pacing
-                if (lastComputeCommit == 0 || (nowCompute - lastComputeCommit) >= minComputeWriteInterval)
-                {
-                    flushMode = 2;
-                }
+                flushMode = 2;
             }
         }
         else if (!strict && !_pipeline.IsRenderPassActive)
         {
-            // Commit true DMA texture-to-buffer readback copies immediately before the next 3D
-            // pass queues behind them. Pace runtime-writable Compute+StorageWrite at 0.5 ms so guest
-            // CPU waits don't merge behind the next 3D render pass; keep decoupled non-strict
+            // Commit true DMA texture-to-buffer readback copies and runtime-writable
+            // Compute+StorageWrite immediately before the next 3D pass queues behind them
+            // (eliminating 5-15 ms guest CPU waits on SSBU skinning/collision SSBOs when
+            // back-to-back WaitForIdle syncs fall inside 0.5 ms); keep decoupled non-strict
             // CopyBuffer pacing at 2 ms using its own timestamp.
-            if (_pipeline.HasPendingReadbackCopy)
+            if (_pipeline.HasPendingReadbackCopy || _pipeline.HasPendingComputeWrite)
             {
                 flushNow = true;
                 flushMode = 1;
-            }
-            else if (_pipeline.HasPendingComputeWrite)
-            {
-                long nowCompute = Stopwatch.GetTimestamp();
-                long lastComputeCommit = Volatile.Read(ref _lastComputeWriteCommitTicks);
-                long minComputeWriteInterval = Stopwatch.Frequency / 2000L; // 0.5 ms decoupled pacing
-                if (lastComputeCommit == 0 || (nowCompute - lastComputeCommit) >= minComputeWriteInterval)
-                {
-                    flushNow = true;
-                    flushMode = 1;
-                }
             }
             else if (_pipeline.HasPendingBufferCopy)
             {
@@ -740,7 +723,6 @@ internal sealed class MetalRenderer : IRenderer
                 }
             }
         }
-        bool hadPendingComputeWrite = _pipeline.HasPendingComputeWrite;
         if (flushMode == 1)
         {
             _pipeline.EndActiveRenderPass();
@@ -748,19 +730,16 @@ internal sealed class MetalRenderer : IRenderer
         MetalRhiNative.SyncSignal(_device, id, flushMode);
         if (flushMode == 1)
         {
-            if (hadPendingComputeWrite)
-            {
-                Volatile.Write(ref _lastComputeWriteCommitTicks, Stopwatch.GetTimestamp());
-            }
             _pipeline.NotifyCommandBufferCommitted();
         }
         else if (flushMode == 2)
         {
+            _pipeline.MarkPendingUnsignaledSync();
             _pipeline.MarkUrgentFlushOnPassEnd();
-            if (hadPendingComputeWrite)
-            {
-                Volatile.Write(ref _lastComputeWriteCommitTicks, Stopwatch.GetTimestamp());
-            }
+        }
+        else
+        {
+            _pipeline.MarkPendingUnsignaledSync();
         }
         if (_counterPool.HasPending)
         {

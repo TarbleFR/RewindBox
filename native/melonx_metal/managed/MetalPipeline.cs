@@ -32,6 +32,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool _renderPassActive;
     private bool _hasPendingReadbackCopy;
     private bool _hasPendingComputeWrite;
+    private bool _hasPendingUnsignaledSync;
     private int _urgentFlushOnPassEnd;
     private bool _hasPendingBufferCopy;
     private int _frameDrawCount;
@@ -540,6 +541,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     internal bool IsRenderPassActive => Volatile.Read(ref _renderPassActive);
     internal bool HasPendingReadbackCopy => Volatile.Read(ref _hasPendingReadbackCopy);
     internal bool HasPendingComputeWrite => Volatile.Read(ref _hasPendingComputeWrite);
+    internal void MarkPendingUnsignaledSync() => Volatile.Write(ref _hasPendingUnsignaledSync, true);
     internal void MarkUrgentFlushOnPassEnd() => Volatile.Write(ref _urgentFlushOnPassEnd, 1);
     internal bool HasPendingBufferCopy => Volatile.Read(ref _hasPendingBufferCopy);
     internal long LastCommitTicks => Volatile.Read(ref _lastCommitTicks);
@@ -567,6 +569,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         Volatile.Write(ref _renderPassActive, false);
         Volatile.Write(ref _hasPendingReadbackCopy, false);
         Volatile.Write(ref _hasPendingComputeWrite, false);
+        Volatile.Write(ref _hasPendingUnsignaledSync, false);
         Volatile.Write(ref _urgentFlushOnPassEnd, 0);
         Volatile.Write(ref _hasPendingBufferCopy, false);
         Volatile.Write(ref _lastCommitTicks, Stopwatch.GetTimestamp());
@@ -668,6 +671,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (!_hasPendingComputeWrite &&
             !_hasPendingReadbackCopy &&
             !_hasPendingBufferCopy &&
+            !_hasPendingUnsignaledSync &&
             Volatile.Read(ref _urgentFlushOnPassEnd) == 0)
         {
             return false;
