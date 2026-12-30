@@ -103822,10 +103822,10 @@ index 0000000..a44594c
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
 new file mode 100644
-index 0000000..1b5750e
+index 0000000..6b02641
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-@@ -0,0 +1,1702 @@
+@@ -0,0 +1,1706 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer (see MTLGSRender.h): device, frames, rings, presentation.
 +// The draw path is in MTLDraw.cpp, vertex and index uploads in MTLVertexBuffers.cpp.
@@ -105107,10 +105107,14 @@ index 0000000..1b5750e
 +		}
 +
 +		// Rare fallback: a concurrent RSX mutation changed the section while waiting; let RSX flush synchronously once.
-+		request = flush_request{};
-+		request.is_writing = is_writing;
 +		request.section_data = std::move(deferred_data);
++		request.replay = false;
++		request.is_writing = is_writing;
++		request.fault_address = 0;
 +		request.allow_deferred = false;
++		request.deferred_guest_flush = false;
++		request.wait_fence = 0;
++		request.handled = false;
 +	}
 +
 +	return true;
@@ -111210,7 +111214,7 @@ index 0000000..4a2cbd0
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
 new file mode 100644
-index 0000000..692bf3f
+index 0000000..862fe98
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
 @@ -0,0 +1,686 @@
@@ -111562,7 +111566,7 @@ index 0000000..692bf3f
 +		{
 +			const auto& record = m_query_records[payload.query->driver_handle];
 +			if (record.has_data && record.last_fence > m_commands.last_submitted() &&
-+				vm::check_addr(ref_addr, 0, sizeof(CellGcmReportData)) &&
++				vm::check_addr(ref_addr, 0, static_cast<u32>(sizeof(CellGcmReportData))) &&
 +				vm::get_super_ptr<CellGcmReportData>(ref_addr)->value == 0u)
 +			{
 +				need_flush = true;

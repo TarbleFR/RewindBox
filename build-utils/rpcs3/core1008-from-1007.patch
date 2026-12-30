@@ -154,10 +154,10 @@ index 33abdc9..cc2bae1 100644
  		bool flush_all(commandbuffer_type& cmd, thrashed_set& data, std::function<void()> on_data_transfer_completed = {}, Args&&... extras)
  		{
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-index 6a1e0de..1b5750e 100644
+index 6a1e0de..6b02641 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-@@ -1209,32 +1209,83 @@ bool MTLGSRender::post_flush_request(flush_request&& request)
+@@ -1209,32 +1209,87 @@ bool MTLGSRender::post_flush_request(flush_request&& request)
  	// its vm lock held (M4 review).
  	vm::temporary_unlock();
  
@@ -250,17 +250,21 @@ index 6a1e0de..1b5750e 100644
 +		}
 +
 +		// Rare fallback: a concurrent RSX mutation changed the section while waiting; let RSX flush synchronously once.
-+		request = flush_request{};
-+		request.is_writing = is_writing;
 +		request.section_data = std::move(deferred_data);
++		request.replay = false;
++		request.is_writing = is_writing;
++		request.fault_address = 0;
 +		request.allow_deferred = false;
++		request.deferred_guest_flush = false;
++		request.wait_fence = 0;
++		request.handled = false;
 +	}
 +
 +	return true;
  }
  
  bool MTLGSRender::on_access_violation(u32 address, bool is_writing)
-@@ -1352,6 +1403,7 @@ bool MTLGSRender::flush_pending_requests()
+@@ -1352,6 +1407,7 @@ bool MTLGSRender::flush_pending_requests()
  	m_flush_queue.remove_if([](auto& q) { return q.received.load(); });
  
  	bool flushed = false;
@@ -268,7 +272,7 @@ index 6a1e0de..1b5750e 100644
  	for (auto& q : m_flush_queue)
  	{
  		if (q.processed.load())
-@@ -1366,9 +1418,16 @@ bool MTLGSRender::flush_pending_requests()
+@@ -1366,9 +1422,16 @@ bool MTLGSRender::flush_pending_requests()
  #endif
  		if (q.replay)
  		{
@@ -288,7 +292,7 @@ index 6a1e0de..1b5750e 100644
  			if (result.invalidate_samplers)
  			{
  				std::lock_guard sampler_lock(m_sampler_mutex);
-@@ -1376,17 +1435,65 @@ bool MTLGSRender::flush_pending_requests()
+@@ -1376,17 +1439,65 @@ bool MTLGSRender::flush_pending_requests()
  				// Core 978: same scoped TEXMEMO660 invalidation invariant as on_access_violation().
  			}
  			q.handled = result.violation_handled;
@@ -372,7 +376,7 @@ index 5481cf2..13d7c9f 100644
  		atomic_t<bool> processed = false;
  		atomic_t<bool> received = false;
 diff --git a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
-index 26d48b4..692bf3f 100644
+index 26d48b4..862fe98 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
 +++ b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
 @@ -5,6 +5,7 @@
@@ -398,7 +402,7 @@ index 26d48b4..692bf3f 100644
 +		{
 +			const auto& record = m_query_records[payload.query->driver_handle];
 +			if (record.has_data && record.last_fence > m_commands.last_submitted() &&
-+				vm::check_addr(ref_addr, 0, sizeof(CellGcmReportData)) &&
++				vm::check_addr(ref_addr, 0, static_cast<u32>(sizeof(CellGcmReportData))) &&
 +				vm::get_super_ptr<CellGcmReportData>(ref_addr)->value == 0u)
 +			{
 +				need_flush = true;
