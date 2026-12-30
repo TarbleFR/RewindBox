@@ -879,6 +879,14 @@ void ReleaseRingPoolsLocked(
     uint64_t *outReclaimedBytes) {
     if (!ctx) return;
     uint64_t reclaimed = 0ull;
+    const bool purgeReleasedEmpty =
+        includeActive && keepFreeCount == 0u &&
+        !ctx->residencySet && !ctx->recentResidencySet && !ctx->transientResidencySet;
+    auto markRingBufferEmpty = [&](id<MTLBuffer> buf) {
+        if (purgeReleasedEmpty && buf && buf.heap == nil && buf.storageMode != MTLStorageModeMemoryless) {
+            [buf setPurgeableState:MTLPurgeableStateEmpty];
+        }
+    };
     ReclaimCompletedRingChunksLocked(ctx, includeActive);
 
     if (includeActive) {
@@ -897,6 +905,7 @@ void ReleaseRingPoolsLocked(
                 ctx->argRingFree.push_back(b);
             } else {
                 UntrackResidencyResourceLocked(ctx, b, len);
+                markRingBufferEmpty(b);
                 reclaimed += len;
             }
         }
@@ -916,6 +925,7 @@ void ReleaseRingPoolsLocked(
                 ctx->uploadRingFree.push_back(b);
             } else {
                 UntrackResidencyResourceLocked(ctx, b, len);
+                markRingBufferEmpty(b);
                 reclaimed += len;
             }
         }
@@ -933,6 +943,7 @@ void ReleaseRingPoolsLocked(
                 ctx->privateScratchRingFree.push_back(b);
             } else {
                 UntrackResidencyResourceLocked(ctx, b, len);
+                markRingBufferEmpty(b);
                 reclaimed += len;
             }
         }
@@ -944,6 +955,7 @@ void ReleaseRingPoolsLocked(
         if (b) {
             uint64_t len = static_cast<uint64_t>([b length]);
             UntrackResidencyResourceLocked(ctx, b, len);
+            markRingBufferEmpty(b);
             reclaimed += len;
         }
     }
@@ -953,6 +965,7 @@ void ReleaseRingPoolsLocked(
         if (b) {
             uint64_t len = static_cast<uint64_t>([b length]);
             UntrackResidencyResourceLocked(ctx, b, len);
+            markRingBufferEmpty(b);
             reclaimed += len;
         }
     }
@@ -962,6 +975,7 @@ void ReleaseRingPoolsLocked(
         if (b) {
             uint64_t len = static_cast<uint64_t>([b length]);
             UntrackResidencyResourceLocked(ctx, b, len);
+            markRingBufferEmpty(b);
             reclaimed += len;
         }
     }
@@ -1940,6 +1954,11 @@ void ShutdownMetal4RuntimeLocked(DeviceContext *ctx) {
             }
             if (ctx->residencySet) {
                 [(id<MTL4CommandQueue>)ctx->queue4 removeResidencySet:(id<MTLResidencySet>)ctx->residencySet];
+            }
+        }
+        for (auto &slot : ctx->m4Slots) {
+            if (slot.allocator != nil) {
+                [(id<MTL4CommandAllocator>)slot.allocator reset];
             }
         }
     }

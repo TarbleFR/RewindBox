@@ -8038,8 +8038,46 @@ int main() {
         uint32_t ml61Eff = 0;
         CHECK(rbx_metal_texture_create(dev61, &ml61Desc, &ml61, &ml61Eff) == RBX_METAL_OK && ml61 != 0,
               "61 memoryless texture create failed");
+        // Verify UNIFIED_NOCOPY buffers survive device_destroy without purgeable-empty corruption
+        // and still fire their release callback exactly once.
+        void *noCopyHost = nullptr;
+        const size_t noCopyBytes = 64u * 1024u;
+        CHECK(posix_memalign(&noCopyHost, 16384u, noCopyBytes) == 0 && noCopyHost != nullptr,
+              "61 posix_memalign failed");
+        std::memset(noCopyHost, 0xA5, noCopyBytes);
+        uint32_t noCopyReleased = 0u;
+        rbx_metal_buffer_t noCopyBuf61 = 0;
+        CHECK(rbx_metal_buffer_create_unified_nocopy(
+                  dev61, noCopyHost, noCopyBytes, RBX_METAL_BUF_STORAGE,
+                  [](void *userCtx, void *, uint64_t) {
+                      if (userCtx) {
+                          (*static_cast<uint32_t *>(userCtx))++;
+                      }
+                  },
+                  &noCopyReleased, &noCopyBuf61) == RBX_METAL_OK && noCopyBuf61 != 0,
+              "61 unified nocopy buffer create failed");
+        rbx_metal_buffer_t heapBuf61 = 0;
+        CHECK(rbx_metal_buffer_create(dev61, 4096u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_UNIFORM, 1u, &heapBuf61) == RBX_METAL_OK && heapBuf61 != 0,
+              "61 heap-suballocated buffer create failed");
         // Intentionally leave all resources alive into rbx_metal_device_destroy.
         rbx_metal_device_destroy(dev61);
+        CHECK(noCopyReleased == 1u, "61 unified nocopy release callback must fire once on destroy");
+        bool sentinelOk = true;
+        const uint8_t *noCopyBytesPtr = static_cast<const uint8_t *>(noCopyHost);
+        for (size_t i = 0; i < noCopyBytes; ++i) {
+            if (noCopyBytesPtr[i] != 0xA5u) {
+                sentinelOk = false;
+                break;
+            }
+        }
+        CHECK(sentinelOk, "61 unified nocopy host memory corrupted during device_destroy");
+        std::free(noCopyHost);
+
+        rbx_metal_device_t dev61b = 0;
+        rbx_metal_caps_t caps61b{};
+        CHECK(rbx_metal_device_create(nullptr, &dev61b, &caps61b) == RBX_METAL_OK && dev61b != 0,
+              "61 follow-up device create failed");
+        rbx_metal_device_destroy(dev61b);
     }
     std::free(alignedMem);
     return 0;

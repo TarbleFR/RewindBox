@@ -2784,13 +2784,9 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
                 ctx->asyncState->inFlightFramesSem = nil;
             }
         }
-        rbx_metal::ReleaseRingPoolsLocked(ctx, 0u, /*includeActive=*/true, /*markRemainingVolatile=*/false);
-        ctx->readbackStagingBusy = false;
-        rbx_metal::ReleaseReadbackStagingLocked(ctx);
-        ctx->liveNonAliasSourceBufTextures = 0u;
-        ctx->staleSourceBufTextures.clear();
 
-        // Clear all active stage/draw/resource bindings before dropping textures/buffers/PSOs.
+        // Clear all active stage/draw/resource bindings and Metal 4 / BC tracking vectors
+        // before detaching residency sets and dropping textures/buffers/PSOs.
         for (int s = 0; s < 3; ++s) {
             auto &args = ctx->activeStageArgs[s];
             args.shaderHandle = 0;
@@ -2807,6 +2803,33 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
             args.usedReadRes.clear();
             args.usedWriteRes.clear();
         }
+        for (int s = 0; s < 2; ++s) {
+            ctx->activeRenderWriteBuffers[s].clear();
+            ctx->activeRenderDirtyFallbacks[s].clear();
+            ctx->activeRenderBindlessDirtyFallbacks[s].clear();
+        }
+        ctx->activeComputeWriteBuffers.clear();
+        ctx->activeComputeDirtyFallbacks.clear();
+        ctx->activeComputeBindlessDirtyFallbacks.clear();
+        ctx->m4PendingBcCopies.clear();
+        ctx->m4PendingPreloadBcCopies.clear();
+        ctx->m4PendingPreloadTexSubres.clear();
+        for (auto &v : ctx->m4ComputeBoundSetReads) {
+            v.clear();
+        }
+        for (auto &v : ctx->m4ComputeBoundSetWrites) {
+            v.clear();
+        }
+        ctx->m4DirtyRenderTexKeys.clear();
+        ctx->m4PendingPassTexKeys.clear();
+        ctx->m4ComputeBlitWrittenRanges.clear();
+        ctx->m4ComputeBlitReadRanges.clear();
+        ctx->m4PreloadBlitWrittenRanges.clear();
+        ctx->m4PreloadBlitReadRanges.clear();
+        ctx->m4PreloadDispatchWrittenRanges.clear();
+        ctx->m4PreloadDispatchReadRanges.clear();
+        ctx->m4ComputeDispatchWrittenRanges.clear();
+        ctx->m4ComputeDispatchReadRanges.clear();
         ctx->pendingUseResources.clear();
         ctx->pendingUseStages.clear();
         ctx->encoderUsedResMask.clear();
@@ -2817,74 +2840,11 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->boundComputePso = nil;
         ctx->lastBoundDsState = nil;
 
-        ctx->queries.clear();
-        ctx->resourceArrays.clear();
-        ctx->pipelines.clear();
-        ctx->sharedRenderPsos.clear();
-        ctx->sharedComputePsos.clear();
-        ctx->shaders.clear();
-        ctx->liveShaderIndex.clear();
-        ctx->compiledShaderCache.clear();
-        ctx->stageDiskCache.reset();
-        ctx->archives.clear();
-        ctx->samplers.clear();
-        for (auto &kv : ctx->textures) {
-            markTextureEmpty(kv.second.texture);
-            markBufferEmpty(kv.second.backingBuffer);
-        }
-        ctx->textures.clear();
-        for (auto &kv : ctx->buffers) {
-            markBufferEmpty(kv.second.buffer);
-        }
-        ctx->buffers.clear();
-        ctx->depthStencilCache.clear();
-        ctx->blitPipelines.clear();
-        ctx->presentPipelines.clear();
-        ctx->clearPipelines.clear();
-        ctx->clearDepthPipelines.clear();
-        ctx->inPassClearColorPipelines.clear();
-        ctx->inPassClearDepthPipelines.clear();
-        rbx_metal::ReleaseMetalFxStateLocked(ctx);
-        {
-            std::lock_guard<std::mutex> scratchLk(ctx->argTemplateScratchMutex);
-            for (id<MTLBuffer> buf : ctx->argTemplateScratchPool) {
-                markBufferEmpty(buf);
-            }
-            ctx->argTemplateScratchPool.clear();
-        }
-        for (const auto &entry : ctx->tboFallbackPool) {
-            markBufferEmpty(entry.buffer);
-        }
-        ctx->tboFallbackPool.clear();
-        ctx->tboFallbackPoolBytes = 0ull;
-        ctx->dirtyFallbackTextures.clear();
-
-        // Release heaps BEFORE clearing deferred residency queues so UntrackResidencyResourceLocked
-        // inside ReleaseAllHeapsLocked cannot re-populate deferredResidencyRemovals after clear().
-        rbx_metal::ReleaseAllHeapsLocked(ctx);
-        rbx_metal::DrainDeferredRetirementsLocked(ctx, true);
-        ctx->deferredResidencyRemovals.clear();
-        ctx->deferredRecentResidencyRemovals.clear();
-        ctx->deferredTransientResidencyRemovals.clear();
-        ctx->deferredVisibilitySlotReleases.clear();
-        ctx->residencyRefcounts.clear();
-        ctx->recentResidencyMembers.clear();
-        ctx->transientResidencyRefcounts.clear();
-
+        // Detach layer/Metal 4 runtime and end residency on all residency sets BEFORE calling
+        // setPurgeableState:Empty on rings, staging, textures, buffers, or heaps.
         DetachLayerResidencyLocked(ctx);
         ctx->layerResidencySet = nil;
         rbx_metal::ShutdownMetal4RuntimeLocked(ctx);
-
-        ctx->metalFxCompiler4 = nil;
-        {
-            std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
-            m4SlotsToRelease.swap(ctx->m4WorkerCompilers);
-            for (auto &capSlot : ctx->sharedM4CaptureSlots) {
-                if (capSlot) {
-                    m4SlotsToRelease.push_back(std::move(capSlot));
-                }
-            }
-        }
 
         if (@available(iOS 18.0, macOS 15.0, *)) {
             if (ctx->transientResidencySet && ctx->queue) {
@@ -2918,6 +2878,91 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->transientResidencySet = nil;
         ctx->recentResidencySet = nil;
         ctx->residencySet = nil;
+        ctx->deferredResidencyRemovals.clear();
+        ctx->deferredRecentResidencyRemovals.clear();
+        ctx->deferredTransientResidencyRemovals.clear();
+        ctx->residencyRefcounts.clear();
+        ctx->recentResidencyMembers.clear();
+        ctx->transientResidencyRefcounts.clear();
+        ctx->residencyHasAdditions = false;
+        ctx->residencyPendingRemovedBytes = 0;
+        ctx->residencyPendingRemovedCount = 0;
+        ctx->residencyCommitsSinceRemoval = 0;
+        ctx->recentResidencyHasAdditions = false;
+        ctx->recentResidencyPendingRemovedBytes = 0;
+        ctx->recentResidencyPendingRemovedCount = 0;
+        ctx->recentResidencyCommitsSinceRemoval = 0;
+        ctx->transientResidencyHasAdditions = false;
+        ctx->transientResidencyPendingRemovedBytes = 0;
+        ctx->transientResidencyPendingRemovedCount = 0;
+        ctx->transientResidencyCommitsSinceRemoval = 0;
+
+        rbx_metal::ReleaseRingPoolsLocked(ctx, 0u, /*includeActive=*/true, /*markRemainingVolatile=*/false);
+        ctx->readbackStagingBusy = false;
+        rbx_metal::ReleaseReadbackStagingLocked(ctx);
+        ctx->liveNonAliasSourceBufTextures = 0u;
+        ctx->staleSourceBufTextures.clear();
+
+        ctx->queries.clear();
+        ctx->resourceArrays.clear();
+        ctx->pipelines.clear();
+        ctx->sharedRenderPsos.clear();
+        ctx->sharedComputePsos.clear();
+        ctx->shaders.clear();
+        ctx->liveShaderIndex.clear();
+        ctx->compiledShaderCache.clear();
+        ctx->stageDiskCache.reset();
+        ctx->archives.clear();
+        ctx->samplers.clear();
+        for (auto &kv : ctx->textures) {
+            markTextureEmpty(kv.second.texture);
+            markBufferEmpty(kv.second.backingBuffer);
+        }
+        ctx->textures.clear();
+        for (auto &kv : ctx->buffers) {
+            // Never mark UNIFIED_NOCOPY buffers empty: they wrap host/guest/RamDonor RAM.
+            if (kv.second.storage != RBX_METAL_STORAGE_UNIFIED_NOCOPY) {
+                markBufferEmpty(kv.second.buffer);
+            }
+        }
+        ctx->buffers.clear();
+        ctx->depthStencilCache.clear();
+        ctx->blitPipelines.clear();
+        ctx->presentPipelines.clear();
+        ctx->clearPipelines.clear();
+        ctx->clearDepthPipelines.clear();
+        ctx->inPassClearColorPipelines.clear();
+        ctx->inPassClearDepthPipelines.clear();
+        rbx_metal::ReleaseMetalFxStateLocked(ctx);
+        {
+            std::lock_guard<std::mutex> scratchLk(ctx->argTemplateScratchMutex);
+            for (id<MTLBuffer> buf : ctx->argTemplateScratchPool) {
+                markBufferEmpty(buf);
+            }
+            ctx->argTemplateScratchPool.clear();
+        }
+        for (const auto &entry : ctx->tboFallbackPool) {
+            markBufferEmpty(entry.buffer);
+        }
+        ctx->tboFallbackPool.clear();
+        ctx->tboFallbackPoolBytes = 0ull;
+        ctx->dirtyFallbackTextures.clear();
+
+        rbx_metal::ReleaseAllHeapsLocked(ctx);
+        rbx_metal::DrainDeferredRetirementsLocked(ctx, true);
+        ctx->deferredVisibilitySlotReleases.clear();
+
+        ctx->metalFxCompiler4 = nil;
+        {
+            std::lock_guard<std::mutex> regLk(ctx->m4CompilerRegistryMutex);
+            m4SlotsToRelease.swap(ctx->m4WorkerCompilers);
+            for (auto &capSlot : ctx->sharedM4CaptureSlots) {
+                if (capSlot) {
+                    m4SlotsToRelease.push_back(std::move(capSlot));
+                }
+            }
+        }
+
         ctx->convertIndicesPso = nil;
         ctx->packD32S8ToD24S8Pso = nil;
         ctx->packD32S8ToD32S8Pso = nil;

@@ -393,6 +393,9 @@ std::shared_ptr<rbx_metal::StageDiskCache> OpenStageDiskCache(
     if (fd < 0) {
         return nullptr;
     }
+#ifdef F_NOCACHE
+    ::fcntl(fd, F_NOCACHE, 1);
+#endif
     cache->readFd = fd;
     size_t loadedCount = 0u;
     for (const auto &kv : cache->index) loadedCount += kv.second.size();
