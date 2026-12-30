@@ -8203,7 +8203,7 @@
     "native/melonx/EmbeddedLaunchDiagnostics.cs": "5c54b92e810c247dc10a748185a70713bd3970dc999f391355d85ea9632398db",
     "native/melonx/EmbeddedPerformanceDiagnostics.cs": "da619d6fa8ff59fd3452ea73ee0aafa40a32148e289ace3f5931ea7a7a16dcdf",
     "native/melonx/EmbeddedSession.cs": "5b882aff47f53242bb25c2c8fd1906163db92231a460105e79ffd55a2b93fdba",
-    "packages/melonx_internal_bridge/ios/Classes/MeloNXRuntimeAPI.swift": "9a6f11eb5ed15f4adba92d7698785aabcda2179e5f45e2ba33991d74f0c5ed8a",
+    "packages/melonx_internal_bridge/ios/Classes/MeloNXRuntimeAPI.swift": "86579af5ac0b1090275796a568b7154a2876451b6fcc7dcb5af0a112e41a0310",
     "packages/melonx_internal_bridge/ios/Classes/MeloNXSessionHost.swift": "d72c8fcc75b8c9039dbe31b863a962e2cf53a9c921d7dd84fb6bb5de655c6e1b",
     "test/melonx_adapter_control.py": "b9e86856774d7d42da13dd33fe71a7f1444aa232ef13f145e420cbf9f29a327f",
     "test/melonx_adapter_control_order_test.py": "92fc03f908022d22deb62065769497d0e890447ec412140cfe65e05b7a3f2085",
