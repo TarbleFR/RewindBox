@@ -1,0 +1,87 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index a5c78725..40e7d0ad 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -30276,6 +30276,19 @@ static int rb_cold_stage_snapshot(const prog_t *cp, const prog_t *snap, const pr
+     *out_st = st;
+     return 1;
+ }
++// RewindBox (patch 0586): restore Step A sibling overlap and Step B next-bind fast-path
++// for fallback-translated shaders (shmap_stage() is nil when shader map has 0 entries).
++// Opt-out via S2A_RB_COLD_STAGE_FALLBACK=0.
++static int rb_cold_stage_fallback_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_COLD_STAGE_FALLBACK");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage) {
+     const int sibling_on = rb_cold_sibling_on();
+     const int burst_on = rb_cold_burst_on();
+@@ -30289,6 +30302,7 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+     // Step A overlaps at most 1 sibling stage of the exact active draw on g_shurg
+     // (submit + 1 = 2 P-cores, skipped if an observed urgent MSL compile is already active).
+     // Step B (upcoming OP_BIND_PROGRAM scan) remains opt-in OFF behind S2A_RB_COLD_BURST=1.
++    const int coldFb = rb_cold_stage_fallback_on();
+     const int scene_cap = rb_scene_msl_cap();
+     const int urgent_cap = (rb_urgent_par2_on() && (th == 0 || (th == 1 && rb_urgent_fair_par2_on()))) ? 2 : 1;
+     const int bg_cap = th <= 1 ? 3 : 1;
+@@ -30296,9 +30310,10 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+     // Step A: overlap at most 1 remaining stage of the current cold program (e.g. FS while VS builds).
+     if (cur_stage + 1 < cp->nstage &&
+         atomic_load_explicit(&g_rb_obs_msl_active, memory_order_relaxed) < scene_cap) {
+-        uint8_t keys[6][8], ok = 0;
++        uint8_t keys[6][8], ok = 0, stages[6];
++        memset(stages, 0xff, sizeof stages);
+         const prog_t *snap = cp->serial && nvn_prog_snap_get ?
+-            nvn_prog_snap_get(cp->serial, keys, &ok, NULL) : NULL;
++            nvn_prog_snap_get(cp->serial, keys, &ok, coldFb ? stages : NULL) : NULL;
+         prog_t live;
+         BOOL stable = rb_first_read(cp, &live, sizeof live) && live.serial &&
+             live.magic == MAGIC('P','R','O','G') && live.nstage <= 6 &&
+@@ -30312,6 +30327,28 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+             int st = -1;
+             if (ok & (1u << j)) {
+                 memcpy(md, keys[j], sizeof md);
++                if (coldFb) {
++                    if (stages[j] == 5) continue;
++                    if (stages[j] < 5) st = stages[j];
++                    char hxf[17];
++                    for (int b = 0; b < 8; ++b) snprintf(hxf + 2 * b, 3, "%02x", md[b]);
++                    NSString *skf = @(hxf);
++                    NSString *snf = shmap_stage(skf);
++                    if (snf) {
++                        int mapped = stage_of(snf);
++                        if (st >= 0 && st != mapped) continue;
++                        st = mapped;
++                    } else if (st < 0) {
++                        int ref_st = rb_first_reflected_stage([skf stringByAppendingString:@"_b"]);
++                        if (ref_st >= 0 && ref_st < 5) st = ref_st;
++                    }
++                    if (st >= 0 && st != 5 && (snf || shader_loadable([skf stringByAppendingString:@"_b"]))) {
++                        if (rb_burst_kick_stage(skf, st, dz, urgent_cap, 1, nil, 0)) break;
++                        continue;
++                    }
++                    st = -1;
++                    if (!rb_cold_stage_snapshot(cp, snap, &live, j, md, &input, &nctl, &st)) continue;
++                }
+             } else if (!rb_cold_stage_snapshot(cp, snap, &live, j, md, &input, &nctl, &st)) {
+                 continue;
+             }
+@@ -30396,6 +30433,12 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+                         }
+                         continue;
+                     }
++                    if (coldFb && shader_loadable([sk stringByAppendingString:@"_b"])) {
++                        if (rb_burst_kick_stage(sk, st, dz, urgent_cap, 1, nil, 0)) {
++                            if (++kicked >= max_kicks) return;
++                        }
++                        continue;
++                    }
+                     if (!snap_fb) continue;
+                 } else if (!snap_fb) {
+                     continue;
