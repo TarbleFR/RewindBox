@@ -74,6 +74,11 @@
 // Weak frame-swap hook called from vita3k/renderer/src/metal/present.mm.
 extern "C" void NeoHinokiNotifyGuestSwap(void);
 
+// TEMPORARY Seg 7 diagnostic probe — remove after IPA 1003 measurement.
+namespace ios {
+void diag_reset_save_space();
+}
+
 namespace {
 
 std::mutex g_mutex;
@@ -571,10 +576,6 @@ int api_prepare_jit_pool(char *error, size_t capacity) {
     return 1;
 }
 
-namespace ios {
-void diag_reset_save_space();
-}
-
 void run_session_loop(std::string title_id) {
     EmuEnvState *emuenv = nullptr;
     app::AppSessionController *session = nullptr;
@@ -589,7 +590,7 @@ void run_session_loop(std::string title_id) {
         return;
     }
 
-    ios::diag_reset_save_space();
+    ::ios::diag_reset_save_space();
     LOG_INFO("Starting PS Vita session loop for title '{}'", title_id);
     flush_vita_log();
     v3k_pad_attach();
