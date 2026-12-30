@@ -882,30 +882,42 @@ internal sealed class MetalDeferredStagePool : IDisposable
     // stage buffers through MemoryOwner<byte> (NativeMemory-backed at >= 85,000 B) so shader
     // decompression/loading never feeds LOH buckets in ArrayPool<byte>.Shared.
     private const int SohScratchMaxBytes = 65536;
-    private static readonly ArrayPool<byte> s_sohScratchPool = ArrayPool<byte>.Create(SohScratchMaxBytes, 16);
+    private static ArrayPool<byte> s_sohScratchPool;
 
-    private static void RentScratch(int length, out MemoryOwner<byte> owner, out byte[] sohBuf, out Span<byte> span)
+    private static ArrayPool<byte> GetSohScratchPool()
+    {
+        var pool = Volatile.Read(ref s_sohScratchPool);
+        if (pool != null) return pool;
+        var created = ArrayPool<byte>.Create(SohScratchMaxBytes, 16);
+        return Interlocked.CompareExchange(ref s_sohScratchPool, created, null) ?? created;
+    }
+
+    internal static void ClearStaticPools() => Volatile.Write(ref s_sohScratchPool, null);
+
+    private static void RentScratch(int length, out MemoryOwner<byte> owner, out byte[] sohBuf, out ArrayPool<byte> sohPool, out Span<byte> span)
     {
         if (length <= SohScratchMaxBytes)
         {
             owner = null;
-            sohBuf = s_sohScratchPool.Rent(length);
+            sohPool = GetSohScratchPool();
+            sohBuf = sohPool.Rent(length);
             span = sohBuf.AsSpan(0, length);
         }
         else
         {
             owner = MemoryOwner<byte>.Rent(length);
+            sohPool = null;
             sohBuf = null;
             span = owner.Span.Slice(0, length);
         }
     }
 
-    private static void ReturnScratch(MemoryOwner<byte> owner, byte[] sohBuf)
+    private static void ReturnScratch(MemoryOwner<byte> owner, byte[] sohBuf, ArrayPool<byte> sohPool)
     {
         owner?.Dispose();
-        if (sohBuf != null)
+        if (sohBuf != null && sohPool != null)
         {
-            s_sohScratchPool.Return(sohBuf);
+            sohPool.Return(sohBuf);
         }
     }
 
@@ -1097,12 +1109,14 @@ internal sealed class MetalDeferredStagePool : IDisposable
     public void SaveDiskIndex()
     {
         byte[] buf = null;
+        ArrayPool<byte> pool = null;
         string idxPath = null;
         bool wrote = false;
         try
         {
             const int ChunkBytes = 16384;
-            buf = s_sohScratchPool.Rent(ChunkBytes);
+            pool = GetSohScratchPool();
+            buf = pool.Rent(ChunkBytes);
             lock (_lock)
             {
                 if (!_indexDirty || !IsDiskBacked || string.IsNullOrWhiteSpace(_diskIndexPath) || _diskIndex.Count == 0)
@@ -1160,7 +1174,7 @@ internal sealed class MetalDeferredStagePool : IDisposable
         }
         finally
         {
-            if (buf != null) s_sohScratchPool.Return(buf);
+            if (buf != null && pool != null) pool.Return(buf);
         }
     }
 
@@ -1240,12 +1254,13 @@ internal sealed class MetalDeferredStagePool : IDisposable
         {
             MemoryOwner<byte> compOwner = null;
             byte[] compSoh = null;
+            ArrayPool<byte> compPool = null;
             try
             {
                 bool compCopied = false;
                 if (useComp)
                 {
-                    RentScratch(storedLen, out compOwner, out compSoh, out Span<byte> compBuf);
+                    RentScratch(storedLen, out compOwner, out compSoh, out compPool, out Span<byte> compBuf);
                     compMs.Position = 0;
                     int copied = 0;
                     while (copied < storedLen)
@@ -1315,7 +1330,7 @@ internal sealed class MetalDeferredStagePool : IDisposable
             }
             finally
             {
-                ReturnScratch(compOwner, compSoh);
+                ReturnScratch(compOwner, compSoh, compPool);
             }
         }
 
@@ -1346,21 +1361,21 @@ internal sealed class MetalDeferredStagePool : IDisposable
             return true;
         }
 
-        RentScratch(entry.RawLength, out MemoryOwner<byte> owner, out byte[] sohBuf, out Span<byte> outSpan);
+        RentScratch(entry.RawLength, out MemoryOwner<byte> owner, out byte[] sohBuf, out ArrayPool<byte> sohPool, out Span<byte> outSpan);
         try
         {
             if (DecompressInto(entry.Payload, outSpan, out int readTotal) && readTotal >= 20)
             {
                 lease = owner != null
                     ? StageBytesLease.FromOwner(owner, readTotal)
-                    : StageBytesLease.FromSohPool(sohBuf, readTotal, s_sohScratchPool);
+                    : StageBytesLease.FromSohPool(sohBuf, readTotal, sohPool);
                 return true;
             }
         }
         catch
         {
         }
-        ReturnScratch(owner, sohBuf);
+        ReturnScratch(owner, sohBuf, sohPool);
         return false;
     }
 
@@ -1376,7 +1391,7 @@ internal sealed class MetalDeferredStagePool : IDisposable
             return false;
         }
 
-        RentScratch(entry.StoredLength, out MemoryOwner<byte> rawOwner, out byte[] rawSoh, out Span<byte> rawSpan);
+        RentScratch(entry.StoredLength, out MemoryOwner<byte> rawOwner, out byte[] rawSoh, out ArrayPool<byte> rawPool, out Span<byte> rawSpan);
         bool keepRaw = false;
         try
         {
@@ -1395,11 +1410,11 @@ internal sealed class MetalDeferredStagePool : IDisposable
                 keepRaw = true;
                 lease = rawOwner != null
                     ? StageBytesLease.FromOwner(rawOwner, read)
-                    : StageBytesLease.FromSohPool(rawSoh, read, s_sohScratchPool);
+                    : StageBytesLease.FromSohPool(rawSoh, read, rawPool);
                 return true;
             }
 
-            RentScratch(entry.RawLength, out MemoryOwner<byte> outOwner, out byte[] outSoh, out Span<byte> outSpan);
+            RentScratch(entry.RawLength, out MemoryOwner<byte> outOwner, out byte[] outSoh, out ArrayPool<byte> outPool, out Span<byte> outSpan);
             bool keepOut = false;
             try
             {
@@ -1408,14 +1423,14 @@ internal sealed class MetalDeferredStagePool : IDisposable
                     keepOut = true;
                     lease = outOwner != null
                         ? StageBytesLease.FromOwner(outOwner, readTotal)
-                        : StageBytesLease.FromSohPool(outSoh, readTotal, s_sohScratchPool);
+                        : StageBytesLease.FromSohPool(outSoh, readTotal, outPool);
                     return true;
                 }
                 return false;
             }
             finally
             {
-                if (!keepOut) ReturnScratch(outOwner, outSoh);
+                if (!keepOut) ReturnScratch(outOwner, outSoh, outPool);
             }
         }
         catch (ObjectDisposedException)
@@ -1428,7 +1443,7 @@ internal sealed class MetalDeferredStagePool : IDisposable
         }
         finally
         {
-            if (!keepRaw) ReturnScratch(rawOwner, rawSoh);
+            if (!keepRaw) ReturnScratch(rawOwner, rawSoh, rawPool);
         }
     }
 
@@ -1452,7 +1467,7 @@ internal sealed class MetalDeferredStagePool : IDisposable
             return Array.Empty<byte>();
         }
 
-        RentScratch(entry.StoredLength, out MemoryOwner<byte> rawOwner, out byte[] rawSoh, out Span<byte> rawSpan);
+        RentScratch(entry.StoredLength, out MemoryOwner<byte> rawOwner, out byte[] rawSoh, out ArrayPool<byte> rawPool, out Span<byte> rawSpan);
         try
         {
             int read = 0;
@@ -1484,7 +1499,7 @@ internal sealed class MetalDeferredStagePool : IDisposable
         }
         finally
         {
-            ReturnScratch(rawOwner, rawSoh);
+            ReturnScratch(rawOwner, rawSoh, rawPool);
         }
     }
 

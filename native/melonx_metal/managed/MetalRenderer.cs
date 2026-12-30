@@ -1060,6 +1060,7 @@ internal sealed class MetalRenderer : IRenderer
 
         _shaderCache.Dispose();
         _allocator.Dispose();
+        MetalDeferredStagePool.ClearStaticPools();
 
         ulong dev = Interlocked.Exchange(ref _device, 0);
         if (dev != 0)
