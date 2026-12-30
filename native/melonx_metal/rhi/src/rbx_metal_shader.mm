@@ -853,7 +853,7 @@ struct PendingArchiveAddGuard {
 };
 
 #if RBX_HAS_METAL4_SDK
-constexpr uint32_t kMaxMetal4ArchiveShards = 127u; // primary + .s1..s127 = 128 shards max
+constexpr uint32_t kMaxMetal4ArchiveShards = 255u; // primary + .s1..s255 = 256 shards max
 constexpr size_t   kMaxMetal4ArchiveKeys   = 65536u;
 constexpr uint64_t kMetal4KeysMagic        = 0x314B344D58425255ull; // "URBX M4K1"
 constexpr uint32_t kMetal4KeysVersionV1    = 1u;
@@ -2792,7 +2792,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                     bool writingPrimary = !localPrimaryWritten;
                     bool allShardsFull = false;
                     uint32_t targetShard = writingPrimary ? 0u : pickNextShardIndex(&allShardsFull);
-                    if (!writingPrimary && allShardsFull && batch.harvestedCount < 8u) {
+                    if (!writingPrimary && allShardsFull && batch.harvestedCount < 32u) {
                         hadDeferredSmallBatch = true;
                         restoreBatchToSlot(batch);
                         continue;
@@ -5300,7 +5300,11 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                                         std::chrono::steady_clock::now() - t0).count();
                                 }
                                 if (pso) {
-                                    if (compileElapsedUs < 150000) {
+                                    // A genuine single-shard Metal 4 binary hit takes <2-15 ms; >=40 ms
+                                    // indicates a stale shard hint that ran cold AGX codegen and must be
+                                    // evicted so future compiles re-capture into a live serializer shard.
+                                    const int64_t staleMissThresholdUs = (targetArchive4 != nil) ? 40000 : 150000;
+                                    if (compileElapsedUs < staleMissThresholdUs) {
                                         ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                                         ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                                     } else {
