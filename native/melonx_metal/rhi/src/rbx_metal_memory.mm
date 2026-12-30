@@ -1128,10 +1128,11 @@ bool EncodeTranscodeBcBufferToTextureLocked(
     if ((srcOffset & 3ull) != 0ull || (srcRowBytes & 3ull) != 0ull || (srcSliceBytes & 3ull) != 0ull) {
         return false;
     }
-    if (!rbx_metal::EnsureBcTranscodePipelinesLocked(ctx)) {
+    if (!rbx_metal::EnsureBcTranscodePipelinesLocked(ctx) || !ctx->bcTranscode) {
         return false;
     }
 
+    const auto &bc = *ctx->bcTranscode;
     id<MTLComputePipelineState> pso = nil;
     uint32_t flags = 0u;
     bool isHdr = false;
@@ -1139,46 +1140,46 @@ bool EncodeTranscodeBcBufferToTextureLocked(
     switch (pixelFormat) {
         case RBX_METAL_FMT_BC1_RGBA_UNORM:
         case RBX_METAL_FMT_BC1_RGBA_SRGB:
-            pso = ctx->bc1TranscodePso;
+            pso = bc.bc1;
             dstBlockBytes = 8u;
             break;
         case RBX_METAL_FMT_BC2_UNORM:
         case RBX_METAL_FMT_BC2_SRGB:
-            pso = ctx->bc2TranscodePso;
+            pso = bc.bc2;
             dstBlockBytes = 16u;
             break;
         case RBX_METAL_FMT_BC3_UNORM:
         case RBX_METAL_FMT_BC3_SRGB:
-            pso = ctx->bc3TranscodePso;
+            pso = bc.bc3;
             dstBlockBytes = 16u;
             break;
         case RBX_METAL_FMT_BC4_UNORM:
         case RBX_METAL_FMT_BC4_SNORM:
-            pso = ctx->bc4TranscodePso;
+            pso = bc.bc4;
             flags = (pixelFormat == RBX_METAL_FMT_BC4_SNORM) ? 1u : 0u;
             dstBlockBytes = 8u;
             break;
         case RBX_METAL_FMT_BC5_UNORM:
         case RBX_METAL_FMT_BC5_SNORM:
-            pso = ctx->bc5TranscodePso;
+            pso = bc.bc5;
             flags = (pixelFormat == RBX_METAL_FMT_BC5_SNORM) ? 1u : 0u;
             dstBlockBytes = 16u;
             break;
         case RBX_METAL_FMT_BC6H_UF16:
-            pso = ctx->bc6hTranscodePso;
+            pso = bc.bc6h;
             flags = 0u;
             isHdr = true;
             dstBlockBytes = 4u;
             break;
         case RBX_METAL_FMT_BC6H_SF16:
-            pso = ctx->bc6hTranscodePso;
+            pso = bc.bc6h;
             flags = 1u;
             isHdr = true;
             dstBlockBytes = 8u;
             break;
         case RBX_METAL_FMT_BC7_UNORM:
         case RBX_METAL_FMT_BC7_SRGB:
-            pso = ctx->bc7TranscodePso;
+            pso = bc.bc7;
             dstBlockBytes = 16u;
             break;
         default:
@@ -4144,6 +4145,20 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
         if (it->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
             return RBX_METAL_ERR_UNSUPPORTED;
         }
+        if (rbx_metal::IsEmulatedBcFormat(ctx, it->second.pixelFormat) &&
+            ctx->bcTranscode &&
+            !ctx->bcTranscode->finished.load(std::memory_order_acquire)) {
+            std::shared_ptr<rbx_metal::BcTranscodeState> bcState = ctx->bcTranscode;
+            id<MTLDevice> warmDev = ctx->device;
+            lock.unlock();
+            rbx_metal::EnsureBcTranscodePipelines(bcState, warmDev);
+            lock.lock();
+            it = ctx->textures.find(texture);
+            if (it == ctx->textures.end() || !it->second.texture) return RBX_METAL_ERR_INVALID_ARG;
+            if (it->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
+                return RBX_METAL_ERR_UNSUPPORTED;
+            }
+        }
 
         id<MTLTexture> dstTex = it->second.texture;
         const void *preloadRootKey = it->second.rootKey
@@ -5013,12 +5028,27 @@ rbx_metal_status_t rbx_metal_texture_copy(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
     @autoreleasepool {
-        std::lock_guard<std::mutex> lock(ctx->mutex);
+        std::unique_lock<std::mutex> lock(ctx->mutex);
         auto sit = ctx->textures.find(src);
         auto dit = ctx->textures.find(dst);
         if (sit == ctx->textures.end() || dit == ctx->textures.end() ||
             !sit->second.texture || !dit->second.texture) {
             return RBX_METAL_ERR_INVALID_ARG;
+        }
+        if (rbx_metal::IsEmulatedBcFormat(ctx, dit->second.pixelFormat) &&
+            ctx->bcTranscode &&
+            !ctx->bcTranscode->finished.load(std::memory_order_acquire)) {
+            std::shared_ptr<rbx_metal::BcTranscodeState> bcState = ctx->bcTranscode;
+            id<MTLDevice> warmDev = ctx->device;
+            lock.unlock();
+            rbx_metal::EnsureBcTranscodePipelines(bcState, warmDev);
+            lock.lock();
+            sit = ctx->textures.find(src);
+            dit = ctx->textures.find(dst);
+            if (sit == ctx->textures.end() || dit == ctx->textures.end() ||
+                !sit->second.texture || !dit->second.texture) {
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
         }
         if (rbx_metal::HasPendingPreloadLocked(ctx) &&
             (sit->second.lastPreloadTag == ctx->pendingPreloadTag ||

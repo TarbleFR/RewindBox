@@ -2343,26 +2343,33 @@ void UpdatePeakAllocated(DeviceContext *ctx) {
     }
 }
 
-bool EnsureBcTranscodePipelinesLocked(DeviceContext *ctx) {
-    if (!ctx || !ctx->device) {
+bool EnsureBcTranscodePipelines(const std::shared_ptr<BcTranscodeState> &state, id<MTLDevice> device) {
+    if (!state || !device) {
         return false;
     }
-    if (ctx->bc1TranscodePso && ctx->bc2TranscodePso && ctx->bc3TranscodePso &&
-        ctx->bc4TranscodePso && ctx->bc5TranscodePso && ctx->bc6hTranscodePso &&
-        ctx->bc7TranscodePso) {
+    if (state->ready.load(std::memory_order_acquire)) {
         return true;
     }
-    if (ctx->bcTranscodeInitAttempted) {
+    if (state->finished.load(std::memory_order_acquire)) {
         return false;
     }
-    ctx->bcTranscodeInitAttempted = true;
+    std::lock_guard<std::mutex> lk(state->mutex);
+    if (state->ready.load(std::memory_order_relaxed)) {
+        return true;
+    }
+    if (state->attempted) {
+        return false;
+    }
+    state->attempted = true;
+    bool allOk = false;
     @autoreleasepool {
         NSError *err = nil;
         MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
-        id<MTLLibrary> lib = [ctx->device newLibraryWithSource:kBcTranscodeMsl options:opts error:&err];
+        id<MTLLibrary> lib = [device newLibraryWithSource:kBcTranscodeMsl options:opts error:&err];
         if (!lib) {
             NSLog(@"[RewindBoxMetalRHI] Failed to compile GPU BC1-BC7 transcoder library: %@",
                   err ? err.localizedDescription : @"unknown error");
+            state->finished.store(true, std::memory_order_release);
             return false;
         }
         auto makePso = [&](NSString *fnName) -> id<MTLComputePipelineState> {
@@ -2372,25 +2379,35 @@ bool EnsureBcTranscodePipelinesLocked(DeviceContext *ctx) {
                 return nil;
             }
             NSError *psoErr = nil;
-            id<MTLComputePipelineState> pso = [ctx->device newComputePipelineStateWithFunction:fn error:&psoErr];
+            id<MTLComputePipelineState> pso = [device newComputePipelineStateWithFunction:fn error:&psoErr];
             if (!pso) {
                 NSLog(@"[RewindBoxMetalRHI] Failed to create BC transcode PSO %@: %@",
                       fnName, psoErr ? psoErr.localizedDescription : @"unknown error");
             }
             return pso;
         };
-        ctx->bcTranscodeLib = lib;
-        ctx->bc1TranscodePso = makePso(@"rbx_bc1_to_etc2a1_comp");
-        ctx->bc2TranscodePso = makePso(@"rbx_bc2_to_eac_rgba8_comp");
-        ctx->bc3TranscodePso = makePso(@"rbx_bc3_to_eac_rgba8_comp");
-        ctx->bc4TranscodePso = makePso(@"rbx_bc4_to_eac_r11_comp");
-        ctx->bc5TranscodePso = makePso(@"rbx_bc5_to_eac_rg11_comp");
-        ctx->bc6hTranscodePso = makePso(@"rbx_bc6h_to_hdr_comp");
-        ctx->bc7TranscodePso = makePso(@"rbx_bc7_to_eac_rgba8_comp");
+        state->lib = lib;
+        state->bc1 = makePso(@"rbx_bc1_to_etc2a1_comp");
+        state->bc2 = makePso(@"rbx_bc2_to_eac_rgba8_comp");
+        state->bc3 = makePso(@"rbx_bc3_to_eac_rgba8_comp");
+        state->bc4 = makePso(@"rbx_bc4_to_eac_r11_comp");
+        state->bc5 = makePso(@"rbx_bc5_to_eac_rg11_comp");
+        state->bc6h = makePso(@"rbx_bc6h_to_hdr_comp");
+        state->bc7 = makePso(@"rbx_bc7_to_eac_rgba8_comp");
+        allOk = state->bc1 && state->bc2 && state->bc3 &&
+                state->bc4 && state->bc5 && state->bc6h &&
+                state->bc7;
     }
-    return ctx->bc1TranscodePso && ctx->bc2TranscodePso && ctx->bc3TranscodePso &&
-           ctx->bc4TranscodePso && ctx->bc5TranscodePso && ctx->bc6hTranscodePso &&
-           ctx->bc7TranscodePso;
+    state->ready.store(allOk, std::memory_order_release);
+    state->finished.store(true, std::memory_order_release);
+    return allOk;
+}
+
+bool EnsureBcTranscodePipelinesLocked(DeviceContext *ctx) {
+    if (!ctx || !ctx->device) {
+        return false;
+    }
+    return EnsureBcTranscodePipelines(ctx->bcTranscode, ctx->device);
 }
 
 } // namespace rbx_metal
@@ -2616,6 +2633,15 @@ rbx_metal_status_t rbx_metal_device_create(
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             rbx_metal::ApplyDirectSsdStreamingToOpenGameFds(true);
         });
+        if (caps.supports_bc_formats == 0u) {
+            std::shared_ptr<rbx_metal::BcTranscodeState> bcState = ctx->bcTranscode;
+            std::shared_ptr<rbx_metal::AsyncDeviceState> warmAsync = ctx->asyncState;
+            id<MTLDevice> warmDev = device;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                if (!warmAsync || warmAsync->destroyed.load(std::memory_order_acquire)) return;
+                rbx_metal::EnsureBcTranscodePipelines(bcState, warmDev);
+            });
+        }
     }
     return RBX_METAL_OK;
 }
@@ -2895,15 +2921,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->convertIndicesPso = nil;
         ctx->packD32S8ToD24S8Pso = nil;
         ctx->packD32S8ToD32S8Pso = nil;
-        ctx->bc1TranscodePso = nil;
-        ctx->bc2TranscodePso = nil;
-        ctx->bc3TranscodePso = nil;
-        ctx->bc4TranscodePso = nil;
-        ctx->bc5TranscodePso = nil;
-        ctx->bc6hTranscodePso = nil;
-        ctx->bc7TranscodePso = nil;
-        ctx->bcTranscodeLib = nil;
-        ctx->bcTranscodeInitAttempted = false;
+        ctx->bcTranscode.reset();
         ctx->convertIndicesCompFn = nil;
         ctx->packD32S8ToD24S8CompFn = nil;
         ctx->packD32S8ToD32S8CompFn = nil;

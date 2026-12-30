@@ -859,6 +859,21 @@ struct AsyncDeviceState {
     std::atomic<bool> destroyed{false};
 };
 
+struct BcTranscodeState {
+    std::mutex mutex;
+    std::atomic<bool> ready{false};
+    std::atomic<bool> finished{false};
+    bool attempted = false;
+    id<MTLLibrary> lib = nil;
+    id<MTLComputePipelineState> bc1 = nil;
+    id<MTLComputePipelineState> bc2 = nil;
+    id<MTLComputePipelineState> bc3 = nil;
+    id<MTLComputePipelineState> bc4 = nil;
+    id<MTLComputePipelineState> bc5 = nil;
+    id<MTLComputePipelineState> bc6h = nil;
+    id<MTLComputePipelineState> bc7 = nil;
+};
+
 struct DeviceContext {
     std::mutex mutex;
     id<MTLDevice> device = nil;
@@ -964,15 +979,7 @@ struct DeviceContext {
     id<MTLComputePipelineState> convertIndicesPso = nil;
     id<MTLComputePipelineState> packD32S8ToD24S8Pso = nil;
     id<MTLComputePipelineState> packD32S8ToD32S8Pso = nil;
-    id<MTLLibrary> bcTranscodeLib = nil;
-    id<MTLComputePipelineState> bc1TranscodePso = nil;
-    id<MTLComputePipelineState> bc2TranscodePso = nil;
-    id<MTLComputePipelineState> bc3TranscodePso = nil;
-    id<MTLComputePipelineState> bc4TranscodePso = nil;
-    id<MTLComputePipelineState> bc5TranscodePso = nil;
-    id<MTLComputePipelineState> bc6hTranscodePso = nil;
-    id<MTLComputePipelineState> bc7TranscodePso = nil;
-    bool bcTranscodeInitAttempted = false;
+    std::shared_ptr<BcTranscodeState> bcTranscode = std::make_shared<BcTranscodeState>();
     id<MTLSamplerState> nearestSampler = nil;
     id<MTLSamplerState> linearSampler = nil;
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> blitPipelines;
@@ -1336,6 +1343,7 @@ bool GetBackingPixelFormatBlockLayout(
     uint32_t &blockW,
     uint32_t &blockH,
     uint32_t &blockBytes);
+bool EnsureBcTranscodePipelines(const std::shared_ptr<BcTranscodeState> &state, id<MTLDevice> device);
 bool EnsureBcTranscodePipelinesLocked(DeviceContext *ctx);
 MTLTextureType ToMetalTextureType(uint32_t texType);
 id<MTLTexture> GetDummyTextureForType(DeviceContext *ctx, uint32_t texType);
