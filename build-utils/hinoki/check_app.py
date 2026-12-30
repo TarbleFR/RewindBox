@@ -26,10 +26,16 @@ def check(app: Path) -> list[str]:
     for dep in dependencies(core.read_bytes()):
         if not dep.startswith(SYSTEM_PREFIXES):
             failures.append(f'{CORE} loads non-system dependency {dep}')
-    for req in (f'{FRAMEWORK}/Info.plist', f'{FRAMEWORK}/LICENSE.txt', f'{FRAMEWORK}/THIRD_PARTY_NOTICES.txt'):
+    for req in (
+        f'{FRAMEWORK}/Info.plist',
+        f'{FRAMEWORK}/LICENSE.txt',
+        f'{FRAMEWORK}/THIRD_PARTY_NOTICES.txt',
+        f'{FRAMEWORK}/data/fonts/DejaVuSans.ttf',
+        f'{FRAMEWORK}/data/fonts/DejaVu-notices.txt',
+    ):
         if not (app / req).is_file():
             failures.append(f'{req} missing from app bundle')
-    for req_dir in (f'{FRAMEWORK}/data', f'{FRAMEWORK}/shaders-builtin'):
+    for req_dir in (f'{FRAMEWORK}/data', f'{FRAMEWORK}/icons', f'{FRAMEWORK}/shaders-builtin'):
         if not (app / req_dir).is_dir():
             failures.append(f'{req_dir}/ missing from app bundle')
     return failures

@@ -109,10 +109,16 @@ def main() -> None:
     if clash:
         failures.append(f'Objective-C class collision with bridge: {clash}')
 
-    for req_file in ('Info.plist', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.txt'):
+    for req_file in (
+        'Info.plist',
+        'LICENSE.txt',
+        'THIRD_PARTY_NOTICES.txt',
+        'data/fonts/DejaVuSans.ttf',
+        'data/fonts/DejaVu-notices.txt',
+    ):
         if not (framework / req_file).is_file():
             failures.append(f'{req_file} missing from HinokiCore.framework')
-    for req_dir in ('data', 'shaders-builtin'):
+    for req_dir in ('data', 'icons', 'shaders-builtin'):
         if not (framework / req_dir).is_dir():
             failures.append(f'{req_dir}/ missing from HinokiCore.framework')
 

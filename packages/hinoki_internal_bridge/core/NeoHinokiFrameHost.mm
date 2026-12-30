@@ -57,9 +57,15 @@ int NeoHinokiFrameHost::drawable_height() const {
 std::vector<std::string> NeoHinokiFrameHost::font_dirs() const {
     std::vector<std::string> dirs;
     if (!resources_dir_.empty()) {
-        dirs.push_back(resources_dir_ + "/data/fonts");
+        std::string bundled = resources_dir_;
+        if (bundled.back() != '/')
+            bundled += '/';
+        dirs.push_back(bundled + "data/fonts/");
     }
-    dirs.push_back("/System/Library/Fonts");
+    dirs.push_back("/System/Library/Fonts/");
+    dirs.push_back("/System/Library/Fonts/Core/");
+    dirs.push_back("/System/Library/Fonts/CoreUI/");
+    dirs.push_back("/System/Library/Fonts/CoreAddition/");
     return dirs;
 }
 

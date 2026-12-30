@@ -860,7 +860,7 @@ void api_set_axes(float lx, float ly, float rx, float ry) {
 }
 
 void api_inject_touch(int port, int phase, uint64_t finger_id, float x, float y) {
-    if (!g_emuenv)
+    if (!g_emuenv || !g_running.load(std::memory_order_acquire))
         return;
     set_rear_touchscreen(g_emuenv->touch, port == NEO_HINOKI_TOUCH_PORT_REAR);
     SDL_TouchFingerEvent ev{};
@@ -876,6 +876,25 @@ void api_inject_touch(int port, int phase, uint64_t finger_id, float x, float y)
     ev.y = std::clamp(y, 0.0f, 1.0f);
     ev.pressure = (phase == NEO_HINOKI_TOUCH_UP || phase == NEO_HINOKI_TOUCH_CANCEL) ? 0.0f : 1.0f;
     handle_touch_event(g_emuenv->touch, ev);
+
+    if (port == NEO_HINOKI_TOUCH_PORT_FRONT) {
+        const auto &display = g_emuenv->display;
+        auto &mouse = g_emuenv->ctrl.overlay_mouse;
+        if (display.viewport_w > 0 && display.viewport_h > 0 &&
+            display.viewport_drawable_w > 0 && display.viewport_drawable_h > 0) {
+            const float dx = ev.x * display.viewport_drawable_w;
+            const float dy = ev.y * display.viewport_drawable_h;
+            mouse.x.store((dx - display.viewport_x) * 960.f / display.viewport_w,
+                          std::memory_order_relaxed);
+            mouse.y.store((dy - display.viewport_y) * 544.f / display.viewport_h,
+                          std::memory_order_relaxed);
+        } else {
+            mouse.x.store(ev.x * 960.f, std::memory_order_relaxed);
+            mouse.y.store(ev.y * 544.f, std::memory_order_relaxed);
+        }
+        mouse.pressed.store(phase == NEO_HINOKI_TOUCH_DOWN || phase == NEO_HINOKI_TOUCH_MOVE,
+                            std::memory_order_relaxed);
+    }
 }
 
 void api_set_rear_touch(int enabled) {

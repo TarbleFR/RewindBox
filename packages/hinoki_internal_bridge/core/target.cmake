@@ -100,6 +100,16 @@ set_target_properties(HinokiCore PROPERTIES
 add_custom_command(TARGET HinokiCore POST_BUILD
   COMMAND "${CMAKE_COMMAND}" -E copy_directory
           "${CMAKE_SOURCE_DIR}/data" "$<TARGET_BUNDLE_DIR:HinokiCore>/data"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory
+          "$<TARGET_BUNDLE_DIR:HinokiCore>/data/fonts"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+          "${NEO_HINOKI_WORKSPACE_DIR}/tools/skins/fonts/DejaVuSans.ttf"
+          "$<TARGET_BUNDLE_DIR:HinokiCore>/data/fonts/DejaVuSans.ttf"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+          "${NEO_HINOKI_WORKSPACE_DIR}/tools/skins/fonts/DejaVu-notices.txt"
+          "$<TARGET_BUNDLE_DIR:HinokiCore>/data/fonts/DejaVu-notices.txt"
+  COMMAND "${CMAKE_COMMAND}" -E copy_directory
+          "${CMAKE_CURRENT_SOURCE_DIR}/icons" "$<TARGET_BUNDLE_DIR:HinokiCore>/icons"
   COMMAND "${CMAKE_COMMAND}" -E copy_directory
           "${CMAKE_CURRENT_SOURCE_DIR}/shaders-builtin" "$<TARGET_BUNDLE_DIR:HinokiCore>/shaders-builtin"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different

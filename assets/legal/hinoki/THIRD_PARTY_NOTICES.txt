@@ -35,6 +35,7 @@ Credits and Upstream Components
 - Boost (Vita3K/ext-boost) — BSL-1.0.
 - OpenSSL, curl, zlib (via vcpkg arm64-ios) — Apache-2.0 / curl / zlib.
 - capstone, fmt, spdlog, pugixml, xxHash, yaml-cpp, miniz, concurrentqueue, stb.
+- DejaVu Fonts — Bitstream Vera / Public Domain, bundled as fallback overlay font in data/fonts/ with DejaVu-notices.txt.
 
 RewindBox Modifications
 -----------------------
