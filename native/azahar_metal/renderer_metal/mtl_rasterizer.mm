@@ -163,7 +163,6 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
         }
         for (int c = 0; c < 4; ++c) {
             if (swz.DestComponentEnabled(c)) {
-                if (!std::isfinite(val[c])) return false;
                 (*dst)[c] = val[c];
             }
         }
@@ -299,11 +298,17 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                     break;
                 }
                 case OpCode::Id::RCP:
-                    if (s1[0] == 0.0f) return -1;
+                    if (s1[0] == 0.0f) {
+                        ++pc;
+                        continue;
+                    }
                     res = MakeVec4(1.0f / s1[0], 1.0f / s1[0], 1.0f / s1[0], 1.0f / s1[0]);
                     break;
                 case OpCode::Id::RSQ:
-                    if (s1[0] <= 0.0f) return -1;
+                    if (s1[0] <= 0.0f) {
+                        ++pc;
+                        continue;
+                    }
                     {
                         const f32 r = 1.0f / std::sqrt(s1[0]);
                         res = MakeVec4(r, r, r, r);
@@ -315,7 +320,10 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                     break;
                 }
                 case OpCode::Id::LG2: {
-                    if (s1[0] <= 0.0f) return -1;
+                    if (s1[0] <= 0.0f) {
+                        ++pc;
+                        continue;
+                    }
                     const f32 v = std::log2(s1[0]);
                     res = MakeVec4(v, v, v, v);
                     break;
@@ -460,7 +468,7 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
         return 0;
     };
 
-    return exec_range(exec_range, main_offset, static_cast<u32>(code.size()), 0u) == 1;
+    return exec_range(exec_range, main_offset, static_cast<u32>(code.size()), 0u) >= 0;
 }
 
 inline bool GetRequiredClearExtent(const Surface* surf, u32 level, u32& out_w, u32& out_h) noexcept {
@@ -493,8 +501,8 @@ inline f32 EdgeCross(const Pt2f& a, const Pt2f& b, const Pt2f& p) noexcept {
     return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 }
 
-inline bool SamePt(const Pt2f& a, const Pt2f& b) noexcept {
-    return std::fabs(a.x - b.x) <= 1e-2f && std::fabs(a.y - b.y) <= 1e-2f;
+inline bool SamePt(const Pt2f& a, const Pt2f& b, f32 tol = 1e-2f) noexcept {
+    return std::fabs(a.x - b.x) <= tol && std::fabs(a.y - b.y) <= tol;
 }
 
 inline bool TriSurvivesCulling(const Pt2f& a, const Pt2f& b, const Pt2f& c,
@@ -511,7 +519,8 @@ inline bool TriSurvivesCulling(const Pt2f& a, const Pt2f& b, const Pt2f& c,
     return (cull_mode == MTLCullModeBack) ? is_front : !is_front;
 }
 
-inline bool PointInConvexPoly(const Pt2f* poly, std::size_t n, const Pt2f& p) noexcept {
+inline bool PointInConvexPoly(const Pt2f* poly, std::size_t n, const Pt2f& p,
+                              f32 tol = 1e-2f) noexcept {
     f32 sign = 0.0f;
     for (std::size_t i = 0; i < n; ++i) {
         const Pt2f& a = poly[i];
@@ -527,14 +536,15 @@ inline bool PointInConvexPoly(const Pt2f* poly, std::size_t n, const Pt2f& p) no
             if (std::fabs(turn) <= 1e-3f) return false;
             sign = (turn > 0.0f) ? 1.0f : -1.0f;
         }
-        if (d * sign < -1e-2f) {
+        if (d * sign < -tol) {
             return false;
         }
     }
     return true;
 }
 
-inline bool ConvexQuadCoversRect(const std::array<Pt2f, 4>& q, u32 req_w, u32 req_h) noexcept {
+inline bool ConvexQuadCoversSubRect(const std::array<Pt2f, 4>& q, f32 x0, f32 y0, f32 x1, f32 y1,
+                                    f32 tol = 1e-2f) noexcept {
     f32 sign = 0.0f;
     for (std::size_t i = 0; i < 4u; ++i) {
         const f32 turn = EdgeCross(q[i], q[(i + 1u) % 4u], q[(i + 2u) % 4u]);
@@ -547,19 +557,17 @@ inline bool ConvexQuadCoversRect(const std::array<Pt2f, 4>& q, u32 req_w, u32 re
             return false;
         }
     }
-    const f32 w = static_cast<f32>(req_w);
-    const f32 h = static_cast<f32>(req_h);
-    const std::array<Pt2f, 4> corners{Pt2f{0.0f, 0.0f}, Pt2f{w, 0.0f}, Pt2f{w, h}, Pt2f{0.0f, h}};
+    const std::array<Pt2f, 4> corners{Pt2f{x0, y0}, Pt2f{x1, y0}, Pt2f{x1, y1}, Pt2f{x0, y1}};
     for (const auto& c : corners) {
-        if (!PointInConvexPoly(q.data(), 4u, c)) {
+        if (!PointInConvexPoly(q.data(), 4u, c, tol)) {
             return false;
         }
     }
     return true;
 }
 
-inline bool TwoTrisCoverRect(const std::array<Pt2f, 3>& t0, const std::array<Pt2f, 3>& t1,
-                             u32 req_w, u32 req_h) noexcept {
+inline bool TwoTrisCoverSubRect(const std::array<Pt2f, 3>& t0, const std::array<Pt2f, 3>& t1,
+                                f32 x0, f32 y0, f32 x1, f32 y1, f32 tol = 1e-2f) noexcept {
     // Match the two vertices forming the shared diagonal between t0 and t1.
     for (int i0 = 0; i0 < 3; ++i0) {
         for (int j0 = i0 + 1; j0 < 3; ++j0) {
@@ -568,7 +576,7 @@ inline bool TwoTrisCoverRect(const std::array<Pt2f, 3>& t0, const std::array<Pt2
                 for (int j1 = 0; j1 < 3; ++j1) {
                     if (i1 == j1) continue;
                     const int k1 = 3 - i1 - j1;
-                    if (SamePt(t0[i0], t1[i1]) && SamePt(t0[j0], t1[j1])) {
+                    if (SamePt(t0[i0], t1[i1], tol) && SamePt(t0[j0], t1[j1], tol)) {
                         const Pt2f& a = t0[i0];
                         const Pt2f& b = t0[j0];
                         const Pt2f& c = t0[k0];
@@ -579,7 +587,7 @@ inline bool TwoTrisCoverRect(const std::array<Pt2f, 3>& t0, const std::array<Pt2
                             continue;
                         }
                         const std::array<Pt2f, 4> quad{a, c, b, d};
-                        if (ConvexQuadCoversRect(quad, req_w, req_h)) {
+                        if (ConvexQuadCoversSubRect(quad, x0, y0, x1, y1, tol)) {
                             return true;
                         }
                     }
@@ -3651,7 +3659,7 @@ bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
 bool RasterizerMetal::ResolveSmallDrawPrimaryColorAlpha(bool is_indexed, u8& out_lo,
                                                         u8& out_hi) noexcept {
     const u32 num_vertices = regs.pipeline.num_vertices;
-    if (num_vertices == 0u || num_vertices > 16u) {
+    if (num_vertices == 0u || num_vertices > kMaxSmallDrawVerts) {
         return false;
     }
     u8 lo = 255u;
@@ -3665,7 +3673,7 @@ bool RasterizerMetal::ResolveSmallDrawPrimaryColorAlpha(bool is_indexed, u8& out
             if (!std::isfinite(ca)) {
                 return false;
             }
-            const f32 c = std::clamp(ca, 0.0f, 1.0f);
+            const f32 c = std::min(std::fabs(ca), 1.0f);
             const f32 scaled = c * 255.0f;
             const u8 rounded = RoundUnitToU8(c);
             u8 v_lo = rounded;
@@ -3820,7 +3828,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                     };
                     if (EvalFinite(vc)) {
                         for (int c = 0; c < 4; ++c) {
-                            c_vals[k][c] = std::clamp(vc[c], 0.0f, 1.0f);
+                            c_vals[k][c] = std::min(std::fabs(vc[c]), 1.0f);
                         }
                     } else {
                         color_mapped = false;
@@ -3917,11 +3925,20 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
 
     const f32 fw = static_cast<f32>(req_w);
     const f32 fh = static_cast<f32>(req_h);
+    // Tolerance of 0.25 px (< 0.5 px pixel-center offset) absorbs PICA200 f24 rounding at 10x
+    // (1 ULP ~= 0.061 px at 4000 px) while guaranteeing 100% of Metal pixel centers are covered.
+    constexpr f32 kCovEps = 0.25f;
+    const f32 inset_x = (fw > 1.0f) ? kCovEps : 0.0f;
+    const f32 inset_y = (fh > 1.0f) ? kCovEps : 0.0f;
+    const f32 bx0 = inset_x;
+    const f32 bx1 = fw - inset_x;
+    const f32 by0 = inset_y;
+    const f32 by1 = fh - inset_y;
     if (tri_count == 1u) {
-        const std::array<Pt2f, 4> corners{Pt2f{0.0f, 0.0f}, Pt2f{fw, 0.0f}, Pt2f{fw, fh},
-                                          Pt2f{0.0f, fh}};
+        const std::array<Pt2f, 4> corners{Pt2f{bx0, by0}, Pt2f{bx1, by0}, Pt2f{bx1, by1},
+                                          Pt2f{bx0, by1}};
         for (const auto& c : corners) {
-            if (!PointInConvexPoly(tris[0].data(), 3u, c)) {
+            if (!PointInConvexPoly(tris[0].data(), 3u, c, kCovEps)) {
                 return false;
             }
         }
@@ -3930,7 +3947,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
     }
 
     if (tri_count == 2u) {
-        if (!TwoTrisCoverRect(tris[0], tris[1], req_w, req_h)) {
+        if (!TwoTrisCoverSubRect(tris[0], tris[1], bx0, by0, bx1, by1, kCovEps)) {
             return false;
         }
         fill_clear_info();
@@ -3959,7 +3976,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                     for (int j1 = 0; j1 < 3; ++j1) {
                         if (i1 == j1) continue;
                         const int k1 = 3 - i1 - j1;
-                        if (SamePt(t0[i0], t1[i1]) && SamePt(t0[j0], t1[j1])) {
+                        if (SamePt(t0[i0], t1[i1], kCovEps) && SamePt(t0[j0], t1[j1], kCovEps)) {
                             const Pt2f& a = t0[i0];
                             const Pt2f& b = t0[j0];
                             const Pt2f& c = t0[k0];
@@ -3971,16 +3988,16 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                             const f32 max_x = std::max({a.x, b.x, c.x, d.x});
                             const f32 min_y = std::min({a.y, b.y, c.y, d.y});
                             const f32 max_y = std::max({a.y, b.y, c.y, d.y});
-                            if (max_x <= min_x + 1e-2f || max_y <= min_y + 1e-2f) {
+                            if (max_x <= min_x + kCovEps || max_y <= min_y + kCovEps) {
                                 continue;
                             }
                             const std::array<Pt2f, 4> quad{a, b, c, d};
                             bool aa = true;
                             for (const auto& p : quad) {
-                                const bool x_edge = (std::fabs(p.x - min_x) <= 1e-2f) ||
-                                                    (std::fabs(p.x - max_x) <= 1e-2f);
-                                const bool y_edge = (std::fabs(p.y - min_y) <= 1e-2f) ||
-                                                    (std::fabs(p.y - max_y) <= 1e-2f);
+                                const bool x_edge = (std::fabs(p.x - min_x) <= kCovEps) ||
+                                                    (std::fabs(p.x - max_x) <= kCovEps);
+                                const bool y_edge = (std::fabs(p.y - min_y) <= kCovEps) ||
+                                                    (std::fabs(p.y - max_y) <= kCovEps);
                                 if (!x_edge || !y_edge) {
                                     aa = false;
                                     break;
@@ -4008,11 +4025,11 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                 paired[i] = true;
                 paired[j] = true;
                 matched = true;
-                r.x0 = std::clamp(r.x0, 0.0f, fw);
-                r.x1 = std::clamp(r.x1, 0.0f, fw);
-                r.y0 = std::clamp(r.y0, 0.0f, fh);
-                r.y1 = std::clamp(r.y1, 0.0f, fh);
-                if (r.x1 > r.x0 + 1e-2f && r.y1 > r.y0 + 1e-2f && rect_count < kMaxTris) {
+                r.x0 = std::clamp(r.x0, bx0, bx1);
+                r.x1 = std::clamp(r.x1, bx0, bx1);
+                r.y0 = std::clamp(r.y0, by0, by1);
+                r.y1 = std::clamp(r.y1, by0, by1);
+                if (r.x1 > r.x0 + kCovEps && r.y1 > r.y0 + kCovEps && rect_count < kMaxTris) {
                     rects[rect_count++] = r;
                 }
                 break;
@@ -4023,15 +4040,15 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
         }
     }
 
-    constexpr u32 kMaxCoords = 36u;
+    constexpr u32 kMaxCoords = 64u;
     std::array<f32, kMaxCoords> xs{};
     std::array<f32, kMaxCoords> ys{};
     u32 nx = 0u;
     u32 ny = 0u;
-    xs[nx++] = 0.0f;
-    xs[nx++] = fw;
-    ys[ny++] = 0.0f;
-    ys[ny++] = fh;
+    xs[nx++] = bx0;
+    xs[nx++] = bx1;
+    ys[ny++] = by0;
+    ys[ny++] = by1;
     for (u32 r = 0u; r < rect_count; ++r) {
         if (nx + 2u <= kMaxCoords) {
             xs[nx++] = rects[r].x0;
@@ -4042,11 +4059,21 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
             ys[ny++] = rects[r].y1;
         }
     }
+    for (u32 u = 0u; u < unpaired_count; ++u) {
+        for (const auto& p : tris[unpaired[u]]) {
+            if (nx < kMaxCoords) {
+                xs[nx++] = std::clamp(p.x, bx0, bx1);
+            }
+            if (ny < kMaxCoords) {
+                ys[ny++] = std::clamp(p.y, by0, by1);
+            }
+        }
+    }
     auto sort_dedup = [](f32* arr, u32& count) noexcept {
         std::sort(arr, arr + count);
         u32 out = 0u;
         for (u32 i = 0u; i < count; ++i) {
-            if (out == 0u || arr[i] - arr[out - 1u] > 1e-2f) {
+            if (out == 0u || arr[i] - arr[out - 1u] > kCovEps) {
                 arr[out++] = arr[i];
             }
         }
@@ -4058,15 +4085,15 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
     for (u32 ix = 0u; ix + 1u < nx; ++ix) {
         const f32 x0 = xs[ix];
         const f32 x1 = xs[ix + 1u];
-        if (x1 <= x0 + 1e-2f) continue;
+        if (x1 <= x0 + kCovEps) continue;
         for (u32 iy = 0u; iy + 1u < ny; ++iy) {
             const f32 y0 = ys[iy];
             const f32 y1 = ys[iy + 1u];
-            if (y1 <= y0 + 1e-2f) continue;
+            if (y1 <= y0 + kCovEps) continue;
             bool covered = false;
             for (u32 r = 0u; r < rect_count; ++r) {
-                if (rects[r].x0 <= x0 + 1e-2f && rects[r].x1 >= x1 - 1e-2f &&
-                    rects[r].y0 <= y0 + 1e-2f && rects[r].y1 >= y1 - 1e-2f) {
+                if (rects[r].x0 <= x0 + kCovEps && rects[r].x1 >= x1 - kCovEps &&
+                    rects[r].y0 <= y0 + kCovEps && rects[r].y1 >= y1 - kCovEps) {
                     covered = true;
                     break;
                 }
@@ -4076,12 +4103,23 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                                                   Pt2f{x0, y1}};
                 for (u32 u = 0u; u < unpaired_count; ++u) {
                     const auto& tri = tris[unpaired[u]];
-                    if (PointInConvexPoly(tri.data(), 3u, corners[0]) &&
-                        PointInConvexPoly(tri.data(), 3u, corners[1]) &&
-                        PointInConvexPoly(tri.data(), 3u, corners[2]) &&
-                        PointInConvexPoly(tri.data(), 3u, corners[3])) {
+                    if (PointInConvexPoly(tri.data(), 3u, corners[0], kCovEps) &&
+                        PointInConvexPoly(tri.data(), 3u, corners[1], kCovEps) &&
+                        PointInConvexPoly(tri.data(), 3u, corners[2], kCovEps) &&
+                        PointInConvexPoly(tri.data(), 3u, corners[3], kCovEps)) {
                         covered = true;
                         break;
+                    }
+                }
+            }
+            if (!covered) {
+                for (u32 u1 = 0u; u1 < unpaired_count && !covered; ++u1) {
+                    for (u32 u2 = u1 + 1u; u2 < unpaired_count; ++u2) {
+                        if (TwoTrisCoverSubRect(tris[unpaired[u1]], tris[unpaired[u2]],
+                                                x0, y0, x1, y1, kCovEps)) {
+                            covered = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -5149,7 +5187,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         const bool can_discard_stencil =
             can_fuse_depth && depth_surf->pixel_format == VideoCore::PixelFormat::D24S8 &&
             ds.stencil_test_enable && ds.stencil_compare_op == CF::Always &&
-            ds.stencil_pass_op == SA::Replace &&
+            (ds.stencil_pass_op == SA::Replace || ds.stencil_pass_op == SA::Zero) &&
             pipeline_info.dynamic_info.stencil_write_mask == 0xFFu;
 
         const bool pure_clear_candidate =
@@ -5282,6 +5320,11 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                     cw = 0u;
                                     ch = 0u;
                                 }
+                                if (scissor.left == 0u && scissor.bottom == 0u &&
+                                    scissor.right >= color_surf->GetScaledWidth() &&
+                                    scissor.top >= color_surf->GetScaledHeight()) {
+                                    color_surf->has_upper_pad_write = false;
+                                }
                                 color_surf->SetPendingClear(cv, cw, ch);
                                 color_surf->NoteFullClearWrite();
                                 color_surf->NoteRenderFrame(runtime.CurrentFrame());
@@ -5301,13 +5344,21 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                 depth_surf->populated_by_copy = false;
                                 VideoCore::ClearValue dv{};
                                 dv.depth = cached_clear_info.z;
-                                dv.stencil = static_cast<u8>(
-                                    pipeline_info.dynamic_info.stencil_reference & 0xFFu);
+                                dv.stencil =
+                                    (ds.stencil_pass_op == SA::Zero)
+                                        ? u8{0}
+                                        : static_cast<u8>(
+                                              pipeline_info.dynamic_info.stencil_reference & 0xFFu);
                                 u32 dw = 0u;
                                 u32 dh = 0u;
                                 if (!GetRequiredClearExtent(depth_surf, 0u, dw, dh)) {
                                     dw = 0u;
                                     dh = 0u;
+                                }
+                                if (scissor.left == 0u && scissor.bottom == 0u &&
+                                    scissor.right >= depth_surf->GetScaledWidth() &&
+                                    scissor.top >= depth_surf->GetScaledHeight()) {
+                                    depth_surf->has_upper_pad_write = false;
                                 }
                                 depth_surf->SetPendingClear(dv, dw, dh);
                                 if (depth_surf->pixel_format == VideoCore::PixelFormat::D24S8) {
