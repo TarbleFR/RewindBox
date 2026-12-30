@@ -698,6 +698,9 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('u8 m_m4_no_aniso_mask = 0;', patch_src)
         self.assertIn('#include "VideoCommon/XFMemory.h"', patch_src)
         self.assertIn('xfmem.projection.type == ProjectionType::Orthographic', patch_src)
+        # Segment 97 GPU fix #2: separate sub-rect (< full) vs full-EFB extent buckets in LookupOrAllocEfbSlot
+        self.assertIn('(req_r < fb_w) ? 2u : 3u', patch_src)
+        self.assertIn('(req_b < fb_h) ? 2u : 3u', patch_src)
 
 
 if __name__ == '__main__':
