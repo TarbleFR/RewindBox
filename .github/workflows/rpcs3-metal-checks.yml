@@ -113,6 +113,7 @@ run-name: "RPCS3 Metal renderer checks • ${{ github.sha }}"
       - 'build-utils/rpcs3/metal-wip-from-1003.patch'
       - 'build-utils/rpcs3/metal-wip-from-1004.patch'
       - 'build-utils/rpcs3/metal-wip-from-1005.patch'
+      - 'build-utils/rpcs3/metal-wip-from-1006.patch'
       - 'test/native/rpcs3_metal_*'
       - 'test/native/build_rpcs3_metal_shader_stack.sh'
       - '.github/workflows/rpcs3-metal-checks.yml'
@@ -148,7 +149,7 @@ jobs:
           git -C "$SOURCE" checkout -q --detach FETCH_HEAD
           python3 build-utils/materialize_rpcs3_core.py "$SOURCE"
           echo "RPCS3_SOURCE=$SOURCE" >> "$GITHUB_ENV"
-      - name: Check the folded Metal M2 to M5 sources (Core 1005)
+      - name: Check the folded Metal M2 to M5 sources (Core 1006)
         shell: bash
         run: |
           set -euo pipefail
@@ -164,6 +165,9 @@ jobs:
           # Core 903 folds the M3 and M4 work (metal-wip-from-902.patch, identical to core903-from-902.patch) over Core 902,
           # which folded the M2 work (metal-wip-from-901.patch): reverse the M3/M4 work, check that the M2 work reverses
           # from that Core 902 state, then apply the M3/M4 work again (the source is unchanged afterwards).
+          # Core 1006 folds metal-wip-from-1005.patch (identical to core1006-from-1005.patch) over Core 1005.
+          cmp "$GITHUB_WORKSPACE/build-utils/rpcs3/metal-wip-from-1005.patch" "$GITHUB_WORKSPACE/build-utils/rpcs3/core1006-from-1005.patch"
+          git -C "$S" apply --reverse --whitespace=nowarn "$GITHUB_WORKSPACE/build-utils/rpcs3/metal-wip-from-1005.patch"
           # Core 1005 folds metal-wip-from-1004.patch (identical to core1005-from-1004.patch) over Core 1004.
           cmp "$GITHUB_WORKSPACE/build-utils/rpcs3/metal-wip-from-1004.patch" "$GITHUB_WORKSPACE/build-utils/rpcs3/core1005-from-1004.patch"
           git -C "$S" apply --reverse --whitespace=nowarn "$GITHUB_WORKSPACE/build-utils/rpcs3/metal-wip-from-1004.patch"
@@ -568,14 +572,15 @@ jobs:
           git -C "$S" apply --whitespace=nowarn "$GITHUB_WORKSPACE/build-utils/rpcs3/metal-wip-from-1002.patch"
           git -C "$S" apply --whitespace=nowarn "$GITHUB_WORKSPACE/build-utils/rpcs3/metal-wip-from-1003.patch"
           git -C "$S" apply --whitespace=nowarn "$GITHUB_WORKSPACE/build-utils/rpcs3/metal-wip-from-1004.patch"
+          git -C "$S" apply --whitespace=nowarn "$GITHUB_WORKSPACE/build-utils/rpcs3/metal-wip-from-1005.patch"
           echo "PASS: the M2 to M5 work and the vendored SPIRV-Cross are part of the canonical source"
-      - name: Apply the work in progress of a next stage (metal-wip-from-1005.patch)
+      - name: Apply the work in progress of a next stage (metal-wip-from-1006.patch)
         shell: bash
         run: |
           set -euo pipefail
-          WIP="$GITHUB_WORKSPACE/build-utils/rpcs3/metal-wip-from-1005.patch"
+          WIP="$GITHUB_WORKSPACE/build-utils/rpcs3/metal-wip-from-1006.patch"
           if [ ! -f "$WIP" ]; then
-            echo "No work in progress over Core 1005 on this commit"
+            echo "No work in progress over Core 1006 on this commit"
             exit 0
           fi
           git -C "$RPCS3_SOURCE" apply --whitespace=nowarn "$WIP"
