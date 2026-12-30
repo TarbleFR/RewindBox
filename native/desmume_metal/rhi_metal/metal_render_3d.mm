@@ -5306,30 +5306,50 @@ private:
         // Pass 4: Build theme-calibrated texel-snapped orthographic Sun VP matrix (1536x1536, scale-invariant)
         const ThemeLightingSpec ts = GetThemeLightingSpec(activeVisualTheme_);
         std::memset(&enhUniforms_, 0, sizeof(enhUniforms_));
-        const float lRaw[3] = {
-            ts.sunR * W_right[0] + ts.sunU * W_up[0] + ts.sunF * W_fwd[0],
-            ts.sunR * W_right[1] + ts.sunU * W_up[1] + ts.sunF * W_fwd[1],
-            ts.sunR * W_right[2] + ts.sunU * W_up[2] + ts.sunF * W_fwd[2]
-        };
-        const float lInv = 1.0f / std::sqrt(lRaw[0] * lRaw[0] + lRaw[1] * lRaw[1] + lRaw[2] * lRaw[2]);
-        const float L[3] = {lRaw[0] * lInv, lRaw[1] * lInv, lRaw[2] * lInv};
-        const float F[3] = {-L[0], -L[1], -L[2]};
-        // R = normalize(cross(W_up, F))
-        float rx = W_up[1] * F[2] - W_up[2] * F[1];
-        float ry = W_up[2] * F[0] - W_up[0] * F[2];
-        float rz = W_up[0] * F[1] - W_up[1] * F[0];
-        const float rLen = std::sqrt(rx * rx + ry * ry + rz * rz);
-        const float R[3] = {
-            (rLen > 1e-5f) ? (rx / rLen) : 1.0f,
-            (rLen > 1e-5f) ? (ry / rLen) : 0.0f,
-            (rLen > 1e-5f) ? (rz / rLen) : 0.0f
-        };
-        // U = cross(F, R)
-        const float U[3] = {
-            F[1] * R[2] - F[2] * R[1],
-            F[2] * R[0] - F[0] * R[2],
-            F[0] * R[1] - F[1] * R[0]
-        };
+        float L[3];
+        float F[3];
+        float R[3];
+        float U[3];
+        if (activeVisualTheme_ == 4u) {
+            // Static eye-space afternoon sun (matches Animal Crossing's locked sun angle):
+            // shadows never rotate or swim when the camera changes angle.
+            const float sx = -0.80f, sy = 0.56f, sz = -0.22f;
+            const float sInv = 1.0f / std::sqrt(sx * sx + sy * sy + sz * sz);
+            L[0] = sx * sInv; L[1] = sy * sInv; L[2] = sz * sInv;
+            F[0] = -L[0]; F[1] = -L[1]; F[2] = -L[2];
+            const float sunUpRef[3] = {0.0f, 0.766f, -0.643f};
+            float rx = sunUpRef[1] * F[2] - sunUpRef[2] * F[1];
+            float ry = sunUpRef[2] * F[0] - sunUpRef[0] * F[2];
+            float rz = sunUpRef[0] * F[1] - sunUpRef[1] * F[0];
+            const float rLen = std::sqrt(rx * rx + ry * ry + rz * rz);
+            R[0] = (rLen > 1e-5f) ? (rx / rLen) : 1.0f;
+            R[1] = (rLen > 1e-5f) ? (ry / rLen) : 0.0f;
+            R[2] = (rLen > 1e-5f) ? (rz / rLen) : 0.0f;
+            U[0] = F[1] * R[2] - F[2] * R[1];
+            U[1] = F[2] * R[0] - F[0] * R[2];
+            U[2] = F[0] * R[1] - F[1] * R[0];
+        } else {
+            const float lRaw[3] = {
+                ts.sunR * W_right[0] + ts.sunU * W_up[0] + ts.sunF * W_fwd[0],
+                ts.sunR * W_right[1] + ts.sunU * W_up[1] + ts.sunF * W_fwd[1],
+                ts.sunR * W_right[2] + ts.sunU * W_up[2] + ts.sunF * W_fwd[2]
+            };
+            const float lInv = 1.0f / std::sqrt(lRaw[0] * lRaw[0] + lRaw[1] * lRaw[1] + lRaw[2] * lRaw[2]);
+            L[0] = lRaw[0] * lInv; L[1] = lRaw[1] * lInv; L[2] = lRaw[2] * lInv;
+            F[0] = -L[0]; F[1] = -L[1]; F[2] = -L[2];
+            // R = normalize(cross(W_up, F))
+            float rx = W_up[1] * F[2] - W_up[2] * F[1];
+            float ry = W_up[2] * F[0] - W_up[0] * F[2];
+            float rz = W_up[0] * F[1] - W_up[1] * F[0];
+            const float rLen = std::sqrt(rx * rx + ry * ry + rz * rz);
+            R[0] = (rLen > 1e-5f) ? (rx / rLen) : 1.0f;
+            R[1] = (rLen > 1e-5f) ? (ry / rLen) : 0.0f;
+            R[2] = (rLen > 1e-5f) ? (rz / rLen) : 0.0f;
+            // U = cross(F, R)
+            U[0] = F[1] * R[2] - F[2] * R[1];
+            U[1] = F[2] * R[0] - F[0] * R[2];
+            U[2] = F[0] * R[1] - F[1] * R[0];
+        }
 
         size_t finalCasterVerts = 0u;
         for (const DrawBatch& b : batches_) {
@@ -5349,6 +5369,7 @@ private:
         float maxSpan = sceneSpan;
         float texelWorld = maxSpan / float(kSunShadowMapSize);
         float racingFocusMaxW = wP50 * 1.5f;
+        float combatFloorRecvMaxW = wP50 * 2.35f;
         if (hasSunShadowThisFrame_) {
             const float focusMaxW = useOrthoEye
                 ? (orthoBlobW * 1.50f)
@@ -5772,6 +5793,21 @@ private:
                     p35TriArea = std::max(triAreasScratch_[i35], 1e-6f);
                 }
 
+                float combatActorMaxW = 0.0f;
+                for (const DrawBatch& b : batches_) {
+                    if (!b.blobShadowCandidate || b.vertexCount < 3u) continue;
+                    const uint32_t end = b.firstVertex + b.vertexCount;
+                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                        const float w = std::max(clipPos[vi].w, 1e-4f);
+                        if (w < wP92 * 1.25f) {
+                            combatActorMaxW = std::max(combatActorMaxW, w);
+                        }
+                    }
+                }
+                const float actorCastMaxW = std::max(combatActorMaxW * 1.25f, wP50 * 2.15f);
+                const float floorRecvMaxW = std::max(combatActorMaxW * 1.38f, wP50 * 2.35f);
+                combatFloorRecvMaxW = floorRecvMaxW;
+
                 for (DrawBatch& b : batches_) {
                     if (!b.isShadowCaster || b.wireframe || b.vertexCount < 3u || (b.vertexCount % 3u) != 0u) continue;
                     const uint32_t end = b.firstVertex + b.vertexCount;
@@ -5779,6 +5815,7 @@ private:
                     float bMinEx = 1e30f, bMaxEx = -1e30f;
                     float bMinEy = 1e30f, bMaxEy = -1e30f;
                     float bMinEz = 1e30f, bMaxEz = -1e30f;
+                    float batchMinNdcY = 1e30f;
                     float batchMaxNdcY = -1e30f;
                     uint32_t totalTris = 0u;
                     uint32_t nonFloorTriCount = 0u;
@@ -5787,7 +5824,9 @@ private:
                     for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                         const float w = std::max(clipPos[vi].w, 1e-4f);
                         batchMinW = std::min(batchMinW, w);
-                        batchMaxNdcY = std::max(batchMaxNdcY, clipPos[vi].y / w);
+                        const float ny = clipPos[vi].y / w;
+                        batchMinNdcY = std::min(batchMinNdcY, ny);
+                        batchMaxNdcY = std::max(batchMaxNdcY, ny);
                         float ev[3];
                         toEye(clipPos[vi], ev);
                         bMinEx = std::min(bMinEx, ev[0]); bMaxEx = std::max(bMaxEx, ev[0]);
@@ -5833,11 +5872,12 @@ private:
                     const float batchNonFloorFrac = float(nonFloorTriCount) / float(std::max(totalTris, 1u));
                     const bool isEnvBackdropBatch =
                         (ceilTriCount * 2u >= totalTris && ceilTriCount > 0u) ||
-                        (batchMinW > wP50 * 1.55f) ||
-                        (batchSpan > sceneSpan * 0.42f) ||
-                        (nonFloorTriCount > 0u && batchNonFloorAvgArea > p35TriArea * 6.0f) ||
-                        (batchMaxNdcY > 0.70f && batchNonFloorFrac > 0.50f && batchSpan > sceneSpan * 0.22f &&
-                         (batchMinW > wP50 * 0.95f || batchNonFloorAvgArea > p35TriArea * 3.5f));
+                        (batchMinW > actorCastMaxW) ||
+                        (batchSpan > sceneSpan * 0.38f) ||
+                        (nonFloorTriCount > 0u && batchNonFloorAvgArea > p35TriArea * 20.0f) ||
+                        (batchMaxNdcY > 0.68f && batchMinNdcY > 0.08f && batchNonFloorFrac > 0.55f &&
+                         batchSpan > sceneSpan * 0.22f &&
+                         (batchMinW > wP50 * 1.15f || batchNonFloorAvgArea > p35TriArea * 8.0f));
                     if (isEnvBackdropBatch) {
                         b.isShadowCaster = false;
                         if (dstVerts) {
@@ -5871,7 +5911,7 @@ private:
                                                       std::min(std::max(clipPos[vi + 1u].w, 1e-4f),
                                                                std::max(clipPos[vi + 2u].w, 1e-4f)));
                                 uint32_t mask = (1u << 19u);
-                                if (triUpDot < 0.65f || triMinW > wP50 * 1.50f) {
+                                if (triUpDot < 0.55f || triMinW > floorRecvMaxW) {
                                     mask |= (1u << 23u);
                                 }
                                 dstVerts[vi].polyFlags |= mask;
@@ -5913,13 +5953,14 @@ private:
                             const float nx1 = clipPos[vi + 1u].x / w1, ny1 = clipPos[vi + 1u].y / w1;
                             const float nx2 = clipPos[vi + 2u].x / w2, ny2 = clipPos[vi + 2u].y / w2;
                             const float triNdcArea = 0.5f * std::fabs((nx1 - nx0) * (ny2 - ny0) - (nx2 - nx0) * (ny1 - ny0));
-                            if (triUpDot >= 0.65f && (triArea > p35TriArea * 3.5f || triNdcArea >= 0.012f)) {
+                            if (triUpDot >= 0.65f && (triArea > p35TriArea * 8.0f || triNdcArea >= 0.025f)) {
                                 const uint32_t mask = (1u << 19u);
                                 dstVerts[vi].polyFlags |= mask;
                                 dstVerts[vi + 1u].polyFlags |= mask;
                                 dstVerts[vi + 2u].polyFlags |= mask;
-                            } else if (triUpDot < -0.35f || triMinW > wP50 * 1.55f ||
-                                       (triUpDot < 0.65f && triArea > p35TriArea * 8.0f)) {
+                            } else if ((triUpDot < -0.55f && triArea > p35TriArea * 12.0f) ||
+                                       triMinW > actorCastMaxW ||
+                                       (triUpDot < 0.65f && triArea > p35TriArea * 28.0f && triNdcArea >= 0.035f)) {
                                 const uint32_t mask = (1u << 19u) | (1u << 23u);
                                 dstVerts[vi].polyFlags |= mask;
                                 dstVerts[vi + 1u].polyFlags |= mask;
@@ -6150,8 +6191,8 @@ private:
         } else if (activeVisualTheme_ == 4u) {
             if (isRpg3DEnvScene) {
                 // Combat/3D arena: exclude distant backdrop walls while keeping characters, monsters, and near ground crisp.
-                farStart = wP50 * 1.90f;
-                farEnd = wP50 * 3.15f;
+                farStart = combatFloorRecvMaxW;
+                farEnd = combatFloorRecvMaxW * 1.45f;
             } else {
                 // Pre-rendered 2D exploration: keep full cast shadows across all party members and ground catchers.
                 farStart = wP50 * 2.45f;
