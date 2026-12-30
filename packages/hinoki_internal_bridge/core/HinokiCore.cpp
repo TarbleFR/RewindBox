@@ -105,11 +105,13 @@ std::string g_active_title_id;
 std::thread g_session_thread;
 std::vector<std::pair<std::string, std::string>> g_session_settings;
 
-// Saved host fault handlers so tearing down a Vita session never corrupts
-// RewindBox's own signal handlers.
-struct sigaction g_prev_segv {};
-struct sigaction g_prev_bus {};
-bool g_saved_signals = false;
+// Saved Hinoki (Vita3K mem + Dynarmic fastmem) fault handlers. Both install
+// their SIGSEGV/SIGBUS handlers once per process (static guard / call_once), so
+// we swap them out on exit to keep RewindBox's host handlers intact and swap
+// them back in on the next Vita launch in the same process.
+struct sigaction g_hinoki_segv {};
+struct sigaction g_hinoki_bus {};
+bool g_hinoki_signals_captured = false;
 
 void copy_str(char *out, size_t cap, const std::string &text) {
     if (!out || cap == 0)
@@ -270,21 +272,6 @@ bool ensure_sdl_headless(std::string *error_out = nullptr) {
     }
     g_sdl_initialized = true;
     return true;
-}
-
-void save_signal_handlers() {
-    if (g_saved_signals)
-        return;
-    sigaction(SIGSEGV, nullptr, &g_prev_segv);
-    sigaction(SIGBUS, nullptr, &g_prev_bus);
-    g_saved_signals = true;
-}
-
-void restore_signal_handlers() {
-    if (!g_saved_signals)
-        return;
-    sigaction(SIGSEGV, &g_prev_segv, nullptr);
-    sigaction(SIGBUS, &g_prev_bus, nullptr);
 }
 
 void flush_vita_log() {
@@ -602,8 +589,17 @@ void run_session_loop(std::string title_id) {
     flush_vita_log();
     v3k_pad_attach();
     refresh_controllers(emuenv->ctrl, *emuenv);
-    save_signal_handlers();
 
+    struct sigaction prev_segv {};
+    struct sigaction prev_bus {};
+    sigaction(SIGSEGV, nullptr, &prev_segv);
+    sigaction(SIGBUS, nullptr, &prev_bus);
+    if (g_hinoki_signals_captured) {
+        sigaction(SIGSEGV, &g_hinoki_segv, nullptr);
+        sigaction(SIGBUS, &g_hinoki_bus, nullptr);
+    }
+
+    bool runtime_initialized_any = false;
     bool launch_failed = false;
     AppLaunchRequest next_request{};
     next_request.app_path = title_id;
@@ -669,6 +665,7 @@ void run_session_loop(std::string title_id) {
             launch_failed = true;
             break;
         }
+        runtime_initialized_any = true;
         LOG_INFO("initialize_runtime ok");
         flush_vita_log();
 
@@ -744,7 +741,14 @@ void run_session_loop(std::string title_id) {
     } while (g_relaunch_requested.load(std::memory_order_acquire));
 
     v3k_pad_detach();
-    restore_signal_handlers();
+    emuenv->ctrl.overlay_mouse.pressed.store(false, std::memory_order_relaxed);
+    if (runtime_initialized_any) {
+        sigaction(SIGSEGV, nullptr, &g_hinoki_segv);
+        sigaction(SIGBUS, nullptr, &g_hinoki_bus);
+        g_hinoki_signals_captured = true;
+    }
+    sigaction(SIGSEGV, &prev_segv, nullptr);
+    sigaction(SIGBUS, &prev_bus, nullptr);
     g_running.store(false, std::memory_order_release);
     if (!launch_failed)
         emit_event("stopped", "");
@@ -781,6 +785,12 @@ int api_boot_title(const char *title_id, uint32_t /*timeout_ms*/,
     if (g_session_thread.joinable())
         g_session_thread.join();
 
+    // Fresh session controller per launch (matches main_ios.cpp).
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_session = std::make_unique<app::AppSessionController>(*g_emuenv);
+    }
+
     g_running.store(true, std::memory_order_release);
     std::string tid(title_id);
     g_session_thread = std::thread([tid]() {
@@ -790,18 +800,28 @@ int api_boot_title(const char *title_id, uint32_t /*timeout_ms*/,
 }
 
 void api_set_paused(int paused) {
-    if (!g_session)
+    app::AppSessionController *session = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        session = g_session.get();
+    }
+    if (!session)
         return;
     const bool p = paused != 0;
-    g_session->set_pause_reason(app::AppSessionPauseReason::Menu, p);
+    session->set_pause_reason(app::AppSessionPauseReason::Menu, p);
     emit_event(p ? "paused" : "resumed", "");
 }
 
 void api_request_stop(void) {
     g_relaunch_requested.store(false, std::memory_order_release);
     g_stop_requested.store(true, std::memory_order_release);
-    if (g_session)
-        g_session->request_stop();
+    app::AppSessionController *session = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        session = g_session.get();
+    }
+    if (session)
+        session->request_stop();
 }
 
 int api_shutdown(uint32_t /*timeout_ms*/, char * /*error*/, size_t /*capacity*/) {
