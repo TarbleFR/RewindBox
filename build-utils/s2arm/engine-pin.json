@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "8dd4fbd54bb0e58746cc6cfb09aec7ba2848d219ace96c48fb9d75c0922d4ce1",
+  "packagedFingerprint": "423d237fa80a46bb29b77ba45e0def9303f725e32f2842391f1ae09f7c10cdd6",
   "producers": {
     "engine": {
-      "run": 52765669684,
+      "run": 52786571565,
       "attempt": 1,
-      "artifact": 18247477849,
-      "name": "s2arm-engine-framework-c0b7a7782008edc3c43094d2f8473215ff2ccb0e",
-      "bytes": 25995743,
-      "sha256": "8dd12f3625972ae28dcb5afae4287411c67eb17c233431d2ffb8095dab81bb3a",
-      "headSha": "c0b7a7782008edc3c43094d2f8473215ff2ccb0e",
+      "artifact": 18255619609,
+      "name": "s2arm-engine-framework-c97e0849038471d46b9712ef5c6af10faac937a7",
+      "bytes": 25997660,
+      "sha256": "3d7fb16fbe71e87c3edc37efc02a54580ade130ce2328074be1f7a21473324ba",
+      "headSha": "c97e0849038471d46b9712ef5c6af10faac937a7",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-29T14:17:22Z",
+      "expiresAt": "2027-01-29T16:13:53Z",
       "members": {
-        "S2ArmEngine.framework.zip": "5ef58ce0541ccaeabe393e73d351f8cf6d51dbd51f8ecd52326c92808c939e7d",
-        "NS2Pro.framework.zip": "c8c2561de49b6a8902864cb307338839d996b386919e21795cd47e3b679be078"
+        "S2ArmEngine.framework.zip": "afd5b93adcffcf77a20c6f159195f74d60b75a4c7e7569f7e54a03671d800fb7",
+        "NS2Pro.framework.zip": "cb82ab62c22654ab57457c1e8721cc52220bb81aada683ae91aa81f05ab08b0f"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "8dd12f3625972ae28dcb5afae4287411c67eb17c233431d2ffb8095dab81bb3a",
+    "engine": "3d7fb16fbe71e87c3edc37efc02a54580ade130ce2328074be1f7a21473324ba",
     "prepare": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
     "sysdata": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "5c7d6f0e8a703dc516809d32735c453c566e7640e746be111968fe875e308f8e",
-      "bytes": 117435440,
-      "fingerprint": "8dd4fbd54bb0e58746cc6cfb09aec7ba2848d219ace96c48fb9d75c0922d4ce1"
+      "sha256": "d6932c350c95efaa0350e4219a61bf8e5dbca7a55e4619db54aada714bb2d861",
+      "bytes": 117435736,
+      "fingerprint": "423d237fa80a46bb29b77ba45e0def9303f725e32f2842391f1ae09f7c10cdd6"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 52765669684,
+      "run": 52786571565,
       "attempt": 1,
-      "head_sha": "c0b7a7782008edc3c43094d2f8473215ff2ccb0e",
+      "head_sha": "c97e0849038471d46b9712ef5c6af10faac937a7",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2328,13 +2328,17 @@
           "sha256": "e4750ecf1c67fbb1d705d77922fe902eb87eb77afd74f83b4aff6377ab1140ed"
         },
         {
-          "name": "0584-one-shot-gpu-pass-probe-for-slow-3d.patch",
-          "sha256": "8a94b5c74fcc75526134166a682303280f2c42e160c758b33f92bdfdcf43ee7e"
+          "name": "0585-fix-urgent-msl-flight-qos-override-and-direct-scene-compile.patch",
+          "sha256": "4e88a49150a2ca886dc6bcbb3180dd5b484ca1f5fb89817b509bb5660dd60882"
+        },
+        {
+          "name": "0586-fix-cold-submission-overlap-for-cached-fallback-shaders.patch",
+          "sha256": "c64afc4216e15be98e63b9f460f16db26499a39512a8a7c97136114eaf1d352d"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "5ef58ce0541ccaeabe393e73d351f8cf6d51dbd51f8ecd52326c92808c939e7d",
-        "NS2Pro.framework.zip": "c8c2561de49b6a8902864cb307338839d996b386919e21795cd47e3b679be078"
+        "S2ArmEngine.framework.zip": "afd5b93adcffcf77a20c6f159195f74d60b75a4c7e7569f7e54a03671d800fb7",
+        "NS2Pro.framework.zip": "cb82ab62c22654ab57457c1e8721cc52220bb81aada683ae91aa81f05ab08b0f"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
