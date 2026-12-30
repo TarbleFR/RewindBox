@@ -1570,7 +1570,9 @@ public:
             const bool hasPostEnhance = (postEnhanceRenderPso_ != nil) || (postEnhancePso_ != nil);
             const bool needAa = (activeSmaaPreset_ > 0u) && (postCopyFastPso_ != nil) &&
                                 hasPostEnhance;
-            const bool wantAo = (activeAoMode_ > 0u);
+            const bool is2DBackdropExploration =
+                (activeVisualTheme_ == 4u) && !has3DGroundFloor_ && (backdropTileBatchesThisFrame_ >= 4u);
+            const bool wantAo = (activeAoMode_ > 0u) && !is2DBackdropExploration;
             const bool wantSunShadows = activeSunShadows_;
             bool needShadows = wantAo &&
                                (postCopyFastPso_ != nil) &&
@@ -2276,15 +2278,16 @@ public:
                                         [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
                                     }
                                 } else {
+                                    const bool batchUseEnh = useEnhLighting && !b.isBackdropTile;
                                     id<MTLRenderPipelineState> pso =
                                         b.blend
-                                            ? (useEnhLighting ? (activeEnhBlendPso ?: activeBlendPso) : activeBlendPso)
+                                            ? (batchUseEnh ? (activeEnhBlendPso ?: activeBlendPso) : activeBlendPso)
                                             : (b.isTranslucent
-                                                   ? (useEnhLighting
+                                                   ? (batchUseEnh
                                                           ? (b.noDiscard ? (activeEnhOpaqueNoDiscardPso ?: activeOpaqueNoDiscardPso)
                                                                          : (activeEnhOpaquePso ?: activeOpaquePso))
                                                           : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso))
-                                                   : (useEnhLighting
+                                                   : (batchUseEnh
                                                           ? (b.noDiscard ? (activeEnhOpaqueNoDiscardPso ?: activeOpaqueNoDiscardPso)
                                                                          : (activeEnhOpaquePso ?: activeOpaquePso))
                                                           : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso)));
@@ -2931,15 +2934,16 @@ public:
                                     [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
                                 }
                             } else {
+                                const bool batchUseEnh = useEnhLighting && !b.isBackdropTile;
                                 id<MTLRenderPipelineState> pso =
                                     b.blend
-                                        ? (useEnhLighting ? (activeEnhBlendPso ?: activeBlendPso) : activeBlendPso)
+                                        ? (batchUseEnh ? (activeEnhBlendPso ?: activeBlendPso) : activeBlendPso)
                                         : (b.isTranslucent
-                                               ? (useEnhLighting
+                                               ? (batchUseEnh
                                                       ? (b.noDiscard ? (activeEnhOpaqueNoDiscardPso ?: activeOpaqueNoDiscardPso)
                                                                      : (activeEnhOpaquePso ?: activeOpaquePso))
                                                       : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso))
-                                               : (useEnhLighting
+                                               : (batchUseEnh
                                                       ? (b.noDiscard ? (activeEnhOpaqueNoDiscardPso ?: activeOpaqueNoDiscardPso)
                                                                      : (activeEnhOpaquePso ?: activeOpaquePso))
                                                       : (b.noDiscard ? activeOpaqueNoDiscardPso : activeOpaquePso)));
