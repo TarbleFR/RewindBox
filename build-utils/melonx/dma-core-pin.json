@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "017077867017b77749f2e2910d9900c69498bf56",
-  "run": 52628141637,
-  "job": 162859392117,
+  "source": "aaee7e680f6144900fb1f51cb58de0f30b3ea022",
+  "run": 52644090853,
+  "job": 162912961639,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18188809547,
-  "name": "MeloNX-engine-017077867017b77749f2e2910d9900c69498bf56",
-  "bytes": 105866764,
-  "sha256": "bcc0193ae17ea4861fae48ececc55be31be7d1458099573e72156f1103008c5e",
-  "expiresAt": "2027-03-29T22:32:01Z",
+  "artifact": 18197900989,
+  "name": "MeloNX-engine-aaee7e680f6144900fb1f51cb58de0f30b3ea022",
+  "bytes": 105875148,
+  "sha256": "616200348a2b1e76e1a3d369bfd79a3eb145cd855cef2874148717d13e9f2761",
+  "expiresAt": "2027-03-30T00:15:31Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "630c4e3883c4b4f97f8dc560f45acc1ca7458434512502cc7233565fa0b985e8",
-      "bytes": 43238256
+      "sha256": "f9bc831f374fbf7b66de01afe25f6a8731672c8ddeef54ec929c04963766ac7b",
+      "bytes": 43238280
     },
     "iossimulator-arm64": {
-      "sha256": "d4ed9d163861a76fa67a58932fb57ee38d110e2ddb97cb4fbc9ff0d0614d3571",
-      "bytes": 43475448
+      "sha256": "88a28421214bcbf20f44b4b802752bbae6d0167876977f8c7b708fe88b151b28",
+      "bytes": 43475480
     }
   },
   "identities": {
-    "ios-arm64": "c9e670c7ad08e0a6da5dc0cda6f4ee3ab14e0fcb75a68aebccd9bf47b8a3d579",
-    "iossimulator-arm64": "5c1981159972db3e2811a142ab1f91f339e91a082a3db9453ab281e7fb4a4ac1"
+    "ios-arm64": "bb00025af7c1fde63557f533e054c04bfa0d7ae5871a304db8dd6a1bf0d31f34",
+    "iossimulator-arm64": "c7fb47a31b7bc243bda3036e1a83ce30cda6f4ec3147f6c86bb326f56a11e14b"
   },
-  "contractSha256": "a6993e18e2b2c47c383bbf45753a84d38d4b1d78dd137441d5f4206ba09b8551",
-  "resultSha256": "115649454d66f14fbcd7ed3e50b5468338542dd9018254eb31905b250b93077d",
-  "packagedFingerprint": "fe368011fc1a93de41a8e8e9653ee517093fec54c05556500bb1013c59c33a3b",
+  "contractSha256": "ea1c80c77885657a240856e56ec38f9422dcaf0ac6e107b56bda077821a80c5b",
+  "resultSha256": "b81de9ffe1d4cd060af83e599849c64fbea6a7ad0c3578a2030ff8bf5f5e56ec",
+  "packagedFingerprint": "72abe9209f78d0f2c56baf68e17babc910dd92e9a21f2bd75c98240701229170",
   "replaces": {
-    "source": "f2e5cfacbf1d021911c2b5b68efacd365f918fc7",
-    "run": 52564993653,
-    "artifact": 18165385476,
-    "packagedFingerprint": "9ff935377fbcf715b57d59a2584645772cd73935092f9a144a40872ee471071d",
-    "reason": "Segment 98 lot on SSBU 01006A800016E000 Garreg Mach Monastery (IPA 997 f2e5cfacbf1d, th=0 Nominal, P-core med 1.67 GHz / pc=33%, active median 56.3 FPS, p10 49.5, p90 60.1, >50 ms 0.9%, >100 ms 0.1%, fp 2977 MiB, device min 13%, 0 memoryWarning, 0 fullBlocking GC, 0 crash). Confirmed 4 Seg 97 wins (8db9f41a6 GC 403.2->0 ms, 6870d1a4d FlushWaits peak 1459.6->449.8 ms/5s, 9d2eb840a m4SlotW 190->0/0.0 ms, 48e612c63 held 2337->28). Diagnosed P0 visual regression in Garreg Mach (Clip 2/3 blown-out white windows/doors, cut checkerboard floor, grey opaque minimap rect, striped cathedral facade, missing bridge) caused by 4-link PSO stall chain (skip[5]=430453, 135 missing PSOs / 166 archiveMiss, +52809 skips/10s even while paused, AotPreload dead after t=17s): (1) f66d57963 fixes _activeDemandWork double-increment in Enqueue->EnqueueUrgent, worker prewarm ActiveDemandWork <= (fromWorker ? 1 : 0), UrgentDemandTicket LaneState promotion from _backgroundQueue to _urgentDemandList with ShouldSkipPendingGraphicsPipeline guarded on LaneDemand, and OnDropped cleanup in DrainPendingBackgroundWork/RunLane/Dispose; (2) 2364d0550 adds PendingPreloadTexSubres tracking to restrict Metal 4 preload batching to strictly disjoint (absLevel, absSlice) and matching upload kinds (blit/bc/ds); (3) ea6c5db80 clears urgentFlushRequested in CommitActiveCommandBufferLocked, calls CmdFlush(0) before NotifyCommandBufferCommitted on urgentFlush in EndActiveRenderPass/FlushPendingClears, and always calls InvalidateComputeStageCache; (4) 076dae7f9 + 017077867 syncs dma-core-contract.json (inputs/preparationInputs/preparedMembers LF). Keeps 23e401aeb untouched (isolation rule if artifacts survive after skip[5] drops), MTLMathModeSafe, MoltenVK vulkan default/fallback, and 94 C-ABI exports intact. Verified CI runs 52625561151 (MeloNX Metal RHI checks, 6m27s on 076dae7f9, macOS GPU probe Phases 0-4) and 52628141637 (MeloNX embedded engine, 12m20s, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "017077867017b77749f2e2910d9900c69498bf56",
+    "run": 52628141637,
+    "artifact": 18188809547,
+    "packagedFingerprint": "fe368011fc1a93de41a8e8e9653ee517093fec54c05556500bb1013c59c33a3b",
+    "reason": "Segment 99 lot on SSBU 01006A800016E000 King of Fighters Stadium Kazuya vs Pichu (IPA 998 017077867017, th=0 Nominal, P-core med 1.77 GHz / pc=14%, active median 48.6 FPS, p10 36.9, p90 60.1, >50 ms 3.5%, >100 ms 0.5%, fp 2811.5 MiB record low, device min 15%, 0 memoryWarning, 0 crash, 0 visual defect in combat Clip 2 00:16-00:58 & Clip 3 00:00-00:13). Verified Seg 98 wins: skip[5] collapsed 18x (430453->23861 total, +86/+129 per 10s), stalled_skip5_max=0, archive persistence restored (6268->6295), m4SlotW=0/0.0, FlushWaits low (67.7-182.2 ms/5-8s). Diagnosed 4 proven causes: (1) abbb9c07d pauses Metal.AotPreload.0 during active 3D rendering (IsActiveHeavyRendering / NoteFramePresented, quietMs 1000 ms, paceMs 15 ms, no _aotQueue fallback during heavy 3D) to stop continuous combat MSL->AIR XPC storms (+115 shaders/+109 stgHit in 20s) that drove pc=0-4% and hw waiting 300-519%; (2) dbbb3b05d + aaee7e680 prewarms the 7 BC1-BC7 transcode compute pipelines asynchronously at device init off ctx->mutex via BcTranscodeState (fixing TextureSetData 1942.9 ms boot stall / 1975.2 ms gap); (3) 4c1035860 raises M4 archive slow-evict threshold 50->150 ms (slowStreak 60->180 ms), deduplicates fast-lookup binaryArchiveMisses by psoHash, returns OK on deferred small (<8) batches when shards are full, and lowers quiet checkpoint threshold to 24/64/30s; (4) fb2c608f7 gates pause-time forced blocking LOH GC compaction in CheckpointPipelineCacheOnPause on real pressure (<=12% avail or <1 GiB free or lohFrag>=128 MiB at <=18%) and 60s cooldown (eliminating 408+590 ms popups GC). Preserves Metal 4 barriers, allocator/residency, shadows, MTLMathModeSafe, MoltenVK default/fallback, and 94 C-ABI exports. Verified CI runs 52644090780 (MeloNX Metal RHI checks, 7m23s, macOS GPU probe Phases 0-4 + iOS/sim archives + .NET 10) and 52644090853 (MeloNX embedded engine, 16m47s, 2/2 sim, 2/2 backing, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
