@@ -10551,6 +10551,7 @@ static bool TryFastSignalSyncWithoutCmdLocked(rbx_metal::DeviceContext *ctx) {
         ctx->pendingSignalSync == 0ull ||
         rbx_metal::HasActiveCmdLocked(ctx) ||
         rbx_metal::HasPendingPreloadLocked(ctx) ||
+        !ctx->inPassShadowBufHandles.empty() ||
         !ctx->dirtyFallbackTextures.empty()) {
         return false;
     }

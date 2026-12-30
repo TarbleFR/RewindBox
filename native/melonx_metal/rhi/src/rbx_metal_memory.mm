@@ -2332,8 +2332,22 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                          size <= rbx_metal::kInPassShadowMaxWriteBytes &&
                          ctx->inPassShadowTotalBytes + size <= rbx_metal::kInPassShadowMaxTotalBytes &&
                          !backgrounded;
+        bool canInterPassShadow = ctx->useMetal4Commands &&
+                                  !hadRenderEnc &&
+                                  !hadComputeEnc &&
+                                  !dstMayAliasTex &&
+                                  it->second.nonAliasSourceBufTexHandles.empty() &&
+                                  size <= rbx_metal::kInPassShadowMaxWriteBytes &&
+                                  ctx->inPassShadowTotalBytes + size <= rbx_metal::kInPassShadowMaxTotalBytes &&
+                                  !backgrounded;
         // Fast path: in-pass shadow renaming directly out of uploadRingActive (zero @autoreleasepool).
         if (canShadow &&
+            ctx->uploadRingActive &&
+            TryRecordInPassShadowLocked(ctx, buffer, it->second, offset, src, size, /*fastRingOnly=*/true)) {
+            return RBX_METAL_OK;
+        }
+        if (canInterPassShadow &&
+            ctx->activeCmd4 != nil &&
             ctx->uploadRingActive &&
             TryRecordInPassShadowLocked(ctx, buffer, it->second, offset, src, size, /*fastRingOnly=*/true)) {
             return RBX_METAL_OK;
@@ -2387,6 +2401,21 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             if ((canShadow || canComputeShadow) &&
                 TryRecordInPassShadowLocked(ctx, buffer, it->second, offset, src, size, /*fastRingOnly=*/false)) {
                 return RBX_METAL_OK;
+            }
+            if (canInterPassShadow && rbx_metal::HasAnyQueueLocked(ctx)) {
+                // Ensure activeCmd4 is opened first so ctx->activeCmdTag advances BEFORE
+                // TryRecordInPassShadowLocked records rec.lastActiveCmdTag.
+                if (ctx->activeCmd4 != nil || rbx_metal::EnsureActiveCommandBufferLocked(ctx)) {
+                    if (ctx->activeCmd4 != nil) {
+                        it = ctx->buffers.find(buffer);
+                        if (it == ctx->buffers.end()) {
+                            return RBX_METAL_ERR_INVALID_ARG;
+                        }
+                        if (TryRecordInPassShadowLocked(ctx, buffer, it->second, offset, src, size, /*fastRingOnly=*/false)) {
+                            return RBX_METAL_OK;
+                        }
+                    }
+                }
             }
             if (!it->second.inPassShadows.empty() && (hadComputeEnc || hasShadowOverlap)) {
                 if (hadComputeEnc) {
