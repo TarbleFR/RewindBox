@@ -2245,7 +2245,7 @@ static inline half4 eval_nds3d_shadow_catcher(
     const half sunVis = (v0 + v1 + v2 + v3) * 0.25h;
     const half distFade = half(1.0f - smoothstep(enh.farStartW, enh.farEndW, in.clipW));
     const half sunEdgeFade = 1.0h - smoothstep(0.90h, 0.995h, max(abs(half(suv.x) * 2.0h - 1.0h), abs(half(suv.y) * 2.0h - 1.0h)));
-    const half radialFade = 1.0h - smoothstep(0.72h, 1.0h, half(length(in.radialUv)));
+    const half radialFade = 1.0h - smoothstep(0.84h, 1.0h, max(abs(half(in.radialUv.x)), abs(half(in.radialUv.y))));
     const half occ = (1.0h - sunVis) * distFade * sunEdgeFade * radialFade;
     const half shadowAlpha = clamp(occ * half(enh.sunDir.w) * 0.62h, 0.0h, 0.49h);
     const half3 shadowRgb = half3(0.025h, 0.042h, 0.115h);

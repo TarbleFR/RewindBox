@@ -86,6 +86,7 @@ struct DrawBatch {
     bool blobShadowCandidate = false;
     bool suppressBlobShadow = false;
     bool isBackdropTile = false;
+    uint32_t texLumaStats = 0xFF0000FFu;
 };
 
 struct CachedMetalTex {
@@ -101,6 +102,7 @@ struct CachedMetalTex {
     bool mipmapped = false;
     bool isDarkShadowBlob = false;
     bool isAchromaticSoftMask = false;
+    uint32_t texLumaStats = 0xFF0000FFu;
 };
 
 struct alignas(16) Nds3DXbrzParams {
@@ -739,6 +741,9 @@ public:
         hasPrev3DGroundFloor_ = false;
         clearImageHasFloorDepth_ = false;
         backdropTileBatchesThisFrame_ = 0u;
+        indoorSunlessActive_ = false;
+        indoorSunlessStreak_ = 0u;
+        outdoorSunlitStreak_ = 0u;
         smoothShadowSpan_ = 0.0f;
         shadowSpanBucket_ = 0.0f;
         shadowSpanShrinkFrames_ = 0u;
@@ -1176,6 +1181,7 @@ public:
         bool lastTexOpaque = false;
         bool lastTexDarkBlob = false;
         bool lastTexSoftMask = false;
+        uint32_t lastTexLumaStats = 0xFF0000FFu;
         float lastInvW = 1.0f;
         float lastInvH = 1.0f;
         const bool canSuppressBlobs =
@@ -1214,6 +1220,7 @@ public:
             bool texIsOpaque = true;
             bool texIsDarkShadowBlob = false;
             bool texIsAchromaticSoftMask = false;
+            uint32_t texLumaStats = 0xFF0000FFu;
             float invW = 1.0f;
             float invH = 1.0f;
             if (polyEnableTex) {
@@ -1224,10 +1231,11 @@ public:
                     texIsOpaque = lastTexOpaque;
                     texIsDarkShadowBlob = lastTexDarkBlob;
                     texIsAchromaticSoftMask = lastTexSoftMask;
+                    texLumaStats = lastTexLumaStats;
                     invW = lastInvW;
                     invH = lastInvH;
                 } else {
-                    tex = ResolveMetalTexture(poly, &texIsOpaque, &texIsDarkShadowBlob, &texIsAchromaticSoftMask);
+                    tex = ResolveMetalTexture(poly, &texIsOpaque, &texIsDarkShadowBlob, &texIsAchromaticSoftMask, &texLumaStats);
                     const uint32_t tw = 8u << poly.texParam.SizeShiftS;
                     const uint32_t th = 8u << poly.texParam.SizeShiftT;
                     invW = 1.0f / float(std::max(1u, tw));
@@ -1238,6 +1246,7 @@ public:
                     lastTexOpaque = texIsOpaque;
                     lastTexDarkBlob = texIsDarkShadowBlob;
                     lastTexSoftMask = texIsAchromaticSoftMask;
+                    lastTexLumaStats = texLumaStats;
                     lastInvW = invW;
                     lastInvH = invH;
                 }
@@ -1388,6 +1397,7 @@ public:
             b.isTranslucentCaster = isTranslucentCaster;
             b.blobShadowCandidate = blobShadowCandidate;
             b.suppressBlobShadow = false;
+            b.texLumaStats = texLumaStats;
             batches_.push_back(b);
 
             if (wantEnhLighting && activeBillboardModels_ && isScene3D && polyEnableTex &&
@@ -2195,9 +2205,9 @@ public:
                                         [enc setDepthBias:-128.0f slopeScale:-2.0f clamp:-0.000031f];
                                     } else if (mode == 2) {
                                         if (protectCharStencil) {
-                                            // Depth32Float ULP near d=0.95..0.999 is ~5.96e-8; -24000 ULPs (~-0.00143, clamped -0.0018)
-                                            // bridges quantized 2D-in-3D floor tile seams while stencil bit 0x80 protects hero/NPC boots & legs.
-                                            [enc setDepthBias:-24000.0f slopeScale:-2.0f clamp:-0.0018f];
+                                            // Depth32Float ULP near d=0.95..0.999 is ~5.96e-8; -42000 ULPs (clamped -0.0035)
+                                            // bridges quantized 2D-in-3D floor tile seams without cutting shadows while stencil bit 0x80 protects hero/NPC boots & legs.
+                                            [enc setDepthBias:-42000.0f slopeScale:-2.5f clamp:-0.0035f];
                                         } else {
                                             [enc setDepthBias:-128.0f slopeScale:-1.5f clamp:-0.00008f];
                                         }
@@ -2862,9 +2872,9 @@ public:
                                     [enc setDepthBias:-128.0f slopeScale:-2.0f clamp:-0.000031f];
                                 } else if (mode == 2) {
                                     if (protectCharStencil) {
-                                        // Depth32Float ULP near d=0.95..0.999 is ~5.96e-8; -24000 ULPs (~-0.00143, clamped -0.0018)
-                                        // bridges quantized 2D-in-3D floor tile seams while stencil bit 0x80 protects hero/NPC boots & legs.
-                                        [enc setDepthBias:-24000.0f slopeScale:-2.0f clamp:-0.0018f];
+                                        // Depth32Float ULP near d=0.95..0.999 is ~5.96e-8; -42000 ULPs (clamped -0.0035)
+                                        // bridges quantized 2D-in-3D floor tile seams without cutting shadows while stencil bit 0x80 protects hero/NPC boots & legs.
+                                        [enc setDepthBias:-42000.0f slopeScale:-2.5f clamp:-0.0035f];
                                     } else {
                                         [enc setDepthBias:-128.0f slopeScale:-1.5f clamp:-0.00008f];
                                     }
@@ -5030,6 +5040,65 @@ private:
             sunOffscreenBatches_.clear();
             sunOffscreenClipPos_.clear();
         }
+        if (activeVisualTheme_ == 4u && !has3DGroundFloor_ && backdropTileBatchesThisFrame_ >= 4u) {
+            double areaSum = 0.0;
+            double wLuma = 0.0;
+            double wDark = 0.0;
+            double wBlack = 0.0;
+            double wBright = 0.0;
+            for (const DrawBatch& b : batches_) {
+                if (!b.isBackdropTile || b.vertexCount < 3u) continue;
+                float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
+                const uint32_t end = b.firstVertex + b.vertexCount;
+                for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                    const float iw = 1.0f / std::max(std::fabs(clipPos[vi].w), 1e-4f);
+                    const float nx = std::clamp(clipPos[vi].x * iw, -1.0f, 1.0f);
+                    const float ny = std::clamp(clipPos[vi].y * iw, -1.0f, 1.0f);
+                    minX = std::min(minX, nx); maxX = std::max(maxX, nx);
+                    minY = std::min(minY, ny); maxY = std::max(maxY, ny);
+                }
+                const double area = double(std::max(0.0f, maxX - minX)) * double(std::max(0.0f, maxY - minY));
+                if (area <= 1e-6) continue;
+                const uint32_t st = b.texLumaStats;
+                areaSum += area;
+                wLuma   += area * (double(st & 0xFFu) / 255.0);
+                wDark   += area * (double((st >> 8u) & 0xFFu) / 255.0);
+                wBlack  += area * (double((st >> 16u) & 0xFFu) / 255.0);
+                wBright += area * (double((st >> 24u) & 0xFFu) / 255.0);
+            }
+            if (areaSum > 0.25) {
+                const float bgAvgLuma = float(wLuma / areaSum);
+                const float bgDarkFrac = float(wDark / areaSum);
+                const float bgBrightFrac = float(wBright / areaSum);
+                float bgBlackVoidFrac = float(wBlack / areaSum);
+                const float clearLuma = 0.25f * clearColor_[0] + 0.50f * clearColor_[1] + 0.25f * clearColor_[2];
+                if (clearColor_[3] > 0.5f && clearLuma <= 0.05f && areaSum < 3.60) {
+                    const float uncovFrac = std::clamp(float((4.0 - areaSum) / 4.0), 0.0f, 1.0f);
+                    bgBlackVoidFrac = std::max(bgBlackVoidFrac, uncovFrac);
+                }
+                const bool rawSunlessIndoor =
+                    (bgBlackVoidFrac >= 0.025f) ||
+                    (bgAvgLuma < 0.33f) ||
+                    (bgDarkFrac > 0.56f && bgBrightFrac < 0.20f);
+                if (rawSunlessIndoor) {
+                    indoorSunlessStreak_ = std::min<uint32_t>(indoorSunlessStreak_ + 1u, 100u);
+                    outdoorSunlitStreak_ = 0u;
+                    if (indoorSunlessStreak_ >= 2u) {
+                        indoorSunlessActive_ = true;
+                    }
+                } else {
+                    outdoorSunlitStreak_ = std::min<uint32_t>(outdoorSunlitStreak_ + 1u, 100u);
+                    indoorSunlessStreak_ = 0u;
+                    if (outdoorSunlitStreak_ >= 8u) {
+                        indoorSunlessActive_ = false;
+                    }
+                }
+            }
+        } else {
+            indoorSunlessActive_ = false;
+            indoorSunlessStreak_ = 0u;
+            outdoorSunlitStreak_ = 0u;
+        }
         const bool floorStateChanged = hasPrev3DGroundFloor_ && (has3DGroundFloor_ != prevHas3DGroundFloor_);
         prevHas3DGroundFloor_ = has3DGroundFloor_;
         hasPrev3DGroundFloor_ = true;
@@ -5363,7 +5432,7 @@ private:
                 ? (!has3DGroundFloor_ ? 1.0008f : 1.004f)
                 : 1.015f;
         hasSunShadowThisFrame_ =
-            activeSunShadows_ && (finalCasterVerts >= 3u) &&
+            activeSunShadows_ && !indoorSunlessActive_ && (finalCasterVerts >= 3u) &&
             (useOrthoEye ? (finalCasterVerts >= 24u) : (wP92 > wP05 * minDepthRatio));
         bool isRpg3DEnvScene = false;
         float maxSpan = sceneSpan;
@@ -5616,9 +5685,148 @@ private:
                         const float v = ex * bfx + ey * bfy + ez * bfz;
                         rOrig = std::max(rOrig, std::sqrt(u * u + v * v));
                     }
-                    if ((upDot >= 0.65f || (isTheme4Exp && orientOk)) && dstVerts && (b.vertexCount % 3u) == 0u && vtxWrite + b.vertexCount <= totalBufVerts) {
-                        float sQuad = isTheme4Exp ? 13.0f : 9.0f;
-                        const float minAllowW = std::max(mW * (isTheme4Exp ? 0.20f : 0.22f), 0.05f);
+                    if (isTheme4Exp && orientOk && dstVerts && (b.vertexCount % 3u) == 0u && vtxWrite + 6u <= totalBufVerts) {
+                        // Fit a tight directional shadow-corridor quad along ground-projected -L
+                        // using exact 2x2 affine clip-space derivatives so adjacent characters never double-stack shadows.
+                        const float negL[3] = {-L[0], -L[1], -L[2]};
+                        const float dDotN = negL[0] * bNx + negL[1] * bNy + negL[2] * bNz;
+                        float sdx = negL[0] - dDotN * bNx;
+                        float sdy = negL[1] - dDotN * bNy;
+                        float sdz = negL[2] - dDotN * bNz;
+                        const float sdLen = std::sqrt(sdx * sdx + sdy * sdy + sdz * sdz);
+                        if (sdLen > 1e-4f) {
+                            sdx /= sdLen; sdy /= sdLen; sdz /= sdLen;
+                        } else {
+                            sdx = bfx; sdy = bfy; sdz = bfz;
+                        }
+                        float spx = bNy * sdz - bNz * sdy;
+                        float spy = bNz * sdx - bNx * sdz;
+                        float spz = bNx * sdy - bNy * sdx;
+                        const float spLen = std::sqrt(spx * spx + spy * spy + spz * spz);
+                        if (spLen > 1e-4f) {
+                            spx /= spLen; spy /= spLen; spz /= spLen;
+                        } else {
+                            spx = brx; spy = bry; spz = brz;
+                        }
+                        double sUU = 0.0, sUV = 0.0, sVV = 0.0;
+                        double sUC[4] = {0.0, 0.0, 0.0, 0.0};
+                        double sVC[4] = {0.0, 0.0, 0.0, 0.0};
+                        auto accFit = [&](uint32_t idx) {
+                            float ev[3];
+                            toEye(clipPos[idx], ev);
+                            const double ex = double(ev[0] - mEye[0]);
+                            const double ey = double(ev[1] - mEye[1]);
+                            const double ez = double(ev[2] - mEye[2]);
+                            const double u = ex * double(sdx) + ey * double(sdy) + ez * double(sdz);
+                            const double v = ex * double(spx) + ey * double(spy) + ez * double(spz);
+                            sUU += u * u;
+                            sUV += u * v;
+                            sVV += v * v;
+                            const double dcx = double(clipPos[idx].x - mX);
+                            const double dcy = double(clipPos[idx].y - mY);
+                            const double dcz = double(clipPos[idx].z - mZ);
+                            const double dcw = double(clipPos[idx].w - mW);
+                            sUC[0] += u * dcx; sUC[1] += u * dcy; sUC[2] += u * dcz; sUC[3] += u * dcw;
+                            sVC[0] += v * dcx; sVC[1] += v * dcy; sVC[2] += v * dcz; sVC[3] += v * dcw;
+                        };
+                        accFit(b.firstVertex);
+                        accFit(b.firstVertex + 1u);
+                        accFit(b.firstVertex + 2u);
+                        for (uint32_t t = 3u; t + 2u < b.vertexCount; t += 3u) {
+                            accFit(b.firstVertex + t + 2u);
+                        }
+                        const double det = sUU * sVV - sUV * sUV;
+                        if (det > 1e-12 && rOrig > 1e-5f) {
+                            float clipPerSd[4];
+                            float clipPerSp[4];
+                            for (int k = 0; k < 4; ++k) {
+                                clipPerSd[k] = float((sVV * sUC[k] - sUV * sVC[k]) / det);
+                                clipPerSp[k] = float((sUU * sVC[k] - sUV * sUC[k]) / det);
+                            }
+                            const float aMin = -1.30f * rOrig;
+                            const float aMax =  7.50f * rOrig;
+                            const float bHalf = 2.10f * rOrig;
+                            const float cornerA[4] = {aMin, aMax, aMax, aMin};
+                            const float cornerB[4] = {-bHalf, -bHalf, bHalf, bHalf};
+                            const float minAllowW = std::max(mW * 0.20f, 0.05f);
+                            float sSafe = 1.0f;
+                            for (int c = 0; c < 4; ++c) {
+                                const float dw = cornerA[c] * clipPerSd[3] + cornerB[c] * clipPerSp[3];
+                                if (dw < -1e-6f) {
+                                    sSafe = std::min(sSafe, (minAllowW - mW) / dw);
+                                }
+                            }
+                            sSafe = std::clamp(sSafe, 0.25f, 1.0f);
+                            CachedClipPos cc[4];
+                            for (int c = 0; c < 4; ++c) {
+                                const float ac = sSafe * cornerA[c];
+                                const float bc = sSafe * cornerB[c];
+                                cc[c] = {
+                                    mX + ac * clipPerSd[0] + bc * clipPerSp[0],
+                                    mY + ac * clipPerSd[1] + bc * clipPerSp[1],
+                                    mZ + ac * clipPerSd[2] + bc * clipPerSp[2],
+                                    mW + ac * clipPerSd[3] + bc * clipPerSp[3]
+                                };
+                            }
+                            static constexpr float kSx[4] = {-1.0f, 1.0f, 1.0f, -1.0f};
+                            static constexpr float kSz[4] = {-1.0f, -1.0f, 1.0f, 1.0f};
+                            static constexpr int kTriIdx[6] = {0, 1, 2, 0, 2, 3};
+                            const uint32_t firstCatcherVtx = uint32_t(vtxWrite);
+                            for (int t = 0; t < 6; ++t) {
+                                const int ci = kTriIdx[t];
+                                Nds3DVertex& mv = dstVerts[vtxWrite++];
+                                mv.position[0] = cc[ci].x;
+                                mv.position[1] = cc[ci].y;
+                                mv.position[2] = cc[ci].z;
+                                mv.position[3] = cc[ci].w;
+                                mv.texCoord[0] = kSx[ci];
+                                mv.texCoord[1] = kSz[ci];
+                                mv.colorRgba8 = 0xFFFFFFFFu;
+                                mv.polyFlags = 0u;
+                                shadowCatcherClipPos_.push_back(cc[ci]);
+                            }
+                            shadowCatcherBatches_.push_back({firstCatcherVtx, 6u, b.viewportVal});
+                            emittedCatcher = true;
+                        } else if (vtxWrite + b.vertexCount <= totalBufVerts) {
+                            float sQuad = 6.5f;
+                            const float minAllowW = std::max(mW * 0.20f, 0.05f);
+                            for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                                const float dw = clipPos[vi].w - mW;
+                                if (dw < -1e-6f) {
+                                    sQuad = std::min(sQuad, (minAllowW - mW) / dw);
+                                }
+                            }
+                            sQuad = std::max(sQuad, 1.0f);
+                            const float invExpR = 1.0f / std::max(rOrig * sQuad, 1e-4f);
+                            const uint32_t firstCatcherVtx = uint32_t(vtxWrite);
+                            for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                                const float px = mX + sQuad * (clipPos[vi].x - mX);
+                                const float py = mY + sQuad * (clipPos[vi].y - mY);
+                                const float pz = mZ + sQuad * (clipPos[vi].z - mZ);
+                                const float pw = mW + sQuad * (clipPos[vi].w - mW);
+                                const CachedClipPos ec{px, py, pz, pw};
+                                float eExp[3];
+                                toEye(ec, eExp);
+                                const float ex = eExp[0] - mEye[0], ey = eExp[1] - mEye[1], ez = eExp[2] - mEye[2];
+                                const float ru = (ex * brx + ey * bry + ez * brz) * invExpR;
+                                const float rv = (ex * bfx + ey * bfy + ez * bfz) * invExpR;
+                                Nds3DVertex& mv = dstVerts[vtxWrite++];
+                                mv.position[0] = px;
+                                mv.position[1] = py;
+                                mv.position[2] = pz;
+                                mv.position[3] = pw;
+                                mv.texCoord[0] = ru;
+                                mv.texCoord[1] = rv;
+                                mv.colorRgba8 = 0xFFFFFFFFu;
+                                mv.polyFlags = 0u;
+                                shadowCatcherClipPos_.push_back(ec);
+                            }
+                            shadowCatcherBatches_.push_back({firstCatcherVtx, b.vertexCount, b.viewportVal});
+                            emittedCatcher = true;
+                        }
+                    } else if (upDot >= 0.65f && dstVerts && (b.vertexCount % 3u) == 0u && vtxWrite + b.vertexCount <= totalBufVerts) {
+                        float sQuad = 9.0f;
+                        const float minAllowW = std::max(mW * 0.22f, 0.05f);
                         for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                             const float dw = clipPos[vi].w - mW;
                             if (dw < -1e-6f) {
@@ -6407,6 +6615,9 @@ private:
         hasPrev3DGroundFloor_ = false;
         clearImageHasFloorDepth_ = false;
         backdropTileBatchesThisFrame_ = 0u;
+        indoorSunlessActive_ = false;
+        indoorSunlessStreak_ = 0u;
+        outdoorSunlitStreak_ = 0u;
         smoothShadowSpan_ = 0.0f;
         shadowSpanBucket_ = 0.0f;
         shadowSpanShrinkFrames_ = 0u;
@@ -6504,7 +6715,8 @@ private:
     id<MTLTexture> ResolveMetalTexture(const POLY& poly,
                                        bool* outIsOpaque,
                                        bool* outIsDarkShadowBlob = nullptr,
-                                       bool* outIsAchromaticSoftMask = nullptr) {
+                                       bool* outIsAchromaticSoftMask = nullptr,
+                                       uint32_t* outTexLumaStats = nullptr) {
         TextureStore* item = texCache.GetTexture(poly.texParam, poly.texPalette);
         if (!item) {
             // TextureCache::GetTexture() is lookup-only and returns NULL on cache miss;
@@ -6521,6 +6733,7 @@ private:
             if (outIsOpaque) *outIsOpaque = true;
             if (outIsDarkShadowBlob) *outIsDarkShadowBlob = false;
             if (outIsAchromaticSoftMask) *outIsAchromaticSoftMask = false;
+            if (outTexLumaStats) *outTexLumaStats = 0xFF0000FFu;
             return whiteTex_;
         }
 
@@ -6569,6 +6782,7 @@ private:
             if (outIsOpaque) *outIsOpaque = it->second.isOpaque;
             if (outIsDarkShadowBlob) *outIsDarkShadowBlob = it->second.isDarkShadowBlob;
             if (outIsAchromaticSoftMask) *outIsAchromaticSoftMask = it->second.isAchromaticSoftMask;
+            if (outTexLumaStats) *outTexLumaStats = it->second.texLumaStats;
             return it->second.texture ?: whiteTex_;
         }
 
@@ -6585,6 +6799,9 @@ private:
         uint32_t sumLuma = 0u;
         uint32_t maxLuma = 0u;
         uint32_t maxChroma = 0u;
+        uint32_t darkPx = 0u;
+        uint32_t blackPx = 0u;
+        uint32_t brightPx = 0u;
         const u32* __restrict px = unpackScratch_.data();
         for (size_t k = 0; k < n; ++k) {
             const uint32_t c0 = px[k];
@@ -6602,9 +6819,20 @@ private:
                 const uint32_t mn = std::min(r, std::min(g, b));
                 sumLuma += lum;
                 if (lum > maxLuma) maxLuma = lum;
+                if (lum < 76u) darkPx++;
+                if (mx <= 12u) blackPx++;
+                if (lum >= 128u) brightPx++;
                 const uint32_t ch = mx - mn;
                 if (ch > maxChroma) maxChroma = ch;
             }
+        }
+        uint32_t texLumaStats = 0xFF0000FFu;
+        if (visPx > 0u) {
+            const uint32_t avgL = std::min<uint32_t>(255u, sumLuma / visPx);
+            const uint32_t darkQ = std::min<uint32_t>(255u, (darkPx * 255u) / visPx);
+            const uint32_t blackQ = std::min<uint32_t>(255u, (blackPx * 255u) / visPx);
+            const uint32_t brightQ = std::min<uint32_t>(255u, (brightPx * 255u) / visPx);
+            texLumaStats = avgL | (darkQ << 8u) | (blackQ << 16u) | (brightQ << 24u);
         }
         const bool isOpaque = (alphaAnd == 0xFF000000u);
         const bool hasAlphaRim = (transparentPx > 0u) || !isOpaque;
@@ -6705,6 +6933,7 @@ private:
             if (outIsOpaque) *outIsOpaque = true;
             if (outIsDarkShadowBlob) *outIsDarkShadowBlob = false;
             if (outIsAchromaticSoftMask) *outIsAchromaticSoftMask = false;
+            if (outTexLumaStats) *outTexLumaStats = 0xFF0000FFu;
             return whiteTex_;
         }
 
@@ -6714,6 +6943,7 @@ private:
                 if (outIsOpaque) *outIsOpaque = true;
                 if (outIsDarkShadowBlob) *outIsDarkShadowBlob = false;
                 if (outIsAchromaticSoftMask) *outIsAchromaticSoftMask = false;
+                if (outTexLumaStats) *outTexLumaStats = 0xFF0000FFu;
                 return whiteTex_;
             }
             inFlightTexScratch_[drawSlot_ & 1u].push_back(scratchTex);
@@ -6766,6 +6996,7 @@ private:
         entry.mipmapped = wantMip;
         entry.isDarkShadowBlob = isDarkShadowBlob;
         entry.isAchromaticSoftMask = isAchromaticSoftMask;
+        entry.texLumaStats = texLumaStats;
         texMap_[key] = entry;
         scaledTexBytes_ += totalEntryBytes;
         if (scaledTexBytes_ > (64u * 1024u * 1024u)) {
@@ -6774,6 +7005,7 @@ private:
         if (outIsOpaque) *outIsOpaque = isOpaque;
         if (outIsDarkShadowBlob) *outIsDarkShadowBlob = isDarkShadowBlob;
         if (outIsAchromaticSoftMask) *outIsAchromaticSoftMask = isAchromaticSoftMask;
+        if (outTexLumaStats) *outTexLumaStats = texLumaStats;
         return mtlTex;
     }
 
@@ -7049,6 +7281,9 @@ private:
     bool clearImageHasFloorDepth_ = false;
     bool hasZProjFitThisFrame_ = false;
     uint32_t backdropTileBatchesThisFrame_ = 0u;
+    bool indoorSunlessActive_ = false;
+    uint32_t indoorSunlessStreak_ = 0u;
+    uint32_t outdoorSunlitStreak_ = 0u;
     uint32_t lastCasterWRatioX1000_ = 0u;
     size_t texStageOffset_[2] = {0, 0};
     uint32_t texStageIdleFrames_ = 0;
