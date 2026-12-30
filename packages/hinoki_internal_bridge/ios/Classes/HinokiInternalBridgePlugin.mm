@@ -235,12 +235,19 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
 @property(nonatomic, strong) NSTimer* overlayTimer;
 @property(nonatomic, assign) uint64_t prevFrames;
 @property(nonatomic, assign) uint64_t prevNs;
+@property(nonatomic, assign) uint64_t liveTelemetryGeneration;
+@property(nonatomic, strong) NSTimer* liveTelemetryTimer;
+@property(nonatomic, assign) uint64_t lastTelemetryFrames;
+@property(nonatomic, assign) uint64_t lastTelemetryNs;
+@property(nonatomic, assign) BOOL telemetryFramesInit;
 @property(nonatomic, assign) uint32_t touchMask;
 @property(nonatomic, assign) uint32_t padMask;
 @property(nonatomic, assign) BOOL rearTouch;
 @property(nonatomic, copy) dispatch_block_t onQuit;
 @property(nonatomic, copy) void (^onSettingChanged)(NSString*, NSString*);
 @property(nonatomic, copy) void (^onOverlayChanged)(NSString*);
+- (void)startLiveTelemetryIfNeeded;
+- (void)stopLiveTelemetry;
 @end
 
 @implementation RBHinokiSessionController
@@ -384,6 +391,93 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
   }];
 }
 
+- (void)startLiveTelemetryIfNeeded {
+  if (self.liveTelemetryGeneration != 0) return;
+  NSString* rawBackend = [self.settings[@"backend-renderer"] isKindOfClass:NSString.class]
+      ? self.settings[@"backend-renderer"]
+      : @"Metal";
+  NSString* backend = [[rawBackend lowercaseString] isEqualToString:@"vulkan"] ? @"vulkan" : @"metal";
+  NSString* tid = self.titleId.length ? self.titleId : @"psvita";
+  self.liveTelemetryGeneration = RBLiveTelemetryBeginSession(
+      @"psvita",
+      backend,
+      tid,
+      tid,
+      @"PSVita/PSVita-telemetry.jsonl",
+      @"fps,guest_frames_delta,thermal,memory_footprint_mb");
+  self.telemetryFramesInit = NO;
+  self.lastTelemetryFrames = 0;
+  self.lastTelemetryNs = 0;
+  __weak __typeof__(self) weakSelf = self;
+  self.liveTelemetryTimer = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer* t) {
+    [weakSelf sampleLiveTelemetry];
+  }];
+  [NSRunLoop.mainRunLoop addTimer:self.liveTelemetryTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)sampleLiveTelemetry {
+  if (self.liveTelemetryGeneration == 0 || !RBLiveTelemetryIsCaptureActive(@"psvita")) return;
+  if (!self.api || !self.api->get_stats) return;
+  NeoHinokiStats stats = {0};
+  stats.size = sizeof(stats);
+  if (!self.api->get_stats(&stats)) return;
+
+  NSString* rawBackend = [self.settings[@"backend-renderer"] isKindOfClass:NSString.class]
+      ? self.settings[@"backend-renderer"]
+      : @"Metal";
+  NSString* backend = [[rawBackend lowercaseString] isEqualToString:@"vulkan"] ? @"vulkan" : @"metal";
+
+  NSMutableDictionary<NSString*, id>* payload = [NSMutableDictionary dictionary];
+  if (self.telemetryFramesInit && stats.sample_ns > self.lastTelemetryNs) {
+    const uint64_t deltaFrames = stats.guest_frames >= self.lastTelemetryFrames
+        ? (stats.guest_frames - self.lastTelemetryFrames)
+        : stats.guest_frames;
+    const uint64_t deltaNs = stats.sample_ns - self.lastTelemetryNs;
+    payload[@"guest_frames_delta"] = @((unsigned long long)deltaFrames);
+    if (deltaNs > 0) {
+      const double fps = (double)deltaFrames * 1e9 / (double)deltaNs;
+      payload[@"fps"] = @(round(fps * 100.0) / 100.0);
+    }
+  }
+  self.lastTelemetryFrames = stats.guest_frames;
+  self.lastTelemetryNs = stats.sample_ns;
+  self.telemetryFramesInit = YES;
+
+  task_vm_info_data_t vmInfo = {0};
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  double footprintMB = 0.0;
+  if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmInfo, &count) == KERN_SUCCESS) {
+    footprintMB = (double)vmInfo.phys_footprint / (1024.0 * 1024.0);
+  }
+  const double availMB = (double)os_proc_available_memory() / (1024.0 * 1024.0);
+  payload[@"title_id"] = self.titleId.length ? self.titleId : @"psvita";
+  payload[@"backend"] = backend;
+  payload[@"phys_footprint_mb"] = @(round(footprintMB * 10.0) / 10.0);
+  payload[@"available_mem_mb"] = @(round(availMB * 10.0) / 10.0);
+  payload[@"thermal_state"] = @(NSProcessInfo.processInfo.thermalState);
+  payload[@"low_power"] = @(NSProcessInfo.processInfo.isLowPowerModeEnabled);
+
+  if ([NSJSONSerialization isValidJSONObject:payload]) {
+    NSData* data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (data.length > 0) {
+      NSString* jsonStr = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+      if (jsonStr.length > 0) {
+        RBLiveTelemetryEmitEvent(self.liveTelemetryGeneration, @"telemetry_window", jsonStr, @"");
+      }
+    }
+  }
+}
+
+- (void)stopLiveTelemetry {
+  [self.liveTelemetryTimer invalidate];
+  self.liveTelemetryTimer = nil;
+  const uint64_t gen = self.liveTelemetryGeneration;
+  self.liveTelemetryGeneration = 0;
+  if (gen != 0) {
+    RBLiveTelemetryEndSession(gen);
+  }
+}
+
 - (void)openMenu {
   if (self.presentedViewController) return;
   if (self.api && self.api->set_paused) self.api->set_paused(1);
@@ -439,6 +533,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
 }
 
 - (void)dealloc {
+  [self stopLiveTelemetry];
   [self.overlayTimer invalidate];
   [NSNotificationCenter.defaultCenter removeObserver:self];
 }
@@ -465,6 +560,8 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
   if (transaction != gHinokiTransaction.load(std::memory_order_acquire)) return;
   NSString* ev = event ? [NSString stringWithUTF8String:event] : @"unknown";
   NSString* msg = message ? [NSString stringWithUTF8String:message] : @"";
+  HinokiDiagLog([NSString stringWithFormat:@"event=%@ tx=%llu msg=%@",
+      ev, (unsigned long long)transaction, msg]);
   HinokiInternalBridgePlugin* plugin = gHinokiPlugin;
   if (!plugin) return;
   dispatch_async(dispatch_get_main_queue(), ^{
@@ -583,6 +680,7 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
   RBHinokiSessionController* vc = self.session;
   self.session = nil;
   if (vc) {
+    [vc stopLiveTelemetry];
     [vc.controlsView resetState];
     [vc dismissViewControllerAnimated:YES completion:nil];
   }
@@ -871,6 +969,7 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
           }
           HinokiJournal(self.journalPath, @"booted");
           HinokiDiagLog(@"booted");
+          [vc startLiveTelemetryIfNeeded];
           result(@{@"ok" : @YES});
         });
       });
