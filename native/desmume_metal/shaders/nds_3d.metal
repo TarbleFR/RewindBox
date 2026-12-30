@@ -2206,7 +2206,7 @@ struct Nds3DEnhanceUniforms {
     float4   params;     // offset  80 (16 B): x = rimStrength, y = smoothNormalStrength, z = invShadowMapSize, w = normalBiasWorld
     float4   groundUp;   // offset  96 (16 B): xyz = unit scene ground-up vector W_up in E space, w = sunLiftStrength
     float4   shadowTint; // offset 112 (16 B): xyz = directional shadow multiplier, w = backFloor
-    uint     flags;       // offset 128 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals, bit3=isRacingTheme
+    uint     flags;       // offset 128 ( 4 B): bit0=hasSunShadow, bit1=enableRim, bit2=enableSmoothNormals, bit3=isRacingTheme, bit8=enableSculptedKeyLight
     float    farStartW;   // offset 132 ( 4 B): clipW where shadow/lighting falloff starts
     float    farEndW;     // offset 136 ( 4 B): clipW where shadow/lighting fades completely to 0
     float    tunnelBlend; // offset 140 ( 4 B): smoothed overhead tunnel/overpass blend (Theme 1)
@@ -2568,8 +2568,10 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
     const half upDot = in.litTintUp.w;
 
     // A. True 3D Sun Shadow Map (1536x1536 Depth16Unorm, VS-hoisted UV/bias, simd_min/max quad-staggered 1-to-4 PCF)
+    const bool hasSunMap = ((enh.flags & 1u) != 0u) && !noCastShadowRecv;
+    const bool hasKeyShade = (hasSunMap || ((enh.flags & 256u) != 0u)) && !noCastShadowRecv;
     half sunVis = 1.0h;
-    if ((enh.flags & 1u) != 0u && !noCastShadowRecv) {
+    if (hasKeyShade) {
         const half ndl = in.sunRim.x;
         if (ndl <= -0.45h) {
             sunVis = clamp(half(enh.shadowTint.w), 0.55h, 0.98h);
@@ -2577,7 +2579,8 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
             const float2 suv = in.sunUvZ.xy;
             const float refZ = in.sunUvZ.z;
 
-            if (suv.x > 0.005f && suv.x < 0.995f && suv.y > 0.005f && suv.y < 0.995f &&
+            if (hasSunMap &&
+                suv.x > 0.005f && suv.x < 0.995f && suv.y > 0.005f && suv.y < 0.995f &&
                 refZ > 0.0f && refZ < 0.999f) {
                 constexpr sampler sShadow(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::less);
                 const uint qIdx = (uint(in.position.x) & 1u) | ((uint(in.position.y) & 1u) << 1u);
@@ -2620,7 +2623,7 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
     rgb = clamp(rgb * (half3(1.0h) + in.litTintUp.xyz * (shadeScale * normalGroundFade)), half3(0.0h), half3(1.0h));
 
     // C. Directional Sun Shadow (theme-calibrated cool bounce + subtle sunlit key lift)
-    if ((enh.flags & 1u) != 0u && !noCastShadowRecv) {
+    if (hasKeyShade) {
         half effShadowStr = isRacing ? mix(half(enh.sunDir.w), min(half(enh.sunDir.w) + 0.24h, 0.86h), tunnelBoost)
                                      : half(enh.sunDir.w);
         if ((enh.flags & 64u) != 0u) {

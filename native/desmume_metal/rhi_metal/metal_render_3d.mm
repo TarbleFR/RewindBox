@@ -1597,9 +1597,7 @@ public:
             const bool hasPostEnhance = (postEnhanceRenderPso_ != nil) || (postEnhancePso_ != nil);
             const bool needAa = (activeSmaaPreset_ > 0u) && (postCopyFastPso_ != nil) &&
                                 hasPostEnhance;
-            const bool is2DBackdropExploration =
-                (activeVisualTheme_ == 4u) && !has3DGroundFloor_ && (backdropTileBatchesThisFrame_ >= 4u);
-            const bool wantAo = (activeAoMode_ > 0u) && !is2DBackdropExploration;
+            const bool wantAo = (activeAoMode_ > 0u);
             const bool wantSunShadows = activeSunShadows_;
             bool needShadows = wantAo &&
                                (postCopyFastPso_ != nil) &&
@@ -6633,6 +6631,8 @@ private:
         const bool enableVertexAoAtten =
             (activeSunShadows_ || activeSmoothedModels_ || activeAoMode_ > 0u) &&
             (activeVisualTheme_ != 4u) && (activeVisualTheme_ != 5u);
+        const bool enableSculptedKeyLight =
+            (activeVisualTheme_ == 4u) && (activeSmoothedModels_ || activeSunShadows_);
         enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) |
                              (activeRimLight_ ? 2u : 0u) |
                              (activeSmoothedModels_ ? 4u : 0u) |
@@ -6640,7 +6640,8 @@ private:
                              (activeBillboardModels_ ? 16u : 0u) |
                              (enableVertexAoAtten ? 32u : 0u) |
                              (isRpg3DEnvScene ? 64u : 0u) |
-                             (useOrthoEye ? 128u : 0u);
+                             (useOrthoEye ? 128u : 0u) |
+                             (enableSculptedKeyLight ? 256u : 0u);
         // Scale-invariant camera-distance falloff: exclude distant sky/hills/backdrop from shadow & lighting tint.
         float farStart = wP50 * 1.85f;
         float farEnd = wP50 * 3.40f;
