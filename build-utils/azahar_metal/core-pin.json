@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 52624913040,
-  "job": 162848458602,
+  "run": 52641032264,
+  "job": 162902592926,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 18189666315,
-  "name": "AzaharMetalCore-e2e1c0d3d7319842cc7c1b0225eea9c2e51bd42d",
-  "bytes": 7571117,
-  "sha256": "f6052b81fa6327551832a3097db0daa6982287c1a0a61c43c491e021d2b1c042",
-  "expiresAt": "2027-01-12T22:18:00Z",
+  "artifact": 18194588259,
+  "name": "AzaharMetalCore-8ca7e3e171de29b73a58baafa69dd907db06cdaa",
+  "bytes": 7572174,
+  "sha256": "29e6b7f990cf555ae6e88f97027a20675f7aa7bc636e116e7f2c0b4c4c6f4173",
+  "expiresAt": "2027-01-13T00:00:38Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "04b9ed2609536f592cb4abacd4656695ca7cd7a4a06948ae78a990c31b1649e2",
-      "bytes": 26848968
+      "sha256": "7b8dd0987bda92eeca4c1474053a06de1cee784bb03a56bc102b7d513c136a2c",
+      "bytes": 26849432
     }
   },
   "metallib": {
     "sha256": "fdce1b8f7bc8f7ced1966c16c0428d555007ca82ab0dbe152c8438abadfeaaaf",
     "bytes": 188193
   },
-  "packagedFingerprint": "39f2a19bf30290e4757099bb9297ba635633a7c87fdf63093eaaead9828d7044",
+  "packagedFingerprint": "49583d0ed9f2e19156b505f9296681f3389e70d5c8dfd13900346ce3eef9d75c",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 52564076060,
-    "artifact": 18162153353,
-    "packagedFingerprint": "69b3174d2543528b3d26ee7716090351bf5cad8ff35ebe91c2fc31942d97a82b",
-    "reason": "rc99: retire temporary [rb-metal-gpuprof] probe (eliminates 101-112ms w_cmd_slot4 spikes), revert neutral 256x416 / Fan-DrawTriangles clear patches (e6660bd2d + 8ff7d8e33, 0 effect on 2 IPAs), unlock 2400x4000 TBDR trim on stencil-writing full-clear passes (Title3D #15/#17), add zero-copy identity Tex0 copy elision with PrimaryColor/FragmentColor alpha constant support (RE:R #03/#16), and allow safe Tier-2 deferred-blit recovery after 16 clean full-clear-first frames (RE:R Deck #18 blit)"
+    "run": 52624913040,
+    "artifact": 18189666315,
+    "packagedFingerprint": "39f2a19bf30290e4757099bb9297ba635633a7c87fdf63093eaaead9828d7044",
+    "reason": "rc100: map PF::RGB565 natively to 16-bit MTLPixelFormatB5G6R5Unorm (bpp=2, convert=false, storage=false; halves MK7 color DRAM/TBDR tile bandwidth), allow cross-format RGB-only PropagateClear and Tier-2 deferred_blit, add B5G6R5 uniform upload/download/alpha-tracking + BlitHelper prewarm + manifest stale color_fmt filter, and retire MetalFX spatial slots asynchronously instead of blocking scheduler.Finish() on mfx 1->0"
   }
 }
