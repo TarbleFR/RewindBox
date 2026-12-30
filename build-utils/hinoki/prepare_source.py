@@ -756,6 +756,188 @@ def patch_temp_seg7_diag(source: Path) -> None:
         print('[hinoki] patched vita3k/renderer/src/metal/surface.mm [DIAG_SEG7_METAL]')
 
 
+def patch_module_parent_vs0_fallback(source: Path) -> None:
+    """Fix APFS case-insensitive module lookup and fall back to vs0:sys/external/
+    for missing LLE system modules requested under app0:sce_module/ (e.g. libult.suprx
+    stripped from Vitamin dumps when games call _sceKernelLoadStartModule directly
+    instead of sceSysmoduleLoadModule)."""
+    mod_path = source / 'vita3k' / 'modules' / 'module_parent.cpp'
+    text = mod_path.read_text(encoding='utf-8')
+    if 'NEO_HINOKI_VS0_MODULE_FALLBACK' in text:
+        return
+
+    old_block = (
+        '    if (emuenv.io.case_isens_find_enabled && !fs::exists(system_path)) {\n'
+        '        // Attempt a case-insensitive file search.\n'
+        '        const auto original_translated_module_path = translated_module_path;\n'
+        '        const auto cached_path = find_in_cache(emuenv.io, string_utils::tolower(translated_module_path.string()));\n'
+        '        if (!cached_path.empty()) {\n'
+        '            translated_module_path = cached_path;\n'
+        '            LOG_TRACE("Found cached filepath at {}", translated_module_path);\n'
+        '        } else {\n'
+        '            const bool path_found = find_case_isens_path(emuenv.io, device_for_icase, translated_module_path, system_path);\n'
+        '            translated_module_path = find_in_cache(emuenv.io, string_utils::tolower(system_path.string()));\n'
+        '            if (!translated_module_path.empty() && path_found) {\n'
+        '                LOG_TRACE("Found file on case-sensitive filesystem at {}", translated_module_path);\n'
+        '                translated_module_path = translated_module_path.string().substr(emuenv.vita_fs_path.string().length());\n'
+        '                translated_module_path = translated_module_path.string().substr(translated_module_path.string().find(\'/\') + 1);\n'
+        '            } else {\n'
+        '                LOG_ERROR("Missing file at {} (target path: {})", original_translated_module_path.string(), module_path);\n'
+        '                return SCE_ERROR_ERRNO_ENOENT;\n'
+        '            }\n'
+        '        }\n'
+        '    }'
+    )
+    new_block = (
+        '    // NEO_HINOKI_VS0_MODULE_FALLBACK: fix APFS case-insensitive path strip and\n'
+        '    // mirror load_sys_module()\'s vs0:sys/external/ fallback for missing LLE app0:sce_module/*.suprx.\n'
+        '    if (emuenv.io.case_isens_find_enabled && !fs::exists(system_path)) {\n'
+        '        // Attempt a case-insensitive file search.\n'
+        '        const auto original_translated_module_path = translated_module_path;\n'
+        '        fs::path resolved_system_path = find_in_cache(emuenv.io, string_utils::tolower(system_path.string()));\n'
+        '        if (resolved_system_path.empty()) {\n'
+        '            const bool path_found = find_case_isens_path(emuenv.io, device_for_icase, translated_module_path, system_path);\n'
+        '            if (path_found)\n'
+        '                resolved_system_path = find_in_cache(emuenv.io, string_utils::tolower(system_path.string()));\n'
+        '        }\n'
+        '        if (!resolved_system_path.empty()) {\n'
+        '            LOG_TRACE("Found file on case-sensitive filesystem at {}", resolved_system_path);\n'
+        '            const std::string full = resolved_system_path.string();\n'
+        '            const std::string root_str = emuenv.vita_fs_path.string();\n'
+        '            if (full.size() > root_str.size()) {\n'
+        '                std::string rel = full.substr(root_str.size());\n'
+        '                while (!rel.empty() && rel.front() == \'/\')\n'
+        '                    rel.erase(rel.begin());\n'
+        '                const auto dev_sep = rel.find(\'/\');\n'
+        '                if (dev_sep != std::string::npos)\n'
+        '                    rel = rel.substr(dev_sep + 1);\n'
+        '                translated_module_path = rel;\n'
+        '            }\n'
+        '        } else {\n'
+        '            if (device_for_icase == VitaIoDevice::app0) {\n'
+        '                const std::string lower_mod = string_utils::tolower(module_path);\n'
+        '                if (lower_mod.find("sce_module/") != std::string::npos) {\n'
+        '                    const std::string raw_name = fs::path(module_path).filename().string();\n'
+        '                    const std::string lower_name = string_utils::tolower(raw_name);\n'
+        '                    const std::string candidates[2] = { raw_name, lower_name };\n'
+        '                    for (const std::string &cand : candidates) {\n'
+        '                        if (cand.empty())\n'
+        '                            continue;\n'
+        '                        const std::string stem = fs::path(cand).stem().string();\n'
+        '                        if (!is_lle_module(stem, emuenv))\n'
+        '                            continue;\n'
+        '                        std::error_code vs0_ec;\n'
+        '                        const fs::path vs0_candidate = emuenv.vita_fs_path / "vs0" / "sys" / "external" / cand;\n'
+        '                        if (fs::is_regular_file(vs0_candidate, vs0_ec)) {\n'
+        '                            const std::string fallback_path = "vs0:sys/external/" + cand;\n'
+        '                            LOG_WARN("Missing app module \'{}\', falling back to firmware module \'{}\'", module_path, fallback_path);\n'
+        '                            return load_module(emuenv, fallback_path);\n'
+        '                        }\n'
+        '                    }\n'
+        '                }\n'
+        '            }\n'
+        '            LOG_ERROR("Missing file at {} (target path: {})", original_translated_module_path.string(), module_path);\n'
+        '            return SCE_ERROR_ERRNO_ENOENT;\n'
+        '        }\n'
+        '    }'
+    )
+    if text.count(old_block) != 1:
+        raise SystemExit('module_parent.cpp: case_isens_find_enabled block not found uniquely')
+    text = text.replace(old_block, new_block, 1)
+    mod_path.write_text(text, encoding='utf-8')
+    print('[hinoki] patched vita3k/modules/module_parent.cpp (vs0 LLE fallback + APFS path strip)')
+
+
+def patch_pup_typecount(source: Path) -> None:
+    """Reset PUP chunk counter per extract_pup_files() call and zero-pad to 4 digits
+    so importing 3+ .PUP files in one app session never sorts *-100.pkg before *-99.pkg."""
+    pup_path = source / 'vita3k' / 'packages' / 'src' / 'pup.cpp'
+    text = pup_path.read_text(encoding='utf-8')
+    if 'NEO_HINOKI_PUP_TYPECOUNT' in text:
+        return
+
+    old_fn = (
+        'static std::string make_filename(unsigned char *hdr, int64_t filetype) {\n'
+        '    uint32_t magic = 0;\n'
+        '    uint32_t version = 0;\n'
+        '    uint32_t flags = 0;\n'
+        '    uint32_t moffs = 0;\n'
+        '    uint64_t metaoffs = 0;\n'
+        '    memcpy(&magic, &hdr[0], 4);\n'
+        '    memcpy(&version, &hdr[4], 4);\n'
+        '    memcpy(&flags, &hdr[8], 4);\n'
+        '    memcpy(&moffs, &hdr[12], 4);\n'
+        '    memcpy(&metaoffs, &hdr[16], 8);\n'
+        '\n'
+        '    if (magic == SCE_MAGIC && version == 3 && flags == 0x30040) {\n'
+        '        std::vector meta = std::vector<unsigned char>(&hdr[0] + metaoffs, &hdr[0] + (HEADER_LENGTH - metaoffs));\n'
+        '        unsigned char t = 0;\n'
+        '        memcpy(&t, &meta[4], 1);\n'
+        '\n'
+        '        static int typecount = 0;\n'
+        '\n'
+        '        if (t < 0x1C) { // 0x1C is the file separator\n'
+        '            std::string name = fmt::format("{}-{:0>2}.pkg", FSTYPE[t], typecount);\n'
+        '            typecount++;\n'
+        '            return name;\n'
+        '        }\n'
+        '    }\n'
+        '    return fmt::format("unknown-0x{:X}.pkg", filetype);\n'
+        '}'
+    )
+    new_fn = (
+        '// NEO_HINOKI_PUP_TYPECOUNT: reset per-PUP chunk counter and pad to 4 digits.\n'
+        'static std::string make_filename(unsigned char *hdr, int64_t filetype, int &typecount) {\n'
+        '    uint32_t magic = 0;\n'
+        '    uint32_t version = 0;\n'
+        '    uint32_t flags = 0;\n'
+        '    uint32_t moffs = 0;\n'
+        '    uint64_t metaoffs = 0;\n'
+        '    memcpy(&magic, &hdr[0], 4);\n'
+        '    memcpy(&version, &hdr[4], 4);\n'
+        '    memcpy(&flags, &hdr[8], 4);\n'
+        '    memcpy(&moffs, &hdr[12], 4);\n'
+        '    memcpy(&metaoffs, &hdr[16], 8);\n'
+        '\n'
+        '    if (magic == SCE_MAGIC && version == 3 && flags == 0x30040) {\n'
+        '        std::vector meta = std::vector<unsigned char>(&hdr[0] + metaoffs, &hdr[0] + (HEADER_LENGTH - metaoffs));\n'
+        '        unsigned char t = 0;\n'
+        '        memcpy(&t, &meta[4], 1);\n'
+        '\n'
+        '        if (t < 0x1C) { // 0x1C is the file separator\n'
+        '            std::string name = fmt::format("{}-{:0>4}.pkg", FSTYPE[t], typecount);\n'
+        '            typecount++;\n'
+        '            return name;\n'
+        '        }\n'
+        '    }\n'
+        '    return fmt::format("unknown-0x{:X}.pkg", filetype);\n'
+        '}'
+    )
+    if text.count(old_fn) != 1:
+        raise SystemExit('pup.cpp: make_filename block not found uniquely')
+    text = text.replace(old_fn, new_fn, 1)
+
+    old_loop = (
+        '    for (uint32_t x = 0; x < cnt; x++) {'
+    )
+    new_loop = (
+        '    int typecount = 0;\n'
+        '    for (uint32_t x = 0; x < cnt; x++) {'
+    )
+    if text.count(old_loop) != 1:
+        raise SystemExit('pup.cpp: extract_pup_files loop anchor not found uniquely')
+    text = text.replace(old_loop, new_loop, 1)
+
+    old_call = '            filename = make_filename(reinterpret_cast<unsigned char *>(hdr), filetype);'
+    new_call = '            filename = make_filename(reinterpret_cast<unsigned char *>(hdr), filetype, typecount);'
+    if text.count(old_call) != 1:
+        raise SystemExit('pup.cpp: make_filename call anchor not found uniquely')
+    text = text.replace(old_call, new_call, 1)
+
+    pup_path.write_text(text, encoding='utf-8')
+    print('[hinoki] patched vita3k/packages/src/pup.cpp (reset typecount + 4-digit padding)')
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         raise SystemExit('Usage: prepare_source.py <hinoki-checkout>')
@@ -772,6 +954,8 @@ def main() -> int:
     patch_dev_free_space(source)
     patch_savedata_nospace_log(source)
     patch_temp_seg7_diag(source)
+    patch_module_parent_vs0_fallback(source)
+    patch_pup_typecount(source)
     print(f'[hinoki] prepared {expected}')
     return 0
 
