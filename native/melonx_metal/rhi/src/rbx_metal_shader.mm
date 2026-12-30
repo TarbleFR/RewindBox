@@ -2731,6 +2731,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                 uint32_t localShardIdx = (sameAsBase && shardIdx >= 1u && shardIdx <= kMaxMetal4ArchiveShards) ? shardIdx : 1u;
                 const bool anyDirty = !batches.empty();
                 bool anySucceeded = false;
+                bool hadDeferredSmallBatch = false;
                 uint32_t okSlots = 0u;
                 uint32_t failSlots = 0u;
                 uint32_t totalHarvested = 0u;
@@ -2789,6 +2790,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                     bool allShardsFull = false;
                     uint32_t targetShard = writingPrimary ? 0u : pickNextShardIndex(&allShardsFull);
                     if (!writingPrimary && allShardsFull && batch.harvestedCount < 8u) {
+                        hadDeferredSmallBatch = true;
                         restoreBatchToSlot(batch);
                         continue;
                     }
@@ -2959,7 +2961,9 @@ rbx_metal_status_t rbx_metal_archive_serialize(
                 NSLog(@"[RewindBoxMetalRHI] Archive serialize (metal4=1 slots=%zu dirty=%zu harvested=%u ok=%u fail=%u shards=%u keys=%zu err=%@)",
                       slots.size(), batches.size(), totalHarvested, okSlots, failSlots, totalShards, totalKeys,
                       lastFailErr ? lastFailErr.localizedDescription : @"none");
-                return (!anyDirty || anySucceeded) ? RBX_METAL_OK : RBX_METAL_ERR_ARCHIVE;
+                return (failSlots == 0u && (!anyDirty || anySucceeded || hadDeferredSmallBatch))
+                    ? RBX_METAL_OK
+                    : (anySucceeded ? RBX_METAL_OK : RBX_METAL_ERR_ARCHIVE);
             }
         }
 #endif
@@ -5212,13 +5216,13 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                                     }
                                     fastLookupUs = std::chrono::duration_cast<std::chrono::microseconds>(
                                         std::chrono::steady_clock::now() - t0).count();
-                                    if (pso && fastLookupUs < 50000) {
+                                    if (pso && fastLookupUs < 150000) {
                                         ctx->m4FastLookupConsecutiveSlow.store(0u, std::memory_order_relaxed);
                                     } else {
-                                        if (!pso || fastLookupUs >= 50000) {
+                                        if (!pso || fastLookupUs >= 150000) {
                                             needEvictArchiveKey4 = true;
                                         }
-                                        if (fastLookupUs >= 60000) {
+                                        if (fastLookupUs >= 180000) {
                                             uint32_t slowStreak =
                                                 ctx->m4FastLookupConsecutiveSlow.fetch_add(1u, std::memory_order_acq_rel) + 1u;
                                             if (slowStreak >= 32u) {
@@ -5238,7 +5242,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                         }
                     }
                     if (pso) {
-                        if (fastLookupUs < 50000) {
+                        if (fastLookupUs < 150000) {
                             ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                             ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                         } else {
@@ -5251,13 +5255,18 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                             evictStaleArchiveKey4();
                         }
                         if (attemptedFastLookup4 || !knownInArchive4) {
-                            ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                            ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
-                            {
+                            bool firstMissForHash = true;
+                            if (psoHash != 0ull) {
                                 std::lock_guard<std::mutex> missLk(ctx->mutex);
                                 if (ctx->archiveMissedPsoHashes.size() < 4096u) {
-                                    ctx->archiveMissedPsoHashes.insert(psoHash);
+                                    firstMissForHash = ctx->archiveMissedPsoHashes.insert(psoHash).second;
+                                } else {
+                                    firstMissForHash = (ctx->archiveMissedPsoHashes.find(psoHash) == ctx->archiveMissedPsoHashes.end());
                                 }
+                            }
+                            if (firstMissForHash) {
+                                ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
+                                ctx->renderArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                             }
                         }
                         return RBX_METAL_ERR_PIPELINE;
@@ -5288,7 +5297,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                                         std::chrono::steady_clock::now() - t0).count();
                                 }
                                 if (pso) {
-                                    if (compileElapsedUs < 50000) {
+                                    if (compileElapsedUs < 150000) {
                                         ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                                         ctx->renderArchiveHits.fetch_add(1u, std::memory_order_relaxed);
                                     } else {
