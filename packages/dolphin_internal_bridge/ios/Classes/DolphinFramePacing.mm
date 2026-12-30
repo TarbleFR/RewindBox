@@ -260,6 +260,9 @@ static double DOLMemoryFootprintMB(void) {
     @"frameTimeP50Ms":@(p50),@"frameTimeP95Ms":@(p95),@"frameTimeP99Ms":@(p99)};
 }
 - (NSDictionary*)summary {
+  return [self summaryWithMemoryFootprintMB:DOLMemoryFootprintMB()];
+}
+- (NSDictionary*)summaryWithMemoryFootprintMB:(double)footprintMB {
   NSMutableDictionary* summary=[@{@"requestedHz":@(self.requestedHz),@"preferenceHz":@(DOLRefreshPreference()),
     @"maximumHz":@(self.maximumHz),@"displayLinkCallbackHz":@(self.observedHz),
     @"displayLinkIntervalHz":@(self.intervalHz),@"displayLinkMaxGapMs":@(self.maxGapMs),
@@ -268,7 +271,7 @@ static double DOLMemoryFootprintMB(void) {
     @"traceEnabled":@(self.traceEnabled),@"gameId":self.gameId?:@"",
     @"externalDisplayMode":@(DOLExternalDisplayPreference()),@"externalDisplayActive":@(self.externalDisplayActive),
     @"externalDisplayEnabled":@(NeoExternalDisplayPreferences.enabled),@"externalDisplayGlobalMode":@((NSInteger)NeoExternalDisplayPreferences.mode),
-    @"memoryFootprintMB":@(DOLMemoryFootprintMB()),
+    @"memoryFootprintMB":@(footprintMB),
     @"frameGenerationEnabled":@(self.frameGenerationEnabled),
     @"frameGenerationActive":@(self.frameGenerationActive),
     @"measurementNote":@"CADisplayLink timing is not panel scanout or emulator FPS. Performance samples are 2Hz aggregates with 10Hz frame-time sub-samples, not a per-frame trace."} mutableCopy];
@@ -277,12 +280,15 @@ static double DOLMemoryFootprintMB(void) {
 }
 - (NSArray*)samples {return [self.records copy];}
 - (void)appendPerformance:(NSDictionary*)sample inputMs:(double)inputMs refreshed:(BOOL)refreshed {
+  [self appendPerformance:sample inputMs:inputMs refreshed:refreshed memoryFootprintMB:DOLMemoryFootprintMB()];
+}
+- (void)appendPerformance:(NSDictionary*)sample inputMs:(double)inputMs refreshed:(BOOL)refreshed memoryFootprintMB:(double)footprintMB {
   if(!self.traceEnabled || !self.running)return;
   NSMutableDictionary* row=[sample mutableCopy];row[@"hostSampleTime"]=@(CACurrentMediaTime());
   row[@"displayLinkHz"]=@(self.observedHz);row[@"displayLinkIntervalHz"]=@(self.intervalHz);
   row[@"inputRefreshMs"]=@(std::isfinite(inputMs)?inputMs:0);row[@"inputRefreshed"]=@(refreshed);
   row[@"thermalState"]=@(NSProcessInfo.processInfo.thermalState);row[@"requestedHz"]=@(self.requestedHz);
-  row[@"memoryFootprintMB"]=@(DOLMemoryFootprintMB());row[@"externalDisplayActive"]=@(self.externalDisplayActive);
+  row[@"memoryFootprintMB"]=@(footprintMB);row[@"externalDisplayActive"]=@(self.externalDisplayActive);
   [self.sampleLock lock];
   row[@"frameSamples"]=@(self.intervalSamples);
   row[@"frameTimeMaxMs"]=@(self.intervalSamples?self.intervalMaxMs:0);

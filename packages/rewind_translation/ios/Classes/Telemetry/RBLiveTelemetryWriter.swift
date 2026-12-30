@@ -5,20 +5,28 @@ import Foundation
 /// Calls from hot threads only enqueue serialized data under a brief lock; disk I/O runs
 /// strictly on a background utility serial queue.
 internal final class RBLiveTelemetryWriter: @unchecked Sendable {
+    private enum Payload {
+        case data(Data)
+        case object([String: Any])
+    }
+
     private struct QueuedItem {
-        let targetPath: String
-        let lineData: Data
+        let targetPaths: [String]
+        let payload: Payload
     }
 
     private static let maxQueuedLines = 512
     private static let maxLineBytes = 64 * 1024
     private static let defaultRotationBytes: UInt64 = 2 * 1024 * 1024
     private static let flushBatchThreshold = 16
+    private static let coalescedFlushDelayMs = 1000
+    private static let coalescedFlushLeewayMs = 200
 
     private let lock = NSLock()
     private var queue: [QueuedItem] = []
     private var _droppedCount: UInt64 = 0
     private var flushScheduled = false
+    private var timerArmed = false
     private let ioQueue = DispatchQueue(label: "org.rewindbox.livedebug.writer", qos: .utility)
     private let rotationBytes: UInt64
 
@@ -28,9 +36,6 @@ internal final class RBLiveTelemetryWriter: @unchecked Sendable {
 
     init(rotationBytes: UInt64 = defaultRotationBytes) {
         self.rotationBytes = rotationBytes
-        ioQueue.async { [weak self] in
-            self?.startPeriodicTimer()
-        }
     }
 
     var droppedEvents: UInt64 {
@@ -40,23 +45,21 @@ internal final class RBLiveTelemetryWriter: @unchecked Sendable {
         return val
     }
 
-    /// Enqueues one JSON object line synchronously without blocking or touching disk.
+    /// Enqueues one JSON object line without blocking, serializing on ioQueue.
     @discardableResult
     func enqueue(jsonObject: [String: Any], toPath path: String) -> Bool {
-        guard !path.isEmpty, JSONSerialization.isValidJSONObject(jsonObject) else {
+        enqueueObject(jsonObject, toPaths: [path])
+    }
+
+    /// Enqueues one JSON object for one or more target paths. Serialization runs
+    /// once on `ioQueue` (`.utility`) so hot/main threads avoid JSON churn.
+    @discardableResult
+    func enqueueObject(_ jsonObject: [String: Any], toPaths paths: [String]) -> Bool {
+        let validPaths = paths.filter { !$0.isEmpty }
+        guard !validPaths.isEmpty, JSONSerialization.isValidJSONObject(jsonObject) else {
             return false
         }
-        guard var data = try? JSONSerialization.data(withJSONObject: jsonObject, options: [.sortedKeys]) else {
-            return false
-        }
-        if data.count + 1 > Self.maxLineBytes {
-            lock.lock()
-            _droppedCount &+= 1
-            lock.unlock()
-            return false
-        }
-        data.append(0x0A) // '\n'
-        return enqueue(lineData: data, toPath: path)
+        return enqueueItem(QueuedItem(targetPaths: validPaths, payload: .object(jsonObject)))
     }
 
     @discardableResult
@@ -67,22 +70,34 @@ internal final class RBLiveTelemetryWriter: @unchecked Sendable {
             lock.unlock()
             return false
         }
+        return enqueueItem(QueuedItem(targetPaths: [path], payload: .data(lineData)))
+    }
+
+    private func enqueueItem(_ item: QueuedItem) -> Bool {
         lock.lock()
         if queue.count >= Self.maxQueuedLines {
             _droppedCount &+= 1
             lock.unlock()
             return false
         }
-        queue.append(QueuedItem(targetPath: path, lineData: lineData))
+        queue.append(item)
         let shouldKick = !flushScheduled && queue.count >= Self.flushBatchThreshold
+        let shouldArmTimer = !shouldKick && !timerArmed
         if shouldKick {
             flushScheduled = true
+        }
+        if shouldArmTimer {
+            timerArmed = true
         }
         lock.unlock()
 
         if shouldKick {
             ioQueue.async { [weak self] in
                 self?.drainOnce()
+            }
+        } else if shouldArmTimer {
+            ioQueue.async { [weak self] in
+                self?.armCoalescedTimerOnQueue()
             }
         }
         return true
@@ -104,19 +119,37 @@ internal final class RBLiveTelemetryWriter: @unchecked Sendable {
         _ = sem.wait(timeout: .now() + .milliseconds(max(10, timeoutMs)))
     }
 
-    private func startPeriodicTimer() {
+    private func armCoalescedTimerOnQueue() {
+        lock.lock()
+        let empty = queue.isEmpty
+        if empty {
+            timerArmed = false
+        }
+        lock.unlock()
+        if empty {
+            timer?.cancel()
+            timer = nil
+            return
+        }
+        timer?.cancel()
         let t = DispatchSource.makeTimerSource(queue: ioQueue)
-        t.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(50))
+        t.schedule(
+            deadline: .now() + .milliseconds(Self.coalescedFlushDelayMs),
+            leeway: .milliseconds(Self.coalescedFlushLeewayMs)
+        )
         t.setEventHandler { [weak self] in
             self?.drainOnce()
         }
-        t.resume()
         timer = t
+        t.resume()
     }
 
     private func drainOnce() {
+        timer?.cancel()
+        timer = nil
         lock.lock()
         flushScheduled = false
+        timerArmed = false
         if queue.isEmpty {
             lock.unlock()
             return
@@ -126,12 +159,33 @@ internal final class RBLiveTelemetryWriter: @unchecked Sendable {
         lock.unlock()
 
         var grouped: [String: Data] = [:]
+        var encodeDropped: UInt64 = 0
         for item in batch {
-            if grouped[item.targetPath] == nil {
-                grouped[item.targetPath] = item.lineData
-            } else {
-                grouped[item.targetPath]?.append(item.lineData)
+            let lineData: Data
+            switch item.payload {
+            case .data(let raw):
+                lineData = raw
+            case .object(let obj):
+                guard var encoded = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
+                      encoded.count + 1 <= Self.maxLineBytes else {
+                    encodeDropped &+= 1
+                    continue
+                }
+                encoded.append(0x0A) // '\n'
+                lineData = encoded
             }
+            for targetPath in item.targetPaths {
+                if grouped[targetPath] == nil {
+                    grouped[targetPath] = lineData
+                } else {
+                    grouped[targetPath]?.append(lineData)
+                }
+            }
+        }
+        if encodeDropped > 0 {
+            lock.lock()
+            _droppedCount &+= encodeDropped
+            lock.unlock()
         }
 
         for (path, payload) in grouped {

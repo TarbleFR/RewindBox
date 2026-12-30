@@ -34,7 +34,6 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
     private let healthMonitor: RBLiveAppHealthMonitor
     private let signposts = RBLiveSignpostTracer()
     private let metalObserver = RBLiveMetalPresentationObserver()
-    private let liveFeedPath: String
     private var bootstrapped = false
     private var nextGeneration: UInt64 = 1
     private var sessions: [UInt64: SessionState] = [:]
@@ -43,11 +42,6 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
         let root = RBLiveTelemetryClock.diagnosticsRootURL()
         self.leaseManager = RBLiveTelemetryLeaseManager(rootURL: root)
         self.healthMonitor = RBLiveAppHealthMonitor(writer: writer, rootURL: root)
-        self.liveFeedPath = root
-            .appendingPathComponent("System", isDirectory: true)
-            .appendingPathComponent("LiveDebug", isDirectory: true)
-            .appendingPathComponent("live-telemetry.jsonl")
-            .path
         super.init()
     }
 
@@ -297,10 +291,7 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
             "payload": enrichedPayload,
         ]
 
-        writer.enqueue(jsonObject: envelope, toPath: state.journalPath)
-        if activeLease != nil {
-            writer.enqueue(jsonObject: envelope, toPath: liveFeedPath)
-        }
+        writer.enqueueObject(envelope, toPaths: [state.journalPath])
     }
 
     @objc public func recordSignpost(

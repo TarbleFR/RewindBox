@@ -13,7 +13,7 @@ import MetricKit
 /// from active gameplay frames (`deferred: true, attached_to_frame: false`).
 internal final class RBLiveAppHealthMonitor: @unchecked Sendable {
     private static let idleSampleIntervalSeconds: TimeInterval = 5.0
-    private static let activeCaptureSampleIntervalSeconds: TimeInterval = 2.0
+    private static let activeCaptureSampleIntervalSeconds: TimeInterval = 5.0
     private static let maxSeenFingerprints = 128
 
     private let lock = NSLock()
@@ -160,7 +160,9 @@ internal final class RBLiveAppHealthMonitor: @unchecked Sendable {
             self.lastThermalRaw = raw
             self.lock.unlock()
             if changed {
-                self.emitHealthEvent("thermal_change")
+                self.queue.async { [weak self] in
+                    self?.emitHealthEvent("thermal_change")
+                }
             }
         })
 
@@ -172,7 +174,9 @@ internal final class RBLiveAppHealthMonitor: @unchecked Sendable {
             self.lastLowPower = lp
             self.lock.unlock()
             if changed {
-                self.emitHealthEvent("power_change")
+                self.queue.async { [weak self] in
+                    self?.emitHealthEvent("power_change")
+                }
             }
         })
 
@@ -182,7 +186,9 @@ internal final class RBLiveAppHealthMonitor: @unchecked Sendable {
             self.lock.lock()
             self.memoryWarningsCount += 1
             self.lock.unlock()
-            self.emitHealthEvent("memory_warning")
+            self.queue.async { [weak self] in
+                self?.emitHealthEvent("memory_warning")
+            }
         })
 
         list.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak self] _ in

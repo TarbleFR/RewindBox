@@ -109,6 +109,14 @@ int csops(pid_t pid, unsigned int ops, void* useraddr, size_t usersize);
 #define CS_DEBUGGED 0x10000000
 #endif
 
+static double DOLPluginMemoryFootprintMB(void) {
+  task_vm_info_data_t info = {0};
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS)
+    return 0.0;
+  return (double)info.phys_footprint / (1024.0 * 1024.0);
+}
+
 static void DOLRelieveHostMemory(const char* stage) {
   task_vm_info_data_t before = {0};
   mach_msg_type_number_t countBefore = TASK_VM_INFO_COUNT;
@@ -1684,11 +1692,13 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
 @property(nonatomic, assign) BOOL recordingFailed;
 @property(atomic, assign) uint64_t liveTelemetryGeneration;
 @property(nonatomic, assign) NSTimeInterval lastLiveTelemetryAt;
+@property(nonatomic, assign) NSTimeInterval lastPerfLogAt;
 @end
 
 @implementation DolphinInternalBridgePlugin {
   dispatch_queue_t _runtimeQueue;
   dispatch_queue_t _netplayNetworkQueue;
+  dispatch_queue_t _telemetryQueue;
 }
 
 // Invoked only from the serial runtime queue. The central publisher filters
@@ -1869,6 +1879,9 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
         "com.neogamelab.neostation.dolphin.runtime",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     _netplayNetworkQueue = dispatch_queue_create("com.neogamelab.neostation.dolphin.netplay.network", DISPATCH_QUEUE_SERIAL);
+    _telemetryQueue = dispatch_queue_create(
+        "com.neogamelab.neostation.dolphin.telemetry",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     DOLPhoneShakeSetRuntimeQueue(_runtimeQueue);
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(presentAchievement:)
         name:DOLAchievementNotification object:nil];
@@ -2764,6 +2777,7 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
       self.liveTelemetryGeneration = 0;
     }
     self.lastLiveTelemetryAt = 0;
+    self.lastPerfLogAt = 0;
     NSString* telemetryTitleId = self.activeDisplayGameId.length
         ? self.activeDisplayGameId
         : (self.activeGamePath.lastPathComponent ?: @"dolphin");
@@ -3899,19 +3913,24 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
                                  @"Updated 1-4 player GC/Wii controller assignments and ports.",
                                  multiDiag);
               }
-              if (liveTelemetryActive && [NSJSONSerialization isValidJSONObject:multiDiag]) {
-                NSData* jd = [NSJSONSerialization dataWithJSONObject:multiDiag options:0 error:nil];
-                NSString* js = jd ? [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding] : nil;
-                if (js.length) {
-                  RBLiveTelemetryEmitEvent(strongSelf.liveTelemetryGeneration,
-                                           @"input_multiplayer_state", js, nil);
-                }
+              if (liveTelemetryActive) {
+                NSDictionary* multiDiagCopy = [multiDiag copy];
+                const uint64_t multiGen = strongSelf.liveTelemetryGeneration;
+                dispatch_async(strongSelf->_telemetryQueue, ^{
+                  if (![NSJSONSerialization isValidJSONObject:multiDiagCopy]) return;
+                  NSData* jd = [NSJSONSerialization dataWithJSONObject:multiDiagCopy options:0 error:nil];
+                  NSString* js = jd ? [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding] : nil;
+                  if (js.length) {
+                    RBLiveTelemetryEmitEvent(multiGen, @"input_multiplayer_state", js, nil);
+                  }
+                });
               }
             }
           } @catch (NSException* exception) {
           }
         }
         __block NSDictionary* performance = nil;
+        __block double footprintMB = 0.0;
         if (samplePerformance) {
           @autoreleasepool {
             char* json = neostation_dolphin_performance_snapshot();
@@ -3922,6 +3941,7 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
               if ([value isKindOfClass:NSDictionary.class]) performance = value;
             }
           }
+          if (performance) footprintMB = DOLPluginMemoryFootprintMB();
         }
         dispatch_async(dispatch_get_main_queue(), ^{
           if (strongSelf.dolphinController != owner) return;
@@ -3942,77 +3962,92 @@ static void DOLStripMenuPressRecognizers(UIView* _Nullable view) {
             [owner.framePacing updateFrameGenerationActive:[performance[@"metalFxFrameGenActive"] boolValue]
                                               speedPercent:perfSpeed];
             if (owner.showingPerformance || owner.framePacing.traceEnabled) {
-              [owner.framePacing appendPerformance:performance inputMs:inputMs refreshed:refreshInput];
+              [owner.framePacing appendPerformance:performance
+                                           inputMs:inputMs
+                                         refreshed:refreshInput
+                                 memoryFootprintMB:footprintMB];
             }
-            // Reuse the existing 2 Hz sample (no extra timer or GPU readback).
-            // Persist full comparable metrics for LiveDebug with real embedded
-            // DolphinCore commit provenance.
+            // Persist comparable metrics at 1 Hz on the utility telemetry queue
+            // (off main thread, reusing the single runtimeQueue footprint query).
             NSString* path = strongSelf.activeLogPath;
-            if (path.length && owner.framePacing.traceEnabled) {
-              pacingSummary = owner.framePacing.summary;
-              NSDictionary<NSString*, NSString*>* coreIdentity = DOLBundledCoreIdentity();
-              NSMutableDictionary* row = [performance mutableCopy];
-              for (NSString* metricKey in @[
-                  @"worstFrameTimeMs", @"frameSampleTotal", @"slowSampleTotal",
-                  @"verySlowSampleTotal", @"slowFrameThresholdMs", @"verySlowFrameThresholdMs",
-                  @"frameTimeP50Ms", @"frameTimeP95Ms", @"frameTimeP99Ms",
-                  @"memoryFootprintMB", @"requestedHz", @"frameGenerationEnabled"]) {
-                if (pacingSummary[metricKey]) row[metricKey] = pacingSummary[metricKey];
-              }
-              row[@"displayLinkHz"] = pacingSummary[@"displayLinkCallbackHz"] ?: @0;
-              row[@"displayProfile"] = @(owner.framePacing.activeProfile);
-              row[@"thermalState"] = @(NSProcessInfo.processInfo.thermalState);
-              row[@"gameId"] = owner.framePacing.gameId ?: @"";
-              row[@"session"] = path.lastPathComponent;
-              row[@"inputRefreshMs"] = @(inputMs);
-              row[@"inputRefreshed"] = @(refreshInput);
-              row[@"dolphinCoreCommit"] = coreIdentity[@"commit"] ?: @"unknown";
-              row[@"dolphinCoreSha256"] = coreIdentity[@"sha256"] ?: @"unknown";
-              RBLiveDiagnosticAppend(path.stringByDeletingLastPathComponent,
-                  @"Dolphin-performance.jsonl", @"Dolphin", @"performance.sample", row);
-            }
-            if (liveTelemetryActive) {
-              const NSTimeInterval nowMono = NSProcessInfo.processInfo.systemUptime;
-              if (nowMono - strongSelf.lastLiveTelemetryAt >= 0.95) {
-                strongSelf.lastLiveTelemetryAt = nowMono;
-                if (!pacingSummary) pacingSummary = owner.framePacing.summary;
-                NSMutableDictionary* row = [performance mutableCopy];
-                for (NSString* metricKey in @[
-                    @"worstFrameTimeMs", @"frameSampleTotal", @"slowSampleTotal",
-                    @"verySlowSampleTotal", @"frameTimeP50Ms", @"frameTimeP95Ms",
-                    @"frameTimeP99Ms", @"memoryFootprintMB", @"requestedHz",
-                    @"frameGenerationEnabled"]) {
-                  if (pacingSummary[metricKey]) row[metricKey] = pacingSummary[metricKey];
-                }
-                if (pacingSummary[@"displayLinkCallbackHz"]) {
-                  row[@"displayLinkHz"] = pacingSummary[@"displayLinkCallbackHz"];
-                }
-                row[@"displayProfile"] = @(owner.framePacing.activeProfile);
-                row[@"thermalState"] = @(NSProcessInfo.processInfo.thermalState);
-                row[@"gameId"] = owner.framePacing.gameId ?: (strongSelf.activeDisplayGameId ?: @"");
-                row[@"wii"] = @(strongSelf.wiiSession);
-                row[@"inputRefreshMs"] = @(inputMs);
-                NSDictionary<NSString*, NSString*>* coreIdentity = DOLBundledCoreIdentity();
-                if (coreIdentity[@"commit"]) row[@"dolphinCoreCommit"] = coreIdentity[@"commit"];
-                if (coreIdentity[@"sha256"]) row[@"dolphinCoreSha256"] = coreIdentity[@"sha256"];
-                if ([NSJSONSerialization isValidJSONObject:row]) {
-                  NSData* jsonData = [NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
-                  NSString* jsonString = jsonData ? [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding] : nil;
-                  if (jsonString.length) {
-                    RBLiveTelemetryEmitEvent(strongSelf.liveTelemetryGeneration,
-                                             @"telemetry_window",
-                                             jsonString,
-                                             nil);
+            const NSTimeInterval nowMono = NSProcessInfo.processInfo.systemUptime;
+            const BOOL perfLogDue =
+                path.length > 0 && owner.framePacing.traceEnabled && (nowMono - strongSelf.lastPerfLogAt >= 0.95);
+            const BOOL liveTelDue =
+                liveTelemetryActive && (nowMono - strongSelf.lastLiveTelemetryAt >= 0.95);
+            if (perfLogDue) strongSelf.lastPerfLogAt = nowMono;
+            if (liveTelDue) strongSelf.lastLiveTelemetryAt = nowMono;
+            if (perfLogDue || liveTelDue) {
+              pacingSummary = [owner.framePacing summaryWithMemoryFootprintMB:footprintMB];
+              NSDictionary* perfSnapshot = [performance copy];
+              NSDictionary* summarySnapshot = [pacingSummary copy];
+              NSString* pathCopy = [path copy] ?: @"";
+              NSString* gameIdCopy = [owner.framePacing.gameId copy] ?: @"";
+              NSString* fallbackGameId = [strongSelf.activeDisplayGameId copy] ?: @"";
+              const NSInteger displayProfile = owner.framePacing.activeProfile;
+              const NSInteger thermalState = NSProcessInfo.processInfo.thermalState;
+              const BOOL wiiFlag = strongSelf.wiiSession;
+              const uint64_t telGen = strongSelf.liveTelemetryGeneration;
+              dispatch_async(strongSelf->_telemetryQueue, ^{
+                @autoreleasepool {
+                  NSDictionary<NSString*, NSString*>* coreIdentity = DOLBundledCoreIdentity();
+                  if (perfLogDue) {
+                    NSMutableDictionary* row = [perfSnapshot mutableCopy];
+                    for (NSString* metricKey in @[
+                        @"worstFrameTimeMs", @"frameSampleTotal", @"slowSampleTotal",
+                        @"verySlowSampleTotal", @"slowFrameThresholdMs", @"verySlowFrameThresholdMs",
+                        @"frameTimeP50Ms", @"frameTimeP95Ms", @"frameTimeP99Ms",
+                        @"memoryFootprintMB", @"requestedHz", @"frameGenerationEnabled"]) {
+                      if (summarySnapshot[metricKey]) row[metricKey] = summarySnapshot[metricKey];
+                    }
+                    row[@"displayLinkHz"] = summarySnapshot[@"displayLinkCallbackHz"] ?: @0;
+                    row[@"displayProfile"] = @(displayProfile);
+                    row[@"thermalState"] = @(thermalState);
+                    row[@"gameId"] = gameIdCopy;
+                    row[@"session"] = pathCopy.lastPathComponent ?: @"";
+                    row[@"inputRefreshMs"] = @(inputMs);
+                    row[@"inputRefreshed"] = @(refreshInput);
+                    row[@"dolphinCoreCommit"] = coreIdentity[@"commit"] ?: @"unknown";
+                    row[@"dolphinCoreSha256"] = coreIdentity[@"sha256"] ?: @"unknown";
+                    RBLiveDiagnosticAppend(pathCopy.stringByDeletingLastPathComponent,
+                        @"Dolphin-performance.jsonl", @"Dolphin", @"performance.sample", row);
+                  }
+                  if (liveTelDue) {
+                    NSMutableDictionary* row = [perfSnapshot mutableCopy];
+                    for (NSString* metricKey in @[
+                        @"worstFrameTimeMs", @"frameSampleTotal", @"slowSampleTotal",
+                        @"verySlowSampleTotal", @"frameTimeP50Ms", @"frameTimeP95Ms",
+                        @"frameTimeP99Ms", @"memoryFootprintMB", @"requestedHz",
+                        @"frameGenerationEnabled"]) {
+                      if (summarySnapshot[metricKey]) row[metricKey] = summarySnapshot[metricKey];
+                    }
+                    if (summarySnapshot[@"displayLinkCallbackHz"]) {
+                      row[@"displayLinkHz"] = summarySnapshot[@"displayLinkCallbackHz"];
+                    }
+                    row[@"displayProfile"] = @(displayProfile);
+                    row[@"thermalState"] = @(thermalState);
+                    row[@"gameId"] = gameIdCopy.length ? gameIdCopy : fallbackGameId;
+                    row[@"wii"] = @(wiiFlag);
+                    row[@"inputRefreshMs"] = @(inputMs);
+                    if (coreIdentity[@"commit"]) row[@"dolphinCoreCommit"] = coreIdentity[@"commit"];
+                    if (coreIdentity[@"sha256"]) row[@"dolphinCoreSha256"] = coreIdentity[@"sha256"];
+                    if ([NSJSONSerialization isValidJSONObject:row]) {
+                      NSData* jsonData = [NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
+                      NSString* jsonString = jsonData ? [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding] : nil;
+                      if (jsonString.length) {
+                        RBLiveTelemetryEmitEvent(telGen, @"telemetry_window", jsonString, nil);
+                      }
+                    }
                   }
                 }
-              }
+              });
             }
           }
           if (performance && owner.showingPerformance && owner.performanceGeneration == performanceGeneration &&
               !strongSelf.sessionMenu && !strongSelf.menuOpening) {
             // Build 442: the overlay also shows the worst sampled frame, the
             // thermal state and the memory footprint of this session.
-            if (!pacingSummary) pacingSummary = owner.framePacing.summary;
+            if (!pacingSummary) pacingSummary = [owner.framePacing summaryWithMemoryFootprintMB:footprintMB];
             NSMutableDictionary* enriched = [performance mutableCopy];
             for (NSString* metricKey in @[
                 @"worstFrameTimeMs", @"frameSampleTotal", @"slowSampleTotal",

@@ -187,7 +187,7 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
     private func startTimerLockedOnQueue() {
         guard timer == nil else { return }
         let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now() + .seconds(2), repeating: .seconds(2), leeway: .milliseconds(250))
+        t.schedule(deadline: .now() + .seconds(10), repeating: .seconds(10), leeway: .seconds(1))
         t.setEventHandler { [weak self] in
             self?.pollOnce()
         }

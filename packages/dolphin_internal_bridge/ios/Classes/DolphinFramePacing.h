@@ -32,6 +32,8 @@ FOUNDATION_EXPORT NSInteger DOLRequestedRefresh(NSInteger requested,NSInteger ma
 - (void)updateFrameGenerationActive:(BOOL)active;
 - (void)updateFrameGenerationActive:(BOOL)active speedPercent:(double)speedPercent;
 - (void)appendPerformance:(NSDictionary*)sample inputMs:(double)inputMs refreshed:(BOOL)refreshed;
+- (void)appendPerformance:(NSDictionary*)sample inputMs:(double)inputMs refreshed:(BOOL)refreshed memoryFootprintMB:(double)footprintMB;
+- (NSDictionary*)summaryWithMemoryFootprintMB:(double)footprintMB;
 /// Build 442: a 10 Hz sub-sample of the core's last frame time (any thread).
 /// Folded into the next trace row (max/min/slow counts) and the summary.
 - (void)recordFrameTimeMs:(double)lastFrameMs;
