@@ -2556,7 +2556,7 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
         if ((enh.flags & 64u) != 0u) {
             // RPG 3D combat/arena: exclude cave/arena vertical walls and ceilings behind characters & monsters
             // while keeping full cast shadows on characters, monsters, and the ground directly beneath them.
-            const float rpgEnvWall = smoothstep(enh.farStartW * 0.55f, enh.farStartW * 0.90f, in.clipW) *
+            const float rpgEnvWall = smoothstep(enh.farStartW * 0.78f, enh.farStartW * 1.02f, in.clipW) *
                                      (1.0f - smoothstep(0.32f, 0.58f, float(upDot)));
             effShadowStr *= (1.0h - half(rpgEnvWall));
         }

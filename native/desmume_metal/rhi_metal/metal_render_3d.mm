@@ -5553,10 +5553,10 @@ private:
                 (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u) &&
                 (uniforms_.useWBuffer != 0u || hasZProjFitThisFrame_);
 
-            auto hasLocal3DFloorUnderBlob = [&](float mNdcX, float mNdcY, const float mEye[3], float blobDiag) -> bool {
+            auto hasLocal3DFloorUnderBlob = [&](float mNdcX, float mNdcY, const float mEye[3], float blobDiag, float customUpTol = -1.0f) -> bool {
                 if (!has3DGroundFloor_) return false;
                 const float mUp = mEye[0] * W_up[0] + mEye[1] * W_up[1] + mEye[2] * W_up[2];
-                const float upTol = std::max(blobDiag * 1.15f, wP50 * 0.14f);
+                const float upTol = (customUpTol >= 0.0f) ? customUpTol : std::max(blobDiag * 1.15f, wP50 * 0.14f);
                 const float ndcPad = 0.04f;
                 for (const GroundTriNdc& gt : groundTrisScratch_) {
                     if (mNdcX < gt.minX - ndcPad || mNdcX > gt.maxX + ndcPad ||
@@ -5578,6 +5578,7 @@ private:
             };
 
             const bool isTheme4Exp = (activeVisualTheme_ == 4u && !has3DGroundFloor_);
+            const bool isTheme4Combat = (activeVisualTheme_ == 4u && has3DGroundFloor_);
             if (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u) {
                 for (DrawBatch& b : batches_) {
                     if (!b.blobShadowCandidate || b.vertexCount < 3u) continue;
@@ -5650,16 +5651,32 @@ private:
                     const float ndcDiag = std::sqrt(ndcDx * ndcDx + ndcDy * ndcDy);
                     const float maxBlobDiag = useOrthoEye
                         ? 0.85f
-                        : (isTheme4Exp
+                        : ((isTheme4Exp || isTheme4Combat)
                                ? std::max(sceneSpan * 0.28f, mW * 0.95f)
                                : std::max(sceneSpan * 0.16f, mW * 0.42f));
-                    const float maxBlobNdcDiag = isTheme4Exp ? 0.60f : 0.55f;
-                    const bool blobLooksHorizontal = isTheme4Exp
+                    const float maxBlobNdcDiag = (isTheme4Exp || isTheme4Combat) ? 0.60f : 0.55f;
+                    const bool blobLooksHorizontal = (isTheme4Exp || isTheme4Combat)
                         ? (std::fabs(bNx) < 0.60f && bNy > 0.08f && bNz < 0.30f && bNz > -0.997f)
                         : (std::fabs(bNx) < 0.55f && bNy > 0.18f && bNz < 0.25f && bNz > -0.985f);
                     const float minUpDot = has3DGroundFloor_ ? 0.82f : (isTheme4Exp ? 0.48f : 0.65f);
                     const bool orientOk = (upDot >= minUpDot) || (isTheme4Exp && blobLooksHorizontal);
                     const bool sizeOk = (diag > 1e-5f && diag <= maxBlobDiag && ndcDiag <= maxBlobNdcDiag);
+                    if (isTheme4Combat) {
+                        if (sizeOk) {
+                            const float invMW = 1.0f / std::max(mW, 1e-4f);
+                            const float mNdcX = mX * invMW;
+                            const float mNdcY = mY * invMW;
+                            if (orientOk || blobLooksHorizontal || (mNdcY < 0.35f && mW <= wP92 * 1.15f)) {
+                                const float customTol = (upDot < 0.48f) ? std::max(diag * 0.65f, wP50 * 0.08f) : -1.0f;
+                                if (hasLocal3DFloorUnderBlob(mNdcX, mNdcY, mEye, diag, customTol)) {
+                                    b.suppressBlobShadow = true;
+                                    b.isShadowCaster = false;
+                                    b.isTranslucentCaster = false;
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if (useOrthoEye && !orientOk && sizeOk) {
                         if (emitOrthoGroundPlaneQuad(mEye, std::max(diag * 7.0f, 0.35f), b.viewportVal)) {
                             b.suppressBlobShadow = true;
@@ -5975,6 +5992,7 @@ private:
                 }
             }
 
+            float rpgActorCastMaxW = focusMaxW;
             isRpg3DEnvScene =
                 (activeVisualTheme_ == 4u) && has3DGroundFloor_ && shadowCatcherBatches_.empty();
             if (isRpg3DEnvScene) {
@@ -6020,20 +6038,84 @@ private:
                     p35TriArea = std::max(triAreasScratch_[i35], 1e-6f);
                 }
 
-                float combatActorMaxW = 0.0f;
+                float arenaMinEx = 1e30f, arenaMaxEx = -1e30f;
+                float arenaMinEy = 1e30f, arenaMaxEy = -1e30f;
+                float arenaMinEz = 1e30f, arenaMaxEz = -1e30f;
                 for (const DrawBatch& b : batches_) {
-                    if (!b.blobShadowCandidate || b.vertexCount < 3u) continue;
+                    if (!b.isShadowCaster || b.wireframe) continue;
                     const uint32_t end = b.firstVertex + b.vertexCount;
                     for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                         const float w = std::max(clipPos[vi].w, 1e-4f);
-                        if (w < wP92 * 1.25f) {
-                            combatActorMaxW = std::max(combatActorMaxW, w);
-                        }
+                        if (w > wP92 * 1.25f) continue;
+                        float ev[3];
+                        toEye(clipPos[vi], ev);
+                        arenaMinEx = std::min(arenaMinEx, ev[0]); arenaMaxEx = std::max(arenaMaxEx, ev[0]);
+                        arenaMinEy = std::min(arenaMinEy, ev[1]); arenaMaxEy = std::max(arenaMaxEy, ev[1]);
+                        arenaMinEz = std::min(arenaMinEz, ev[2]); arenaMaxEz = std::max(arenaMaxEz, ev[2]);
                     }
                 }
-                const float actorCastMaxW = std::max(combatActorMaxW * 1.25f, wP50 * 2.15f);
-                const float floorRecvMaxW = std::max(combatActorMaxW * 1.38f, wP50 * 2.35f);
+                const float arenaEyeSpan = (arenaMaxEx >= arenaMinEx)
+                    ? std::max(sceneSpan, std::sqrt(
+                          (arenaMaxEx - arenaMinEx) * (arenaMaxEx - arenaMinEx) +
+                          (arenaMaxEy - arenaMinEy) * (arenaMaxEy - arenaMinEy) +
+                          (arenaMaxEz - arenaMinEz) * (arenaMaxEz - arenaMinEz)))
+                    : sceneSpan;
+
+                float combatActorMaxW = 0.0f;
+                for (const DrawBatch& b : batches_) {
+                    if (!b.blobShadowCandidate || b.vertexCount < 3u) continue;
+                    float minNx = 1e30f, maxNx = -1e30f;
+                    float minNy = 1e30f, maxNy = -1e30f;
+                    float bMaxW = 0.0f;
+                    const uint32_t end = b.firstVertex + b.vertexCount;
+                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                        const float w = std::max(clipPos[vi].w, 1e-4f);
+                        const float iw = 1.0f / w;
+                        const float nx = clipPos[vi].x * iw;
+                        const float ny = clipPos[vi].y * iw;
+                        minNx = std::min(minNx, nx); maxNx = std::max(maxNx, nx);
+                        minNy = std::min(minNy, ny); maxNy = std::max(maxNy, ny);
+                        if (w < wP92 * 1.25f) {
+                            bMaxW = std::max(bMaxW, w);
+                        }
+                    }
+                    const float ndcDx = maxNx - minNx;
+                    const float ndcDy = maxNy - minNy;
+                    if (std::sqrt(ndcDx * ndcDx + ndcDy * ndcDy) <= 0.65f) {
+                        combatActorMaxW = std::max(combatActorMaxW, bMaxW);
+                    }
+                }
+                const float actorCastMaxW = std::max(combatActorMaxW * 1.28f, wP50 * 2.15f);
+                const float floorRecvMaxW = std::max(combatActorMaxW * 1.45f, wP50 * 2.35f);
+                rpgActorCastMaxW = actorCastMaxW;
                 combatFloorRecvMaxW = floorRecvMaxW;
+
+                double floorUpSum = 0.0;
+                double floorUpW = 0.0;
+                for (const GroundTriNdc& gt : groundTrisScratch_) {
+                    if (gt.e0[2] > floorRecvMaxW * 2.0f ||
+                        gt.e1[2] > floorRecvMaxW * 2.0f ||
+                        gt.e2[2] > floorRecvMaxW * 2.0f) {
+                        continue;
+                    }
+                    const float tUpDot = gt.ux * W_up[0] + gt.uy * W_up[1] + gt.uz * W_up[2];
+                    if (tUpDot < 0.60f) continue;
+                    const float d1x = gt.e2[0] - gt.e0[0], d1y = gt.e2[1] - gt.e0[1], d1z = gt.e2[2] - gt.e0[2];
+                    const float d2x = gt.e1[0] - gt.e0[0], d2y = gt.e1[1] - gt.e0[1], d2z = gt.e1[2] - gt.e0[2];
+                    const float cxA = d1y * d2z - d1z * d2y;
+                    const float cyA = d1z * d2x - d1x * d2z;
+                    const float czA = d1x * d2y - d1y * d2x;
+                    const float wArea = std::sqrt(cxA * cxA + cyA * cyA + czA * czA);
+                    if (wArea <= 1e-6f) continue;
+                    const float u0 = gt.e0[0] * W_up[0] + gt.e0[1] * W_up[1] + gt.e0[2] * W_up[2];
+                    const float u1 = gt.e1[0] * W_up[0] + gt.e1[1] * W_up[1] + gt.e1[2] * W_up[2];
+                    const float u2 = gt.e2[0] * W_up[0] + gt.e2[1] * W_up[1] + gt.e2[2] * W_up[2];
+                    floorUpSum += double((u0 + u1 + u2) * (1.0f / 3.0f)) * double(wArea);
+                    floorUpW += double(wArea);
+                }
+                const bool hasArenaFloorUp = (floorUpW > 1e-6);
+                const float arenaFloorUp = hasArenaFloorUp ? float(floorUpSum / floorUpW) : 0.0f;
+                const float floorBandTol = std::max(arenaEyeSpan * 0.045f, wP50 * 0.12f);
 
                 for (DrawBatch& b : batches_) {
                     if (!b.isShadowCaster || b.wireframe || b.vertexCount < 3u || (b.vertexCount % 3u) != 0u) continue;
@@ -6097,14 +6179,19 @@ private:
                         ? float(nonFloorAreaSum / double(nonFloorTriCount))
                         : 0.0f;
                     const float batchNonFloorFrac = float(nonFloorTriCount) / float(std::max(totalTris, 1u));
+                    const bool isLargeCeil =
+                        (ceilTriCount * 2u >= totalTris && ceilTriCount > 0u) &&
+                        (batchSpan > arenaEyeSpan * 0.20f ||
+                         batchNonFloorAvgArea > p35TriArea * 28.0f ||
+                         (batchMinNdcY > 0.20f && batchMinW > wP50 * 1.10f));
                     const bool isEnvBackdropBatch =
-                        (ceilTriCount * 2u >= totalTris && ceilTriCount > 0u) ||
+                        isLargeCeil ||
                         (batchMinW > actorCastMaxW) ||
-                        (batchSpan > sceneSpan * 0.38f) ||
-                        (nonFloorTriCount > 0u && batchNonFloorAvgArea > p35TriArea * 20.0f) ||
-                        (batchMaxNdcY > 0.68f && batchMinNdcY > 0.08f && batchNonFloorFrac > 0.55f &&
-                         batchSpan > sceneSpan * 0.22f &&
-                         (batchMinW > wP50 * 1.15f || batchNonFloorAvgArea > p35TriArea * 8.0f));
+                        (batchSpan > std::max(arenaEyeSpan * 0.45f, sceneSpan * 0.75f)) ||
+                        (nonFloorTriCount > 0u && batchNonFloorAvgArea > p35TriArea * 55.0f) ||
+                        (batchMaxNdcY > 0.68f && batchMinNdcY > 0.15f && batchNonFloorFrac > 0.55f &&
+                         batchSpan > arenaEyeSpan * 0.22f &&
+                         (batchMinW > actorCastMaxW * 0.85f || batchNonFloorAvgArea > p35TriArea * 18.0f));
                     if (isEnvBackdropBatch) {
                         b.isShadowCaster = false;
                         if (dstVerts) {
@@ -6180,14 +6267,20 @@ private:
                             const float nx1 = clipPos[vi + 1u].x / w1, ny1 = clipPos[vi + 1u].y / w1;
                             const float nx2 = clipPos[vi + 2u].x / w2, ny2 = clipPos[vi + 2u].y / w2;
                             const float triNdcArea = 0.5f * std::fabs((nx1 - nx0) * (ny2 - ny0) - (nx2 - nx0) * (ny1 - ny0));
-                            if (triUpDot >= 0.65f && (triArea > p35TriArea * 8.0f || triNdcArea >= 0.025f)) {
+                            const float u0 = e0[0] * W_up[0] + e0[1] * W_up[1] + e0[2] * W_up[2];
+                            const float u1 = e1[0] * W_up[0] + e1[1] * W_up[1] + e1[2] * W_up[2];
+                            const float u2 = e2[0] * W_up[0] + e2[1] * W_up[1] + e2[2] * W_up[2];
+                            const float triMaxUp = std::max(u0, std::max(u1, u2));
+                            const bool nearArenaFloor = hasArenaFloorUp && (triMaxUp <= arenaFloorUp + floorBandTol);
+                            if (triUpDot >= 0.65f && ((nearArenaFloor && (triArea > p35TriArea * 6.0f || triNdcArea >= 0.025f)) ||
+                                                      triArea > p35TriArea * 45.0f)) {
                                 const uint32_t mask = (1u << 19u);
                                 dstVerts[vi].polyFlags |= mask;
                                 dstVerts[vi + 1u].polyFlags |= mask;
                                 dstVerts[vi + 2u].polyFlags |= mask;
-                            } else if ((triUpDot < -0.55f && triArea > p35TriArea * 12.0f) ||
+                            } else if ((triUpDot < -0.55f && triArea > p35TriArea * 30.0f) ||
                                        triMinW > actorCastMaxW ||
-                                       (triUpDot < 0.65f && triArea > p35TriArea * 28.0f && triNdcArea >= 0.035f)) {
+                                       (triUpDot < 0.65f && triArea > p35TriArea * 55.0f && triNdcArea >= 0.06f)) {
                                 const uint32_t mask = (1u << 19u) | (1u << 23u);
                                 dstVerts[vi].polyFlags |= mask;
                                 dstVerts[vi + 1u].polyFlags |= mask;
@@ -6204,7 +6297,7 @@ private:
             }
 
             float focusMinW = 1e-4f;
-            float effFocusMaxW = focusMaxW;
+            float effFocusMaxW = isRpg3DEnvScene ? std::min(focusMaxW, rpgActorCastMaxW) : focusMaxW;
             const bool boundTheme4CatcherW = isTheme4Exp && !shadowCatcherBatches_.empty();
             if (boundTheme4CatcherW) {
                 float catcherMinW = 1e30f, catcherMaxW = -1e30f;
@@ -6366,6 +6459,25 @@ private:
                             anyZ = true;
                         }
                     }
+                }
+                if (isRpg3DEnvScene && anyZ) {
+                    const float casterMaxZ = maxZ;
+                    for (const GroundTriNdc& gt : groundTrisScratch_) {
+                        const float* ep[3] = {gt.e0, gt.e1, gt.e2};
+                        for (int k = 0; k < 3; ++k) {
+                            const float* e = ep[k];
+                            if (e[2] > combatFloorRecvMaxW * 2.0f) continue;
+                            const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
+                            const float ly = e[0] * U[0] + e[1] * U[1] + e[2] * U[2];
+                            if (lx < cx - halfSpan * 1.25f || lx > cx + halfSpan * 1.25f ||
+                                ly < cy - halfSpan * 1.25f || ly > cy + halfSpan * 1.25f) {
+                                continue;
+                            }
+                            const float lz = e[0] * F[0] + e[1] * F[1] + e[2] * F[2];
+                            maxZ = std::max(maxZ, std::min(lz, casterMaxZ + maxSpan * 1.15f));
+                        }
+                    }
+                    maxZ = std::max(maxZ, casterMaxZ + maxSpan * 0.50f);
                 }
                 if (!anyZ || maxZ <= minZ + 1e-6f) {
                     hasSunShadowThisFrame_ = false;
