@@ -526,6 +526,178 @@ def patch_pup_typecount(source: Path) -> None:
     print('[hinoki] patched vita3k/packages/src/pup.cpp (reset typecount + 4-digit padding)')
 
 
+def patch_wild_jump_null_report(source: Path) -> None:
+    """Extend Hinoki's wild-jump crash report to also cover null-page jumps (PC < 4 KiB)
+    per thread/session, flush the log immediately, and warn once on boot if any variable
+    import NID remains bound to a 0xDEADBEEF stub after preloaded modules finish."""
+    cpu_path = source / 'vita3k' / 'cpu' / 'src' / 'dynarmic_cpu.cpp'
+    cpu_text = cpu_path.read_text(encoding='utf-8')
+    if 'NEO_HINOKI_WILD_JUMP_NULL_REPORT' not in cpu_text:
+        old_fields = (
+            'class ArmDynarmicCallback : public Dynarmic::A32::UserCallbacks {\n'
+            '    CPUState *parent;\n'
+            '    DynarmicCPU *cpu;'
+        )
+        new_fields = (
+            'class ArmDynarmicCallback : public Dynarmic::A32::UserCallbacks {\n'
+            '    CPUState *parent;\n'
+            '    DynarmicCPU *cpu;\n'
+            '    // NEO_HINOKI_WILD_JUMP_NULL_REPORT: per-thread flag so relaunches in one process also report.\n'
+            '    bool wild_jump_reported = false;'
+        )
+        if cpu_text.count(old_fields) != 1:
+            raise SystemExit('dynarmic_cpu.cpp: ArmDynarmicCallback fields anchor not found uniquely')
+        cpu_text = cpu_text.replace(old_fields, new_fields, 1)
+
+        old_read = (
+            '        if (addr < KiB(4)) {\n'
+            '            report_trace(fmt::format("jump to 0x{:08X}", addr).c_str());\n'
+            '            return std::nullopt;\n'
+            '        }\n'
+            '        MemState &mem = *parent->mem;\n'
+            '        if (addr >= mem.host_page_size && !is_valid_addr(mem, addr)) {\n'
+            '            // A thread jumped into memory that holds nothing. Reading zeros there ran "andeq r0, r0, r0"\n'
+            '            // through megabytes of empty address space (Uncharted: Golden Abyss logged 50,000 invalid\n'
+            '            // reads and burned a core): stop it at the jump instead, and say once where it came from\n'
+            '            static std::atomic_flag reported = ATOMIC_FLAG_INIT;\n'
+            '            if (!reported.test_and_set())\n'
+            '                report_wild_jump(addr);\n'
+            '            report_trace(fmt::format("jump to 0x{:08X}", addr).c_str());\n'
+            '            return std::nullopt;\n'
+            '        }'
+        )
+        new_read = (
+            '        if (addr < KiB(4)) {\n'
+            '            if (!wild_jump_reported) {\n'
+            '                wild_jump_reported = true;\n'
+            '                report_wild_jump(addr);\n'
+            '            }\n'
+            '            report_trace(fmt::format("jump to 0x{:08X}", addr).c_str());\n'
+            '            return std::nullopt;\n'
+            '        }\n'
+            '        MemState &mem = *parent->mem;\n'
+            '        if (addr >= mem.host_page_size && !is_valid_addr(mem, addr)) {\n'
+            '            // A thread jumped into memory that holds nothing. Reading zeros there ran "andeq r0, r0, r0"\n'
+            '            // through megabytes of empty address space (Uncharted: Golden Abyss logged 50,000 invalid\n'
+            '            // reads and burned a core): stop it at the jump instead, and say once where it came from\n'
+            '            if (!wild_jump_reported) {\n'
+            '                wild_jump_reported = true;\n'
+            '                report_wild_jump(addr);\n'
+            '            }\n'
+            '            report_trace(fmt::format("jump to 0x{:08X}", addr).c_str());\n'
+            '            return std::nullopt;\n'
+            '        }'
+        )
+        if cpu_text.count(old_read) != 1:
+            raise SystemExit('dynarmic_cpu.cpp: MemoryReadCode anchor not found uniquely')
+        cpu_text = cpu_text.replace(old_read, new_read, 1)
+
+        old_flush = (
+            '        out += fmt::format("Last system calls of thread {} (oldest first):\\n{}", parent->thread_id, recent_imports::describe());\n'
+            '        LOG_CRITICAL("{}", out);\n'
+            '    }'
+        )
+        new_flush = (
+            '        out += fmt::format("Last system calls of thread {} (oldest first):\\n{}", parent->thread_id, recent_imports::describe());\n'
+            '        LOG_CRITICAL("{}", out);\n'
+            '        if (auto logger = spdlog::default_logger())\n'
+            '            logger->flush();\n'
+            '    }'
+        )
+        if cpu_text.count(old_flush) != 1:
+            raise SystemExit('dynarmic_cpu.cpp: report_wild_jump flush anchor not found uniquely')
+        cpu_text = cpu_text.replace(old_flush, new_flush, 1)
+
+        cpu_path.write_text(cpu_text, encoding='utf-8')
+        print('[hinoki] patched vita3k/cpu/src/dynarmic_cpu.cpp (PC < 4 KiB wild-jump report + flush)')
+
+    iface_path = source / 'vita3k' / 'interface.cpp'
+    iface_text = iface_path.read_text(encoding='utf-8')
+    if 'NEO_HINOKI_UNRESOLVED_VAR_IMPORTS' not in iface_text:
+        old_inc = '#include <kernel/state.h>\n'
+        new_inc = '#include <kernel/state.h>\n#include <mem/functions.h>\n'
+        if iface_text.count(old_inc) != 1:
+            raise SystemExit('interface.cpp: kernel/state.h include anchor not found uniquely')
+        iface_text = iface_text.replace(old_inc, new_inc, 1)
+
+        old_preload = (
+            '    for (const auto &module_path : lib_load_list) {\n'
+            '        auto res = load_module(emuenv, module_path);\n'
+            '        LOG_ERROR_IF(res < 0, "Failed to load preloaded module: {}. Ignoring this error.", module_path);\n'
+            '    }\n'
+            '\n'
+            '    // Load taiHEN plugins configured for this title'
+        )
+        new_preload = (
+            '    for (const auto &module_path : lib_load_list) {\n'
+            '        auto res = load_module(emuenv, module_path);\n'
+            '        LOG_ERROR_IF(res < 0, "Failed to load preloaded module: {}. Ignoring this error.", module_path);\n'
+            '    }\n'
+            '\n'
+            '    // NEO_HINOKI_UNRESOLVED_VAR_IMPORTS: warn once if any variable import remained on a 0xDEADBEEF stub.\n'
+            '    {\n'
+            '        std::vector<std::pair<Address, Address>> mod_ranges;\n'
+            '        {\n'
+            '            const std::lock_guard<std::mutex> mod_lock(emuenv.kernel.mutex);\n'
+            '            for (const auto &[_, mod] : emuenv.kernel.loaded_modules) {\n'
+            '                if (!mod)\n'
+            '                    continue;\n'
+            '                for (const auto &seg : mod->info.segments) {\n'
+            '                    if (seg.memsz > 0) {\n'
+            '                        const Address seg_begin = seg.vaddr.address();\n'
+            '                        mod_ranges.emplace_back(seg_begin, seg_begin + seg.memsz);\n'
+            '                    }\n'
+            '                }\n'
+            '            }\n'
+            '        }\n'
+            '        std::vector<uint32_t> unresolved_vars;\n'
+            '        {\n'
+            '            const std::lock_guard<std::mutex> exp_lock(emuenv.kernel.export_nids_mutex);\n'
+            '            for (const auto &[nid, _] : emuenv.kernel.var_binding_infos) {\n'
+            '                const auto it = emuenv.kernel.export_nids.find(nid);\n'
+            '                if (it == emuenv.kernel.export_nids.end())\n'
+            '                    continue;\n'
+            '                const Address addr = it->second;\n'
+            '                if (addr < emuenv.mem.host_page_size || !is_valid_addr(emuenv.mem, addr))\n'
+            '                    continue;\n'
+            '                if (*Ptr<uint32_t>(addr).get(emuenv.mem) != 0xDEADBEEFu)\n'
+            '                    continue;\n'
+            '                bool in_module = false;\n'
+            '                for (const auto &[seg_begin, seg_end] : mod_ranges) {\n'
+            '                    if (addr >= seg_begin && addr < seg_end) {\n'
+            '                        in_module = true;\n'
+            '                        break;\n'
+            '                    }\n'
+            '                }\n'
+            '                if (!in_module)\n'
+            '                    unresolved_vars.push_back(nid);\n'
+            '            }\n'
+            '        }\n'
+            '        if (!unresolved_vars.empty()) {\n'
+            '            std::sort(unresolved_vars.begin(), unresolved_vars.end());\n'
+            '            unresolved_vars.erase(std::unique(unresolved_vars.begin(), unresolved_vars.end()), unresolved_vars.end());\n'
+            '            std::string nids_str;\n'
+            '            const size_t limit = std::min<size_t>(unresolved_vars.size(), 32);\n'
+            '            for (size_t i = 0; i < limit; ++i) {\n'
+            '                if (i > 0)\n'
+            '                    nids_str += ", ";\n'
+            '                nids_str += fmt::format("0x{:08X}", unresolved_vars[i]);\n'
+            '            }\n'
+            '            if (unresolved_vars.size() > limit)\n'
+            '                nids_str += fmt::format(" (+{} more)", unresolved_vars.size() - limit);\n'
+            '            LOG_WARN("Unresolved variable imports after preload ({}): {}", unresolved_vars.size(), nids_str);\n'
+            '        }\n'
+            '    }\n'
+            '\n'
+            '    // Load taiHEN plugins configured for this title'
+        )
+        if iface_text.count(old_preload) != 1:
+            raise SystemExit('interface.cpp: preload loop anchor not found uniquely')
+        iface_text = iface_text.replace(old_preload, new_preload, 1)
+        iface_path.write_text(iface_text, encoding='utf-8')
+        print('[hinoki] patched vita3k/interface.cpp (unresolved variable imports boot summary)')
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         raise SystemExit('Usage: prepare_source.py <hinoki-checkout>')
@@ -543,6 +715,7 @@ def main() -> int:
     patch_savedata_nospace_log(source)
     patch_module_parent_vs0_fallback(source)
     patch_pup_typecount(source)
+    patch_wild_jump_null_report(source)
     print(f'[hinoki] prepared {expected}')
     return 0
 
