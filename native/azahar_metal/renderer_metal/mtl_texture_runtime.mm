@@ -1545,22 +1545,6 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
     const bool full_surface =
         exact_full_surface || padded_viewport_clear || pot_top_screen_clear;
 
-    if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag()) {
-        ++diag->clears;
-        if (diag->events.size() < 16u) {
-            char eb[256];
-            std::snprintf(
-                eb, sizeof(eb),
-                "clr addr=0x%x %ux%u(s%u,pf%u) r=%u,%u,%u,%u full=%d(ex=%d,pad=%d,pot=%d,upw=%d)",
-                static_cast<u32>(surface.addr), surface.width, surface.height, surface.res_scale,
-                static_cast<u32>(surface.pixel_format), clear.texture_rect.left,
-                clear.texture_rect.bottom, clear.texture_rect.right, clear.texture_rect.top,
-                full_surface ? 1 : 0, exact_full_surface ? 1 : 0, padded_viewport_clear ? 1 : 0,
-                pot_top_screen_clear ? 1 : 0, surface.has_upper_pad_write ? 1 : 0);
-            diag->events.emplace_back(eb);
-        }
-    }
-
     if (id<MTLTexture> tex = surface.Texture()) {
         if (full_surface && surface.texture_type == TextureType::Texture2D) {
             DiscardDeferredDepthCopiesForDest(tex);
@@ -1689,19 +1673,6 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     const bool all_src_level0 = std::all_of(copies.begin(), copies.end(), [](const auto& c) {
         return c.src_level == 0 && c.src_layer == 0;
     });
-    if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag()) {
-        ++diag->copies;
-        if (diag->events.size() < 16u) {
-            char eb[256];
-            std::snprintf(eb, sizeof(eb),
-                          "copy src=0x%x(%ux%u,pf%u)->dst=0x%x(%ux%u,pf%u) n=%zu whole=%d",
-                          static_cast<u32>(source.addr), source.width, source.height,
-                          static_cast<u32>(source.pixel_format), static_cast<u32>(dest.addr),
-                          dest.width, dest.height, static_cast<u32>(dest.pixel_format),
-                          copies.size(), whole_dest ? 1 : 0);
-            diag->events.emplace_back(eb);
-        }
-    }
     const bool both_d24s8 =
         (source.pixel_format == PixelFormat::D24S8 && dest.pixel_format == PixelFormat::D24S8);
     if ((dest.width == 256u && dest.height == 512u) ||
@@ -2046,17 +2017,6 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
 
     // Tier 1: propagate pending whole-surface clear without materializing either surface.
     if (whole_dest && PropagateClear(source, dest, blit.src_level, blit.src_layer)) {
-        if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag()) {
-            ++diag->blits;
-            if (diag->events.size() < 16u) {
-                char eb[192];
-                std::snprintf(eb, sizeof(eb),
-                              "blit_t1 src=0x%x(%ux%u)->dst=0x%x(%ux%u)",
-                              static_cast<u32>(source.addr), source.width, source.height,
-                              static_cast<u32>(dest.addr), dest.width, dest.height);
-                diag->events.emplace_back(eb);
-            }
-        }
         return true;
     }
 
@@ -2080,21 +2040,6 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
     if (exact_color_copy && whole_dest && format_compat &&
         source.levels == 1) {
         source.awaiting_first_write_after_blit = true;
-    }
-    const char* t2skip_reason = "ok_t2";
-    if (!exact_color_copy) {
-        t2skip_reason = "!exact";
-    } else if (!whole_dest) {
-        t2skip_reason = "!whole";
-    } else if (!format_compat) {
-        t2skip_reason = "!fmt";
-    } else if (source.levels != 1) {
-        t2skip_reason = "lvl>1";
-    } else if (source.partial_detach_streak >= 2u) {
-        t2skip_reason = "pds>=2";
-    }
-    if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag()) {
-        ++diag->blits;
     }
     if (exact_color_copy && whole_dest && format_compat &&
         source.levels == 1 && source.partial_detach_streak < 2u) {
@@ -2125,19 +2070,8 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                 .src_rect = src,
                 .dst_rect = dst,
             };
-            if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag();
-                diag && diag->events.size() < 16u) {
-                char eb[192];
-                std::snprintf(eb, sizeof(eb),
-                              "blit_t2 src=0x%x(%ux%u)->dst=0x%x(%ux%u) pds=%u",
-                              static_cast<u32>(source.addr), source.width, source.height,
-                              static_cast<u32>(dest.addr), dest.width, dest.height,
-                              static_cast<unsigned>(source.partial_detach_streak));
-                diag->events.emplace_back(eb);
-            }
             return true;
         }
-        t2skip_reason = "no_tex";
     }
 
     if (whole_dest) {
@@ -2173,41 +2107,10 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
             .dst_offset = {dst.left, dst.bottom},
             .extent = {src_w, src_h},
         };
-        if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag(); diag && diag->events.size() < 16u) {
-            char eb[192];
-            std::snprintf(eb, sizeof(eb),
-                          "blit_t3 src=0x%x(%ux%u)->dst=0x%x(%ux%u) t2skip=%s",
-                          static_cast<u32>(source.addr), source.width, source.height,
-                          static_cast<u32>(dest.addr), dest.width, dest.height, t2skip_reason);
-            diag->events.emplace_back(eb);
-        }
         return CopyTextures(source, dest, copy);
     }
 
-    if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag()) {
-        auto& bm = diag->pending_blit;
-        bm.valid = true;
-        bm.src_addr = static_cast<u32>(source.addr);
-        bm.dst_addr = static_cast<u32>(dest.addr);
-        bm.src_w = source.width;
-        bm.src_h = source.height;
-        bm.dst_w = dest.width;
-        bm.dst_h = dest.height;
-        bm.src_scale = source.res_scale;
-        bm.dst_scale = dest.res_scale;
-        bm.src_pf = static_cast<u32>(source.pixel_format);
-        bm.dst_pf = static_cast<u32>(dest.pixel_format);
-        bm.srect = {src.left, src.bottom, src.right, src.top};
-        bm.drect = {dst.left, dst.bottom, dst.right, dst.top};
-        bm.pds = source.partial_detach_streak;
-        bm.linear = (dest.type == SurfaceType::Color) && (src_w != dst_w || src_h != dst_h);
-        bm.box_flags = 0u;
-        bm.t2skip = t2skip_reason;
-    }
     const bool ok = blit_helper.BlitTextures(source, dest, blit);
-    if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag()) {
-        diag->pending_blit = {};
-    }
     if (ok && whole_dest && &source != &dest && dest.pixel_format == PixelFormat::D24S8) {
         dest.populated_by_copy = true;
         const bool is_tiny_probe =
@@ -3497,20 +3400,6 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     SCOPE_EXIT({ runtime.upload_buffer.Commit(staging.size); });
     if (staging.mapped.empty()) {
         return;
-    }
-
-    if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag()) {
-        ++diag->uploads;
-        if (diag->events.size() < 16u) {
-            char eb[192];
-            std::snprintf(eb, sizeof(eb),
-                          "upload addr=0x%x %ux%u(s%u,pf%u) r=%u,%u,%u,%u sz=%u",
-                          static_cast<u32>(addr), width, height, res_scale,
-                          static_cast<u32>(pixel_format), upload.texture_rect.left,
-                          upload.texture_rect.bottom, upload.texture_rect.right,
-                          upload.texture_rect.top, staging.size);
-            diag->events.emplace_back(eb);
-        }
     }
 
     runtime.FlushDeferredDepthCopiesForTexture(Texture());

@@ -359,9 +359,6 @@ bool Scheduler::SubmitPrePassUpload4(id<MTLTexture> dst,
                 [q4 signalEvent:prepass_event4 value:ptick];
                 prepass_slots4[idx].tick = ptick;
             }
-            if (active_mk7_diag) {
-                ++active_mk7_diag->prepass_uploads;
-            }
             if (dst) {
                 RecordHazardTex4(frag_dirty_writes4, frag_dirty_writes_count4,
                                  frag_dirty_overflow_stages4, dst, kWriteStageComputeBlit4);
@@ -383,40 +380,7 @@ bool Scheduler::IsPresentFree(u64 ptick) const noexcept {
     return present_event4.signaledValue >= ptick;
 }
 
-void Scheduler::BeginMk7DiagFrame4(std::shared_ptr<Mk7DiagCapture> cap) {
-    if (!instance.IsMetal4Active() || !cap) {
-        return;
-    }
-    active_mk7_diag = std::move(cap);
-    pending_mk7_diag_op = -1;
-    last_entry_barrier_kind4 = 0u;
-}
-
-void Scheduler::FinishMk7DiagFrame4() {
-    auto cap = std::move(active_mk7_diag);
-    pending_mk7_diag_op = -1;
-    last_entry_barrier_kind4 = 0u;
-    if (!cap) {
-        return;
-    }
-    bool emit_now = false;
-    {
-        std::scoped_lock lk{cap->mutex};
-        cap->frame_ended = true;
-        if (cap->pending_cbs == 0u && !cap->emitted) {
-            cap->emitted = true;
-            emit_now = true;
-        }
-    }
-    if (emit_now) {
-        EmitMk7DiagReport(instance, *cap);
-    }
-}
-
 void Scheduler::DiscardActiveSlot4() {
-    if (active_mk7_diag) {
-        FinishMk7DiagFrame4();
-    }
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         if (active_slot4_idx >= 0) {
@@ -472,42 +436,8 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
             const auto t1 = std::chrono::steady_clock::now();
             instance.CommitResidencyIfNeeded();
             const auto t2 = std::chrono::steady_clock::now();
-            std::function<void(double, double)> diag_cb;
-            if (active_mk7_diag && pending_mk7_diag_op >= 0) {
-                auto cap = active_mk7_diag;
-                const int op_idx = std::exchange(pending_mk7_diag_op, -1);
-                {
-                    std::scoped_lock lk{cap->mutex};
-                    ++cap->pending_cbs;
-                }
-                const Instance* inst_ptr = &instance;
-                diag_cb = [cap, op_idx, inst_ptr](double gs, double ge) {
-                    bool emit_now = false;
-                    {
-                        std::scoped_lock lk{cap->mutex};
-                        if (op_idx >= 0 && static_cast<std::size_t>(op_idx) < cap->ops.size() &&
-                            ge > gs && gs > 0.0) {
-                            auto& op = cap->ops[static_cast<std::size_t>(op_idx)];
-                            op.gpu_start_s = gs;
-                            op.gpu_end_s = ge;
-                            op.has_gpu_time = true;
-                        }
-                        if (cap->pending_cbs > 0u) {
-                            --cap->pending_cbs;
-                        }
-                        if (cap->pending_cbs == 0u && cap->frame_ended && !cap->emitted) {
-                            cap->emitted = true;
-                            emit_now = true;
-                        }
-                    }
-                    if (emit_now) {
-                        EmitMk7DiagReport(*inst_ptr, *cap);
-                    }
-                };
-            }
             MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
-                master_semaphore->MakeCommitOptions4(tick, drawable == nil, false,
-                                                     std::move(diag_cb)));
+                master_semaphore->MakeCommitOptions4(tick, drawable == nil));
             if (drawable) {
                 [q4 waitForDrawable:drawable];
             }
@@ -751,7 +681,6 @@ void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder) {
         if (!render_encoder) {
             return;
         }
-        last_entry_barrier_kind4 = 0u;
         const u32 all_mask =
             UnionHazardStages4(frag_dirty_writes4, frag_dirty_writes_count4,
                                frag_dirty_overflow_stages4) |
@@ -764,10 +693,6 @@ void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder) {
                     barrierAfterQueueStages:after_stages
                                beforeStages:MTLStageFragment
                           visibilityOptions:MTL4VisibilityOptionDevice];
-                last_entry_barrier_kind4 = 2u;
-                if (active_mk7_diag) {
-                    ++active_mk7_diag->ent_barriers;
-                }
             }
             ClearHazardStages4(frag_dirty_writes4, frag_dirty_writes_count4,
                                frag_dirty_overflow_stages4, all_mask);
@@ -788,7 +713,6 @@ void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder, id<MTLTexture> co
         if (!render_encoder) {
             return;
         }
-        last_entry_barrier_kind4 = 0u;
         const u32 raw_waw =
             QueryHazardTex4(frag_dirty_writes4, frag_dirty_writes_count4,
                             frag_dirty_overflow_stages4, writes, write_count) |
@@ -808,10 +732,6 @@ void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder, id<MTLTexture> co
                     barrierAfterQueueStages:after_stages
                                beforeStages:MTLStageFragment
                           visibilityOptions:MTL4VisibilityOptionDevice];
-                last_entry_barrier_kind4 = 2u;
-                if (active_mk7_diag) {
-                    ++active_mk7_diag->ent_barriers;
-                }
             }
             ClearHazardStages4(frag_dirty_writes4, frag_dirty_writes_count4,
                                frag_dirty_overflow_stages4, combined);
@@ -826,10 +746,6 @@ void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder, id<MTLTexture> co
                     barrierAfterQueueStages:after_stages
                                beforeStages:MTLStageFragment
                           visibilityOptions:MTL4VisibilityOptionNone];
-                last_entry_barrier_kind4 = 1u;
-                if (active_mk7_diag) {
-                    ++active_mk7_diag->ent_barriers;
-                }
             }
             ClearHazardStages4(frag_pending_reads4, frag_pending_reads_count4,
                                frag_reads_overflow_stages4, war);
@@ -866,16 +782,6 @@ void Scheduler::EnsureFragmentTextureReadable4(id render_encoder, id<MTLTexture>
                     barrierAfterQueueStages:after_stages
                                beforeStages:MTLStageFragment
                           visibilityOptions:MTL4VisibilityOptionDevice];
-                if (active_mk7_diag) {
-                    ++active_mk7_diag->mid_barriers;
-                    if (active_mk7_diag->active_pass_op >= 0 &&
-                        static_cast<std::size_t>(active_mk7_diag->active_pass_op) <
-                            active_mk7_diag->ops.size()) {
-                        ++active_mk7_diag
-                              ->ops[static_cast<std::size_t>(active_mk7_diag->active_pass_op)]
-                              .mid_barriers;
-                    }
-                }
             }
             ClearHazardStages4(frag_dirty_writes4, frag_dirty_writes_count4,
                                frag_dirty_overflow_stages4, raw);

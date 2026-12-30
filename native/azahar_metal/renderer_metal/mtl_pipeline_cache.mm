@@ -4271,15 +4271,4 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
     return true;
 }
 
-std::string PipelineCache::GetFragmentSourceForDiag(u64 fs_hash) const {
-    if (fs_hash == 0) {
-        return {};
-    }
-    std::scoped_lock lock{mutex};
-    if (auto it = fs_cache.find(fs_hash); it != fs_cache.end() && it->second) {
-        return it->second->msl_source;
-    }
-    return {};
-}
-
 } // namespace Metal

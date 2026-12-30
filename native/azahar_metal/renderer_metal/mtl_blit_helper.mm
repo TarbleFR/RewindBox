@@ -704,43 +704,6 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
                 [enc4 endEncoding];
                 scheduler.MarkRenderWrite4(dst_tex, nil);
                 scheduler.NoteNonPassCommand();
-                if (Mk7DiagCapture* diag = scheduler.ActiveMk7Diag()) {
-                    Mk7DiagOp op{};
-                    op.kind = Mk7DiagOp::Kind::Blit;
-                    op.w = dst_w;
-                    op.h = dst_h;
-                    op.full_w = src_w;
-                    op.full_h = src_h;
-                    op.color_fmt = static_cast<u32>(dst_tex.pixelFormat);
-                    op.depth_fmt = static_cast<u32>(src_tex.pixelFormat);
-                    op.la[0] = full_dst ? 'D' : 'L';
-                    op.sa[0] = 'S';
-                    op.ent_bar_kind = scheduler.ConsumeLastEntryBarrierKind4();
-                    if (diag->pending_blit.valid) {
-                        op.blit = std::move(diag->pending_blit);
-                        diag->pending_blit = {};
-                    } else {
-                        op.blit.valid = true;
-                        op.blit.src_w = src_w;
-                        op.blit.src_h = src_h;
-                        op.blit.dst_w = dst_w;
-                        op.blit.dst_h = dst_h;
-                        op.blit.srect = {blit.src_rect.left, blit.src_rect.bottom,
-                                         blit.src_rect.right, blit.src_rect.top};
-                        op.blit.drect = {blit.dst_rect.left, blit.dst_rect.bottom,
-                                         blit.dst_rect.right, blit.dst_rect.top};
-                        op.blit.linear = linear;
-                        op.blit.box_flags = box_flags;
-                        op.blit.t2skip = "direct";
-                    }
-                    const int op_idx = static_cast<int>(diag->ops.size());
-                    const bool want_iso = diag->isolate_flushes && (diag->ops.size() < 10u);
-                    diag->ops.push_back(std::move(op));
-                    scheduler.SetPendingMk7DiagOp(op_idx);
-                    if (want_iso && !scheduler.IsSubmitting()) {
-                        scheduler.Flush();
-                    }
-                }
             }
 #endif
             return;
