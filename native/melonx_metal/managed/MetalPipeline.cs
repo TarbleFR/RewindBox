@@ -34,6 +34,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool _hasPendingComputeWrite;
     private int _urgentFlushOnPassEnd;
     private bool _hasPendingBufferCopy;
+    private int _frameDrawCount;
+    private int _frameComputeCount;
 
     private readonly uint[] _colorWriteMasks = new uint[MaxColorTargets];
     private readonly BlendDescriptor[] _blends = new BlendDescriptor[MaxColorTargets];
@@ -542,6 +544,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     internal bool HasPendingBufferCopy => Volatile.Read(ref _hasPendingBufferCopy);
     internal long LastCommitTicks => Volatile.Read(ref _lastCommitTicks);
     internal long CmdEpoch => Volatile.Read(ref _cmdEpoch);
+
+    internal void TakeFrameActivityCounters(out int draws, out int computes)
+    {
+        draws = Interlocked.Exchange(ref _frameDrawCount, 0);
+        computes = Interlocked.Exchange(ref _frameComputeCount, 0);
+    }
 
     internal void MarkPendingReadbackCopy(ulong srcTex, ulong dstBuf)
     {
@@ -1117,6 +1125,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     public void DispatchCompute(int groupsX, int groupsY, int groupsZ)
     {
         if (groupsX <= 0 || groupsY <= 0 || groupsZ <= 0 || _program == null || !_program.IsCompute) return;
+        Interlocked.Increment(ref _frameComputeCount);
         _program.MarkUsed(_renderer.CurrentFrame);
         if (!_program.EnsureNativeReady(blocking: true))
         {
@@ -2133,6 +2142,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _skipDrawNoProg++;
             return;
         }
+        Interlocked.Increment(ref _frameDrawCount);
         EnsureRenderThreadActiveTrackingCurrent();
         bool flipVertY = !_viewportFlippedY;
         _program.HintPreferredFlipVertY(flipVertY);

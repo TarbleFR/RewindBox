@@ -166,6 +166,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private readonly CancellationTokenSource _shutdownCts = new();
     private readonly Func<bool> _isGameplayActive;
     private readonly Func<ulong> _getDeviceAllocatedBytes;
+    private readonly Func<bool> _isActiveHeavyRendering;
     private volatile bool _disposed;
     private int _activeDemandWork;
     private int _busyDemandWorkers;
@@ -199,10 +200,14 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     public bool IsQuietForArchiveSave(long minQuietMs) =>
         !HasHighPriorityCompile && IsQuietSinceForeground(minQuietMs);
 
-    public MetalCompileScheduler(Func<bool> isGameplayActive = null, Func<ulong> getDeviceAllocatedBytes = null)
+    public MetalCompileScheduler(
+        Func<bool> isGameplayActive = null,
+        Func<ulong> getDeviceAllocatedBytes = null,
+        Func<bool> isActiveHeavyRendering = null)
     {
         _isGameplayActive = isGameplayActive;
         _getDeviceAllocatedBytes = getDeviceAllocatedBytes;
+        _isActiveHeavyRendering = isActiveHeavyRendering;
         // Cap in-game demand shader workers to 2 max so each thread owns 1 dedicated MTL4Compiler
         // without multiplying concurrent MTLCompilerService XPC memory spikes.
         const int demandCount = 2;
@@ -633,6 +638,11 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                         continue;
                     }
                 }
+                if (_isActiveHeavyRendering?.Invoke() == true)
+                {
+                    if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
+                    continue;
+                }
                 if (gameplayAtEntry && !HasPendingAotManifest() && _aotQueue.IsEmpty)
                 {
                     // Avoid spinning on semaphore tokens belonging to paused stage-only work.
@@ -644,9 +654,15 @@ internal sealed partial class MetalCompileScheduler : IDisposable
 
                 bool isStageOnly = false;
                 Func<bool> work = null;
-                if (!TryDequeueAotManifest(out work) && !_aotQueue.TryDequeue(out work))
+                if (!TryDequeueAotManifest(out work))
                 {
-                    if (_isGameplayActive?.Invoke() != true && _aotStageQueue.TryDequeue(out work))
+                    bool gameplayNow = _isGameplayActive?.Invoke() == true;
+                    bool heavyNow = _isActiveHeavyRendering?.Invoke() == true;
+                    if ((!gameplayNow || !heavyNow) && _aotQueue.TryDequeue(out work))
+                    {
+                        // Non-manifest fallback allowed during boot/menu/loading, never during heavy 3D rendering.
+                    }
+                    else if (!gameplayNow && _aotStageQueue.TryDequeue(out work))
                     {
                         isStageOnly = true;
                     }
@@ -656,13 +672,18 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 bool skipUnderPressure = false;
                 while (!_disposed && !_shutdownCts.IsCancellationRequested)
                 {
+                    if (_isActiveHeavyRendering?.Invoke() == true)
+                    {
+                        if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
+                        continue;
+                    }
                     bool gameplay = _isGameplayActive?.Invoke() == true;
                     if (gameplay && isStageOnly)
                     {
                         skipUnderPressure = true;
                         break;
                     }
-                    long quietMs = gameplay ? 150L : 50L;
+                    long quietMs = gameplay ? 1000L : 50L;
                     bool memAllowed = IsAotAllowedByMemory(isStageOnly, secondaryWorker: false);
                     if (isStageOnly && !memAllowed)
                     {
@@ -705,10 +726,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     else
                     {
                         consecutiveHits = 0;
-                        int postAvail = HostMemoryBudget.DeviceAvailablePercent;
-                        int paceMs = (postAvail < 0 || postAvail >= 8)
-                            ? 4
-                            : (isStageOnly ? 15 : 10);
+                        int paceMs = 15;
                         if (_shutdownCts.Token.WaitHandle.WaitOne(paceMs)) return;
                     }
                 }
@@ -2243,6 +2261,7 @@ internal sealed class MetalProgram : IProgram
     private readonly Action _onDisposed;
     private readonly Func<bool> _isGameplayActive;
     private readonly Func<ulong> _getDeviceAllocatedBytes;
+    private readonly Func<bool> _isActiveHeavyRendering;
     private readonly bool _preciseMath;
     private readonly bool _isDeferredCache;
     private readonly object _compileSync = new();

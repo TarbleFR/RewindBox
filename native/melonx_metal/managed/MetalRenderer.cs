@@ -50,8 +50,13 @@ internal sealed class MetalRenderer : IRenderer
     private long _lastCounterPollTicks;
     private int _mathModeLogged;
     private int _hasEnteredGameplay;
+    private long _lastPresentTicks;
+    private int _activeHeavyStreak;
+    private int _activeLightStreak;
+    private int _isActiveHeavyRendering;
     private int _disposed;
     private readonly Func<bool> _isGameplayActiveDelegate;
+    private readonly Func<bool> _isActiveHeavyRenderingDelegate;
 
     public static Func<string> PipelineCacheScope { get; set; }
 
@@ -74,6 +79,46 @@ internal sealed class MetalRenderer : IRenderer
     internal long CurrentFrame => Volatile.Read(ref _frameCounter);
     internal bool HasEnteredGameplay => Volatile.Read(ref _hasEnteredGameplay) != 0;
     internal void MarkGameplayEntered() => Volatile.Write(ref _hasEnteredGameplay, 1);
+    internal bool IsActiveHeavyRendering
+    {
+        get
+        {
+            if (!HasEnteredGameplay) return false;
+            long lastPresent = Volatile.Read(ref _lastPresentTicks);
+            if (lastPresent == 0) return false;
+            long elapsedMs = (Stopwatch.GetTimestamp() - lastPresent) * 1000L / Stopwatch.Frequency;
+            // Real loading screen / pause (>= 1000 ms without Present): resume AOT manifest preload.
+            // Never flip during transient 150-500 ms combat hitches.
+            if (elapsedMs >= 1000L) return false;
+            return Volatile.Read(ref _isActiveHeavyRendering) != 0;
+        }
+    }
+
+    internal void NoteFramePresented()
+    {
+        MarkGameplayEntered();
+        Volatile.Write(ref _lastPresentTicks, Stopwatch.GetTimestamp());
+        _pipeline.TakeFrameActivityCounters(out int frameDraws, out int frameComputes);
+        bool heavyFrame = frameDraws >= 80 || frameComputes >= 1;
+        if (heavyFrame)
+        {
+            _activeLightStreak = 0;
+            if (++_activeHeavyStreak >= 3)
+            {
+                _activeHeavyStreak = 3;
+                Volatile.Write(ref _isActiveHeavyRendering, 1);
+            }
+        }
+        else
+        {
+            _activeHeavyStreak = 0;
+            if (++_activeLightStreak >= 30)
+            {
+                _activeLightStreak = 30;
+                Volatile.Write(ref _isActiveHeavyRendering, 0);
+            }
+        }
+    }
     internal ulong AsyncFrame = 1;
 
     internal MetalRenderer(ulong device, MetalCapabilities caps)
@@ -86,9 +131,11 @@ internal sealed class MetalRenderer : IRenderer
             _deviceBaselineAllocatedBytes = (long)initStats.DeviceCurrentAllocatedBytes;
         }
         _isGameplayActiveDelegate = () => HasEnteredGameplay;
+        _isActiveHeavyRenderingDelegate = () => IsActiveHeavyRendering;
         _compileScheduler = new MetalCompileScheduler(
             _isGameplayActiveDelegate,
-            () => (ulong)Math.Max(0L, Volatile.Read(ref _lastDeviceAllocatedBytes)));
+            () => (ulong)Math.Max(0L, Volatile.Read(ref _lastDeviceAllocatedBytes)),
+            _isActiveHeavyRenderingDelegate);
         // Defer archive open until CreateProgram/PreFrame after LoadApplication sets GraphicsConfig.TitleId,
         // preventing every fresh process from colliding in games/default/cache/metal/.
         _shaderCache = new MetalShaderCache(device);
