@@ -110,7 +110,10 @@ private:
         u8 cached_lo{0};
         u8 cached_hi{255};
     };
+    static constexpr u32 kMaxSmallDrawVerts = 48u;
     bool ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& out_hi) noexcept;
+    template <typename VertexFn>
+    bool ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices, VertexFn&& on_vertex) noexcept;
     bool EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h, bool depth_clamp,
                                         FullscreenClearInfo* out_clear = nullptr,
                                         Tex0IdentityQuery* out_tex0_id = nullptr) noexcept;

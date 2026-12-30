@@ -1378,8 +1378,8 @@ bool TextureRuntime::TryZeroCopyIdentityPin(Surface& source, Surface& dest) {
     if (dest.IsPinned()) {
         dest.RotateSlot();
     }
-    if (dest.width == 256u && dest.height == 512u && source.width == 256u &&
-        source.height == 512u) {
+    if (dest.width == 256u && (dest.height == 512u || dest.height == 416u) &&
+        source.width == 256u && source.height == dest.height) {
         dest.has_upper_pad_write = source.has_upper_pad_write;
     } else if (dest.width == 128u && dest.height == 256u && source.width == 128u &&
                source.height == 256u) {
@@ -1675,7 +1675,7 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     });
     const bool both_d24s8 =
         (source.pixel_format == PixelFormat::D24S8 && dest.pixel_format == PixelFormat::D24S8);
-    if ((dest.width == 256u && dest.height == 512u) ||
+    if ((dest.width == 256u && (dest.height == 512u || dest.height == 416u)) ||
         (dest.width == 128u && dest.height == 256u)) {
         if (whole_dest && source.width == dest.width && source.height == dest.height) {
             dest.has_upper_pad_write = source.has_upper_pad_write;
@@ -2006,7 +2006,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         dst_w == dest.GetScaledWidth() && dst_h == dest.GetScaledHeight() && dest.levels == 1 &&
         dest.texture_type == TextureType::Texture2D;
     if (blit.dst_level == 0 &&
-        ((dest.width == 256u && dest.height == 512u) ||
+        ((dest.width == 256u && (dest.height == 512u || dest.height == 416u)) ||
          (dest.width == 128u && dest.height == 256u))) {
         if (whole_dest && source.width == dest.width && source.height == dest.height) {
             dest.has_upper_pad_write = source.has_upper_pad_write;
@@ -3235,7 +3235,7 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
     if (full_copy) {
         if (!has_upper_pad_write && !IsCustom() && texture_type == TextureType::Texture2D &&
             levels == 1u) {
-            if (width == 256u && height == 512u) {
+            if (width == 256u && (height == 512u || height == 416u)) {
                 ch = std::min<u32>(tex_h, 400u * res_scale);
             } else if (width == 128u && height == 256u) {
                 ch = std::min<u32>(tex_h, 200u * res_scale);
@@ -3520,8 +3520,9 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     }
     if (upload.texture_level == 0) {
         const bool is_pot_fb =
-            (width == 256u && height == 512u) || (width == 128u && height == 256u);
-        const u32 active_h = (width == 256u && height == 512u) ? 400u : 200u;
+            (width == 256u && (height == 512u || height == 416u)) ||
+            (width == 128u && height == 256u);
+        const u32 active_h = (width == 256u && (height == 512u || height == 416u)) ? 400u : 200u;
         const bool is_pot_pad_backfill =
             res_scale > 1u && !IsCustom() && is_pot_fb &&
             texture_type == TextureType::Texture2D && rect.left == 0u && rect.right >= width &&

@@ -60,7 +60,7 @@ std::pair<u32, u32> MinActiveExtentForDiscardDepth(const Surface* s, u32 full_w,
                                                    u32 full_h) noexcept {
     if (s && !s->IsCustom() && !s->has_upper_pad_write && s->levels == 1u &&
         s->texture_type == VideoCore::TextureType::Texture2D) {
-        if (s->width == 256u && s->height == 512u) {
+        if (s->width == 256u && (s->height == 512u || s->height == 416u)) {
             return {std::min(full_w, 240u * s->res_scale), std::min(full_h, 400u * s->res_scale)};
         }
         if (s->width == 128u && s->height == 256u) {

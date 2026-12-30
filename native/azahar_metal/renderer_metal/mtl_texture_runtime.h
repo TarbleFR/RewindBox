@@ -614,7 +614,7 @@ public:
         copy_view_dirty = true;
     }
     void NoteWriteRect(u32 rect_top, bool scaled_coords) noexcept {
-        if (width == 256u && height == 512u) {
+        if (width == 256u && (height == 512u || height == 416u)) {
             const u32 threshold = scaled_coords ? (400u * res_scale) : 400u;
             if (rect_top > threshold) {
                 has_upper_pad_write = true;
