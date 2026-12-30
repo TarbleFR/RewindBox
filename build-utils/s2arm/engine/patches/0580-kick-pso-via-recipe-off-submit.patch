@@ -1,0 +1,144 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8d39ac0c0..8fad2f351 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -19900,7 +19900,7 @@ static uint64_t g_pp_submit_mark, g_pp_kicked, g_pp_taken, g_pp_dropped;   // Wh
+ //   Now the lookahead's guesses (pso_predict_rest) wait in the table and compile on S2A_RB_PSO_LANES lanes (default 2) in the order they were kicked, and a pipeline a draw needs
+ //   (the draw at hand's kick, a first-use skip, or pso_pend_take reaching a guess no lane has started) starts at once at user-interactive QoS beside the lanes, never behind them.
+ //   The build is the same (par_render on the same descriptor). S2A_RB_PSO_LANES=0: every kick on the global queue at once, as before
+-static struct { id d; NSString *pkey; NvShader *typed_fs; uint32_t typed_need; uint64_t seq; int run, guess, live; } g_ppq[PSO_PEND_MAX];   // a kicked slot's build: d set = waiting for a lane; run = started; guess = kicked by the lookahead (g_pp_mu)
++static struct { id d; NSString *pkey; NvShader *typed_fs; uint32_t typed_need; uint64_t seq; int run, guess, live; uint8_t slow_fn; } g_ppq[PSO_PEND_MAX];   // a kicked slot's build: d set = waiting for a lane; run = started; guess = kicked by the lookahead (g_pp_mu)
+ // A pending payload is a ready Metal descriptor or a captured key. Both are
+ // retained and transferred by the same queue and required-draw takeover.
+ @interface RBLookRecipe : NSObject {
+@@ -19936,7 +19936,7 @@ static void ppq_build(int slot, id payload, NSString *requestedKey) {   // a lan
+         if ([payload isKindOfClass:RBLookRecipe.class]) {
+             RBLookRecipe *recipe=payload;
+             d=pso_desc(&recipe->key,recipe->vertex,recipe->fragment,nil,0);
+-            pkey=par_rkey(&recipe->key,recipe->vertex,recipe->fragment,0,nil);
++            if (!pkey) pkey=par_rkey(&recipe->key,recipe->vertex,recipe->fragment,0,nil);
+         } else d=payload;
+         NvShader *fs = g_ppq[slot].typed_fs;
+         if (fs) {
+@@ -20021,7 +20021,7 @@ static int ppq_schedule_locked(int at, BOOL demand) {
+         if (!liveQueue) liveQueue=dispatch_queue_create("s2arm.nvn2.required-pso",
+             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0));
+         dispatch_async(liveQueue,build);
+-    } else if (!(rb_archive_pso_lane_on() && !g_ppq[at].typed_fs && g_ppq[at].pkey &&
++    } else if (!(rb_archive_pso_lane_on() && !g_ppq[at].typed_fs && !g_ppq[at].slow_fn && g_ppq[at].pkey &&
+                  rb_par_key_cached(g_ppq[at].pkey) && rb_archive_pso_enqueue(build))) {
+         if (!rb_observed_enqueue(build)) return 0;
+     }
+@@ -20052,7 +20052,7 @@ static int ppq_hurry_locked(int at) {
+     if (!ppq_waiting(at) || ppq_start_locked(at)) return 1;
+     // The two observed workers and their bounded backlog are occupied. Do not
+     // wait on an unclaimed optional slot which the thermal governor can cancel.
+-    g_ppq[at].d=nil; g_ppq[at].pkey=nil; g_ppq[at].typed_fs=nil;
++    g_ppq[at].d=nil; g_ppq[at].pkey=nil; g_ppq[at].typed_fs=nil; g_ppq[at].slow_fn=0;
+     g_pp[at].used=0;
+     pthread_cond_broadcast(&g_pp_cv);
+     return 0;
+@@ -20070,7 +20070,7 @@ static void ppq_lane(void) {   // a lane: the oldest waiting build, until none i
+             // queued guess after the last lane exits.
+             if (g_ppq_lanes <= 1 || !rb_session_fair_ok()) {
+                 for (int i=0; i<PSO_PEND_MAX; i++) if (ppq_waiting(i)) {
+-                    g_ppq[i].d=nil; g_ppq[i].pkey=nil; g_ppq[i].typed_fs=nil;
++                    g_ppq[i].d=nil; g_ppq[i].pkey=nil; g_ppq[i].typed_fs=nil; g_ppq[i].slow_fn=0;
+                     g_pp[i].used=0;
+                 }
+                 pthread_cond_broadcast(&g_pp_cv);
+@@ -20118,6 +20118,52 @@ static int pso_pend_find(const pso_key *key)
+ }
+ enum { RB_PSO_SAME_PASS=2, RB_PSO_REQUIRED=3 };
+ static _Atomic uint64_t g_rb_pass_ahead;
++// RewindBox (patch 0580): defer pso_desc_capture() (incl. fs_atms_fn / fs_typed_fn /
++// vin_fn) off the submit thread via RBLookRecipe inside pso_pend_kick() when lanes are
++// active, keeping par_rkey() on submit so archive-pso lane routing (0545) still works
++// while steering uncached function specializations off the serial archive-pso lane.
++// Seg 105 F1200: RB_PH_PSO=16.42 ms/f and 7/7 wall-gap longframes (+11..+57 ms,
++// draws_skipped_pso>=1) stalled synchronously inside pso_pend_kick -> pso_desc_capture.
++// Opt-out via S2A_RB_KICK_RECIPE=0.
++static int rb_kick_recipe_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_KICK_RECIPE");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static int rb_pso_needs_slow_fn(const pso_key *k, NvShader *vs, NvShader *fs) {
++    if (fs) {
++        uint32_t need = pso_fout_need(k, fs, 0);
++        if (need && !(fs->fn_u && need == fs->u_mask)) return 1;
++        if ((k->at || k->msoff) && fs->has_atms) {
++            int u = (need && fs->fn_u && need == fs->u_mask) ? 1 : 0;
++            if (!u || fs->at_u) {
++                if (!os_unfair_lock_trylock(&g_atfn_lock)) return 1;
++                NSNumber *akey = @(u << 9 | k->at << 1 | (k->msoff != 0));
++                int hit = fs->at_fns[akey] != nil;
++                os_unfair_lock_unlock(&g_atfn_lock);
++                if (!hit) return 1;
++            }
++        }
++    }
++    if (vs && vs->rf.has_vin && !vin_cpu() && !(k->fsfn == TF_MARK || k->fsfn == GEO_MARK)) {
++        const nvn_refl *rf = &vs->rf;
++        int need_vin = 0;
++        for (int v = 0; v < rf->nv && !need_vin; v++)
++            need_vin = vin_ct(rf, v, vin_fmt(k, rf->v[v].nvn), 1) != rf->v[v].ct;
++        if (need_vin) {
++            if (!os_unfair_lock_trylock(&g_vin_lock)) return 1;
++            int pending = (vs->vfn_state == 0);
++            os_unfair_lock_unlock(&g_vin_lock);
++            if (pending) return 1;
++        }
++    }
++    return 0;
++}
+ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now) {   // Called by the submit thread: kick only if it is neither in the cache nor in the table. now: a draw needs it (RewindBox (patch 0069): started at once, not after the lookahead's guesses)
+     // The general lookahead guesses attachment modes. Demand and its immediate
+     // same-encoder successor carry an actual render key and exact shader pair.
+@@ -20143,8 +20189,18 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
+     pthread_mutex_unlock(&g_pp_mu);
+     if (at >= 0 || slot < 0) return;
+     const int lanes = observed || (now==RB_PSO_REQUIRED && rb_live_lane()) || rb_pso_lanes();
++    const int use_recipe = lanes && rb_kick_recipe_on();
+     uint32_t typed = 0;
+-    MTLRenderPipelineDescriptor *d = pso_desc_capture(k, vs, fs, nil, 0, lanes && (observed || rb_async_pso()) ? &typed : NULL);
++    int slow_fn = 0;
++    id payload = nil;
++    if (use_recipe) {
++        RBLookRecipe *recipe = [RBLookRecipe new];
++        recipe->key = *k; recipe->vertex = vs; recipe->fragment = fs;
++        payload = recipe;
++        slow_fn = rb_pso_needs_slow_fn(k, vs, fs);
++    } else {
++        payload = pso_desc_capture(k, vs, fs, nil, 0, lanes && (observed || rb_async_pso()) ? &typed : NULL);
++    }
+     g_pp_kicked++; NSString *pkey = par_rkey(k, vs, fs, 0, nil);
+     if (rb_pso_mode()) {
+         rb_async_note(RB_ASYNC_QUEUE);
+@@ -20152,17 +20208,18 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
+     }
+     if (lanes) {   // RewindBox (patch 0069): the build waits in the table for a lane, or starts at once for the draw at hand
+         pthread_mutex_lock(&g_pp_mu);
+-        g_ppq[slot].typed_fs = typed ? fs : nil; g_ppq[slot].typed_need = typed;
+-        g_ppq[slot].d = d; g_ppq[slot].pkey = pkey; g_ppq[slot].run = 0; g_ppq[slot].live = 0; g_ppq[slot].guess = !now; g_ppq[slot].seq = ++g_ppq_seq;
++        g_ppq[slot].typed_fs = typed ? fs : nil; g_ppq[slot].typed_need = typed; g_ppq[slot].slow_fn = (uint8_t)slow_fn;
++        g_ppq[slot].d = payload; g_ppq[slot].pkey = pkey; g_ppq[slot].run = 0; g_ppq[slot].live = 0; g_ppq[slot].guess = !now; g_ppq[slot].seq = ++g_ppq_seq;
+         if (now || observed) {
+             if (!(now==RB_PSO_REQUIRED && rb_live_lane() ? ppq_schedule_locked(slot,YES) : ppq_start_locked(slot))) {
+-                g_ppq[slot].d = nil; g_ppq[slot].pkey = nil; g_ppq[slot].typed_fs = nil;
++                g_ppq[slot].d = nil; g_ppq[slot].pkey = nil; g_ppq[slot].typed_fs = nil; g_ppq[slot].slow_fn = 0;
+                 g_pp[slot].used = 0;
+             } else if (now==RB_PSO_SAME_PASS)
+                 atomic_fetch_add_explicit(&g_rb_pass_ahead,1,memory_order_relaxed);
+         } else ppq_pump_locked();
+         pthread_mutex_unlock(&g_pp_mu); return;
+     }
++    MTLRenderPipelineDescriptor *d = payload;
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+         int prev_urgent = t_rb_msl_urgent;
+         t_rb_msl_urgent = 1;
