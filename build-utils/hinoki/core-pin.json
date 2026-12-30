@@ -2,23 +2,23 @@
   "status": "verified",
   "source": "32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd",
   "release": "3.0.0",
-  "run": 52620314163,
-  "job": 162832870895,
+  "run": 52740962078,
+  "job": 163233780452,
   "attempt": 1,
   "workflow": ".github/workflows/hinoki-core.yml",
-  "artifact": 18187410818,
-  "name": "HinokiCore-4b3b9861c605ba64f3d1409d3063f4827203a703",
-  "bytes": 13519138,
-  "sha256": "f0fa7b36c32bdeb613f775065bb49261e7adb78ccf946da89259c701831e3afa",
-  "expiresAt": "2027-01-12T21:50:12Z",
+  "artifact": 18236906666,
+  "name": "HinokiCore-ce53a332b9a14407be36d755b8583032677f4d1c",
+  "bytes": 13524818,
+  "sha256": "15503e1ec0af2ab49716e62ff00670168986ac721eb46ed0857c53283d60ede7",
+  "expiresAt": "2027-01-13T11:37:02Z",
   "image": "Frameworks/HinokiCore.framework/HinokiCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "090e98e42eb417a69fb29bf569659d5c32649b6b6710acc528277a1dea9c642d",
-      "bytes": 44319176
+      "sha256": "1539769b52c504a3c13db125115cf3230a60b84e7b2a4d39989e0f7e758206aa",
+      "bytes": 44336904
     }
   },
-  "packagedFingerprint": "abae71778a0b22f6bfe51d1d23071ed928c94fe4887066f32a43d290cc5ceec1",
+  "packagedFingerprint": "efefd07be44e186447292129a21541516a54e310a77c28e1cf42d58528743a01",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -50,9 +50,9 @@
   ],
   "replaces": {
     "source": "32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd",
-    "run": 52586500241,
-    "artifact": 18171024414,
-    "packagedFingerprint": "943b7720894acd06bc931a535cfd044fc5b64fa256389da7f6357e4d74e82d1a",
+    "run": 52620314163,
+    "artifact": 18187410818,
+    "packagedFingerprint": "abae71778a0b22f6bfe51d1d23071ed928c94fe4887066f32a43d290cc5ceec1",
     "reason": ""
   }
 }
