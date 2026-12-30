@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "review_date": "2026-12-29",
+  "review_date": "2026-12-30",
   "scope": "Hinoki (Vita3K PS Vita core) notices for HinokiCore.framework, RewindBox's embedded PS Vita engine built from the pinned revision (build-utils/hinoki/source.json). The framework also carries LICENSE.txt and THIRD_PARTY_NOTICES.txt. Excludes Hinoki's SwiftUI UI, Azahar 3DS core, Eden Switch core, and V3KRamHelper.appex.",
   "components": [
     {
@@ -20,8 +20,8 @@
         },
         {
           "path": "THIRD_PARTY_NOTICES.txt",
-          "sha256": "036f22b4d078647eed21b5bb1bcc4dd98409de976b084be6e82688f47f0f7548",
-          "bytes": 2513,
+          "sha256": "396bf13ba9f96804e2b75b47e6a8df7cdb09d8a1f530272235c146119049a388",
+          "bytes": 2637,
           "content": "RewindBox summary of Hinoki / Vita3K PS Vita core third-party notices",
           "exact_copy": false
         }
