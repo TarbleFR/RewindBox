@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 52764858992,
-  "job": 163314588041,
+  "run": 52786206801,
+  "job": 163387489263,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18246058997,
-  "name": "DesmumeMetalCore-c60f8f2e56bd452ebe78908b39dbd8267eb4fe67",
-  "bytes": 1806947,
-  "sha256": "0db023710918fb0fbcb40e4e6bc8c8cb0289e06c17b33fe7fc86323f77ee161b",
-  "expiresAt": "2027-01-13T14:02:26Z",
+  "artifact": 18254972950,
+  "name": "DesmumeMetalCore-d171078f0034a56d4ca340aa2e1b303bac9d4898",
+  "bytes": 1809577,
+  "sha256": "4f00c6ff4d9d44bf0f49573fddc23e6f10000906b4be6b47beeecaace4fa702c",
+  "expiresAt": "2027-01-13T16:01:53Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "138595ba2a0be7e8fe8dc41886da35fb9f4307345b2493a499d84fc97e98c6c6",
-      "bytes": 5230672
+      "sha256": "cbb7e753bfc7fbc1eb8bae24b8adf3626c97ac4bb40fcf0f40704196a6cd0cb9",
+      "bytes": 5230800
     }
   },
   "metallib": {
-    "sha256": "bea74af92b290540d1baaf43208c242fdd98ce3320f8047e4e87c45a1c905f4c",
-    "bytes": 696658
+    "sha256": "8e430b229252c512d1a297d7699bd110e09190e919024a2e9fea22cf332c7836",
+    "bytes": 702943
   },
-  "packagedFingerprint": "9db92c2ece2256b76236775bdbfc44345760cf0fae270881b18c17ca72407b88",
+  "packagedFingerprint": "7f5947ef8c777f6860776a6ff70dfde3ad338d1942b8ab09c8bf9862c320aba5",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 52760406932,
-    "artifact": 18245366553,
-    "packagedFingerprint": "046677095062652033b9114268e615242928a38acae2d5a3ec35080036669231",
-    "reason": "Theme 4 combat monster/victory close-up shadows, translucent 2D tiles, 16x12 indoor void gate, and perspective catcher depth clamp"
+    "run": 52764858992,
+    "artifact": 18246058997,
+    "packagedFingerprint": "9db92c2ece2256b76236775bdbfc44345760cf0fae270881b18c17ca72407b88",
+    "reason": "Theme 4 single-character frustum maxZ clamp, GPU 32x24 indoor void probe, and sculpted MXAO/indoor key shading"
   }
 }
