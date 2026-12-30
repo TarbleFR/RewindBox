@@ -520,6 +520,30 @@ final class MeloNXMetalSessionViewController: UIViewController {
                     MeloNXStdioCapture.end(); UIApplication.shared.isIdleTimerDisabled = false
                     self?.skinSession?.close(); self?.skinSession = nil; self?.initialSkinOverlay = nil
                     self?.router?.close(); MeloNXTextInput.shared.detach(self); self?.closing = true; self?.updateMemoryGraph()
+                    if let self {
+                        #if canImport(rewind_translation)
+                        self.perfHudTimer?.cancel()
+                        self.perfHudTimer = nil
+                        self.perfHud?.removeFromSuperview()
+                        self.perfHud = nil
+                        #endif
+                        self.memoryGraph?.setSampling(false)
+                        self.memoryGraph?.removeFromSuperview()
+                        self.memoryGraph = nil
+                        if let controls = self.controls {
+                            controls.willMove(toParent:nil)
+                            controls.view.removeFromSuperview()
+                            controls.removeFromParent()
+                            self.controls = nil
+                        }
+                        self.router = nil
+                        if !self.host.isSessionActive {
+                            // Drop CAMetalLayer drawables (~87 MiB IOSurfaces) once the native session has fully stopped.
+                            self.surface.metalLayer.firstPresentation = nil
+                            self.surface.metalLayer.drawableSize = .zero
+                            self.surface.metalLayer.device = nil
+                        }
+                    }
                     DispatchQueue.main.async { [weak self] in self?.stopDirectSsdSweeper() }
                     if let self, let presenter = self.presentingViewController {
                         presenter.dismiss(animated:false) {
@@ -1147,7 +1171,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
                 let suffix = path[r.upperBound...]
                 return !suffix.isEmpty && suffix.allSatisfy { $0.isNumber }
             }()
-            let isCacheFile = isStagesSpill || (sizeBytes >= (1 * 1024 * 1024) &&
+            let isCacheFile = isStagesSpill || path.hasSuffix(".stages") || (sizeBytes >= (1 * 1024 * 1024) &&
                 (path.hasSuffix("guest.data") || path.hasSuffix("shared.data") || path.hasSuffix(".mtlarchive") || isArchiveShard))
             if isGameContainer || isCacheFile {
                 _ = Darwin.fcntl(fd, F_NOCACHE, 1)
@@ -1185,6 +1209,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         translationSession?.invalidate()
         translationSession = nil
         #endif
+        MeloNXLaunchJournal.record("memory","beforeStop",detail:"Host memory at close request: " + Self.memoryField() + " MiB")
         // A guest thread waiting for text would hold the stop: answer it first.
         router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop(); updateMemoryGraph()
         spinner.startAnimating(); menuButton.isEnabled = false

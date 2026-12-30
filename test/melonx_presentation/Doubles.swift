@@ -65,6 +65,8 @@ final class MeloNXRuntimeAPI {
         return operation == 8 ? ["success":true,"titleId":"0100AAAA00000000"] : ["success":true]
     }
     func diagnostics() -> [String:Any] { Probe.snapshot() }
+    func resetDiagnosticsCache() {}
+    func memorySnapshot() -> [String:Any] { [:] }
     func contentProgress() -> Int32 { 0 }
     func cancelContent() {}
     func prepareGraphics(_ settings:[String:Any],universalJit:Bool) throws {}
@@ -119,6 +121,10 @@ final class MeloNXMemoryLease {
 }
 func MeloNXMemorySnapshot() -> NSDictionary { [:] }
 enum MeloNXSkinOverlay { static func clearImageCache() {} }
+enum MeloNXMemoryBreakdown {
+    static func zones() -> String { "-" }
+    static func describe(seconds: Int, mayWalk: () -> Bool = { true }) -> String { "t=\(seconds)" }
+}
 
 // The engine call class (MeloNXPerfJournal.swift) runs the call on a user-interactive thread; this fixture checks
 // presentation and registration only, so the call runs in place.

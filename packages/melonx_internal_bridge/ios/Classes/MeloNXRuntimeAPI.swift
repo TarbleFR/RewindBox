@@ -151,6 +151,7 @@ final class MeloNXRuntimeAPI {
     private lazy var diagnosticsReader = MeloNXDiagnosticsReader { [diagnosticsFunction] buffer, capacity in diagnosticsFunction(buffer,capacity) }
     var diagnosticsDecodes: Int { diagnosticsReader.decodes }
     func diagnostics() -> [String: Any] { diagnosticsReader.read() }
+    func resetDiagnosticsCache() { diagnosticsReader.reset() }
 
     func offerMemory(_ address: UnsafeMutableRawPointer, bytes: UInt64) -> Bool { memoryOffer(address,bytes) == 0 }
     func withdrawMemory() -> Bool { memoryWithdraw() == 0 }
@@ -269,6 +270,12 @@ final class MeloNXDiagnosticsReader {
         bytes = decoded == nil ? [] : Array(buffer[0..<length])
         report = decoded ?? [:]
         return report
+    }
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        bytes.removeAll(keepingCapacity: false)
+        report.removeAll(keepingCapacity: false)
     }
 }
 // END MeloNXDiagnosticsReader

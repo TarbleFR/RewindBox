@@ -516,12 +516,12 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                             },firstFrame:{ [weak self] in guard let self, self.isCurrent(token) else { return }; MeloNXLaunchJournal.record("firstFrame","passed",detail:"CAMetalDrawable presentedTime confirmed."); self.frameReady = true; self.completeLaunchIfReady() }) { [weak self] outcome in
                                 guard let self else { return }
                                 let stillActive = self.host?.isSessionActive == true
-                                let beforeCloseSummary = self.captureHostMemorySummary(quarantined: stillActive)
+                                let beforeCloseSummary = self.captureHostMemorySummary(runtime:runtime, quarantined: stillActive)
                                 guard self.isCurrent(token) else {
                                     MeloNXLaunchJournal.record("memory","beforeClosePurge",detail:"Host memory before stale close purge: " + beforeCloseSummary)
                                     self.libraryQueue.async {
                                         _ = MeloNXMemoryLease.shared.retire(runtime:runtime)
-                                        self.releaseHostMemoryPressure(reason:"staleClose")
+                                        self.releaseHostMemoryPressure(reason:"staleClose", runtime:runtime)
                                     }
                                     return
                                 }
@@ -538,7 +538,10 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                                 }
                                 self.starting = false; self.sessionView = nil
                                 if case .failure(let error) = outcome { self.lastFailure = error.description }
-                                self.diagnosticsQueue.async { [self] in drainDiagnostics(runtime) }
+                                self.diagnosticsQueue.async { [self] in
+                                    drainDiagnostics(runtime)
+                                    runtime.resetDiagnosticsCache()
+                                }
                                 self.diagnosticsTimer?.cancel(); self.diagnosticsTimer = nil
                                 // The completion runs after the native run returned. A host still
                                 // active now is retained, not presented: end the frontend route.
@@ -547,7 +550,7 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                                     MeloNXLaunchJournal.record("memory","beforeClosePurge",detail:"Host memory before quarantined close purge: " + beforeCloseSummary)
                                     self.libraryQueue.async { [self] in
                                         let retired = MeloNXMemoryLease.shared.retire(runtime:runtime)
-                                        let afterSummary = self.releaseHostMemoryPressure(reason:"quarantinedClose", quarantined:true)
+                                        let afterSummary = self.releaseHostMemoryPressure(reason:"quarantinedClose", quarantined:true, runtime:runtime, includeBreakdown:true)
                                         MeloNXLaunchJournal.record("close","quarantined",detail:"Session close quarantined (donorRetired=\(retired)): " + afterSummary)
                                     }
                                     _ = self.replaceToken()
@@ -561,12 +564,15 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
                                 MeloNXLaunchJournal.record("memory","beforeClosePurge",detail:"Host memory before close purge: " + beforeCloseSummary)
                                 self.retiringMemory = true
                                 self.libraryQueue.async { [self] in
+                                    let retryDelays: [TimeInterval] = [0.05, 0.1, 0.15, 0.2, 0.25, 0.25]
                                     var retired = MeloNXMemoryLease.shared.retire(runtime:runtime)
-                                    if !retired && MeloNXMemoryLease.shared.isRetained {
-                                        Thread.sleep(forTimeInterval:0.1)
-                                        retired = MeloNXMemoryLease.shared.retire(runtime:runtime,reason:"post-close retry")
+                                    var attempt = 0
+                                    while !retired && MeloNXMemoryLease.shared.isRetained && attempt < retryDelays.count {
+                                        Thread.sleep(forTimeInterval:retryDelays[attempt])
+                                        attempt += 1
+                                        retired = MeloNXMemoryLease.shared.retire(runtime:runtime,reason:"post-close retry \(attempt)")
                                     }
-                                    let afterSummary = self.releaseHostMemoryPressure(reason:"close")
+                                    let afterSummary = self.releaseHostMemoryPressure(reason:"close", quarantined:false, runtime:runtime, includeBreakdown:true)
                                     DispatchQueue.main.async { [self] in
                                         self.retiringMemory = false
                                         if self.host?.isSessionActive != true { self.host = nil; self.restoreAudio() }
@@ -642,7 +648,7 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
         reply?(["success":false,"error":errorCode,"errorCode":errorCode,"stage":stage,"nativeStatus":nativeStatus,
             "diagnostic":diagnostic,"sessionActive":host?.isSessionActive == true,"requiresRestart":host?.isSessionActive == true || errorCode == "jitRestartRequired" || (MeloNXMemoryLease.shared.snapshot()["donorState"] as? String) == "retained"])
     }
-    private func captureHostMemorySummary(quarantined: Bool? = nil) -> String {
+    private func captureHostMemorySummary(runtime: MeloNXRuntimeAPI? = nil, quarantined: Bool? = nil) -> String {
         func mib(_ raw: Any?) -> String {
             guard let bytes = (raw as? NSNumber)?.uint64Value else { return "-" }
             return String(format: "%.1f", Double(bytes) / 1048576.0)
@@ -659,16 +665,26 @@ public final class MeloNXInternalBridgePlugin: NSObject, FlutterPlugin {
             mtlMiB = String(format: "%.1f", Double(dev.currentAllocatedSize) / 1048576.0)
         }
         #endif
-        return "fp=\(mib(snap["footprintBytes"])) MiB, res=\(mib(snap["residentBytes"])) MiB, comp=\(mib(snap["compressedBytes"])) MiB, internal=\(mib(snap["internalBytes"])) MiB, gfx=\(mib(snap["graphicsBytes"]))+\(mib(snap["graphicsCompressedBytes"])) MiB, reusable=\(mib(snap["reusableBytes"])) MiB, avail=\(mib(snap["availableBytes"])) MiB, mtlDev=\(mtlMiB) MiB, donor=\(donorState)/\(donorMiB)MiB/outstanding=\(donorOutstanding), quarantined=\(isQuarantined ? 1 : 0)"
+        var donorEnginePart = ""
+        if let engine = (runtime ?? self.runtime)?.memorySnapshot(), !engine.isEmpty {
+            let allocs = engine["donorAllocations"] ?? "-"
+            donorEnginePart = ", donorUsed=\(mib(engine["donorUsedBytes"]))MiB/allocs=\(allocs)"
+        }
+        let zoneSummary = MeloNXMemoryBreakdown.zones()
+        return "fp=\(mib(snap["footprintBytes"])) MiB, res=\(mib(snap["residentBytes"])) MiB, comp=\(mib(snap["compressedBytes"])) MiB, internal=\(mib(snap["internalBytes"])) MiB, gfx=\(mib(snap["graphicsBytes"]))+\(mib(snap["graphicsCompressedBytes"])) MiB, reusable=\(mib(snap["reusableBytes"])) MiB, avail=\(mib(snap["availableBytes"])) MiB, mtlDev=\(mtlMiB) MiB, donor=\(donorState)/\(donorMiB)MiB/outstanding=\(donorOutstanding)\(donorEnginePart), zones=\(zoneSummary), quarantined=\(isQuarantined ? 1 : 0)"
     }
     @discardableResult
-    private func releaseHostMemoryPressure(reason: String, quarantined: Bool? = nil) -> String {
+    private func releaseHostMemoryPressure(reason: String, quarantined: Bool? = nil, runtime: MeloNXRuntimeAPI? = nil, includeBreakdown: Bool = false) -> String {
         MeloNXSkinOverlay.clearImageCache()
         URLCache.shared.removeAllCachedResponses()
         let relieved = malloc_zone_pressure_relief(nil, 0)
-        let summary = captureHostMemorySummary(quarantined: quarantined)
+        let summary = captureHostMemorySummary(runtime: runtime, quarantined: quarantined)
         // Prefix prose so MeloNXLaunchJournal's leading key=value scrubber never redacts this line.
         MeloNXLaunchJournal.record("memory","pressureRelief",detail:"Host memory pressure relief (\(reason)): malloc_relief=\(relieved); " + summary)
+        if includeBreakdown {
+            let breakdown = MeloNXMemoryBreakdown.describe(seconds: 0, mayWalk: { true })
+            MeloNXLaunchJournal.record("memory","afterCloseBreakdown",detail:"Host VM breakdown after \(reason): " + breakdown)
+        }
         return summary
     }
     private func acquireAudio() throws {
