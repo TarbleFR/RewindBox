@@ -264,6 +264,7 @@ struct Metal3DDiagAtomics {
     std::atomic<uint32_t> lastAaPreset{0};
     std::atomic<uint32_t> lastFusedEnhance{0};
     std::atomic<uint32_t> lastShadowCatcherDiag{0};
+    std::atomic<uint32_t> lastShadowCatcherDiag2{0};
 };
 static Metal3DDiagAtomics gDiag{};
 
@@ -1292,13 +1293,16 @@ public:
                     allShadowVolumesDarkAchromatic_ = false;
                 }
             }
+            const uint32_t maxDarkBlobChroma = (activeVisualTheme_ == 4u) ? 64u : 36u;
+            const uint32_t maxSoftMaskC = (activeVisualTheme_ == 4u) ? 104u : 72u;
+            const uint32_t maxSoftMaskChroma = (activeVisualTheme_ == 4u) ? 48u : 24u;
             const bool blobShadowCandidate =
                 canSuppressBlobs && isScene3D && isTranslucent && !depthWrite && blend &&
                 (poly.attribute.Mode <= 1u) && (vCount <= 8) &&
                 (polyEnableTex
-                     ? ((texIsDarkShadowBlob && polyChroma <= 36u) ||
-                        (texIsAchromaticSoftMask && polyMaxC <= 72u && polyChroma <= 24u))
-                     : (polyMaxC <= 72u && polyChroma <= 24u && poly.attribute.Alpha < 31u));
+                     ? ((texIsDarkShadowBlob && polyChroma <= maxDarkBlobChroma) ||
+                        (texIsAchromaticSoftMask && polyMaxC <= maxSoftMaskC && polyChroma <= maxSoftMaskChroma))
+                     : (polyMaxC <= maxSoftMaskC && polyChroma <= maxSoftMaskChroma && poly.attribute.Alpha < 31u));
             // Solid opaque polygon guaranteed to have outCol.a == 1.0 everywhere: safe to use
             // the discard-free Z-buffer shader so Apple Silicon TBDR enables hardware HSR/Early-Z.
             const bool noDiscard = !isShadow && !isTranslucent && !blend &&
@@ -1876,6 +1880,9 @@ public:
             const bool canEmitPlaneCatchers =
                 useEnhLighting && runSunShadowPass && activeShadowCatcherPso &&
                 dssShadowCatcher_ && !shadowCatcherBatches_.empty();
+            const bool protectCharStencil =
+                canEmitPlaneCatchers && (activeVisualTheme_ == 4u) &&
+                !has3DGroundFloor_ && !hasShadowVolumeThisFrame_;
             const bool allowSuppressNativeShadows =
                 useEnhLighting && runSunShadowPass &&
                 (has3DGroundFloor_ || canEmitClearCatcher || canEmitPlaneCatchers);
@@ -1885,8 +1892,14 @@ public:
                 hasShadowVolumeThisFrame_ && allShadowVolumesDarkAchromatic_;
             {
                 uint32_t suppressedBlobs = 0u;
+                uint32_t blobCands = 0u;
+                uint32_t transNonTile = 0u;
                 for (const DrawBatch& b : batches_) {
                     if (b.suppressBlobShadow && allowSuppressNativeShadows) suppressedBlobs++;
+                    if (b.blobShadowCandidate) blobCands++;
+                    if (b.isTranslucent && !b.depthWrite && b.blend && !b.isBackdropTile && !b.isShadow) {
+                        transNonTile++;
+                    }
                 }
                 const uint32_t svState =
                     hasShadowVolumeThisFrame_ ? (suppressNativeShadowVolumes ? 2u : 1u) : 0u;
@@ -1900,7 +1913,12 @@ public:
                     ((uniforms_.useWBuffer != 0u) ? (1u << 13u) : 0u) |
                     (hasZProjFitThisFrame_ ? (1u << 14u) : 0u) |
                     (std::min<uint32_t>(backdropTileBatchesThisFrame_, 255u) << 15u);
+                const uint32_t diagSc2 =
+                    std::min<uint32_t>(blobCands, 63u) |
+                    (std::min<uint32_t>(transNonTile, 63u) << 6u) |
+                    (std::min<uint32_t>(lastCasterWRatioX1000_, 65535u) << 12u);
                 gDiag.lastShadowCatcherDiag.store(diagSc, std::memory_order_relaxed);
+                gDiag.lastShadowCatcherDiag2.store(diagSc2, std::memory_order_relaxed);
             }
 
             auto makeViewport = [&](uint32_t vpVal) -> MTLViewport {
@@ -2176,7 +2194,13 @@ public:
                                     if (mode == 1) {
                                         [enc setDepthBias:-128.0f slopeScale:-2.0f clamp:-0.000031f];
                                     } else if (mode == 2) {
-                                        [enc setDepthBias:-128.0f slopeScale:-1.5f clamp:-0.00008f];
+                                        if (protectCharStencil) {
+                                            // Depth32Float ULP near d=0.95..0.999 is ~5.96e-8; -24000 ULPs (~-0.00143, clamped -0.0018)
+                                            // bridges quantized 2D-in-3D floor tile seams while stencil bit 0x80 protects hero/NPC boots & legs.
+                                            [enc setDepthBias:-24000.0f slopeScale:-2.0f clamp:-0.0018f];
+                                        } else {
+                                            [enc setDepthBias:-128.0f slopeScale:-1.5f clamp:-0.00008f];
+                                        }
                                     } else {
                                         [enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
                                     }
@@ -2299,7 +2323,7 @@ public:
                                         bindStencil(0x40u | b.polyID);
                                     } else {
                                         bindDss(selectOpaqueDss(b.depthEqual, b.depthWrite));
-                                        bindStencil(b.polyID);
+                                        bindStencil((protectCharStencil && !b.isBackdropTile) ? (0x80u | b.polyID) : b.polyID);
                                     }
                                     bindTex(b.texture ?: whiteTex_);
                                     [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
@@ -2837,7 +2861,13 @@ public:
                                 if (mode == 1) {
                                     [enc setDepthBias:-128.0f slopeScale:-2.0f clamp:-0.000031f];
                                 } else if (mode == 2) {
-                                    [enc setDepthBias:-128.0f slopeScale:-1.5f clamp:-0.00008f];
+                                    if (protectCharStencil) {
+                                        // Depth32Float ULP near d=0.95..0.999 is ~5.96e-8; -24000 ULPs (~-0.00143, clamped -0.0018)
+                                        // bridges quantized 2D-in-3D floor tile seams while stencil bit 0x80 protects hero/NPC boots & legs.
+                                        [enc setDepthBias:-24000.0f slopeScale:-2.0f clamp:-0.0018f];
+                                    } else {
+                                        [enc setDepthBias:-128.0f slopeScale:-1.5f clamp:-0.00008f];
+                                    }
                                 } else {
                                     [enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
                                 }
@@ -2955,7 +2985,7 @@ public:
                                     bindStencil(0x40u | b.polyID);
                                 } else {
                                     bindDss(selectOpaqueDss(b.depthEqual, b.depthWrite));
-                                    bindStencil(b.polyID);
+                                    bindStencil((protectCharStencil && !b.isBackdropTile) ? (0x80u | b.polyID) : b.polyID);
                                 }
                                 bindTex(b.texture ?: whiteTex_);
                                 [enc drawPrimitives:prim vertexStart:b.firstVertex vertexCount:b.vertexCount];
@@ -4354,22 +4384,34 @@ private:
             struct ProjHyp { double alpha; double beta; };
             std::vector<ProjHyp> hyps;
             hyps.reserve(9u);
-            auto fitOls = [&](double s1, double su, double sd, double suu, double sud) {
-                if (s1 < 3.0) return;
-                const double invN = 1.0 / s1;
-                const double meanU = su * invN;
-                const double meanD = sd * invN;
-                const double varU = suu * invN - meanU * meanU;
-                if (varU <= 1e-12) return;
-                const double covUD = sud * invN - meanU * meanD;
-                const double beta = covUD / varU;
+            olsSamplesScratch_.clear();
+            auto fitOlsCentered = [&](const std::vector<std::pair<double, double>>& pts) {
+                const size_t n = pts.size();
+                if (n < 3u) return;
+                const double invN = 1.0 / double(n);
+                double sumU = 0.0, sumD = 0.0;
+                for (const auto& pt : pts) {
+                    sumU += pt.first;
+                    sumD += pt.second;
+                }
+                const double meanU = sumU * invN;
+                const double meanD = sumD * invN;
+                double sUU = 0.0, sUD = 0.0;
+                for (const auto& pt : pts) {
+                    const double du = pt.first - meanU;
+                    const double dd = pt.second - meanD;
+                    sUU += du * du;
+                    sUD += du * dd;
+                }
+                const double varU = sUU * invN;
+                if (varU <= 1e-16) return;
+                const double beta = (sUD * invN) / varU;
                 const double alpha = meanD - beta * meanU;
                 if (std::isfinite(alpha) && std::isfinite(beta) &&
-                    beta < -1e-6 && alpha > 0.4 && alpha < 1.5) {
+                    beta < -1e-7 && alpha > 0.4 && alpha < 1.5) {
                     hyps.push_back({alpha, beta});
                 }
             };
-            double gs1 = 0.0, gsu = 0.0, gsd = 0.0, gsuu = 0.0, gsud = 0.0;
             uint32_t totalEvalVerts = 0u;
             std::vector<size_t> candBatches;
             candBatches.reserve(batches_.size());
@@ -4386,13 +4428,12 @@ private:
                     const float w = clipPos[vi].w;
                     if (w <= 1e-3f) continue;
                     const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
-                    if (d <= 0.001f || d >= 0.9999f) continue;
-                    const double u = 1.0 / double(w);
-                    gs1 += 1.0; gsu += u; gsd += double(d); gsuu += u * u; gsud += u * double(d);
+                    if (d <= 0.0005f || d >= 0.99998f) continue;
+                    olsSamplesScratch_.push_back({1.0 / double(w), double(d)});
                     totalEvalVerts++;
                 }
             }
-            fitOls(gs1, gsu, gsd, gsuu, gsud);
+            fitOlsCentered(olsSamplesScratch_);
             std::sort(candBatches.begin(), candBatches.end(), [&](size_t a, size_t b) {
                 if (batchMeta[a].validV != batchMeta[b].validV) {
                     return batchMeta[a].validV > batchMeta[b].validV;
@@ -4402,17 +4443,16 @@ private:
             const size_t maxBatchHyps = std::min<size_t>(candBatches.size(), 8u);
             for (size_t ci = 0u; ci < maxBatchHyps; ++ci) {
                 const DrawBatch& b = batches_[candBatches[ci]];
-                double bs1 = 0.0, bsu = 0.0, bsd = 0.0, bsuu = 0.0, bsud = 0.0;
+                olsSamplesScratch_.clear();
                 const uint32_t end = b.firstVertex + b.vertexCount;
                 for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                     const float w = clipPos[vi].w;
                     if (w <= 1e-3f) continue;
                     const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
-                    if (d <= 0.001f || d >= 0.9999f) continue;
-                    const double u = 1.0 / double(w);
-                    bs1 += 1.0; bsu += u; bsd += double(d); bsuu += u * u; bsud += u * double(d);
+                    if (d <= 0.0005f || d >= 0.99998f) continue;
+                    olsSamplesScratch_.push_back({1.0 / double(w), double(d)});
                 }
-                fitOls(bs1, bsu, bsd, bsuu, bsud);
+                fitOlsCentered(olsSamplesScratch_);
             }
             if (!hyps.empty() && totalEvalVerts >= 3u) {
                 size_t bestIdx = 0u;
@@ -4429,7 +4469,7 @@ private:
                             const float w = clipPos[vi].w;
                             if (w <= 1e-3f) continue;
                             const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
-                            if (d <= 0.001f || d >= 0.9999f) continue;
+                            if (d <= 0.0005f || d >= 0.99998f) continue;
                             if (std::fabs(double(d) - (h.alpha + h.beta / double(w))) < 0.003) {
                                 inliers++;
                             }
@@ -4442,7 +4482,7 @@ private:
                 }
                 if (bestInliers >= 3u && bestInliers * 2u >= totalEvalVerts) {
                     const ProjHyp& bh = hyps[bestIdx];
-                    double rs1 = 0.0, rsu = 0.0, rsd = 0.0, rsuu = 0.0, rsud = 0.0;
+                    olsSamplesScratch_.clear();
                     for (size_t bi = 0u; bi < batches_.size(); ++bi) {
                         const DrawBatch& b = batches_[bi];
                         if (!b.isShadowCaster || b.wireframe) continue;
@@ -4452,40 +4492,39 @@ private:
                             const float w = clipPos[vi].w;
                             if (w <= 1e-3f) continue;
                             const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
-                            if (d <= 0.001f || d >= 0.9999f) continue;
+                            if (d <= 0.0005f || d >= 0.99998f) continue;
                             if (std::fabs(double(d) - (bh.alpha + bh.beta / double(w))) < 0.004) {
-                                const double u = 1.0 / double(w);
-                                rs1 += 1.0; rsu += u; rsd += double(d); rsuu += u * u; rsud += u * double(d);
+                                olsSamplesScratch_.push_back({1.0 / double(w), double(d)});
                             }
                         }
                     }
-                    if (rs1 >= 3.0) {
-                        const double invN = 1.0 / rs1;
-                        const double meanU = rsu * invN;
-                        const double meanD = rsd * invN;
-                        const double varU = rsuu * invN - meanU * meanU;
-                        if (varU > 1e-12) {
-                            const double covUD = rsud * invN - meanU * meanD;
-                            const double rb = covUD / varU;
+                    const size_t rn = olsSamplesScratch_.size();
+                    if (rn >= 3u) {
+                        const double invN = 1.0 / double(rn);
+                        double sumU = 0.0, sumD = 0.0;
+                        for (const auto& pt : olsSamplesScratch_) {
+                            sumU += pt.first;
+                            sumD += pt.second;
+                        }
+                        const double meanU = sumU * invN;
+                        const double meanD = sumD * invN;
+                        double sUU = 0.0, sUD = 0.0;
+                        for (const auto& pt : olsSamplesScratch_) {
+                            const double du = pt.first - meanU;
+                            const double dd = pt.second - meanD;
+                            sUU += du * du;
+                            sUD += du * dd;
+                        }
+                        const double varU = sUU * invN;
+                        if (varU > 1e-16) {
+                            const double rb = (sUD * invN) / varU;
                             const double ra = meanD - rb * meanU;
                             if (std::isfinite(ra) && std::isfinite(rb) &&
-                                rb < -1e-6 && ra > 0.4 && ra < 1.5) {
+                                rb < -1e-7 && ra > 0.4 && ra < 1.5) {
                                 double sse = 0.0;
-                                for (size_t bi = 0u; bi < batches_.size(); ++bi) {
-                                    const DrawBatch& b = batches_[bi];
-                                    if (!b.isShadowCaster || b.wireframe) continue;
-                                    if (useNonFlatOnly && batchMeta[bi].isFlatConstW) continue;
-                                    const uint32_t end = b.firstVertex + b.vertexCount;
-                                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
-                                        const float w = clipPos[vi].w;
-                                        if (w <= 1e-3f) continue;
-                                        const float d = 0.5f * (clipPos[vi].z / w + 1.0f);
-                                        if (d <= 0.001f || d >= 0.9999f) continue;
-                                        if (std::fabs(double(d) - (bh.alpha + bh.beta / double(w))) < 0.004) {
-                                            const double err = double(d) - (ra + rb / double(w));
-                                            sse += err * err;
-                                        }
-                                    }
+                                for (const auto& pt : olsSamplesScratch_) {
+                                    const double err = pt.second - (ra + rb * pt.first);
+                                    sse += err * err;
                                 }
                                 if (std::sqrt(sse * invN) < 0.005) {
                                     projAlpha = float(ra);
@@ -4549,6 +4588,7 @@ private:
                 wP92 = casterWs_[i92];
             }
             sceneSpan = std::max(std::max(wP92 - wP05, wP50 * 0.15f), 1e-4f);
+            lastCasterWRatioX1000_ = uint32_t(std::clamp((wP92 / std::max(wP05, 1e-4f)) * 1000.0f, 0.0f, 65535.0f));
         };
         recomputeCasterDepthStats();
         const float eps = std::max(sceneSpan * 2.0e-4f, 1e-6f);
@@ -4825,7 +4865,8 @@ private:
         const bool strong3DFloor = (opaqueGroundNdcArea >= 0.35f);
         const bool closeUp3DCombatFloor =
             (activeVisualTheme_ == 4u) && (backdropTileBatchesThisFrame_ < 4u) &&
-            (opaqueGroundNdcArea >= 0.14f) && (casterWs_.size() >= 1800u);
+            ((opaqueGroundNdcArea >= 0.14f && casterWs_.size() >= 1800u) ||
+             (prevHas3DGroundFloor_ && opaqueGroundNdcArea >= 0.06f && casterWs_.size() >= 1200u));
         has3DGroundFloor_ =
             !useClearImage_ && (wP92 > wP05 * 1.35f) && (strong3DFloor || closeUp3DCombatFloor);
         if (activeVisualTheme_ == 4u && !has3DGroundFloor_) {
@@ -5163,7 +5204,9 @@ private:
         }
 
         const float minDepthRatio =
-            (activeVisualTheme_ == 4u && finalCasterVerts >= 24u) ? 1.004f : 1.015f;
+            (activeVisualTheme_ == 4u && finalCasterVerts >= 24u)
+                ? (!has3DGroundFloor_ ? 1.0008f : 1.004f)
+                : 1.015f;
         hasSunShadowThisFrame_ =
             activeSunShadows_ && (finalCasterVerts >= 3u) && (wP92 > wP05 * minDepthRatio);
         bool isRpg3DEnvScene = false;
@@ -5328,8 +5371,9 @@ private:
                         ? std::max(sceneSpan * 0.28f, mW * 0.95f)
                         : std::max(sceneSpan * 0.16f, mW * 0.42f);
                     const float maxBlobNdcDiag = isTheme4Exp ? 0.60f : 0.55f;
-                    const bool blobLooksHorizontal =
-                        (std::fabs(bNx) < 0.55f && bNy > 0.18f && bNz < 0.25f && bNz > -0.985f);
+                    const bool blobLooksHorizontal = isTheme4Exp
+                        ? (std::fabs(bNx) < 0.60f && bNy > 0.08f && bNz < 0.30f && bNz > -0.997f)
+                        : (std::fabs(bNx) < 0.55f && bNy > 0.18f && bNz < 0.25f && bNz > -0.985f);
                     const float minUpDot = has3DGroundFloor_ ? 0.82f : (isTheme4Exp ? 0.48f : 0.65f);
                     const bool orientOk = (upDot >= minUpDot) || (isTheme4Exp && blobLooksHorizontal);
                     const bool sizeOk = (diag > 1e-5f && diag <= maxBlobDiag && ndcDiag <= maxBlobNdcDiag);
@@ -6738,6 +6782,7 @@ private:
     std::vector<TransBatchNormalAcc> transBatchNormalScratch_;
     std::vector<BillboardPolySpan> billboardSpans_;
     std::vector<float> casterWs_;
+    std::vector<std::pair<double, double>> olsSamplesScratch_;
     std::vector<float> triAreasScratch_;
     std::vector<CachedClipPos> enhClipPos_;
     std::vector<CachedClipPos> sunOffscreenClipPos_;
@@ -6770,6 +6815,7 @@ private:
     bool clearImageHasFloorDepth_ = false;
     bool hasZProjFitThisFrame_ = false;
     uint32_t backdropTileBatchesThisFrame_ = 0u;
+    uint32_t lastCasterWRatioX1000_ = 0u;
     size_t texStageOffset_[2] = {0, 0};
     uint32_t texStageIdleFrames_ = 0;
     bool didStageTexThisFrame_ = false;
@@ -6864,6 +6910,7 @@ Metal3DDiagSnapshot GetMetal3DDiagSnapshot() {
     s.lastAaPreset = gDiag.lastAaPreset.load(std::memory_order_relaxed);
     s.lastFusedEnhance = gDiag.lastFusedEnhance.load(std::memory_order_relaxed);
     s.lastShadowCatcherDiag = gDiag.lastShadowCatcherDiag.load(std::memory_order_relaxed);
+    s.lastShadowCatcherDiag2 = gDiag.lastShadowCatcherDiag2.load(std::memory_order_relaxed);
     return s;
 }
 

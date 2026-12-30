@@ -65,6 +65,7 @@ struct Metal3DDiagSnapshot {
     uint32_t lastAaPreset = 0;
     uint32_t lastFusedEnhance = 0;
     uint32_t lastShadowCatcherDiag = 0;
+    uint32_t lastShadowCatcherDiag2 = 0;
 };
 Metal3DDiagSnapshot GetMetal3DDiagSnapshot();
 
