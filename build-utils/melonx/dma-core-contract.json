@@ -1401,7 +1401,7 @@
     "build-utils/melonx/adapt_xci_update_identity.py": "4687bc1445405498a80d32ef23b597fb96d01709b883bcae0de8c02ef3b9e9c7",
     "build-utils/melonx/jit-single-attempt-adapter-contract.json": "885852f522a07cd30ca107127004ca79f2ebfcc8e6eee4f4545c5ff6f907dae7",
     "build-utils/melonx/occlusion-adapter-contract.json": "cc845777ac91c2e63f2afd6ff6291651a1c4e3d7455d59ce6ac23f68d4147e46",
-    "build-utils/melonx/prepare_embedded.py": "d6884cf7def2ce1c8db4c1edbb768f4111bde3aa9c77b06fd98da9978e3b3fc7",
+    "build-utils/melonx/prepare_embedded.py": "ead5f7fe694172895a7160bd3a52c097a495e594bf18f81d036e980cb8b702d9",
     "build-utils/melonx/query-batching-adapter-contract.json": "435dc317d118b48c39c9bfaf868b1d30d93b48a3f7ec2dc8595b836761c5fc11",
     "build-utils/melonx/sized-jit-adapter-contract.json": "f1e1f015961b9d0d838dfb0e527ec7a7a6bbb8e3b14a321bb7114020a1839cd5",
     "build-utils/melonx/texture-readback-bounds-contract.json": "c50f02fdce0da3ccfb9191ab89cda9dc7c514c6a85a56974fa9a8433f1ce952c",
@@ -1479,7 +1479,9 @@
     "build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py": "64dc3d2f1efe6d87db27b835f7f12042eaf6267e20c4f5be935782b72571c2de",
     "build-utils/melonx/adapt_memory_budget_cache_and_array_lru.py": "2de26c070faf27e7e9efdfe9dd4e12491244e7b64646b0ad01d7d7fd862ae3e8",
     "build-utils/melonx/adapt_cold_bindless_array_and_pool_release.py": "0a057df81ee0c521d3dcb3b173c00b1f1d73c9850f7aaf0d2f87a2389d9d8651",
-    "build-utils/melonx/adapt_private_span_valid_bounds.py": "3e9fa2b3b62021f739ce4273fa7a487387f95b4c26e503d20c3f0a4b95e298f7"
+    "build-utils/melonx/adapt_private_span_valid_bounds.py": "3e9fa2b3b62021f739ce4273fa7a487387f95b4c26e503d20c3f0a4b95e298f7",
+    "build-utils/melonx/adapt_txm_jit_arena_per_title.py": "b65b52c88f747bdc04140f6b0e5e3b343a1fe3e8c69b4523ae692e0d040fddef",
+    "build-utils/melonx/adapt_chunked_partition_hashtable.py": "ac3b2caacaf07318df26df66f8c9764d4941d4a1d2555995fe4797c9be6bfb44"
   },
   "preparedMembers": {
     "src/ARMeilleure/Signal/NativeSignalHandlerGenerator.cs": "c839c73e2c9c7f505a02fe294d87f93452ec9631729dd6944806bb87ef4d2bcf",
@@ -1592,7 +1594,7 @@
     "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/DiskCacheHostStorage.cs": "2dc9d80d97478693cddd3fd012f10a54fd5998d0e601bb5ce5fdaecdb88d2e4c",
     "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/ParallelDiskCacheLoader.cs": "dd8055c62889c0c16d67a5ff898c31a2d8e9ad09daa0c188a699ec52f96120fc",
     "src/Ryujinx.Graphics.Gpu/Shader/DiskCache/ShaderBinarySerializer.cs": "cc4916d93800408403212bffb1f16d453a3302b2365b92876fd89d2de95b3cbb",
-    "src/Ryujinx.Graphics.Gpu/Shader/HashTable/PartitionHashTable.cs": "1100e762d80179e7aa28eaf5f009a11cd1c862931da4b76bb4001469d2d931fc",
+    "src/Ryujinx.Graphics.Gpu/Shader/HashTable/PartitionHashTable.cs": "30dcb17b8bb2d64b0bd3c00788298d4f87d734734c9d4b0f22bde5b9fc92d0e6",
     "src/Ryujinx.Graphics.Gpu/Shader/HashTable/PartitionedHashTable.cs": "21f64c7d375657377ed70806792d1d496701d95f576194a6b9a4aa9881cd5a9f",
     "src/Ryujinx.Graphics.Gpu/Shader/ShaderCache.cs": "51f5ac9f661075951fbff7f66321a1814c8c61be60271c76338daefa8c479f7a",
     "src/Ryujinx.Graphics.Gpu/Shader/ShaderCacheHashTable.cs": "f798bdd629354be35c4432ae1a8948d0d0787e5e06e29424215769a060235aeb",
@@ -1745,7 +1747,7 @@
     "src/Ryujinx.Library/EmbeddedNsz.cs": "d8ee13a39e0d911bdf3b191dbe914c665204053e78223d72343cbc281330b256",
     "src/Ryujinx.Library/EmbeddedPerformance.cs": "f3851f58bab40654888faaf2e15c8d22a3b8d3bcdd5c8d6525252c19c49a4462",
     "src/Ryujinx.Library/EmbeddedPersonalOptions.cs": "aebfe555c9604ae89a0204a1e5e6c4ada2ade210c90daa0bb80dcfb753127619",
-    "src/Ryujinx.Library/EmbeddedRuntime.cs": "824cb960d071a9d3796cd6f7087739ad719b6148901f897d53a40977ed37308d",
+    "src/Ryujinx.Library/EmbeddedRuntime.cs": "84a63b141162726f96770100997cf08bc5fffcb3c8c82864aea5894d06018082",
     "src/Ryujinx.Library/EmbeddedSaveTransfer.cs": "9d2cdda63fcd0c2ad1332bf163fbaa3e09b8511065b0df85f8b5a85e5d5799b0",
     "src/Ryujinx.Library/EmbeddedSession.cs": "daabd89e4fa8711b53021bfcb7b2d864b037ef3008f9b934c8916235c8b67e83",
     "src/Ryujinx.Library/EmbeddedSessionCoordinator.cs": "be8fea024b387b40d48bbd1c96c4ca30ea9e6e40c5e679775c5f6f9ffbc530e8",
@@ -2206,7 +2208,9 @@
     "build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py",
     "build-utils/melonx/adapt_memory_budget_cache_and_array_lru.py",
     "build-utils/melonx/adapt_cold_bindless_array_and_pool_release.py",
-    "build-utils/melonx/adapt_private_span_valid_bounds.py"
+    "build-utils/melonx/adapt_private_span_valid_bounds.py",
+    "build-utils/melonx/adapt_txm_jit_arena_per_title.py",
+    "build-utils/melonx/adapt_chunked_partition_hashtable.py"
   ],
   "productionChanges": [
     "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -8294,7 +8298,7 @@
     "test/melonx_diagnostics_snapshot_reuse/Program.cs": "18e422db3a0f6f617f33c5007b9241802c49e2d37b576aabb032887149309fce",
     "test/melonx_diagnostics_snapshot_reuse_test.py": "545915e2ae1329c7b25efbac9368bdd61e9d71cb884e73b9449835485cd10c37",
     "test/melonx_display_native_test.py": "8e0833f3dbac1bb0110e5d36a4b63720f015ea1469d27035574673418351a3e5",
-    "test/melonx_dma_core_contract_test.py": "3d78e7e535b02fcf7940d4f7410deae58ff9f2a4a2fa27e18ad773eb35645658",
+    "test/melonx_dma_core_contract_test.py": "642e0ce0396283bae0e5d3d7d59a744dc949d1758b0571ac5f487a0ae28bdc67",
     "test/melonx_donor_kernel_zero/Program.cs": "fc77c66cbe64abc822b10b7f78fa7223ba7e0777bd677fa7cf8abd8e744d8846",
     "test/melonx_donor_kernel_zero/Stubs.cs": "3d9044648a9e69bca1fa014f009acb89a8693d3c1000141dc827ab1793f36bac",
     "test/melonx_donor_kernel_zero/candidate.txt": "f0eea6c1cef26febe4ffb39995343fbb768e97b68762c3ccf0963a347a395fd9",
@@ -8497,7 +8501,7 @@
     "test/melonx_worker_library_share_test.py": "4357337ed074e38c8ea671bf72ef0dbdbbf9dea2fdc561dc8e4ee68205ed1b7c",
     "test/melonx_worker_main_cache_lookup/Program.cs": "a63ce3e3169d83a4312bb62b62afb61c0054c46166b22e56df095570443ae7c2",
     "test/melonx_worker_main_cache_lookup_test.py": "0af71719002fb26137cdbf4087c8d70a8a71137e640b7db03adee735ba265b77",
-    "build-utils/melonx/prepare_embedded.py": "d6884cf7def2ce1c8db4c1edbb768f4111bde3aa9c77b06fd98da9978e3b3fc7",
+    "build-utils/melonx/prepare_embedded.py": "ead5f7fe694172895a7160bd3a52c097a495e594bf18f81d036e980cb8b702d9",
     "build-utils/melonx/adapt_buffer_array_handles_dma_simd_and_fence_mask.py": "d8c4c02c3733de8ba9e95d83a9cdf4d9d7c34165604be8de49448074d32cf311",
     "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py": "e691fdf2bff96d271ab72b203d1f0da87c44ee4e42157a428802366273361f34",
     "build-utils/melonx/adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py": "2207748e86340bdb59277c3613901a64450d4ef45faf59cd69228b46e2840f4a",
@@ -8529,7 +8533,9 @@
     "build-utils/melonx/adapt_metal_separate_stage_bindings_and_alloc_trims.py": "470fa49002ee2ab73881876911d94ef29a80f7184b16801987509fd8e41243b5",
     "build-utils/melonx/adapt_ram_consolidation_gc_and_teardown.py": "64dc3d2f1efe6d87db27b835f7f12042eaf6267e20c4f5be935782b72571c2de",
     "build-utils/melonx/adapt_memory_budget_cache_and_array_lru.py": "2de26c070faf27e7e9efdfe9dd4e12491244e7b64646b0ad01d7d7fd862ae3e8",
-    "build-utils/melonx/adapt_private_span_valid_bounds.py": "3e9fa2b3b62021f739ce4273fa7a487387f95b4c26e503d20c3f0a4b95e298f7"
+    "build-utils/melonx/adapt_private_span_valid_bounds.py": "3e9fa2b3b62021f739ce4273fa7a487387f95b4c26e503d20c3f0a4b95e298f7",
+    "build-utils/melonx/adapt_txm_jit_arena_per_title.py": "b65b52c88f747bdc04140f6b0e5e3b343a1fe3e8c69b4523ae692e0d040fddef",
+    "build-utils/melonx/adapt_chunked_partition_hashtable.py": "ac3b2caacaf07318df26df66f8c9764d4941d4a1d2555995fe4797c9be6bfb44"
   },
   "freshAppleGates": 132,
   "reusedAppleGates": 14,

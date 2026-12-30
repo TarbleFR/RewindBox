@@ -348,6 +348,8 @@ from adapt_ram_consolidation_gc_and_teardown import apply as adapt_ram_consolida
 from adapt_memory_budget_cache_and_array_lru import apply as adapt_memory_budget_cache_and_array_lru
 from adapt_cold_bindless_array_and_pool_release import apply as adapt_cold_bindless_array_and_pool_release
 from adapt_private_span_valid_bounds import apply as adapt_private_span_valid_bounds
+from adapt_txm_jit_arena_per_title import apply as adapt_txm_jit_arena_per_title
+from adapt_chunked_partition_hashtable import apply as adapt_chunked_partition_hashtable
 
 
 def replace_once(path, old, new):
@@ -1003,6 +1005,8 @@ def main():
     adapted += adapt_memory_budget_cache_and_array_lru(source)
     adapted += adapt_cold_bindless_array_and_pool_release(source)
     adapted += adapt_private_span_valid_bounds(source)
+    adapted += adapt_txm_jit_arena_per_title(source)
+    adapted += adapt_chunked_partition_hashtable(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1222,7 +1226,9 @@ def main():
                  'adapt_ram_consolidation_gc_and_teardown.py',
                  'adapt_memory_budget_cache_and_array_lru.py',
                  'adapt_cold_bindless_array_and_pool_release.py',
-                 'adapt_private_span_valid_bounds.py']:
+                 'adapt_private_span_valid_bounds.py',
+                 'adapt_txm_jit_arena_per_title.py',
+                 'adapt_chunked_partition_hashtable.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'

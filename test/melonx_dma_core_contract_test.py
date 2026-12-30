@@ -241,6 +241,8 @@ from adapt_ram_consolidation_gc_and_teardown import BASELINE as RAM_CONSOLIDATIO
 from adapt_memory_budget_cache_and_array_lru import BASELINE as MEMORY_BUDGET_CACHE_AND_ARRAY_LRU  # noqa: E402
 from adapt_cold_bindless_array_and_pool_release import BASELINE as COLD_BINDLESS_ARRAY_RELEASE  # noqa: E402
 from adapt_private_span_valid_bounds import BASELINE as PRIVATE_SPAN_VALID_BOUNDS  # noqa: E402
+from adapt_txm_jit_arena_per_title import BASELINE as TXM_JIT_ARENA_PER_TITLE  # noqa: E402
+from adapt_chunked_partition_hashtable import BASELINE as CHUNKED_PARTITION_HASHTABLE  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -818,7 +820,11 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # Segment 73 Viaduc cold bindless array & pool-only release (adapt_cold_bindless_array_and_pool_release).
            set(COLD_BINDLESS_ARRAY_RELEASE) |
            # Segment 77 valid-only PrivateSpanSnapshot bounds fast-reject (adapt_private_span_valid_bounds).
-           set(PRIVATE_SPAN_VALID_BOUNDS))
+           set(PRIVATE_SPAN_VALID_BOUNDS) |
+           # Per-title TXM JIT arena sizing: 512 MiB default, 1024 MiB Hogwarts update only (adapt_txm_jit_arena_per_title).
+           set(TXM_JIT_ARENA_PER_TITLE) |
+           # Chunked 24 KiB SOH PartitionHashTable storage to avoid LOH allocations (adapt_chunked_partition_hashtable).
+           set(CHUNKED_PARTITION_HASHTABLE))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1725,6 +1731,10 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_cold_bindless_array_and_pool_release.py',
                                                      # Segment 77 valid-only PrivateSpanSnapshot bounds fast-reject (adapt_private_span_valid_bounds).
                                                      'build-utils/melonx/adapt_private_span_valid_bounds.py',
+                                                     # Per-title TXM JIT arena sizing (adapt_txm_jit_arena_per_title).
+                                                     'build-utils/melonx/adapt_txm_jit_arena_per_title.py',
+                                                     # Chunked 24 KiB SOH PartitionHashTable storage (adapt_chunked_partition_hashtable).
+                                                     'build-utils/melonx/adapt_chunked_partition_hashtable.py',
                                                      'native/melonx_metal/managed/MetalBuffer.cs',
                                                      'native/melonx_metal/managed/MetalCapabilities.cs',
                                                      'native/melonx_metal/managed/MetalCounterEvent.cs',
@@ -1949,8 +1959,10 @@ if not args.helpers_only:
     # + adapt_ram_consolidation_gc_and_teardown (all 5 files already members)
     # + adapt_memory_budget_cache_and_array_lru (both files already members)
     # + adapt_cold_bindless_array_and_pool_release (both files already members)
-    # + adapt_private_span_valid_bounds (AddressSpacePartition.cs already a member) join them (399, 317).
-    check(len(frozen['preparationInputs']) == 399 and len(frozen['preparedMembers']) == 317, 'Wrong final composition')
+    # + adapt_private_span_valid_bounds (AddressSpacePartition.cs already a member)
+    # + adapt_txm_jit_arena_per_title (EmbeddedRuntime.cs already a member)
+    # + adapt_chunked_partition_hashtable (PartitionHashTable.cs already a member) join them (401, 317).
+    check(len(frozen['preparationInputs']) == 401 and len(frozen['preparedMembers']) == 317, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
