@@ -641,11 +641,11 @@ def patch_temp_seg7_diag(source: Path) -> None:
             '            std::error_code dir_ec;\n'
             '            const fs::path sd_dir = emuenv.vita_fs_path / "ux0" / emuenv.io.device_paths.savedata0;\n'
             '            const bool sd_exists = fs::is_directory(sd_dir, dir_ec) && !dir_ec;\n'
-            '            LOG_WARN("[DIAG-NOSPACE] type={} value_kib={} dispType={} mode={} slot={} savedata=\'{}\' savedata0=\'{}\' dir_exists={} sfo_has_max={} sfo_max=\'{}\'",\n'
+            '            LOG_WARN("[DIAG-NOSPACE] type={} value_kib={} dispType={} mode={} slot={} savedata=\'{}\' savedata0=\'{}\' dir_exists={} sfo_entries={} sfo_has_max={} sfo_max=\'{}\'",\n'
             '                static_cast<int>(sys_message->sysMsgType), sys_message->value,\n'
             '                static_cast<int>(emuenv.common_dialog.savedata.display_type), static_cast<int>(emuenv.common_dialog.savedata.mode),\n'
             '                sys_message->targetSlot.id, emuenv.io.savedata, emuenv.io.device_paths.savedata0,\n'
-            '                sd_exists, has_sfo_max, sfo_max);\n'
+            '                sd_exists, emuenv.sfo_handle.entries.size(), has_sfo_max, sfo_max);\n'
             '#if defined(VITA3K_PLATFORM_IOS)\n'
             '            LOG_WARN("[DIAG-NOSPACE-CALLS] {}", ios::diag_format_save_space());\n'
             '#endif\n'
@@ -731,6 +731,29 @@ def patch_temp_seg7_diag(source: Path) -> None:
         scene_text = scene_text.replace(old_scene, new_scene, 1)
         scene_path.write_text(scene_text, encoding='utf-8')
         print('[hinoki] patched vita3k/renderer/src/metal/scene.mm [DIAG_SEG7_METAL]')
+
+    surface_path = source / 'vita3k' / 'renderer' / 'src' / 'metal' / 'surface.mm'
+    surface_text = surface_path.read_text(encoding='utf-8')
+    if 'DIAG_SEG7_METAL' not in surface_text:
+        old_surface = (
+            '    const bool whole = start_x == 0 && start_y == 0 && surface.width == width && surface.height == height;\n'
+            '    if (whole && surface.texture != current_target)\n'
+            '        return view_of(surface, requested, swizzle);'
+        )
+        new_surface = (
+            old_surface + '\n'
+            '    // DIAG_SEG7_METAL (temporary — remove after IPA 1003)\n'
+            '    if (surface.width != width || surface.height != height) {\n'
+            '        LOG_WARN_ONCE("[DIAG-SURFTEX] subrect sample: surf={}x{} (orig={}x{}) tex={}x{} start=({},{}) cur_target={} res={}",\n'
+            '            surface.width, surface.height, surface.original_width, surface.original_height,\n'
+            '            width, height, start_x, start_y, (surface.texture == current_target) ? 1 : 0, res);\n'
+            '    }'
+        )
+        if surface_text.count(old_surface) != 1:
+            raise SystemExit('metal/surface.mm [DIAG_SEG7_METAL]: whole surface anchor not found uniquely')
+        surface_text = surface_text.replace(old_surface, new_surface, 1)
+        surface_path.write_text(surface_text, encoding='utf-8')
+        print('[hinoki] patched vita3k/renderer/src/metal/surface.mm [DIAG_SEG7_METAL]')
 
 
 def main() -> int:
