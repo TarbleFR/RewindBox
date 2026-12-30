@@ -45,6 +45,7 @@ internal sealed class MetalRenderer : IRenderer
     private long _lastColdEvictTick;
     private long _lastMemSummaryTick;
     private long _lastArchiveCheckpointTick;
+    private long _lastPauseCompactTick;
     private long _lastComputeWriteCommitTicks;
     private long _lastBufferCopyCommitTicks;
     private long _lastCounterPollTicks;
@@ -958,10 +959,37 @@ internal sealed class MetalRenderer : IRenderer
         _allocator.TrimIfConstrained(availPct >= 0 ? availPct : 25);
         try
         {
-            // One-shot LOH compaction safely during pause (never during active gameplay).
-            System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
-                System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            long nowTick = Stopwatch.GetTimestamp();
+            long prevCompact = Interlocked.Read(ref _lastPauseCompactTick);
+            bool cooldownElapsed = prevCompact == 0 || (nowTick - prevCompact) >= Stopwatch.Frequency * 60L;
+            if (cooldownElapsed)
+            {
+                ulong freeBytes = HostMemoryBudget.AvailableBytes;
+                long lohFrag = 0L;
+                try
+                {
+                    var gcInfo = GC.GetGCMemoryInfo();
+                    if (gcInfo.GenerationInfo.Length > 3)
+                    {
+                        lohFrag = gcInfo.GenerationInfo[3].FragmentationAfterBytes;
+                    }
+                }
+                catch
+                {
+                }
+                bool underPressure =
+                    (availPct >= 0 && availPct <= 12) ||
+                    (freeBytes > 0UL && freeBytes < 1024UL * 1024UL * 1024UL) ||
+                    (lohFrag >= 128L * 1024L * 1024L && (availPct < 0 || availPct <= 18));
+                if (underPressure &&
+                    Interlocked.CompareExchange(ref _lastPauseCompactTick, nowTick, prevCompact) == prevCompact)
+                {
+                    // One-shot LOH compaction safely during pause only under real pressure.
+                    System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                        System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                }
+            }
         }
         catch
         {
