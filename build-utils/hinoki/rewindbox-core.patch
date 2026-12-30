@@ -269,13 +269,3 @@ index 00000000..11111111 100644
          STUBBED("cluster size = 4096");
          ((SceIoDevInfo *)outdata)->cluster_size = 4096;
          break;
-+
-+# TEMPORARY Seg 7 diagnostic probe (remove after IPA 1003 measurement):
-+# Implemented idempotently by patch_temp_seg7_diag() in build-utils/hinoki/prepare_source.py.
-+# Covers:
-+#   - vita3k/modules/SceAppUtil/SceAppUtil.cpp (DIAG_SEG7_APPUTIL)
-+#   - vita3k/modules/SceDriverUser/SceAppMgrUser.cpp (DIAG_SEG7_APPMGR)
-+#   - vita3k/modules/SceLibKernel/SceLibKernel.cpp (DIAG_SEG7_KERNEL)
-+#   - vita3k/modules/SceCommonDialog/SceCommonDialog.cpp (DIAG_SEG7_DIALOG)
-+#   - vita3k/renderer/src/metal/present.mm (DIAG_SEG7_METAL)
-+#   - vita3k/renderer/src/metal/scene.mm (DIAG_SEG7_METAL)
