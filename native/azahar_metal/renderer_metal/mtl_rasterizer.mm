@@ -5168,6 +5168,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     PassLoadOverrides load_overrides{};
     bool subrect_pinned_discard = false;
+    bool subrect_clean_overwrite = false;
     if (!shadow_rendering && (color_surf || depth_surf)) {
         const auto& ds = pipeline_info.state.depth_stencil;
         using CF = Pica::FramebufferRegs::CompareFunc;
@@ -5242,7 +5243,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 if (starting_new_pass) {
                     if (can_discard_color && check_cov_cached(color_surf, color_lvl)) {
                         load_overrides.discard_color_load = true;
-                    } else if (can_discard_color && color_surf && color_surf->IsPinned() &&
+                    } else if (can_discard_color && color_surf &&
                                color_lvl == 0u && color_surf->levels == 1u &&
                                !color_surf->IsCustom() &&
                                color_surf->texture_type == VideoCore::TextureType::Texture2D &&
@@ -5262,8 +5263,12 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                EvaluateFullscreenQuadCoverage(
                                    is_indexed, scissor.right, scissor.top,
                                    pipeline_info.dynamic_info.depth_clamp)) {
-                        load_overrides.discard_color_load = true;
-                        subrect_pinned_discard = true;
+                        if (color_surf->IsPinned()) {
+                            load_overrides.discard_color_load = true;
+                            subrect_pinned_discard = true;
+                        } else {
+                            subrect_clean_overwrite = true;
+                        }
                     }
                     if (can_discard_depth && check_cov_cached(depth_surf, depth_lvl)) {
                         load_overrides.discard_depth_load = true;
@@ -5396,6 +5401,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             if (!shadow_rendering &&
                 (color_surf->HasPendingClear() || load_overrides.discard_color_load)) {
                 color_surf->ClearPartialFallback();
+                color_surf->NoteFullClearWrite();
+            } else if (!shadow_rendering && subrect_clean_overwrite) {
                 color_surf->NoteFullClearWrite();
             } else {
                 if (color_surf->HasPartialFallback() &&
