@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 52824094933,
-  "job": 163516936749,
+  "run": 52864295813,
+  "job": 163653443359,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18271906481,
-  "name": "DesmumeMetalCore-a664c13b07334f8ad05f56bba6b8bed68e43341c",
-  "bytes": 1811081,
-  "sha256": "4ee9cbafdfdf2a38f193d56e62fb5c4853f29fbcfbd00183999e06e1349d1154",
-  "expiresAt": "2027-01-13T19:35:34Z",
+  "artifact": 18288900488,
+  "name": "DesmumeMetalCore-c3d3633f6dbef1d24a5b3e4de4d010faf96402ec",
+  "bytes": 1814018,
+  "sha256": "0f4cf869a616832f990bc5ee50f65ead1e3bef918c5d676b5281052c9f9c9b56",
+  "expiresAt": "2027-01-13T23:47:26Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "f6412571f65397afef421061e8a7d4072a4f13d93a0051806482e7cf171b8292",
-      "bytes": 5230968
+      "sha256": "478de9c86ee9c4ec461a82395d876ab7c3de972614ab72a5570c0263fdb08e37",
+      "bytes": 5230936
     }
   },
   "metallib": {
-    "sha256": "a33d3d5b8cc0ccd6de086bbed8ccbbeb49ea272a43864b993f1e46f169e84a30",
-    "bytes": 703007
+    "sha256": "14123be7db236dcc524b1b4d87f74cfc8cf00da1382935e1f1aba2c38fd27e6e",
+    "bytes": 704527
   },
-  "packagedFingerprint": "ba74059ffa32363e3ddece2380f9db366f820ea55ecdd50b4959a9613d67fa04",
+  "packagedFingerprint": "98946024321e1dcb8064444178418c5c2ecb830c89e40e9acc232735b27fa7da",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 52786206801,
-    "artifact": 18254972950,
-    "packagedFingerprint": "7f5947ef8c777f6860776a6ff70dfde3ad338d1942b8ab09c8bf9862c320aba5",
-    "reason": "W-buffer MXAO nearFade fix, per-game Metal3DGameProfile, and DQM Joker shadow/wall/halo/torch fixes"
+    "run": 52824094933,
+    "artifact": 18271906481,
+    "packagedFingerprint": "ba74059ffa32363e3ddece2380f9db366f820ea55ecdd50b4959a9613d67fa04",
+    "reason": "DQM Joker: block emissive lamp halo shadows, remove noisy depth/area cliffs and stalactite artifacts, upgrade shadow precision (2048, tight frustum, slope bias, 5-tap PCF)"
   }
 }
