@@ -1226,9 +1226,7 @@ public:
             const bool isFarSkybox = (avgNdcZ >= 0.99999f);
             const bool isScene3D = !isShadow && !isWireframe && !isNearHudOverlay && !isFarSkybox;
             const bool isStrongAlpha = (poly.attribute.Alpha >= 24u);
-            const bool isReceiver = isScene3D && (!isTranslucent || isStrongAlpha);
             const bool isShadowCaster = isScene3D && !isTranslucent;
-            const bool isTranslucentCaster = isScene3D && isTranslucent && isStrongAlpha;
 
             id<MTLTexture> tex = whiteTex_;
             bool texIsOpaque = true;
@@ -1279,19 +1277,6 @@ public:
                  poly.texParam.PackedFormat == TEXMODE_4X4 ||
                  poly.texParam.PackedFormat == TEXMODE_16BPP);
 
-            const uint32_t polyFlags =
-                (uint32_t(poly.attribute.PolygonID & 0x3Fu) << 0u) |
-                (uint32_t(poly.attribute.Mode & 0x03u) << 6u) |
-                (polyEnableTex ? (1u << 8u) : 0u) |
-                (poly.attribute.Fog_Enable ? (1u << 9u) : 0u) |
-                (isWireframe ? (1u << 10u) : 0u) |
-                (poly.attribute.DepthEqualTest_Enable ? (1u << 11u) : 0u) |
-                (singleBitAlpha ? (1u << 12u) : 0u) |
-                (wrapS << 15u) |
-                (wrapT << 17u) |
-                (isReceiver ? (1u << 20u) : 0u) |
-                ((cullMode == 3u) ? (1u << 21u) : 0u);
-
             const uint32_t polyAlpha8 =
                 isWireframe ? 255u : std::min<uint32_t>(255u, uint32_t(float(poly.attribute.Alpha) * k31To255 + 0.5f));
             const uint32_t alphaShift = polyAlpha8 << 24u;
@@ -1309,6 +1294,31 @@ public:
                     polyMinC = std::min(polyMinC, std::min(r8, std::min(g8, b8)));
                 }
             }
+            const uint32_t texAvgL = texLumaStats & 0xFFu;
+            const uint32_t texDarkQ = (texLumaStats >> 8u) & 0xFFu;
+            const uint32_t texBrightQ = (texLumaStats >> 24u) & 0xFFu;
+            const bool isEmissiveGlowQuad =
+                (activeGameProfile_ == METAL3D_GAME_PROFILE_DQM_JOKER) &&
+                canSuppressBlobs && isScene3D && isTranslucent && !depthWrite && blend &&
+                (vCount <= 8) && (polyMaxC >= 160u) &&
+                (polyEnableTex
+                     ? (!texIsOpaque && texAvgL >= 155u && texBrightQ >= 155u && texDarkQ <= 40u)
+                     : (polyMaxC >= 200u && polyMinC >= 100u));
+            const bool isReceiver = isScene3D && (!isTranslucent || isStrongAlpha) && !isEmissiveGlowQuad;
+            const bool isTranslucentCaster = isScene3D && isTranslucent && isStrongAlpha && !isEmissiveGlowQuad;
+
+            const uint32_t polyFlags =
+                (uint32_t(poly.attribute.PolygonID & 0x3Fu) << 0u) |
+                (uint32_t(poly.attribute.Mode & 0x03u) << 6u) |
+                (polyEnableTex ? (1u << 8u) : 0u) |
+                (poly.attribute.Fog_Enable ? (1u << 9u) : 0u) |
+                (isWireframe ? (1u << 10u) : 0u) |
+                (poly.attribute.DepthEqualTest_Enable ? (1u << 11u) : 0u) |
+                (singleBitAlpha ? (1u << 12u) : 0u) |
+                (wrapS << 15u) |
+                (wrapT << 17u) |
+                (isReceiver ? (1u << 20u) : 0u) |
+                ((cullMode == 3u) ? (1u << 21u) : 0u);
             const uint32_t polyChroma = (polyMaxC >= polyMinC) ? (polyMaxC - polyMinC) : 0u;
             if (canSuppressBlobs && isShadow && polyID != 0u) {
                 hasShadowVolumeThisFrame_ = true;
