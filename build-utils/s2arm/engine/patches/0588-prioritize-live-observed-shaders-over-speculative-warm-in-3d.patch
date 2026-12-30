@@ -1,0 +1,121 @@
+RewindBox (patch 0588): prioritize live observed shaders over speculative warm_task() rows in active 3D
+
+Seg 110 (Fire Emblem 04007EF01F8AE000, IPA 1002): at thermal=0 in active 3D, warm_task()
+(0482) had singleLane=0, allowing speculative promoted g_wu_q rows (front_moved=1,455..1,743)
+to occupy both g_observed serial queues with 2.8-3.7 s compiles (F900: 6 shaders = 16.66 s,
+front_taken frozen at 1092->1093->1108 for 600 frames). Live first-draw skipped shaders waited
+61-205 frames behind speculative work (6,712 draws_skipped_shlib across F1200/F1500, 74
+blocked_frame_limit, F980 690.5 ms sync compile on submit).
+- Track live rb_observed_shader_load() calls with strict 1:1 _Atomic g_rb_live_obs_shaders.
+- Yield speculative g_wu_q admission in warm_pick_row() during active 3D while live observed
+  shaders are active, waking g_spec_gate when the counter returns to 0.
+- Keep warm_task() strictly on lane 0 during active 3D at any thermal state so live draws
+  retain lane 1, and do not steal the active-3D scene MSL slot while live shaders wait.
+- Preserves t_nvn_warmbump.m --fair-registered (active3d=0, live=0).
+- Opt-out: S2A_RB_LIVE_OBS_PRIORITY=0.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index e6e633c..f3d42ab 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -21730,6 +21730,21 @@ static NSMutableSet<NSString *> *g_rb_observed_shaders; // g_shpre_mu
+ static NSMutableSet<NSString *> *g_rb_sh_failed; // g_shpre_mu (patch 0521)
+ // Shared by the two observed lanes and the exact sibling of a cold draw.
+ static _Atomic int g_rb_obs_msl_active;
++// RewindBox (patch 0588): count live first-draw observed shader loads in flight so
++// speculative warm_task() rows yield lane 1 and the single active-3D scene MSL slot
++// to real on-screen skipped draws (Seg 110: 6,712 draws_skipped_shlib, F980 690.5 ms).
++// Opt-out: S2A_RB_LIVE_OBS_PRIORITY=0.
++static _Atomic unsigned g_rb_live_obs_shaders;
++static int rb_live_obs_priority_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_LIVE_OBS_PRIORITY");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static int rb_scene_msl_cap(void) {
+     // RewindBox (patch 0462 / 0539 / 0577 / 0587): cap active-3D urgent observed compiles
+     // strictly at 1 (preventing 2+ concurrent MTLCompilerService compiles from throttling
+@@ -21778,6 +21793,7 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+     }
+     if (!g_rb_observed_shaders) g_rb_observed_shaders = [NSMutableSet set];
+     [g_rb_observed_shaders addObject:identity];
++    atomic_fetch_add_explicit(&g_rb_live_obs_shaders, 1u, memory_order_relaxed);
+     dispatch_block_t build = ^{
+         BOOL need = !nvn_be_stopping();
+         if (need && fixOn) {
+@@ -21834,7 +21850,9 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+             if (!g_rb_sh_failed) g_rb_sh_failed = [NSMutableSet set];
+             if (g_rb_sh_failed.count < 512) [g_rb_sh_failed addObject:identity];
+         }
++        BOOL wake_spec = atomic_fetch_sub_explicit(&g_rb_live_obs_shaders, 1u, memory_order_acq_rel) == 1u;
+         os_unfair_lock_unlock(&g_shpre_mu);
++        if (wake_spec) rb_spec_wake(&g_spec_gate);
+     };
+     if (on_worker && rb_pacing_setting(&g_rb_urgent_continue,"S2A_RB_URGENT_CONTINUATION")) {
+         // The translation already occupies an observed slot. Complete its library
+@@ -21844,8 +21862,13 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+         return 1;
+     }
+     int accepted = rb_observed_enqueue(build);
+-    if (!accepted) [g_rb_observed_shaders removeObject:identity];
++    BOOL wake_spec = NO;
++    if (!accepted) {
++        [g_rb_observed_shaders removeObject:identity];
++        wake_spec = atomic_fetch_sub_explicit(&g_rb_live_obs_shaders, 1u, memory_order_acq_rel) == 1u;
++    }
+     os_unfair_lock_unlock(&g_shpre_mu);
++    if (wake_spec) rb_spec_wake(&g_spec_gate);
+     return accepted;
+ }
+ static int rb_observed_shader(NSString *key, int stage, int depth) {
+@@ -22846,7 +22869,9 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         BOOL fairUrgentBusy = background && !required && rb_warm_fair_floor && rb_cached_thermal() >= 1 &&
+             (atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire) || rb_disk_observed_busy() ||
+              atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) > 0);
+-        if (registered && !fairUrgentBusy && g_wu_q.count) {
++        BOOL liveObsYield = background && !required && active3d && rb_live_obs_priority_on() &&
++            atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0;
++        if (registered && !fairUrgentBusy && !liveObsYield && g_wu_q.count) {
+             i = g_wu_q.firstObject.longValue;
+             [g_wu_q removeObjectAtIndex:0];
+         }
+@@ -22881,7 +22906,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         if (seriousIdleSf) menuDrainEnd = sfAllEnd;
+         BOOL seriousPark3d = active3d && rb_cached_thermal() >= 2 && rb_active3d_serious_guard_on();
+         BOOL pauseBulk = background && !required && i < 0 && active3d &&
+-            (!g_wu_q.count || seriousPark3d) && !rb_ref_path() && !ecoreWarmOk && !menuShaderDrainOk &&
++            (!g_wu_q.count || seriousPark3d || liveObsYield) && !rb_ref_path() && !ecoreWarmOk && !menuShaderDrainOk &&
+             (rb_warm_pause_3d_on() ||
+              (!atomic_load_explicit(&g_rb_next_row,memory_order_relaxed) &&
+               !atomic_load_explicit(&g_rb_draw_route_pending,memory_order_relaxed) &&
+@@ -23083,16 +23108,22 @@ static void warm_task(WarmTask *t) {
+     // ordering. Only the background owner of this row waits. Even when all
+     // observed slots are busy, preserve the two active compiler limit.
+     dispatch_semaphore_t done = dispatch_semaphore_create(0);
+-    // RewindBox (patch 0482): cap promoted prewarm rows to a single observed P-core lane
+-    // during Fair+ active 3D gameplay (matching rb_observed_enqueue under Serious heat).
++    // RewindBox (patch 0482 / 0588): cap promoted prewarm rows strictly to lane 0 during
++    // active 3D at any thermal state so live rb_observed_shader_load() draws keep lane 1 free,
++    // and skip claiming the single active-3D scene MSL slot while live observed shaders wait.
++    BOOL active3d = (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) != 0;
+     int singleLane = rb_active3d_serious() ||
+-        ((rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) && rb_cached_thermal() >= 1);
++        (active3d && (rb_live_obs_priority_on() || rb_cached_thermal() >= 1));
+     if (rb_observed_admit_ex(&g_observed, ^{
+         if (!nvn_be_stopping() && !dm_gfx_session_stopping()) {
+             int prev_urgent = t_rb_msl_urgent;
+             int prev_scene_claimed = t_rb_scene_msl_claimed;
+             const int maxTh = rb_bind_serious_on() ? 2 : 1;
++            BOOL blockActive3d = (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) != 0;
++            BOOL liveWaiting = blockActive3d && rb_live_obs_priority_on() &&
++                atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0;
+             int claimed = rb_observed_promoted_fix_on() && !prev_urgent &&
++                !liveWaiting &&
+                 rb_cached_thermal() <= maxTh &&
+                 !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) &&
+                 rb_claim_scene_msl();
