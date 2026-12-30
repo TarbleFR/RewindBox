@@ -71,8 +71,9 @@
   [super viewDidLoad];
   self.view.backgroundColor = [UIColor colorWithRed:0.09 green:0.10 blue:0.13 alpha:0.98];
 
-  UIScrollView* scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
-  scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  UIScrollView* scroll = [[UIScrollView alloc] init];
+  scroll.translatesAutoresizingMaskIntoConstraints = NO;
+  scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentAlways;
   [self.view addSubview:scroll];
 
   UIStackView* stack = [[UIStackView alloc] init];
@@ -81,10 +82,15 @@
   stack.translatesAutoresizingMaskIntoConstraints = NO;
   [scroll addSubview:stack];
 
+  UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
   [NSLayoutConstraint activateConstraints:@[
+    [scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+    [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+    [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+    [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:24],
-    [stack.leadingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.leadingAnchor constant:20],
-    [stack.trailingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-20],
+    [stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+    [stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
     [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-28],
   ]];
 
