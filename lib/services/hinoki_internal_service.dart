@@ -110,16 +110,41 @@ abstract final class HinokiInternalService {
     var written = 0;
     for (final app in apps) {
       if (app.titleId.isEmpty) continue;
-      final safeName = (app.title.isEmpty ? app.titleId : app.title)
+      final rawName = app.title.isEmpty ? app.titleId : app.title;
+      final safeName = rawName
+          .replaceAll(RegExp(r'[\r\n\t]+'), ' ')
           .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+          .replaceAll(RegExp(r'\s+'), ' ')
           .trim();
-      final stub = File(path.join(gamesDir.path, '$safeName [${app.titleId}].psvita'));
+      final effectiveName = safeName.isEmpty ? app.titleId : safeName;
+      final stub = File(
+        path.join(gamesDir.path, '$effectiveName [${app.titleId}].psvita'),
+      );
       if (!await stub.exists() || (await stub.readAsString()).trim() != app.titleId) {
         await stub.writeAsString('${app.titleId}\n');
         written++;
       }
     }
+    _log.i(
+      'Hinoki syncInstalledTitles: ${apps.length} app(s), $written stub(s) updated in ${gamesDir.path}',
+    );
     return written;
+  }
+
+  /// Returns true when `Documents/Hinoki/Games` already contains at least one
+  /// `.psvita` stub or `.vpk` package on disk (pure filesystem check, no core load).
+  static Future<bool> hasDiskGameEntries() async {
+    final dir = await gamesDirectory();
+    if (!await dir.exists()) return false;
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is File) {
+        final lower = entity.path.toLowerCase();
+        if (lower.endsWith('.psvita') || lower.endsWith('.vpk')) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   static Future<HinokiInstallResult?> installFirmware() =>

@@ -4,6 +4,7 @@ import 'package:armsx2_internal_bridge/armsx2_internal_bridge.dart';
 import 'package:azahar_metal_internal_bridge/azahar_metal_internal_bridge.dart';
 import 'package:beetle_metal_internal_bridge/beetle_metal_internal_bridge.dart';
 import 'package:desmume_metal_internal_bridge/desmume_metal_internal_bridge.dart';
+import 'package:hinoki_internal_bridge/hinoki_internal_bridge.dart';
 import 'package:mupen_metal_internal_bridge/mupen_metal_internal_bridge.dart';
 import 'package:libretro_internal_bridge/libretro_internal_bridge.dart';
 import 'package:xenia_internal_bridge/xenia_internal_bridge.dart';
@@ -378,6 +379,24 @@ class GameLaunchManager extends ChangeNotifier with WidgetsBindingObserver {
         }
       });
       _log.i('[GameLaunchManager] XeniOS uses native session-end monitoring.');
+      return;
+    }
+
+    if (Platform.isIOS && emulatorExe == 'ios_hinoki_internal') {
+      _embeddedSessionSubscription = HinokiInternalBridge.sessionEvents.listen((
+        event,
+      ) {
+        final kind = event['event'];
+        if (kind != 'ended' && kind != 'stopped' && kind != 'error') return;
+        if (current()) {
+          _log.i(
+            '[GameLaunchManager] Hinoki native session ended: '
+            '${event['reason'] ?? kind}',
+          );
+          _triggerClose();
+        }
+      });
+      _log.i('[GameLaunchManager] Hinoki uses native session-end monitoring.');
       return;
     }
 

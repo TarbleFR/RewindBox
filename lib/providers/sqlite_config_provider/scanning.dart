@@ -660,12 +660,16 @@ extension SqliteConfigScanning on SqliteConfigProvider {
 
   /// Refreshes only the PS Vita (Hinoki) playlist: syncs installed titles
   /// from `Hinoki/Vita/ux0/app` into `Hinoki/Games` stubs, then scans `vita`.
-  Future<void> refreshHinokiInternalLibrary() async {
+  Future<void> refreshHinokiInternalLibrary({bool syncCore = true}) async {
     if (!Platform.isIOS) {
       throw StateError('Embedded Hinoki refresh is available on iOS only.');
     }
     await HinokiInternalService.ensureLayout();
-    await HinokiInternalService.syncInstalledTitles();
+    ConfigService.linkedHinokiGameFolderPath =
+        (await HinokiInternalService.gamesDirectory()).path;
+    if (syncCore) {
+      await HinokiInternalService.syncInstalledTitles();
+    }
     if (_availableSystems.isEmpty) await _loadAvailableSystems();
     final system = _availableSystems.firstWhere(
       (candidate) =>
@@ -680,6 +684,15 @@ extension SqliteConfigScanning on SqliteConfigProvider {
     await _refreshDetectedSystemsFromDatabase();
     _sortDetectedSystems();
     _notify();
+  }
+
+  /// Indexes existing `.psvita`/`.vpk` entries from `Documents/Hinoki/Games`
+  /// when SQLite still shows an empty PS Vita library (no HinokiCore load).
+  Future<bool> syncHinokiDiskLibraryIfNeeded() async {
+    if (!Platform.isIOS) return false;
+    if (!await HinokiInternalService.hasDiskGameEntries()) return false;
+    await refreshHinokiInternalLibrary(syncCore: false);
+    return true;
   }
 
   /// Refreshes only the Xbox 360 playlist: RewindBox's Files-visible
@@ -842,8 +855,10 @@ extension SqliteConfigScanning on SqliteConfigProvider {
         ];
       } else if (isHinokiInternalSystem) {
         // Synced PS Vita stubs, then the user's own vita library folders.
+        final gamesPath = (await HinokiInternalService.gamesDirectory()).path;
+        ConfigService.linkedHinokiGameFolderPath = gamesPath;
         nativeScanRoots = <String>[
-          (await HinokiInternalService.gamesDirectory()).path,
+          gamesPath,
           ..._config.romFolders,
         ];
       } else if (isS2ArmInternalSystem) {

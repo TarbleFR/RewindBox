@@ -1260,7 +1260,9 @@ class _SystemGamesListState extends State<SystemGamesList> {
         },
         onLibraryChanged: () async {
           if (!mounted) return;
-          await context.read<SqliteConfigProvider>().refreshHinokiInternalLibrary();
+          await context
+              .read<SqliteConfigProvider>()
+              .refreshHinokiInternalLibrary(syncCore: false);
           if (mounted) await _loadGames();
         },
       );

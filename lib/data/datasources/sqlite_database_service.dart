@@ -164,6 +164,10 @@ class SqliteDatabaseService {
     if (Platform.isIOS && system.folderName.toLowerCase() == 'switch2') {
       validExtensionsSet.add('npdm');
     }
+    // The embedded Hinoki (PS Vita) playlist scans `.psvita` stubs and `.vpk` packages.
+    if (Platform.isIOS && system.folderName.toLowerCase() == 'vita') {
+      validExtensionsSet.addAll(const <String>['psvita', 'vpk']);
+    }
 
     return await Future.any([
       _performSystemScan(
@@ -248,7 +252,17 @@ class SqliteDatabaseService {
           system.folderName.toLowerCase() == 'switch2' &&
           s2armGameDir != null &&
           path.normalize(romFolder) == path.normalize(s2armGameDir);
-      if (isDirectArmsx2Ps2Root || isDirectXeniaRoot || isDirectS2ArmRoot) {
+      // Likewise the PS Vita playlist's own Hinoki/Games root.
+      final hinokiGameDir = ConfigService.linkedHinokiGameFolderPath;
+      final isDirectHinokiRoot =
+          Platform.isIOS &&
+          system.folderName.toLowerCase() == 'vita' &&
+          hinokiGameDir != null &&
+          path.normalize(romFolder) == path.normalize(hinokiGameDir);
+      if (isDirectArmsx2Ps2Root ||
+          isDirectXeniaRoot ||
+          isDirectS2ArmRoot ||
+          isDirectHinokiRoot) {
         scanTargets.add((
           dirPath: romFolder,
           canonicalPath: await _canonicalScanPath(romFolder, useSaf: false),

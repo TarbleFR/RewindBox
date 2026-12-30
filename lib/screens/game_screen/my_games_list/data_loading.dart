@@ -89,8 +89,19 @@ extension _DataLoading on _SystemGamesListState {
     }
 
     try {
-      final games = await GameService.loadGamesForSystem(widget.system);
+      var games = await GameService.loadGamesForSystem(widget.system);
       if (!mounted) return;
+
+      if (_isHinokiLibrary && games.isEmpty && isInitialLoad) {
+        final synced = await context
+            .read<SqliteConfigProvider>()
+            .syncHinokiDiskLibraryIfNeeded();
+        if (!mounted) return;
+        if (synced) {
+          games = await GameService.loadGamesForSystem(widget.system);
+          if (!mounted) return;
+        }
+      }
 
       _SystemGamesListState._log.i(
         'SystemGamesList: Loaded ${games.length} games for ${widget.system.folderName}',

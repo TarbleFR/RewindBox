@@ -240,6 +240,8 @@ class _DuplicateGamesScreenState extends State<DuplicateGamesScreen>
           await configProvider.refreshXeniaInternalLibrary();
         } else if (sys == 'switch2') {
           await configProvider.refreshS2ArmInternalLibrary();
+        } else if (sys == 'vita') {
+          await configProvider.refreshHinokiInternalLibrary();
         }
       } catch (_) {
         // Best-effort refresh; loadDatabase() still synchronizes SQLite state.
