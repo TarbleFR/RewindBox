@@ -158,7 +158,6 @@ void Metal4RecordRenderPassDetails(Metal4RenderPassKind kind, u32 fbfetch_draws,
                                    u32 alpha_discard_draws);
 void Metal4RecordAlphaDiscardKind(u32 tex_draws, u32 ras_draws, u32 other_draws);
 void Metal4RecordUberDraws(u32 uber_draws);
-void Metal4RecordBtchFlush(u32 taps);
 void Metal4RecordHalfTexShaderCompile(bool ok, bool had_warn);
 bool Metal4RaceTraceActive();
 void Metal4RaceTraceLog(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -1271,9 +1270,6 @@ struct Metal4ContextState
   std::atomic<u64> stats_ad_ras{0};
   std::atomic<u64> stats_ad_other{0};
   std::atomic<u64> stats_dc_uber{0};
-  std::atomic<u64> stats_btch_flushes{0};
-  std::atomic<u64> stats_btch_taps{0};
-  std::atomic<int> stats_btch_last_rej{0};
   std::atomic<u64> stats_half_tex_ok{0};
   std::atomic<u64> stats_half_tex_warn{0};
   std::atomic<u64> stats_half_tex_fail{0};
@@ -1538,12 +1534,6 @@ uint32_t neostation_dolphin_race_trace_gen(void)
 }
 
 extern "C" __attribute__((visibility("default")))
-void neostation_dolphin_record_btch_rej(int code)
-{
-  GetMetal4().stats_btch_last_rej.store(code, std::memory_order_relaxed);
-}
-
-extern "C" __attribute__((visibility("default")))
 void neostation_dolphin_metal4_summary_line(char* out_buf, size_t out_cap)
 {
   if (!out_buf || out_cap == 0)
@@ -1558,19 +1548,15 @@ void neostation_dolphin_metal4_summary_line(char* out_buf, size_t out_cap)
   const u64 aot_init_fail = ctx.stats_aot_init_failed.load(std::memory_order_relaxed);
   const u64 lib_hit = ctx.stats_msl_lib_hits.load(std::memory_order_relaxed);
   const u64 lib_cmp = ctx.stats_msl_lib_compiles.load(std::memory_order_relaxed);
-  const u64 btch_fl = ctx.stats_btch_flushes.load(std::memory_order_relaxed);
-  const u64 btch_tp = ctx.stats_btch_taps.load(std::memory_order_relaxed);
-  const int btch_rej = ctx.stats_btch_last_rej.load(std::memory_order_relaxed);
   std::snprintf(
       out_buf, out_cap,
       "aot[hit=%llu miss=%llu add=%llu save=%llu libH=%llu libC=%llu "
-      "init[ok=%llu kb=%llu fail=%llu]] btch[flushes=%llu taps=%llu last_rej=%d]",
+      "init[ok=%llu kb=%llu fail=%llu]]",
       static_cast<unsigned long long>(aot_hit), static_cast<unsigned long long>(aot_miss),
       static_cast<unsigned long long>(aot_add), static_cast<unsigned long long>(aot_save),
       static_cast<unsigned long long>(lib_hit), static_cast<unsigned long long>(lib_cmp),
       static_cast<unsigned long long>(aot_init_ok), static_cast<unsigned long long>(aot_init_kb),
-      static_cast<unsigned long long>(aot_init_fail), static_cast<unsigned long long>(btch_fl),
-      static_cast<unsigned long long>(btch_tp), btch_rej);
+      static_cast<unsigned long long>(aot_init_fail));
 }
 
 extern "C" __attribute__((visibility("default")))
@@ -1792,9 +1778,6 @@ void EmitRaceTraceAndClear(Metal4ContextState& ctx)
   const u64 aot_init_fail = ctx.stats_aot_init_failed.load(std::memory_order_relaxed);
   const u64 lib_hit = ctx.stats_msl_lib_hits.load(std::memory_order_relaxed);
   const u64 lib_cmp = ctx.stats_msl_lib_compiles.load(std::memory_order_relaxed);
-  const u64 btch_fl = ctx.stats_btch_flushes.load(std::memory_order_relaxed);
-  const u64 btch_tp = ctx.stats_btch_taps.load(std::memory_order_relaxed);
-  const int btch_rej = ctx.stats_btch_last_rej.load(std::memory_order_relaxed);
   std::string payload;
   payload.reserve(entries.size() * 144u + 448u);
   char hdr[448];
@@ -1802,7 +1785,7 @@ void EmitRaceTraceAndClear(Metal4ContextState& ctx)
       hdr, sizeof(hdr),
       "META frame=%llu sum_ms=%.2f halfTex[ok=%llu warn=%llu fail=%llu] "
       "aot[hit=%llu miss=%llu add=%llu save=%llu libH=%llu libC=%llu "
-      "init[ok=%llu kb=%llu fail=%llu]] btch[flushes=%llu taps=%llu last_rej=%d]\n",
+      "init[ok=%llu kb=%llu fail=%llu]]\n",
       static_cast<unsigned long long>(frame_id), sum_us / 1000.0,
       static_cast<unsigned long long>(ht_ok), static_cast<unsigned long long>(ht_warn),
       static_cast<unsigned long long>(ht_fail), static_cast<unsigned long long>(aot_hit),
@@ -1810,8 +1793,7 @@ void EmitRaceTraceAndClear(Metal4ContextState& ctx)
       static_cast<unsigned long long>(aot_save), static_cast<unsigned long long>(lib_hit),
       static_cast<unsigned long long>(lib_cmp), static_cast<unsigned long long>(aot_init_ok),
       static_cast<unsigned long long>(aot_init_kb),
-      static_cast<unsigned long long>(aot_init_fail), static_cast<unsigned long long>(btch_fl),
-      static_cast<unsigned long long>(btch_tp), btch_rej);
+      static_cast<unsigned long long>(aot_init_fail));
   if (hn > 0)
     payload.append(hdr, static_cast<size_t>(std::min<int>(hn, static_cast<int>(sizeof(hdr) - 1))));
   char ms_buf[32];
@@ -1834,13 +1816,6 @@ void EmitRaceTraceAndClear(Metal4ContextState& ctx)
   neostation_dolphin_log_diagnostic("efb.race_frame_trace", payload.c_str());
 }
 }  // namespace
-
-void Metal::Metal4RecordBtchFlush(u32 taps)
-{
-  auto& ctx = GetMetal4();
-  ctx.stats_btch_flushes.fetch_add(1, std::memory_order_relaxed);
-  ctx.stats_btch_taps.fetch_add(static_cast<u64>(taps), std::memory_order_relaxed);
-}
 
 bool Metal::Metal4RaceTraceActive()
 {
@@ -2185,9 +2160,6 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.stats_ad_ras.store(0, std::memory_order_relaxed);
       ctx.stats_ad_other.store(0, std::memory_order_relaxed);
       ctx.stats_dc_uber.store(0, std::memory_order_relaxed);
-      ctx.stats_btch_flushes.store(0, std::memory_order_relaxed);
-      ctx.stats_btch_taps.store(0, std::memory_order_relaxed);
-      ctx.stats_btch_last_rej.store(0, std::memory_order_relaxed);
       ctx.stats_half_tex_ok.store(0, std::memory_order_relaxed);
       ctx.stats_half_tex_warn.store(0, std::memory_order_relaxed);
       ctx.stats_half_tex_fail.store(0, std::memory_order_relaxed);
@@ -2354,9 +2326,6 @@ void Metal::Metal4Shutdown()
     ctx.race_trace_consec = 0;
     ctx.race_trace_wait_frames = 0;
     ctx.race_trace_cooldown_frames = 0;
-    ctx.stats_btch_flushes.store(0, std::memory_order_relaxed);
-    ctx.stats_btch_taps.store(0, std::memory_order_relaxed);
-    ctx.stats_btch_last_rej.store(0, std::memory_order_relaxed);
     {
       std::lock_guard<std::mutex> lk(ctx.race_trace_mtx);
       ctx.race_trace_entries.clear();
