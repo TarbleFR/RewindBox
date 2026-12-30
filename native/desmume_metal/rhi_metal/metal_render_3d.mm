@@ -4284,6 +4284,10 @@ private:
             bool isAxisAlignedQuad = false;
             float avgW = 0.0f;
             float avgD = 0.0f;
+            float minNx = 1.0f;
+            float maxNx = -1.0f;
+            float minNy = 1.0f;
+            float maxNy = -1.0f;
             uint32_t validV = 0u;
             uint32_t geomV = 0u;
         };
@@ -4291,7 +4295,7 @@ private:
         size_t nonFlatValidVerts = 0u;
         for (size_t bi = 0u; bi < batches_.size(); ++bi) {
             const DrawBatch& b = batches_[bi];
-            if (!b.isShadowCaster || b.wireframe) continue;
+            if ((!b.isShadowCaster && !b.isTranslucent) || b.wireframe || b.isShadow || b.blobShadowCandidate) continue;
             BatchProjMeta& bm = batchMeta[bi];
             float minBw = 1e30f, maxBw = -1e30f;
             float minBd = 1e30f, maxBd = -1e30f;
@@ -4321,6 +4325,10 @@ private:
             if (bm.geomV > 0u) {
                 bm.avgW = float(sumBw / double(bm.geomV));
                 bm.avgD = float(sumBd / double(bm.geomV));
+                bm.minNx = minNx;
+                bm.maxNx = maxNx;
+                bm.minNy = minNy;
+                bm.maxNy = maxNy;
                 bool isScreenFacing = false;
                 if (bm.geomV >= 3u &&
                     (maxBw - minBw) <= std::max(maxBw * 1e-4f, 1e-5f) &&
@@ -4349,7 +4357,7 @@ private:
                     isScreenFacing = hasNonDegTri && allTrisScreen;
                 }
                 bm.isFlatConstW = isScreenFacing;
-                if (!bm.isFlatConstW) {
+                if (!bm.isFlatConstW && b.isShadowCaster) {
                     nonFlatValidVerts += bm.validV;
                 }
                 if (activeVisualTheme_ == 4u && bm.isFlatConstW && (b.vertexCount % 3u) == 0u && b.vertexCount >= 6u) {
@@ -4623,7 +4631,7 @@ private:
                         sumNz += double(nz);
                         cnt++;
                     }
-                    if (cnt < 3u || (maxW - minW) > maxW * 0.0025f) continue;
+                    if (cnt < 3u || (maxW - minW) > maxW * 0.010f) continue;
                     const float dx = 1.333333f * (maxNx - minNx);
                     const float dy = maxNy - minNy;
                     const float dz = maxNz - minNz;
@@ -5042,11 +5050,13 @@ private:
         }
         if (activeVisualTheme_ == 4u && !has3DGroundFloor_ && backdropTileBatchesThisFrame_ >= 4u) {
             double areaSum = 0.0;
-            double coveredArea = 0.0;
+            double borderAreaSum = 0.0;
             double wLuma = 0.0;
             double wDark = 0.0;
             double wBlack = 0.0;
+            double wBorderBlack = 0.0;
             double wBright = 0.0;
+            uint8_t covGrid[16u * 12u] = {};
             for (size_t bi = 0u; bi < batches_.size(); ++bi) {
                 const DrawBatch& b = batches_[bi];
                 if (b.vertexCount < 3u) continue;
@@ -5055,40 +5065,68 @@ private:
                     (batchMeta[bi].isFlatConstW && batchMeta[bi].isAxisAlignedQuad &&
                      !b.wireframe && !b.isShadow && !b.blobShadowCandidate);
                 if (!isFlatTile) continue;
-                float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
-                const uint32_t end = b.firstVertex + b.vertexCount;
-                for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
-                    const float iw = 1.0f / std::max(std::fabs(clipPos[vi].w), 1e-4f);
-                    const float nx = std::clamp(clipPos[vi].x * iw, -1.0f, 1.0f);
-                    const float ny = std::clamp(clipPos[vi].y * iw, -1.0f, 1.0f);
-                    minX = std::min(minX, nx); maxX = std::max(maxX, nx);
-                    minY = std::min(minY, ny); maxY = std::max(maxY, ny);
-                }
+                const float minX = std::clamp(batchMeta[bi].minNx, -1.0f, 1.0f);
+                const float maxX = std::clamp(batchMeta[bi].maxNx, -1.0f, 1.0f);
+                const float minY = std::clamp(batchMeta[bi].minNy, -1.0f, 1.0f);
+                const float maxY = std::clamp(batchMeta[bi].maxNy, -1.0f, 1.0f);
                 const double area = double(std::max(0.0f, maxX - minX)) * double(std::max(0.0f, maxY - minY));
                 if (area <= 1e-6) continue;
-                coveredArea += area;
+                const int gx0 = std::clamp(int((minX + 1.0f) * 8.0f), 0, 15);
+                const int gx1 = std::clamp(int(std::ceil((maxX + 1.0f) * 8.0f)) - 1, gx0, 15);
+                const int gy0 = std::clamp(int((minY + 1.0f) * 6.0f), 0, 11);
+                const int gy1 = std::clamp(int(std::ceil((maxY + 1.0f) * 6.0f)) - 1, gy0, 11);
+                for (int gy = gy0; gy <= gy1; ++gy) {
+                    for (int gx = gx0; gx <= gx1; ++gx) {
+                        covGrid[gy * 16 + gx] = 1u;
+                    }
+                }
                 if (!b.isBackdropTile) continue;
                 const uint32_t st = b.texLumaStats;
+                const double blackFrac = double((st >> 16u) & 0xFFu) / 255.0;
                 areaSum += area;
                 wLuma   += area * (double(st & 0xFFu) / 255.0);
                 wDark   += area * (double((st >> 8u) & 0xFFu) / 255.0);
-                wBlack  += area * (double((st >> 16u) & 0xFFu) / 255.0);
+                wBlack  += area * blackFrac;
                 wBright += area * (double((st >> 24u) & 0xFFu) / 255.0);
+                if (minX <= -0.82f || maxX >= 0.82f || minY <= -0.82f || maxY >= 0.82f) {
+                    borderAreaSum += area;
+                    wBorderBlack += area * blackFrac;
+                }
+            }
+            uint32_t uncoveredCells = 0u;
+            uint32_t uncoveredBorderCells = 0u;
+            for (int gy = 0; gy < 12; ++gy) {
+                for (int gx = 0; gx < 16; ++gx) {
+                    if (covGrid[gy * 16 + gx] == 0u) {
+                        uncoveredCells++;
+                        if (gx == 0 || gx == 15 || gy == 0 || gy == 11) {
+                            uncoveredBorderCells++;
+                        }
+                    }
+                }
             }
             if (areaSum > 0.25) {
                 const float bgAvgLuma = float(wLuma / areaSum);
                 const float bgDarkFrac = float(wDark / areaSum);
                 const float bgBrightFrac = float(wBright / areaSum);
                 float bgBlackVoidFrac = float(wBlack / areaSum);
+                float bgBorderBlackFrac = (borderAreaSum > 0.10) ? float(wBorderBlack / borderAreaSum) : 0.0f;
                 const float clearLuma = 0.25f * clearColor_[0] + 0.50f * clearColor_[1] + 0.25f * clearColor_[2];
-                if (clearColor_[3] > 0.5f && clearLuma <= 0.05f && coveredArea < 3.45) {
-                    const float uncovFrac = std::clamp(float((4.0 - coveredArea) / 4.0), 0.0f, 1.0f);
-                    bgBlackVoidFrac = std::max(bgBlackVoidFrac, uncovFrac);
+                if (clearColor_[3] > 0.5f && clearLuma <= 0.05f) {
+                    const float uncovFrac = float(uncoveredCells) / 192.0f;
+                    const float borderUncovFrac = float(uncoveredBorderCells) / 52.0f;
+                    if (uncovFrac >= 0.04f) {
+                        bgBlackVoidFrac = std::max(bgBlackVoidFrac, uncovFrac);
+                    }
+                    if (borderUncovFrac >= 0.06f) {
+                        bgBorderBlackFrac = std::max(bgBorderBlackFrac, borderUncovFrac);
+                    }
                 }
                 const bool rawSunlessIndoor =
-                    (bgBlackVoidFrac >= 0.022f) ||
-                    (bgAvgLuma < 0.32f) ||
-                    (bgDarkFrac > 0.58f && bgBrightFrac < 0.18f);
+                    (bgBlackVoidFrac >= 0.035f) ||
+                    (bgBorderBlackFrac >= 0.055f && bgBlackVoidFrac >= 0.018f) ||
+                    (bgAvgLuma < 0.30f) ||
+                    (bgDarkFrac > 0.60f && bgBrightFrac < 0.16f);
                 if (rawSunlessIndoor) {
                     indoorSunlessStreak_ = std::min<uint32_t>(indoorSunlessStreak_ + 1u, 100u);
                     outdoorSunlitStreak_ = 0u;
@@ -5098,7 +5136,7 @@ private:
                 } else {
                     outdoorSunlitStreak_ = std::min<uint32_t>(outdoorSunlitStreak_ + 1u, 100u);
                     indoorSunlessStreak_ = 0u;
-                    if (outdoorSunlitStreak_ >= 8u) {
+                    if (outdoorSunlitStreak_ >= 4u) {
                         indoorSunlessActive_ = false;
                     }
                 }
@@ -5242,6 +5280,10 @@ private:
         // Pass 2b: Promote upright A3I5/A5I3 translucent casters using normals accumulated in Pass 2
         for (const TransBatchNormalAcc& tb : transBatchNormalScratch_) {
             if (batches_[tb.batchIdx].blobShadowCandidate) continue;
+            if (activeVisualTheme_ == 4u && !has3DGroundFloor_ &&
+                batchMeta[tb.batchIdx].isFlatConstW && batchMeta[tb.batchIdx].isAxisAlignedQuad) {
+                continue;
+            }
             const float bLen = std::sqrt(tb.nx * tb.nx + tb.ny * tb.ny + tb.nz * tb.nz);
             if (bLen > 1e-9f) {
                 const float upDot = std::fabs((tb.nx * W_up[0] + tb.ny * W_up[1] + tb.nz * W_up[2]) / bLen);
@@ -5460,7 +5502,7 @@ private:
                 racingFocusMaxW = focusMaxW;
             }
 
-            auto emitGroundPlaneQuad = [&](const float centerEye[3], float halfExtent, uint32_t viewportVal) -> bool {
+            auto emitGroundPlaneQuad = [&](const float centerEye[3], float halfExtent, uint32_t viewportVal, uint32_t polyFlagsVal = 0u) -> bool {
                 if (!dstVerts || !hasZProjFitThisFrame_ || halfExtent <= 1e-4f || vtxWrite + 6u > totalBufVerts) {
                     return false;
                 }
@@ -5497,7 +5539,7 @@ private:
                     mv.texCoord[0] = kSx[ci];
                     mv.texCoord[1] = kSz[ci];
                     mv.colorRgba8 = 0xFFFFFFFFu;
-                    mv.polyFlags = 0u;
+                    mv.polyFlags = polyFlagsVal;
                     shadowCatcherClipPos_.push_back(cc[ci]);
                 }
                 shadowCatcherBatches_.push_back({firstCatcherVtx, 6u, viewportVal});
@@ -5770,7 +5812,7 @@ private:
                         for (uint32_t t = 3u; t + 2u < b.vertexCount; t += 3u) {
                             accFit(b.firstVertex + t + 2u);
                         }
-                        const uint32_t catcherPolyFlags = useOrthoEye ? packFootDepthBits(mZ, mW) : 0u;
+                        const uint32_t catcherPolyFlags = packFootDepthBits(mZ, mW);
                         const double det = sUU * sVV - sUV * sUV;
                         if (det > 1e-12 && rOrig > 1e-5f) {
                             float clipPerSd[4];
@@ -5897,7 +5939,8 @@ private:
                         shadowCatcherBatches_.push_back({firstCatcherVtx, b.vertexCount, b.viewportVal});
                         emittedCatcher = true;
                     } else if (hasZProjFitThisFrame_) {
-                        emittedCatcher = emitGroundPlaneQuad(mEye, std::max(rOrig * (isTheme4Exp ? 13.0f : 9.0f), mW * 0.45f), b.viewportVal);
+                        const uint32_t pf = isTheme4Exp ? packFootDepthBits(mZ, mW) : 0u;
+                        emittedCatcher = emitGroundPlaneQuad(mEye, std::max(rOrig * (isTheme4Exp ? 13.0f : 9.0f), mW * 0.45f), b.viewportVal, pf);
                     }
                     if (emittedCatcher) {
                         b.suppressBlobShadow = true;
@@ -5935,7 +5978,13 @@ private:
                             cR * W_right[2] + minUp * W_up[2] + cF * W_fwd[2]
                         };
                         const float halfExt = std::max(0.5f * std::max(maxR - minR, maxF - minF) + wP50 * 0.40f, wP50 * 0.45f);
-                        emitGroundPlaneQuad(footCenter, halfExt, b.viewportVal);
+                        uint32_t pf = 0u;
+                        if (isTheme4Exp) {
+                            const float fw = std::max(0.5f * footCenter[2], 1e-4f);
+                            const float fd = std::clamp(projAlpha + projBeta / fw, 0.001f, 0.9999f);
+                            std::memcpy(&pf, &fd, sizeof(uint32_t));
+                        }
+                        emitGroundPlaneQuad(footCenter, halfExt, b.viewportVal, pf);
                     }
                 }
 
@@ -5986,7 +6035,13 @@ private:
                         if (useOrthoEye) {
                             emitOrthoGroundPlaneQuad(footCenter, halfExt, vpVal);
                         } else {
-                            emitGroundPlaneQuad(footCenter, halfExt, vpVal);
+                            uint32_t pf = 0u;
+                            if (isTheme4Exp) {
+                                const float fw = std::max(0.5f * footCenter[2], 1e-4f);
+                                const float fd = std::clamp(projAlpha + projBeta / fw, 0.001f, 0.9999f);
+                                std::memcpy(&pf, &fd, sizeof(uint32_t));
+                            }
+                            emitGroundPlaneQuad(footCenter, halfExt, vpVal, pf);
                         }
                     }
                 }

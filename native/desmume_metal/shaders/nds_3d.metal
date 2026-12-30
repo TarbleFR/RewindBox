@@ -2216,7 +2216,7 @@ vertex Nds3DShadowCatcherVOut nds3d_shadow_catcher_vertex(
     Nds3DShadowCatcherVOut o;
     const float rawZ = 0.5f * (v.position.z + v.position.w);
     float posZ = rawZ;
-    if ((enh.flags & 128u) != 0u && v.polyFlags != 0u) {
+    if (v.polyFlags != 0u) {
         const float footDepth = as_type<float>(v.polyFlags);
         posZ = min(rawZ, footDepth * v.position.w);
     }
