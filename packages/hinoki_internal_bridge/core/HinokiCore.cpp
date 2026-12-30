@@ -571,6 +571,10 @@ int api_prepare_jit_pool(char *error, size_t capacity) {
     return 1;
 }
 
+namespace ios {
+void diag_reset_save_space();
+}
+
 void run_session_loop(std::string title_id) {
     EmuEnvState *emuenv = nullptr;
     app::AppSessionController *session = nullptr;
@@ -585,6 +589,7 @@ void run_session_loop(std::string title_id) {
         return;
     }
 
+    ios::diag_reset_save_space();
     LOG_INFO("Starting PS Vita session loop for title '{}'", title_id);
     flush_vita_log();
     v3k_pad_attach();
@@ -1291,6 +1296,140 @@ ProcessStats process_stats() {
 }
 bool volume_capacity(const std::string &path, uint64_t &total, uint64_t &available) {
     return neo_hinoki_apple::volume_capacity(path, total, available);
+}
+
+// TEMPORARY Seg 7 diagnostic probe — remove after IPA 1003 measurement.
+namespace {
+struct SaveSpaceDiag {
+    uint32_t get_quota_calls = 0;
+    uint32_t last_quota_has_sfo = 0;
+    uint32_t last_quota_null_mask = 0;
+    uint32_t last_quota_kib = 0;
+    uint32_t last_used_kib = 0;
+
+    uint32_t get_devinfo_calls = 0;
+    std::string last_devinfo_dev;
+    int32_t last_devinfo_rc = 0;
+    uint64_t last_devinfo_free = 0;
+    uint64_t last_devinfo_max = 0;
+
+    uint32_t devctl_calls = 0;
+    std::string last_devctl_dev;
+    int32_t last_devctl_cmd = 0;
+    int32_t last_devctl_rc = 0;
+    uint64_t last_devctl_free = 0;
+    uint64_t last_devctl_max = 0;
+
+    uint32_t slot_get_param_calls = 0;
+    int32_t last_slot_get_param_rc = 0;
+    uint32_t slot_search_calls = 0;
+    int32_t last_slot_search_rc = 0;
+    uint32_t last_slot_search_hits = 0;
+    uint32_t data_save_calls = 0;
+    int32_t last_data_save_rc = 0;
+    uint32_t last_data_save_files = 0;
+    uint32_t appmgr_save_calls = 0;
+    int32_t last_appmgr_save_rc = 0;
+    uint32_t last_appmgr_save_files = 0;
+    uint32_t slot_create_calls = 0;
+    int32_t last_slot_create_rc = 0;
+};
+std::mutex g_diag_mutex;
+SaveSpaceDiag g_diag;
+} // namespace
+
+__attribute__((visibility("hidden"))) void diag_reset_save_space() {
+    std::lock_guard<std::mutex> lock(g_diag_mutex);
+    g_diag = SaveSpaceDiag{};
+}
+
+__attribute__((visibility("hidden"))) void diag_note_quota(
+    uint32_t has_sfo, uint32_t null_mask, uint32_t quota_kib, uint32_t used_kib) {
+    std::lock_guard<std::mutex> lock(g_diag_mutex);
+    g_diag.get_quota_calls++;
+    g_diag.last_quota_has_sfo = has_sfo;
+    g_diag.last_quota_null_mask = null_mask;
+    g_diag.last_quota_kib = quota_kib;
+    g_diag.last_used_kib = used_kib;
+}
+
+__attribute__((visibility("hidden"))) void diag_note_devinfo(
+    const char *dev, int32_t rc, uint64_t free_b, uint64_t max_b) {
+    std::lock_guard<std::mutex> lock(g_diag_mutex);
+    g_diag.get_devinfo_calls++;
+    g_diag.last_devinfo_dev = dev ? std::string(dev).substr(0, 31) : std::string("<null>");
+    g_diag.last_devinfo_rc = rc;
+    g_diag.last_devinfo_free = free_b;
+    g_diag.last_devinfo_max = max_b;
+}
+
+__attribute__((visibility("hidden"))) void diag_note_devctl(
+    const char *dev, int32_t cmd, int32_t rc, uint64_t free_b, uint64_t max_b) {
+    std::lock_guard<std::mutex> lock(g_diag_mutex);
+    g_diag.devctl_calls++;
+    g_diag.last_devctl_dev = dev ? std::string(dev).substr(0, 31) : std::string("<null>");
+    g_diag.last_devctl_cmd = cmd;
+    g_diag.last_devctl_rc = rc;
+    g_diag.last_devctl_free = free_b;
+    g_diag.last_devctl_max = max_b;
+}
+
+__attribute__((visibility("hidden"))) void diag_note_savedata_op(
+    uint32_t op, int32_t rc, uint32_t aux) {
+    std::lock_guard<std::mutex> lock(g_diag_mutex);
+    switch (op) {
+    case 1:
+        g_diag.slot_get_param_calls++;
+        g_diag.last_slot_get_param_rc = rc;
+        break;
+    case 2:
+        g_diag.slot_search_calls++;
+        g_diag.last_slot_search_rc = rc;
+        g_diag.last_slot_search_hits = aux;
+        break;
+    case 3:
+        g_diag.data_save_calls++;
+        g_diag.last_data_save_rc = rc;
+        g_diag.last_data_save_files = aux;
+        break;
+    case 4:
+        g_diag.appmgr_save_calls++;
+        g_diag.last_appmgr_save_rc = rc;
+        g_diag.last_appmgr_save_files = aux;
+        break;
+    case 5:
+        g_diag.slot_create_calls++;
+        g_diag.last_slot_create_rc = rc;
+        break;
+    default:
+        break;
+    }
+}
+
+__attribute__((visibility("hidden"))) std::string diag_format_save_space() {
+    SaveSpaceDiag snap;
+    {
+        std::lock_guard<std::mutex> lock(g_diag_mutex);
+        snap = g_diag;
+    }
+    uint64_t vol_total = 0;
+    uint64_t vol_avail = 0;
+    const bool vol_ok = volume_capacity(g_vita_root, vol_total, vol_avail);
+    return fmt::format(
+        "quota(n={},sfo={},null={},q={}KiB,u={}KiB) "
+        "devinfo(n={},dev='{}',rc=0x{:X},f={},m={}) "
+        "devctl(n={},dev='{}',cmd={},rc=0x{:X},f={},m={}) "
+        "ops(getParam={}/0x{:X},search={}/hits={}/0x{:X},save={}/f={}/0x{:X},mgrSave={}/f={}/0x{:X},create={}/0x{:X}) "
+        "ios_vol(ok={},avail={},total={})",
+        snap.get_quota_calls, snap.last_quota_has_sfo, snap.last_quota_null_mask, snap.last_quota_kib, snap.last_used_kib,
+        snap.get_devinfo_calls, snap.last_devinfo_dev, static_cast<uint32_t>(snap.last_devinfo_rc), snap.last_devinfo_free, snap.last_devinfo_max,
+        snap.devctl_calls, snap.last_devctl_dev, snap.last_devctl_cmd, static_cast<uint32_t>(snap.last_devctl_rc), snap.last_devctl_free, snap.last_devctl_max,
+        snap.slot_get_param_calls, static_cast<uint32_t>(snap.last_slot_get_param_rc),
+        snap.slot_search_calls, snap.last_slot_search_hits, static_cast<uint32_t>(snap.last_slot_search_rc),
+        snap.data_save_calls, snap.last_data_save_files, static_cast<uint32_t>(snap.last_data_save_rc),
+        snap.appmgr_save_calls, snap.last_appmgr_save_files, static_cast<uint32_t>(snap.last_appmgr_save_rc),
+        snap.slot_create_calls, static_cast<uint32_t>(snap.last_slot_create_rc),
+        vol_ok, vol_avail, vol_total);
 }
 int interface_rotation() { return -1; }
 void save_image_to_photos(const std::string &) {}
