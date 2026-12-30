@@ -37,6 +37,31 @@ class Instance;
 class Scheduler;
 class RenderManager;
 
+// Temporary 1-shot [rb-metal-mk7clr] coverage diagnostic payload (remove after IPA 1003).
+struct Mk7ClrCovDiag {
+    const char* fail{"ok"};
+    const char* vs_fail_why{""};
+    u32 vs_fail_pc{0};
+    u32 vs_fail_op{0};
+    u32 tri_count{0};
+    u32 rect_count{0};
+    u32 unpaired_count{0};
+    f32 min_x{0.0f};
+    f32 max_x{0.0f};
+    f32 min_y{0.0f};
+    f32 max_y{0.0f};
+    f32 z_lo{0.0f};
+    f32 z_hi{0.0f};
+    f32 hole_x0{0.0f};
+    f32 hole_y0{0.0f};
+    f32 hole_x1{0.0f};
+    f32 hole_y1{0.0f};
+    f32 clip_v{0.0f};
+    f32 w_v{0.0f};
+    f32 ndc_z_v{0.0f};
+    std::array<f32, 8> p4{};
+};
+
 class RasterizerMetal : public VideoCore::RasterizerAccelerated {
 public:
     explicit RasterizerMetal(Memory::MemorySystem& memory, Pica::PicaCore& pica,
@@ -114,10 +139,12 @@ private:
     bool ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& out_hi) noexcept;
     bool ResolveSmallDrawPrimaryColorAlpha(bool is_indexed, u8& out_lo, u8& out_hi) noexcept;
     template <typename VertexFn>
-    bool ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices, VertexFn&& on_vertex) noexcept;
+    bool ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices, VertexFn&& on_vertex,
+                                Mk7ClrCovDiag* diag = nullptr) noexcept;
     bool EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h, bool depth_clamp,
                                         FullscreenClearInfo* out_clear = nullptr,
-                                        Tex0IdentityQuery* out_tex0_id = nullptr) noexcept;
+                                        Tex0IdentityQuery* out_tex0_id = nullptr,
+                                        Mk7ClrCovDiag* diag = nullptr) noexcept;
     void UploadUniforms(bool accelerate_draw);
     bool Draw(bool accelerate, bool is_indexed);
     bool SetupVertexArray();
@@ -174,6 +201,11 @@ private:
     bool luts_lf_initialized{false};
     bool async_shaders{true};
     u64 frame_counter{1};
+    // Temporary 1-shot [rb-metal-mk7clr] milestone tracking (remove after IPA 1003).
+    u64 mk7clr_frame{0};
+    u32 mk7clr_stage{0};
+    bool mk7clr_p0_logged{false};
+    u32 mk7clr_p2_logged{0};
     u64 last_tick_passes{0};
     u64 last_tick_draws{0};
     u32 consecutive_zero_draw_frames{0};

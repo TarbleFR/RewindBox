@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -195,10 +196,13 @@ public:
 
     /// Fidelity-safe memoryless depth tracking: single-pass clear-only scaled depth targets
     /// promote to MTLStorageModeMemoryless only when never read back or resumed across passes.
-    void MarkPersistentDepth(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 180u);
+    void MarkPersistentDepth(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 180u,
+                             const char* tag = "other");
     [[nodiscard]] bool IsPersistentDepth(PAddr addr, u32 width, u32 height) const;
-    void MarkFullClearDepthRead(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 300u);
+    void MarkFullClearDepthRead(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 300u,
+                                const char* tag = "other");
     [[nodiscard]] bool IsFullClearDepthRead(PAddr addr, u32 width, u32 height) const;
+    void LogUpperPadWrite(PAddr addr, u32 type, u32 top, u32 thr, bool sc) noexcept;
     [[nodiscard]] bool HasPendingClearSurface(PAddr addr, u32 width, u32 height) const noexcept;
     [[nodiscard]] u64 CurrentFrame() const noexcept { return current_frame; }
     void RegisterSurface(Surface* surface);
@@ -332,6 +336,14 @@ private:
     std::unordered_map<u64, u64> full_clear_depth_read_cooldowns;
     std::unordered_set<Surface*> live_surfaces;
     u64 current_frame{0};
+    // Temporary 1-shot [rb-metal-mk7clr] diagnostic counters (remove after IPA 1003).
+    u32 diag_pad_logs{0};
+    u32 diag_persist_logs{0};
+    u32 diag_fcread_logs{0};
+    u32 diag_depth_stage{0};
+    u32 diag_blit_stage{0};
+    u64 diag_blit_frame{0};
+    u32 diag_blit_count{0};
 
 #ifdef __OBJC__
     struct DeferredDepthCopy {
@@ -638,10 +650,14 @@ public:
         }
         copy_view_dirty = true;
     }
-    void NoteWriteRect(u32 rect_top, bool scaled_coords) noexcept {
+    void NoteWriteRect(u32 rect_top, bool scaled_coords, const char* tag = "other") noexcept {
         if (width == 256u && (height == 512u || height == 416u)) {
             const u32 threshold = scaled_coords ? (400u * res_scale) : 400u;
             if (rect_top > threshold) {
+                if (height == 416u && !has_upper_pad_write) {
+                    runtime.LogUpperPadWrite(addr, static_cast<u32>(type), rect_top, threshold,
+                                             scaled_coords);
+                }
                 has_upper_pad_write = true;
             }
         } else if (width == 128u && height == 256u) {
@@ -650,6 +666,7 @@ public:
                 has_upper_pad_write = true;
             }
         }
+        (void)tag;
     }
     void NoteRenderFrame(u64 frame) noexcept {
         if (frame != last_render_frame) {
@@ -743,6 +760,27 @@ public:
     void ResetAllBlitDetachStreaks() noexcept {
         blit_detach_slots.fill(BlitDetachSlot{});
         last_blit_detach_slot = 0xFFu;
+    }
+    std::string FormatBlitDetachSlots() const {
+        std::string out = "[";
+        bool first = true;
+        for (u8 i = 0u; i < kMaxBlitDetachSlots; ++i) {
+            const auto& sl = blit_detach_slots[i];
+            if (sl.dst_w == 0u) {
+                continue;
+            }
+            if (!first) {
+                out += ';';
+            }
+            first = false;
+            out += fmt::format("{}x{}:pds={},cln={},aw={}", static_cast<u32>(sl.dst_w),
+                               static_cast<u32>(sl.dst_h),
+                               static_cast<u32>(sl.partial_detach_streak),
+                               static_cast<u32>(sl.clean_clear_streak),
+                               sl.awaiting_first_write ? 1u : 0u);
+        }
+        out += ']';
+        return out;
     }
 
 #ifdef __OBJC__

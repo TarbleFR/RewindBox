@@ -904,10 +904,25 @@ bool TextureRuntime::WantsStencilView(PAddr addr, u32 width, u32 height) const {
     return addr != 0 && stencil_view_hints.contains(StorageHintKey(addr, width, height));
 }
 
+void TextureRuntime::LogUpperPadWrite(PAddr addr, u32 type, u32 top, u32 thr,
+                                      bool sc) noexcept {
+    if (diag_pad_logs < 8u) {
+        ++diag_pad_logs;
+        LOG_INFO(Render,
+                 "[rb-metal-mk7clr] upad_set addr=0x{:08x} type={} top={} thr={} sc={}",
+                 static_cast<u32>(addr), type, top, thr, sc ? 1u : 0u);
+    }
+}
+
 void TextureRuntime::MarkPersistentDepth(PAddr addr, u32 width, u32 height,
-                                         u64 cooldown_frames) {
+                                         u64 cooldown_frames, const char* tag) {
     if (addr == 0) {
         return;
+    }
+    if (width == 256u && height == 416u && diag_persist_logs < 8u) {
+        ++diag_persist_logs;
+        LOG_INFO(Render, "[rb-metal-mk7clr] mark_persist tag={} addr=0x{:08x} cd={} f={}",
+                 tag ? tag : "other", static_cast<u32>(addr), cooldown_frames, current_frame);
     }
     const u64 key = StorageHintKey(addr, width, height);
     const u64 expire = current_frame + cooldown_frames;
@@ -941,9 +956,14 @@ bool TextureRuntime::IsPersistentDepth(PAddr addr, u32 width, u32 height) const 
 }
 
 void TextureRuntime::MarkFullClearDepthRead(PAddr addr, u32 width, u32 height,
-                                            u64 cooldown_frames) {
+                                            u64 cooldown_frames, const char* tag) {
     if (addr == 0) {
         return;
+    }
+    if (width == 256u && height == 416u && diag_fcread_logs < 8u) {
+        ++diag_fcread_logs;
+        LOG_INFO(Render, "[rb-metal-mk7clr] mark_fcread tag={} addr=0x{:08x} cd={} f={}",
+                 tag ? tag : "other", static_cast<u32>(addr), cooldown_frames, current_frame);
     }
     const u64 key = StorageHintKey(addr, width, height);
     const u64 expire = current_frame + cooldown_frames;
@@ -1020,11 +1040,33 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
     HarvestCompletedPipelinedProbes();
     const bool memless_enabled = IsMemorylessDepthEnabled();
     u32 active_memoryless = 0;
+    static constexpr std::array<u64, 4> kMk7ClrFrames{240u, 600u, 1200u, 1800u};
+    bool log_depth_ml = false;
+    if (diag_depth_stage < kMk7ClrFrames.size() && frame_number >= kMk7ClrFrames[diag_depth_stage]) {
+        log_depth_ml = true;
+    }
 
     for (Surface* s : live_surfaces) {
         if (!s) continue;
         if (IsDepthFormat(s->traits.native)) {
             if (s->depth_pass_count_in_frame > 0) {
+                if (log_depth_ml && s->width == 256u && s->height == 416u) {
+                    const bool persist = IsPersistentDepth(s->addr, s->width, s->height);
+                    const bool fcread = IsFullClearDepthRead(s->addr, s->width, s->height);
+                    LOG_INFO(Render,
+                             "[rb-metal-mk7clr] depth_ml f={} addr=0x{:08x} ml_en={} is_ml={} "
+                             "dpass={} dload={} streak={} fcdc={}/{} persist={} fcread={} "
+                             "pop_cp={} upad={} cur={} lvl={} scale={}",
+                             frame_number, static_cast<u32>(s->addr), memless_enabled ? 1u : 0u,
+                             s->is_memoryless ? 1u : 0u, s->depth_pass_count_in_frame,
+                             s->depth_loaded_in_frame ? 1u : 0u, s->single_pass_clear_streak,
+                             s->full_clear_dead_store_streak[0], s->full_clear_dead_store_streak[1],
+                             persist ? 1u : 0u, fcread ? 1u : 0u, s->populated_by_copy ? 1u : 0u,
+                             s->has_upper_pad_write ? 1u : 0u, static_cast<u32>(s->current),
+                             s->levels, s->res_scale);
+                    ++diag_depth_stage;
+                    log_depth_ml = false;
+                }
                 const bool eligible =
                     memless_enabled && s->depth_pass_count_in_frame >= 1 &&
                     !s->depth_loaded_in_frame && s->res_scale > 1 &&
@@ -1584,7 +1626,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
     }
 
     surface.NotePartialWrite();
-    surface.NoteWriteRect(clear.texture_rect.top, true);
+    surface.NoteWriteRect(clear.texture_rect.top, true, "clear");
     surface.MaterializeDeferredBlit();
     surface.MaterializePartialFallback();
     if (surface.IsPinned()) {
@@ -1685,19 +1727,19 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
         } else {
             for (const auto& c : copies) {
                 if (c.dst_level == 0) {
-                    dest.NoteWriteRect(c.dst_offset.y + c.extent.height, true);
+                    dest.NoteWriteRect(c.dst_offset.y + c.extent.height, true, "copy_dst");
                 }
             }
         }
     }
     if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
-        MarkPersistentDepth(source.addr, source.width, source.height);
-        MarkFullClearDepthRead(source.addr, source.width, source.height, 300u);
+        MarkPersistentDepth(source.addr, source.width, source.height, 180u, "copy_src");
+        MarkFullClearDepthRead(source.addr, source.width, source.height, 300u, "copy_src");
         source.single_pass_clear_streak = 0;
         source.ResetFullClearDeadStoreStreaks();
     }
     if (dest.type == SurfaceType::Depth || dest.type == SurfaceType::DepthStencil) {
-        MarkPersistentDepth(dest.addr, dest.width, dest.height);
+        MarkPersistentDepth(dest.addr, dest.width, dest.height, 180u, "copy_dst");
         dest.single_pass_clear_streak = 0;
         dest.last_depth_pass_was_full_clear = false;
         dest.last_depth_pass_discarded = false;
@@ -1989,8 +2031,8 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
     dest.InvalidateUploadedAlpha();
     dest.MarkCopyViewDirty();
     if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
-        MarkPersistentDepth(source.addr, source.width, source.height);
-        MarkFullClearDepthRead(source.addr, source.width, source.height, 300u);
+        MarkPersistentDepth(source.addr, source.width, source.height, 180u, "blit_src");
+        MarkFullClearDepthRead(source.addr, source.width, source.height, 300u, "blit_src");
         source.single_pass_clear_streak = 0;
         source.ResetFullClearDeadStoreStreaks();
     }
@@ -2017,7 +2059,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         if (whole_dest && source.width == dest.width && source.height == dest.height) {
             dest.has_upper_pad_write = source.has_upper_pad_write;
         } else {
-            dest.NoteWriteRect(std::max(dst.top, dst.bottom), true);
+            dest.NoteWriteRect(std::max(dst.top, dst.bottom), true, "blit_dst");
         }
     }
 
@@ -2047,8 +2089,30 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         source.levels == 1) {
         source.NoteBlitAwaitingFirstWrite(dest.width, dest.height);
     }
-    if (exact_color_copy && whole_dest && format_compat &&
-        source.levels == 1 && source.BlitDetachStreak(dest.width, dest.height) < 2u) {
+    const bool t2_eligible =
+        exact_color_copy && whole_dest && format_compat && source.levels == 1 &&
+        source.BlitDetachStreak(dest.width, dest.height) < 2u;
+    if (source.width == 256u && source.height == 416u) {
+        static constexpr std::array<u64, 4> kMk7ClrFrames{240u, 600u, 1200u, 1800u};
+        if (diag_blit_stage < kMk7ClrFrames.size() && current_frame >= kMk7ClrFrames[diag_blit_stage]) {
+            diag_blit_frame = current_frame;
+            ++diag_blit_stage;
+            diag_blit_count = 0u;
+        }
+        if (diag_blit_frame != 0u && current_frame == diag_blit_frame && diag_blit_count < 2u) {
+            ++diag_blit_count;
+            LOG_INFO(Render,
+                     "[rb-metal-mk7clr] blit f={} src=0x{:08x} dst=0x{:08x}({}x{}) exact={} "
+                     "whole={} fmt_ok={} lvl={} pds={} t2={} sr={},{},{},{} dr={},{},{},{} slots={}",
+                     current_frame, static_cast<u32>(source.addr), static_cast<u32>(dest.addr),
+                     dest.width, dest.height, exact_color_copy ? 1u : 0u, whole_dest ? 1u : 0u,
+                     format_compat ? 1u : 0u, source.levels,
+                     static_cast<u32>(source.BlitDetachStreak(dest.width, dest.height)),
+                     t2_eligible ? 1u : 0u, src.left, src.bottom, src.right, src.top, dst.left,
+                     dst.bottom, dst.right, dst.top, source.FormatBlitDetachSlots());
+        }
+    }
+    if (t2_eligible) {
         const u32 src_max_r = std::max(src.left, src.right);
         const u32 src_max_t = std::max(src.bottom, src.top);
         if (!source.PartialFallbackCoversRead(src_max_r, src_max_t)) {
@@ -2154,8 +2218,8 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
                                  const VideoCore::TextureCopy& copy) {
     if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
-        MarkPersistentDepth(source.addr, source.width, source.height);
-        MarkFullClearDepthRead(source.addr, source.width, source.height, 300u);
+        MarkPersistentDepth(source.addr, source.width, source.height, 180u, "reint_src");
+        MarkFullClearDepthRead(source.addr, source.width, source.height, 300u, "reint_src");
         source.single_pass_clear_streak = 0;
         source.ResetFullClearDeadStoreStreaks();
     }
@@ -2916,7 +2980,7 @@ void Surface::EnsureMaterialized() {
     if (is_memoryless && current == Type::Scaled) {
         runtime.renderpass_cache.EndRendering();
         if (IsDepthFormat(traits.native)) {
-            runtime.MarkPersistentDepth(addr, width, height, 3600u);
+            runtime.MarkPersistentDepth(addr, width, height, 3600u, "materialize");
             single_pass_clear_streak = 0;
             last_depth_pass_was_full_clear = false;
             last_depth_pass_discarded = false;
@@ -3226,8 +3290,8 @@ void Surface::EnsureBaseHandle() {
 id<MTLTexture> Surface::SampleView(Type view_type) noexcept {
     last_used_frame = runtime.CurrentFrame();
     if (this->type == SurfaceType::Depth || this->type == SurfaceType::DepthStencil) {
-        runtime.MarkPersistentDepth(addr, width, height);
-        runtime.MarkFullClearDepthRead(addr, width, height, 300u);
+        runtime.MarkPersistentDepth(addr, width, height, 180u, "sample");
+        runtime.MarkFullClearDepthRead(addr, width, height, 300u, "sample");
         single_pass_clear_streak = 0;
         ResetFullClearDeadStoreStreaks();
     } else if (view_type != Type::Base && deferred_blit.pin && deferred_blit.pin->texture &&
@@ -3262,8 +3326,8 @@ id<MTLTexture> Surface::SampleView(Type view_type) noexcept {
 }
 
 id<MTLTexture> Surface::StencilView() noexcept {
-    runtime.MarkPersistentDepth(addr, width, height);
-    runtime.MarkFullClearDepthRead(addr, width, height, 300u);
+    runtime.MarkPersistentDepth(addr, width, height, 180u, "stencil_view");
+    runtime.MarkFullClearDepthRead(addr, width, height, 300u, "stencil_view");
     single_pass_clear_streak = 0;
     ResetFullClearDeadStoreStreaks();
     EnsureStencilView(true);
@@ -3273,8 +3337,8 @@ id<MTLTexture> Surface::StencilView() noexcept {
 }
 
 id<MTLTexture> Surface::RawStencilView() noexcept {
-    runtime.MarkPersistentDepth(addr, width, height);
-    runtime.MarkFullClearDepthRead(addr, width, height, 300u);
+    runtime.MarkPersistentDepth(addr, width, height, 180u, "raw_stencil");
+    runtime.MarkFullClearDepthRead(addr, width, height, 300u, "raw_stencil");
     single_pass_clear_streak = 0;
     ResetFullClearDeadStoreStreaks();
     EnsureStencilView(true);
@@ -3653,7 +3717,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
             }
         } else {
             InvalidateOuterPadClear();
-            NoteWriteRect(rect.top, false);
+            NoteWriteRect(rect.top, false, "upload");
         }
     }
     if (res_scale == 1) {
@@ -3662,7 +3726,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
         FlushPendingClearIfAny();
     }
     if (IsDepthFormat(traits.native)) {
-        runtime.MarkPersistentDepth(addr, width, height);
+        runtime.MarkPersistentDepth(addr, width, height, 180u, "upload");
         single_pass_clear_streak = 0;
         last_depth_pass_was_full_clear = false;
         last_depth_pass_discarded = false;
@@ -4057,8 +4121,8 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     if (pixel_format == PixelFormat::D24S8) {
         runtime.FlushDeferredDepthCopiesForTexture(Texture());
         if (!has_pending_clear) {
-            runtime.MarkPersistentDepth(addr, width, height);
-            runtime.MarkFullClearDepthRead(addr, width, height, 300u);
+            runtime.MarkPersistentDepth(addr, width, height, 180u, "dl_fast");
+            runtime.MarkFullClearDepthRead(addr, width, height, 300u, "dl_fast");
             single_pass_clear_streak = 0;
             ResetFullClearDeadStoreStreaks();
         }
@@ -4288,8 +4352,8 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
         runtime.renderpass_cache.EndRendering();
 
         if (pixel_format == PixelFormat::D24S8) {
-            runtime.MarkPersistentDepth(addr, width, height, 300u);
-            runtime.MarkFullClearDepthRead(addr, width, height, 300u);
+            runtime.MarkPersistentDepth(addr, width, height, 300u, "download");
+            runtime.MarkFullClearDepthRead(addr, width, height, 300u, "download");
             single_pass_clear_streak = 0;
             ResetFullClearDeadStoreStreaks();
             const bool had_pre_staged = (pre_staged_depth && pre_staged_depth->valid);

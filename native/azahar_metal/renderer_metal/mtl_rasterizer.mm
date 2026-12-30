@@ -92,7 +92,8 @@ inline bool EvalFinite(const Vec4f& v) noexcept {
 
 inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& swizzles,
                        u32 main_offset, const RawVSPicaUniforms& uniforms,
-                       const std::array<Vec4f, 16>& v_in, std::array<Vec4f, 16>& out_regs) noexcept {
+                       const std::array<Vec4f, 16>& v_in, std::array<Vec4f, 16>& out_regs,
+                       Mk7ClrCovDiag* diag = nullptr) noexcept {
     using nihstro::Instruction;
     using nihstro::OpCode;
     using nihstro::RegisterType;
@@ -196,17 +197,27 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
         }
     };
 
+    auto fail_vs = [&](const char* why, u32 pc_v, u32 op_v) noexcept -> int {
+        if (diag && diag->vs_fail_why[0] == '\0') {
+            diag->vs_fail_why = why;
+            diag->vs_fail_pc = pc_v;
+            diag->vs_fail_op = op_v;
+        }
+        return -1;
+    };
+
     // Return codes: 0 = continue/return, 1 = END, -1 = unsupported/bail
     auto exec_range = [&](auto&& self, u32 begin, u32 end, u32 depth) -> int {
         if (depth > kMaxDepth || begin > end || end > code.size()) {
-            return -1;
+            return fail_vs("depth", begin, 0u);
         }
         u32 pc = begin;
         while (pc < end) {
             if (++steps > kMaxSteps) {
-                return -1;
+                return fail_vs("steps", pc, static_cast<u32>(code[pc] >> 26));
             }
             const Instruction instr = {code[pc]};
+            const u32 raw_op = static_cast<u32>(code[pc] >> 26);
             const auto op = instr.opcode.Value();
             const auto info = op.GetInfo();
             const u32 swz_idx = (info.type == OpCode::Type::MultiplyAdd)
@@ -214,7 +225,7 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                                     : instr.common.operand_desc_id;
             if (info.type == OpCode::Type::Arithmetic || info.type == OpCode::Type::MultiplyAdd) {
                 if (swz_idx >= swizzles.size()) {
-                    return -1;
+                    return fail_vs("swz_oob", pc, raw_op);
                 }
             }
             const SwizzlePattern swz = (swz_idx < swizzles.size()) ? SwizzlePattern{swizzles[swz_idx]}
@@ -225,15 +236,15 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                 const auto eff = op.EffectiveOpCode();
                 const auto s1_raw = read_src(instr.common.GetSrc1(inv),
                                              !inv ? instr.common.address_register_index : 0u);
-                if (!s1_raw) return -1;
+                if (!s1_raw) return fail_vs("s1_oob", pc, raw_op);
                 const Vec4f s1 = eval_swz(*s1_raw, swz, 1u, swz.negate_src1);
                 if (eff == OpCode::Id::MOVA) {
                     if (swz.DestComponentEnabled(0)) {
-                        if (!std::isfinite(s1[0])) return -1;
+                        if (!std::isfinite(s1[0])) return fail_vs("mova_nan", pc, raw_op);
                         addr[0] = static_cast<s32>(s1[0]);
                     }
                     if (swz.DestComponentEnabled(1)) {
-                        if (!std::isfinite(s1[1])) return -1;
+                        if (!std::isfinite(s1[1])) return fail_vs("mova_nan", pc, raw_op);
                         addr[1] = static_cast<s32>(s1[1]);
                     }
                     ++pc;
@@ -245,7 +256,7 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                     eff != OpCode::Id::EX2 && eff != OpCode::Id::LG2) {
                     const auto s2_raw = read_src(instr.common.GetSrc2(inv),
                                                  inv ? instr.common.address_register_index : 0u);
-                    if (!s2_raw) return -1;
+                    if (!s2_raw) return fail_vs("s2_oob", pc, raw_op);
                     s2 = eval_swz(*s2_raw, swz, 2u, swz.negate_src2);
                 }
                 if (eff == OpCode::Id::CMP) {
@@ -253,7 +264,7 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                     bool cy = false;
                     if (!eval_cmp(s1[0], s2[0], instr.common.compare_op.x.Value(), cx) ||
                         !eval_cmp(s1[1], s2[1], instr.common.compare_op.y.Value(), cy)) {
-                        return -1;
+                        return fail_vs("cmp_op", pc, raw_op);
                     }
                     cond[0] = cx;
                     cond[1] = cy;
@@ -337,10 +348,10 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                     for (int c = 0; c < 4; ++c) res[c] = (s1[c] < s2[c]) ? 1.0f : 0.0f;
                     break;
                 default:
-                    return -1;
+                    return fail_vs("arith_op", pc, raw_op);
                 }
                 if (!write_dest(instr.common.dest.Value(), swz, res)) {
-                    return -1;
+                    return fail_vs("dest_reg", pc, raw_op);
                 }
                 ++pc;
                 continue;
@@ -353,7 +364,7 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                                              !inv ? instr.mad.address_register_index : 0u);
                 const auto s3_raw = read_src(instr.mad.GetSrc3(inv),
                                              inv ? instr.mad.address_register_index : 0u);
-                if (!s1_raw || !s2_raw || !s3_raw) return -1;
+                if (!s1_raw || !s2_raw || !s3_raw) return fail_vs("s3_oob", pc, raw_op);
                 const Vec4f s1 = eval_swz(*s1_raw, swz, 1u, swz.negate_src1);
                 const Vec4f s2 = eval_swz(*s2_raw, swz, 2u, swz.negate_src2);
                 const Vec4f s3 = eval_swz(*s3_raw, swz, 3u, swz.negate_src3);
@@ -362,7 +373,7 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                     res[c] = pica_mul(s1[c], s2[c]) + s3[c];
                 }
                 if (!write_dest(instr.mad.dest.Value(), swz, res)) {
-                    return -1;
+                    return fail_vs("dest_reg", pc, raw_op);
                 }
                 ++pc;
                 continue;
@@ -380,7 +391,7 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                 bool take = true;
                 if (op == OpCode::Id::CALLU) {
                     const u32 b_id = instr.flow_control.bool_uniform_id;
-                    if (b_id >= 32u) return -1;
+                    if (b_id >= 32u) return fail_vs("call_b", pc, raw_op);
                     take = (uniforms.b & (1u << b_id)) != 0u;
                 } else if (op == OpCode::Id::CALLC) {
                     take = eval_cond(instr.flow_control);
@@ -388,7 +399,9 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                 if (take) {
                     const u32 b = instr.flow_control.dest_offset;
                     const u32 len = instr.flow_control.num_instructions;
-                    if (b > code.size() || len > code.size() - b) return -1;
+                    if (b > code.size() || len > code.size() - b) {
+                        return fail_vs("call_rng", pc, raw_op);
+                    }
                     const int rc = self(self, b, b + len, depth + 1u);
                     if (rc != 0) return rc;
                 }
@@ -400,7 +413,7 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                 bool take = false;
                 if (op == OpCode::Id::IFU) {
                     const u32 b_id = instr.flow_control.bool_uniform_id;
-                    if (b_id >= 32u) return -1;
+                    if (b_id >= 32u) return fail_vs("if_b", pc, raw_op);
                     take = (uniforms.b & (1u << b_id)) != 0u;
                 } else {
                     take = eval_cond(instr.flow_control);
@@ -408,7 +421,7 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                 const u32 dest_off = instr.flow_control.dest_offset;
                 const u32 else_len = instr.flow_control.num_instructions;
                 if (dest_off <= pc || dest_off > code.size() || else_len > code.size() - dest_off) {
-                    return -1;
+                    return fail_vs("if_rng", pc, raw_op);
                 }
                 int rc = 0;
                 if (take) {
@@ -424,10 +437,10 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                 const u32 iu_id = instr.flow_control.int_uniform_id.Value();
                 const u32 loop_end = instr.flow_control.dest_offset;
                 if (iu_id >= 4u || loop_end < pc || loop_end >= code.size()) {
-                    return -1;
+                    return fail_vs("loop_rng", pc, raw_op);
                 }
                 const u32 count = uniforms.i[iu_id][0];
-                if (count > 255u) return -1;
+                if (count > 255u) return fail_vs("loop_cnt", pc, raw_op);
                 addr[2] = static_cast<s32>(uniforms.i[iu_id][1]);
                 for (u32 lc = 0u; lc <= count; ++lc) {
                     const int rc = self(self, pc + 1u, loop_end + 1u, depth + 1u);
@@ -442,7 +455,7 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                 bool take = false;
                 if (op == OpCode::Id::JMPU) {
                     const u32 b_id = instr.flow_control.bool_uniform_id;
-                    if (b_id >= 32u) return -1;
+                    if (b_id >= 32u) return fail_vs("jmp_b", pc, raw_op);
                     take = (uniforms.b & (1u << b_id)) != 0u;
                     if ((instr.flow_control.num_instructions & 1u) != 0u) {
                         take = !take;
@@ -453,7 +466,7 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                 if (take) {
                     const u32 dst = instr.flow_control.dest_offset;
                     if (dst >= code.size() || (depth > 0u && (dst < begin || dst >= end))) {
-                        return -1;
+                        return fail_vs("jmp_dst", pc, raw_op);
                     }
                     pc = dst;
                 } else {
@@ -462,13 +475,17 @@ inline bool EvalPicaVS(const Pica::ProgramCode& code, const Pica::SwizzleData& s
                 break;
             }
             default:
-                return -1;
+                return fail_vs("flow_op", pc, raw_op);
             }
         }
         return 0;
     };
 
-    return exec_range(exec_range, main_offset, static_cast<u32>(code.size()), 0u) >= 0;
+    const int rc = exec_range(exec_range, main_offset, static_cast<u32>(code.size()), 0u);
+    if (rc < 0 && diag && diag->vs_fail_why[0] == '\0') {
+        diag->vs_fail_why = "no_end";
+    }
+    return rc >= 0;
 }
 
 inline bool GetRequiredClearExtent(const Surface* surf, u32 level, u32& out_w, u32& out_h) noexcept {
@@ -3491,9 +3508,16 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
 
 template <typename VertexFn>
 bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
-                                             VertexFn&& on_vertex) noexcept {
-    if (num_vertices == 0u || num_vertices > kMaxSmallDrawVerts) {
+                                             VertexFn&& on_vertex,
+                                             Mk7ClrCovDiag* diag) noexcept {
+    auto set_fail = [&](const char* why) noexcept -> bool {
+        if (diag) {
+            diag->fail = why;
+        }
         return false;
+    };
+    if (num_vertices == 0u || num_vertices > kMaxSmallDrawVerts) {
+        return set_fail("nv_range");
     }
     const auto& vtx_attrs = regs.pipeline.vertex_attributes;
     const PAddr base_address = vtx_attrs.GetPhysicalBaseAddress();
@@ -3504,14 +3528,14 @@ bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
         const auto idx_span = memory.GetPhysicalSpan(idx_addr);
         const u8* raw_idx = idx_span.data();
         const std::size_t raw_size = idx_span.size();
-        if (!raw_idx) return false;
+        if (!raw_idx) return set_fail("no_idx");
         for (u32 k = 0; k < num_vertices; ++k) {
             if (index_u8) {
-                if (static_cast<std::size_t>(k) >= raw_size) return false;
+                if (static_cast<std::size_t>(k) >= raw_size) return set_fail("idx_oob");
                 v_indices[k] = static_cast<u32>(raw_idx[k]);
             } else {
                 const std::size_t off = static_cast<std::size_t>(k) * sizeof(u16);
-                if (off + sizeof(u16) > raw_size) return false;
+                if (off + sizeof(u16) > raw_size) return set_fail("idx_oob");
                 u16 rv = 0;
                 std::memcpy(&rv, raw_idx + off, sizeof(u16));
                 v_indices[k] = static_cast<u32>(rv);
@@ -3554,13 +3578,13 @@ bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
             const u32 attr_stride = vtx_attrs.GetStride(attr_idx);
             const u32 reg = regs.vs.GetRegisterForAttribute(attr_idx);
             if (reg < 16u && size <= 4u) {
-                if (!raw_loader) return false;
+                if (!raw_loader) return set_fail("no_ldr");
                 const auto fmt = vtx_attrs.GetFormat(attr_idx);
                 for (u32 k = 0; k < num_vertices; ++k) {
                     const std::size_t off =
                         static_cast<std::size_t>(v_indices[k]) * loader.byte_count + src_off;
                     if (off + static_cast<std::size_t>(size) * elem_bytes > raw_loader_size) {
-                        return false;
+                        return set_fail("ldr_oob");
                     }
                     Vec4f val = MakeVec4(0.0f, 0.0f, 0.0f, 1.0f);
                     for (u32 c = 0; c < size; ++c) {
@@ -3588,10 +3612,10 @@ bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
                             break;
                         }
                         default:
-                            return false;
+                            return set_fail("bad_fmt");
                         }
                     }
-                    if (!EvalFinite(val)) return false;
+                    if (!EvalFinite(val)) return set_fail("vin_nan");
                     v_inputs[k][reg] = val;
                 }
                 reg_loaded[reg] = true;
@@ -3607,7 +3631,7 @@ bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
                 const auto& def = pica.input_default_attributes[i];
                 const Vec4f val = MakeVec4(def.x.ToFloat32(), def.y.ToFloat32(),
                                            def.z.ToFloat32(), def.w.ToFloat32());
-                if (!EvalFinite(val)) return false;
+                if (!EvalFinite(val)) return set_fail("def_nan");
                 for (u32 k = 0; k < num_vertices; ++k) {
                     v_inputs[k][reg] = val;
                 }
@@ -3638,8 +3662,9 @@ bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
 
     for (u32 k = 0; k < num_vertices; ++k) {
         std::array<Vec4f, 16> vs_out{};
-        if (!EvalPicaVS(code, swizzles, vs_cfg.state.main_offset, raw_pica, v_inputs[k], vs_out)) {
-            return false;
+        if (!EvalPicaVS(code, swizzles, vs_cfg.state.main_offset, raw_pica, v_inputs[k], vs_out,
+                        diag)) {
+            return set_fail("vs_fail");
         }
         std::array<Vec4f, 16> reg_out{};
         reg_out.fill(MakeVec4(0.0f, 0.0f, 0.0f, 1.0f));
@@ -3697,7 +3722,17 @@ bool RasterizerMetal::ResolveSmallDrawPrimaryColorAlpha(bool is_indexed, u8& out
 bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w, u32 req_h,
                                                      bool depth_clamp,
                                                      FullscreenClearInfo* out_clear,
-                                                     Tex0IdentityQuery* out_tex0_id) noexcept {
+                                                     Tex0IdentityQuery* out_tex0_id,
+                                                     Mk7ClrCovDiag* diag) noexcept {
+    if (diag) {
+        *diag = {};
+    }
+    auto set_fail = [&](const char* why) noexcept -> bool {
+        if (diag) {
+            diag->fail = why;
+        }
+        return false;
+    };
     if (out_clear) {
         *out_clear = {};
     }
@@ -3705,7 +3740,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
         out_tex0_id->is_identity = false;
     }
     if (req_w == 0u || req_h == 0u) {
-        return false;
+        return set_fail("req0");
     }
     const u32 num_vertices = regs.pipeline.num_vertices;
     const auto topo = regs.pipeline.triangle_topology.Value();
@@ -3720,14 +3755,14 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
     const bool valid_fan =
         (topo == TriangleTopology::Fan && num_vertices >= 3u && num_vertices <= 18u);
     if (!valid_list_or_shader && !valid_strip && !valid_fan) {
-        return false;
+        return set_fail("topo_nv");
     }
 
     const auto& vp = pipeline_info.dynamic_info.viewport;
     const s32 vp_w_i = std::abs(vp.right - vp.left);
     const s32 vp_h_i = std::abs(vp.bottom - vp.top);
     if (vp_w_i <= 0 || vp_h_i <= 0) {
-        return false;
+        return set_fail("bad_vp");
     }
     const f32 vp_x = static_cast<f32>(std::min(vp.left, vp.right));
     const f32 vp_y = static_cast<f32>(std::min(vp.top, vp.bottom));
@@ -3766,6 +3801,10 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                                      read_sem(reg_out, Sem::POSITION_Z),
                                      read_sem(reg_out, Sem::POSITION_W));
             if (!EvalFinite(vtx_pos) || vtx_pos[3] <= 1e-6f) {
+                if (diag) {
+                    diag->fail = "vtx_w";
+                    diag->w_v = vtx_pos[3];
+                }
                 return false;
             }
             const f32 raw_ndc_z = vtx_pos[2] / vtx_pos[3];
@@ -3783,6 +3822,19 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                     : 0.0f;
             const f32 clip2 = raw_vs.depth_map ? (vtx_pos[2] + vtx_pos[3]) : 1.0f;
             if (clip0 < -1e-5f || clip1 < -1e-5f || clip2 < -1e-5f) {
+                if (diag) {
+                    if (clip0 < -1e-5f) {
+                        diag->fail = "clip0";
+                        diag->clip_v = clip0;
+                    } else if (clip1 < -1e-5f) {
+                        diag->fail = "clip1";
+                        diag->clip_v = clip1;
+                    } else {
+                        diag->fail = "clip2";
+                        diag->clip_v = clip2;
+                    }
+                    diag->w_v = vtx_pos[3];
+                }
                 return false;
             }
             const f32 out_y = raw_vs.flip_viewport ? vtx_pos[1] : -vtx_pos[1];
@@ -3795,13 +3847,36 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
             const f32 ndc_y = out_y * inv_w;
             const f32 ndc_z = out_z * inv_w;
             if (!std::isfinite(ndc_x) || !std::isfinite(ndc_y) || !std::isfinite(ndc_z)) {
-                return false;
+                return set_fail("ndc_nan");
             }
             if (!depth_clamp && (ndc_z < -1e-4f || ndc_z > 1.0f + 1e-4f)) {
+                if (diag) {
+                    diag->fail = "ndc_z";
+                    diag->ndc_z_v = ndc_z;
+                }
                 return false;
             }
             pts[k] = Pt2f{vp_x + (ndc_x * 0.5f + 0.5f) * vp_w,
                           vp_y + (0.5f - ndc_y * 0.5f) * vp_h};
+            if (diag) {
+                if (k == 0u) {
+                    diag->min_x = diag->max_x = pts[k].x;
+                    diag->min_y = diag->max_y = pts[k].y;
+                    diag->z_lo = diag->z_hi = std::clamp(ndc_z, 0.0f, 1.0f);
+                } else {
+                    diag->min_x = std::min(diag->min_x, pts[k].x);
+                    diag->max_x = std::max(diag->max_x, pts[k].x);
+                    diag->min_y = std::min(diag->min_y, pts[k].y);
+                    diag->max_y = std::max(diag->max_y, pts[k].y);
+                    const f32 cz = std::clamp(ndc_z, 0.0f, 1.0f);
+                    diag->z_lo = std::min(diag->z_lo, cz);
+                    diag->z_hi = std::max(diag->z_hi, cz);
+                }
+                if (k < 4u) {
+                    diag->p4[k * 2u] = pts[k].x;
+                    diag->p4[k * 2u + 1u] = pts[k].y;
+                }
+            }
             if (id_ok) {
                 if (k == 0u) {
                     w0 = vtx_pos[3];
@@ -3836,7 +3911,8 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                 }
             }
             return true;
-        });
+        },
+        diag);
     if (!eval_ok) {
         return false;
     }
@@ -3919,8 +3995,11 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
         }
     }
 
+    if (diag) {
+        diag->tri_count = tri_count;
+    }
     if (tri_count == 0u) {
-        return false;
+        return set_fail("cull0");
     }
 
     const f32 fw = static_cast<f32>(req_w);
@@ -3939,7 +4018,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                                           Pt2f{bx0, by1}};
         for (const auto& c : corners) {
             if (!PointInConvexPoly(tris[0].data(), 3u, c, kCovEps)) {
-                return false;
+                return set_fail("tri1");
             }
         }
         fill_clear_info();
@@ -3948,7 +4027,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
 
     if (tri_count == 2u) {
         if (!TwoTrisCoverSubRect(tris[0], tris[1], bx0, by0, bx1, by1, kCovEps)) {
-            return false;
+            return set_fail("tri2");
         }
         fill_clear_info();
         return true;
@@ -4124,11 +4203,24 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                 }
             }
             if (!covered) {
+                if (diag) {
+                    diag->fail = "grid_hole";
+                    diag->rect_count = rect_count;
+                    diag->unpaired_count = unpaired_count;
+                    diag->hole_x0 = x0;
+                    diag->hole_y0 = y0;
+                    diag->hole_x1 = x1;
+                    diag->hole_y1 = y1;
+                }
                 return false;
             }
         }
     }
 
+    if (diag) {
+        diag->rect_count = rect_count;
+        diag->unpaired_count = unpaired_count;
+    }
     fill_clear_info();
     return true;
 }
@@ -5169,6 +5261,18 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     PassLoadOverrides load_overrides{};
     bool subrect_pinned_discard = false;
     bool subrect_clean_overwrite = false;
+    // Temporary 1-shot [rb-metal-mk7clr] milestone frame latch (remove after IPA 1003).
+    bool mk7clr_active_frame = false;
+    {
+        static constexpr std::array<u64, 4> kMk7ClrFrames{240u, 600u, 1200u, 1800u};
+        if (mk7clr_stage < kMk7ClrFrames.size() && frame_counter >= kMk7ClrFrames[mk7clr_stage]) {
+            mk7clr_frame = frame_counter;
+            ++mk7clr_stage;
+            mk7clr_p0_logged = false;
+            mk7clr_p2_logged = 0u;
+        }
+        mk7clr_active_frame = (mk7clr_frame != 0u && frame_counter == mk7clr_frame);
+    }
     if (!shadow_rendering && (color_surf || depth_surf)) {
         const auto& ds = pipeline_info.state.depth_stencil;
         using CF = Pica::FramebufferRegs::CompareFunc;
@@ -5200,6 +5304,95 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             (pipeline_cache.CurrentFSDiagBits() & PicaFsDiagBit::ProcTex) == 0u &&
             (write_color_fb || write_depth_fb || write_stencil_fb);
 
+        auto emit_p0_diag = [&](bool cov_res, bool pure_ok, bool tev_ok) {
+            if (!mk7clr_active_frame || mk7clr_p0_logged || !color_surf || !depth_surf ||
+                color_surf->width != 256u || color_surf->height != 416u) {
+                return;
+            }
+            mk7clr_p0_logged = true;
+            u32 rcw = 0u, rch = 0u, rdw = 0u, rdh = 0u;
+            (void)GetRequiredClearExtent(color_surf, framebuffer->ColorLevel(), rcw, rch);
+            (void)GetRequiredClearExtent(depth_surf, framebuffer->DepthLevel(), rdw, rdh);
+            Mk7ClrCovDiag cdiag{};
+            const u32 diag_w = (rdw > 0u) ? rdw : rcw;
+            const u32 diag_h = (rdh > 0u) ? rdh : rch;
+            FullscreenClearInfo info{};
+            const bool eval_cov = EvaluateFullscreenQuadCoverage(
+                is_indexed, diag_w, diag_h, pipeline_info.dynamic_info.depth_clamp, &info, nullptr,
+                &cdiag);
+            const auto& vp_d = pipeline_info.dynamic_info.viewport;
+            LOG_INFO(Render,
+                     "[rb-metal-mk7clr] p0d0 f={} c=0x{:08x}(upad={},pin={}) d=0x{:08x}(upad={}) "
+                     "req_c={}x{} req_d={}x{} sc={},{},{},{} vp={},{},{},{} flip={} cull={} gs={} "
+                     "topo={} nv={} idx={} fc={} fd={} dc={} dd={} ds={} st={}/{} pure={} tev={} "
+                     "cov={}/{} fail={} vs={}(pc={},op={}) tri={} rc={} up={} "
+                     "bb=[{:.1f}..{:.1f},{:.1f}..{:.1f}] p0=({:.1f},{:.1f}) p1=({:.1f},{:.1f}) "
+                     "p2=({:.1f},{:.1f}) p3=({:.1f},{:.1f}) hole=({:.1f},{:.1f},{:.1f},{:.1f}) "
+                     "z=[{:.4f}..{:.4f}] uz={} uc={} sub_p={} sub_c={} slots={}",
+                     frame_counter, static_cast<u32>(color_surf->addr),
+                     color_surf->has_upper_pad_write ? 1u : 0u, color_surf->IsPinned() ? 1u : 0u,
+                     static_cast<u32>(depth_surf->addr), depth_surf->has_upper_pad_write ? 1u : 0u,
+                     rcw, rch, rdw, rdh, scissor.left, scissor.bottom, scissor.right, scissor.top,
+                     vp_d.left, vp_d.bottom, vp_d.right, vp_d.top,
+                     static_cast<u32>(pipeline_info.state.rasterization.flip_viewport.Value()),
+                     static_cast<u32>(pipeline_info.state.rasterization.cull_mode.Value()),
+                     static_cast<u32>(regs.pipeline.use_gs.Value()),
+                     static_cast<u32>(regs.pipeline.triangle_topology.Value()),
+                     static_cast<u32>(regs.pipeline.num_vertices), is_indexed ? 1u : 0u,
+                     can_fuse_color ? 1u : 0u, can_fuse_depth ? 1u : 0u,
+                     can_discard_color ? 1u : 0u, can_discard_depth ? 1u : 0u,
+                     can_discard_stencil ? 1u : 0u, static_cast<u32>(ds.stencil_test_enable.Value()),
+                     static_cast<u32>(ds.stencil_pass_op.Value()),
+                     pure_clear_candidate ? 1u : 0u, (pure_ok && tev_ok) ? 1u : 0u,
+                     cov_res ? 1u : 0u, eval_cov ? 1u : 0u, cdiag.fail, cdiag.vs_fail_why,
+                     cdiag.vs_fail_pc, cdiag.vs_fail_op, cdiag.tri_count, cdiag.rect_count,
+                     cdiag.unpaired_count, cdiag.min_x, cdiag.max_x, cdiag.min_y, cdiag.max_y,
+                     cdiag.p4[0], cdiag.p4[1], cdiag.p4[2], cdiag.p4[3], cdiag.p4[4], cdiag.p4[5],
+                     cdiag.p4[6], cdiag.p4[7], cdiag.hole_x0, cdiag.hole_y0, cdiag.hole_x1,
+                     cdiag.hole_y1, cdiag.z_lo, cdiag.z_hi, info.uniform_z ? 1u : 0u,
+                     info.uniform_primary_color ? 1u : 0u, subrect_pinned_discard ? 1u : 0u,
+                     subrect_clean_overwrite ? 1u : 0u, color_surf->FormatBlitDetachSlots());
+        };
+        auto emit_p2_diag = [&]() {
+            if (!mk7clr_active_frame || mk7clr_p2_logged >= 2u || depth_surf || !color_surf ||
+                color_surf->width != 256u || color_surf->height != 416u ||
+                scissor.top > 320u * color_surf->res_scale) {
+                return;
+            }
+            const u32 idx = mk7clr_p2_logged++;
+            Mk7ClrCovDiag sdiag{};
+            const bool sc_ok =
+                (scissor.left == 0u && scissor.bottom == 0u &&
+                 scissor.right >= 240u * color_surf->res_scale &&
+                 scissor.top >= 320u * color_surf->res_scale &&
+                 scissor.right <= color_surf->GetScaledWidth() &&
+                 scissor.top <= color_surf->GetScaledHeight());
+            const bool s_cov =
+                sc_ok && EvaluateFullscreenQuadCoverage(
+                             is_indexed, scissor.right, scissor.top,
+                             pipeline_info.dynamic_info.depth_clamp, nullptr, nullptr, &sdiag);
+            const auto& bl_d = pipeline_info.state.blending;
+            LOG_INFO(Render,
+                     "[rb-metal-mk7clr] p2d{} f={} c=0x{:08x}(upad={},pin={},db={},pf={}) "
+                     "sc={},{},{},{} nv={} topo={} bl_en={} bl_f=({},{},{},{}) cm=0x{:x} aa={} "
+                     "m=0x{:x} can_dc={} sc_ok={} s_cov={} sub_p={} sub_c={} sub_fail={} slots={}",
+                     idx, frame_counter, static_cast<u32>(color_surf->addr),
+                     color_surf->has_upper_pad_write ? 1u : 0u, color_surf->IsPinned() ? 1u : 0u,
+                     color_surf->HasDeferredBlit() ? 1u : 0u,
+                     color_surf->HasPartialFallback() ? 1u : 0u, scissor.left, scissor.bottom,
+                     scissor.right, scissor.top, static_cast<u32>(regs.pipeline.num_vertices),
+                     static_cast<u32>(regs.pipeline.triangle_topology.Value()),
+                     static_cast<u32>(bl_d.blend_enable),
+                     static_cast<u32>(bl_d.src_color_blend_factor.Value()),
+                     static_cast<u32>(bl_d.dst_color_blend_factor.Value()),
+                     static_cast<u32>(bl_d.src_alpha_blend_factor.Value()),
+                     static_cast<u32>(bl_d.dst_alpha_blend_factor.Value()),
+                     static_cast<u32>(bl_d.color_write_mask), alpha_always_draw ? 1u : 0u,
+                     static_cast<u32>(pipeline_cache.CurrentFSUsedTexMask()),
+                     can_discard_color ? 1u : 0u, sc_ok ? 1u : 0u, s_cov ? 1u : 0u,
+                     subrect_pinned_discard ? 1u : 0u, subrect_clean_overwrite ? 1u : 0u,
+                     sc_ok ? sdiag.fail : "sc_rng", color_surf->FormatBlitDetachSlots());
+        };
         if (can_discard_color || can_discard_depth || pure_clear_candidate) {
             const u32 color_lvl = framebuffer->ColorLevel();
             const u32 depth_lvl = framebuffer->DepthLevel();
@@ -5372,6 +5565,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                 }
                                 depth_surf->last_used_frame = runtime.CurrentFrame();
                             }
+                            emit_p0_diag(true, true, true);
                             vertex_batch.clear();
                             return true;
                         }
@@ -5379,6 +5573,9 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 }
             }
         }
+        emit_p0_diag(load_overrides.discard_depth_load || load_overrides.discard_color_load, false,
+                     false);
+        emit_p2_diag();
     }
 
     if (color_surf) {
@@ -5881,12 +6078,12 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             } else {
                 color_surf->MarkCopyViewDirty();
             }
-            color_surf->NoteWriteRect(scissor.top, true);
+            color_surf->NoteWriteRect(scissor.top, true, "draw_c");
             color_surf->NoteRenderFrame(runtime.CurrentFrame());
         }
         if (depth_surf && (write_depth_fb || write_stencil_fb)) {
             depth_surf->MarkCopyViewDirty();
-            depth_surf->NoteWriteRect(scissor.top, true);
+            depth_surf->NoteWriteRect(scissor.top, true, "draw_d");
         }
         auto& metrics = instance.Metrics();
         metrics.draw_calls.fetch_add(1, std::memory_order_relaxed);
