@@ -203,6 +203,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private int _cmpSet3ArrCount;
     private bool _activeCmdHasBindless;
     private double _frameCriticalHoldBudgetMs = 80.0;
+    private double _frameAsyncGraceBudgetMs = 2.0;
     private int _disposed;
     private long _skipDrawCull;
     private long _skipDrawNoProg;
@@ -558,6 +559,49 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     internal void ResetFrameCompileBudget()
     {
         _frameCriticalHoldBudgetMs = _renderer.HasEnteredGameplay ? 16.0 : 80.0;
+        _frameAsyncGraceBudgetMs = 2.0;
+    }
+
+    private void RecordSkippedDrawPsoHintIfNeeded(bool flipVertY)
+    {
+        if (!_program.HasPendingDrawStateHint)
+        {
+            var baseDesc = BuildCurrentRenderPipelineDesc(0u, out _, recordCompactBinds: false);
+            _program.RecordPendingDrawStateHint(in baseDesc, _topology, flipVertY);
+        }
+    }
+
+    private bool TryWaitAsyncProgramWithGrace(bool flipVertY)
+    {
+        RecordSkippedDrawPsoHintIfNeeded(flipVertY);
+        if (_program.IsCompileInProgress && _frameAsyncGraceBudgetMs >= 0.5)
+        {
+            int graceMs = Math.Clamp((int)Math.Floor(_frameAsyncGraceBudgetMs), 1, 2);
+            long gt0 = Stopwatch.GetTimestamp();
+            bool ok = _program.TryWaitNativeReady(graceMs);
+            double gElapsed = (Stopwatch.GetTimestamp() - gt0) * 1000.0 / Stopwatch.Frequency;
+            _frameAsyncGraceBudgetMs = ok
+                ? Math.Max(0.0, _frameAsyncGraceBudgetMs - gElapsed)
+                : 0.0;
+            return ok;
+        }
+        return _program.TryWaitNativeReady(0);
+    }
+
+    private ulong TryGetOrEnqueueAsyncPsoWithGrace(in RbxMetalRenderPipelineDesc desc, in MetalProgram.GraphicsPipelineKey key)
+    {
+        if (_program.IsGraphicsPipelineInProgress(in key) && _frameAsyncGraceBudgetMs >= 0.5)
+        {
+            int graceMs = Math.Clamp((int)Math.Floor(_frameAsyncGraceBudgetMs), 1, 2);
+            long gt0 = Stopwatch.GetTimestamp();
+            ulong pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, graceMs);
+            double gElapsed = (Stopwatch.GetTimestamp() - gt0) * 1000.0 / Stopwatch.Frequency;
+            _frameAsyncGraceBudgetMs = pso != 0
+                ? Math.Max(0.0, _frameAsyncGraceBudgetMs - gElapsed)
+                : 0.0;
+            return pso;
+        }
+        return _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, 0);
     }
 
     internal MetalProgram CurrentProgram => _program;
@@ -2255,9 +2299,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
             if (canSkipAsync)
             {
-                // Non-blocking urgent escalation: never sleep the render thread in Monitor.Wait
-                // while a 50-300 ms shader compile is running on the UserInitiated demand workers.
-                if (!_program.TryWaitNativeReady(0))
+                // Capture exact live PSO descriptor for single-shot worker completion, and allow
+                // a bounded <=2 ms per-frame grace only when this shader is already compiling.
+                if (!TryWaitAsyncProgramWithGrace(flipVertY))
                 {
                     _currentPassHadSkippedDraw = true;
                     _skipDrawProgWait++;
@@ -2266,7 +2310,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             else if (useBoundedHold && _program.IsAsyncCompileEnabled)
             {
-                if (_program.AreDemandWorkersSaturated)
+                RecordSkippedDrawPsoHintIfNeeded(flipVertY);
+                if (_program.AreDemandWorkersSaturated && !_program.IsCompileInProgress)
                 {
                     if (!_program.TryWaitNativeReady(0))
                     {
@@ -2435,7 +2480,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     if (!_program.TryGetCachedGraphicsPipeline(in psoKey, out pso))
                     {
                         EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-                        bool skipPending = (canSkipAsync || (useBoundedHold && _program.AreDemandWorkersSaturated)) &&
+                        bool psoRunning = _program.IsGraphicsPipelineInProgress(in psoKey);
+                        bool allowGraceWait = canSkipAsync && psoRunning && _frameAsyncGraceBudgetMs >= 0.5;
+                        bool skipPending = !allowGraceWait &&
+                                           (canSkipAsync || (useBoundedHold && _program.AreDemandWorkersSaturated && !psoRunning)) &&
                                            _program.ShouldSkipPendingGraphicsPipeline(in psoKey);
                         if (skipPending)
                         {
@@ -2450,13 +2498,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
                         if (canSkipAsync)
                         {
-                            // Synchronous archive_only_fast_lookup (<0.1 ms) runs inside TryGetOrEnqueueGraphicsPipeline
-                            // even with timeoutMs=0; on miss, enqueue urgently without sleeping the render thread.
-                            pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, 0);
+                            // Synchronous archive_only_fast_lookup (<0.1 ms) runs inside TryGetOrEnqueueGraphicsPipeline;
+                            // on miss, allow <=2 ms per-frame grace only if this PSO is already compiling.
+                            pso = TryGetOrEnqueueAsyncPsoWithGrace(in desc, in psoKey);
                         }
                         else if (useBoundedHold && _program.IsAsyncCompileEnabled)
                         {
-                            if (_program.AreDemandWorkersSaturated)
+                            if (_program.AreDemandWorkersSaturated && !psoRunning)
                             {
                                 pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, 0);
                                 if (pso == 0)
@@ -2799,7 +2847,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
             if (canSkipAsync)
             {
-                if (!_program.TryWaitNativeReady(0))
+                if (!TryWaitAsyncProgramWithGrace(flipVertY))
                 {
                     _currentPassHadSkippedDraw = true;
                     _skipDrawProgWait++;
@@ -2808,7 +2856,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             else if (useBoundedHold && _program.IsAsyncCompileEnabled)
             {
-                if (_program.AreDemandWorkersSaturated)
+                RecordSkippedDrawPsoHintIfNeeded(flipVertY);
+                if (_program.AreDemandWorkersSaturated && !_program.IsCompileInProgress)
                 {
                     if (!_program.TryWaitNativeReady(0))
                     {
@@ -2956,7 +3005,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     if (!_program.TryGetCachedGraphicsPipeline(in key, out pso))
                     {
                         EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync);
-                        bool skipPending = (canSkipAsync || (useBoundedHold && _program.AreDemandWorkersSaturated)) &&
+                        bool psoRunning = _program.IsGraphicsPipelineInProgress(in key);
+                        bool allowGraceWait = canSkipAsync && psoRunning && _frameAsyncGraceBudgetMs >= 0.5;
+                        bool skipPending = !allowGraceWait &&
+                                           (canSkipAsync || (useBoundedHold && _program.AreDemandWorkersSaturated && !psoRunning)) &&
                                            _program.ShouldSkipPendingGraphicsPipeline(in key);
                         if (skipPending)
                         {
@@ -2971,11 +3023,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out _);
                         if (canSkipAsync)
                         {
-                            pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, 0);
+                            pso = TryGetOrEnqueueAsyncPsoWithGrace(in desc, in key);
                         }
                         else if (useBoundedHold && _program.IsAsyncCompileEnabled)
                         {
-                            if (_program.AreDemandWorkersSaturated)
+                            if (_program.AreDemandWorkersSaturated && !psoRunning)
                             {
                                 pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, 0);
                                 if (pso == 0)
@@ -4413,7 +4465,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private unsafe RbxMetalRenderPipelineDesc BuildCurrentRenderPipelineDesc(
         uint firstVbSlot,
-        out int bindCount)
+        out int bindCount,
+        bool recordCompactBinds = true)
     {
         bindCount = 0;
 
@@ -4534,7 +4587,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 StepFunction = 2u,
                 StepRate = 0u,
             });
-            _compactVbBinds[bindCount++] = new CompactVbBind { Slot = firstVbSlot, Buffer = 0ul, Offset = 0ul };
+            if (recordCompactBinds)
+            {
+                _compactVbBinds[bindCount++] = new CompactVbBind { Slot = firstVbSlot, Buffer = 0ul, Offset = 0ul };
+            }
         }
 
         int vbLimit = Math.Min(_vertexBufferCount, 32);
@@ -4552,13 +4608,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 StepFunction = stepFn,
                 StepRate = stepRate,
             });
-            _compactVbBinds[bindCount++] = new CompactVbBind
+            if (recordCompactBinds)
             {
-                Slot = (uint)slotMap[i],
-                Buffer = i < vbLimit ? MetalBuffer.FromGalHandle(vb.Buffer.Handle) : 0ul,
-                Offset = i < vbLimit ? (ulong)Math.Max(0, vb.Buffer.Offset) : 0ul,
-                Size = i < vbLimit ? (uint)Math.Max(0, vb.Buffer.Size) : 0u,
-            };
+                _compactVbBinds[bindCount++] = new CompactVbBind
+                {
+                    Slot = (uint)slotMap[i],
+                    Buffer = i < vbLimit ? MetalBuffer.FromGalHandle(vb.Buffer.Handle) : 0ul,
+                    Offset = i < vbLimit ? (ulong)Math.Max(0, vb.Buffer.Offset) : 0ul,
+                    Size = i < vbLimit ? (uint)Math.Max(0, vb.Buffer.Size) : 0u,
+                };
+            }
         }
         desc.VbLayoutCount = layoutCount;
         return desc;

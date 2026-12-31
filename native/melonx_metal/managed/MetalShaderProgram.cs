@@ -153,6 +153,8 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private readonly ConcurrentQueue<Action> _urgentComputeQueue = new();
     private readonly ConcurrentQueue<Action> _normalDemandQueue = new();
     private readonly SemaphoreSlim _demandSignal = new(0);
+    private readonly SemaphoreSlim _extraDemandSignal = new(0);
+    private int _extraDemandWakePending;
     private readonly BlockingCollection<(Action Work, Action OnDropped)> _backgroundQueue = new();
     private readonly object _aotManifestLock = new();
     private readonly List<(uint Order, uint Seq, Func<bool> Work)> _aotManifestQueue = new();
@@ -183,8 +185,35 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     public bool HasSyncCompile => Volatile.Read(ref _activeSyncCompiles) > 0;
     public int ActiveDemandWork => Volatile.Read(ref _activeDemandWork);
     public int DemandWorkerCount => _demandThreads.Length;
+    public int EffectiveDemandWorkerCount => CanUseExtraDemandWorker() ? _demandThreads.Length : 2;
     public int BusyDemandWorkers => Volatile.Read(ref _busyDemandWorkers);
-    public bool AreDemandWorkersSaturated => Volatile.Read(ref _busyDemandWorkers) >= _demandThreads.Length;
+    public bool AreDemandWorkersSaturated => Volatile.Read(ref _busyDemandWorkers) >= EffectiveDemandWorkerCount;
+
+    private bool CanUseExtraDemandWorker()
+    {
+        if (HostMemoryBudget.AvailableBytes < HighHeadroomMenuAvailableBytes) return false;
+        ulong devBytes = _getDeviceAllocatedBytes != null ? _getDeviceAllocatedBytes() : 0UL;
+        if (devBytes >= AotSecondaryMaxDeviceAllocatedBytes) return false;
+        int avail = HostMemoryBudget.DeviceAvailablePercent;
+        return avail < 0 || avail >= 14;
+    }
+
+    private void MaybeWakeExtraDemandWorker()
+    {
+        if (!_disposed &&
+            Volatile.Read(ref _activeDemandWork) >= 2 &&
+            CanUseExtraDemandWorker() &&
+            Interlocked.CompareExchange(ref _extraDemandWakePending, 1, 0) == 0)
+        {
+            try
+            {
+                _extraDemandSignal.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
 
     private bool HasHighPriorityCompile =>
         Volatile.Read(ref _activeSyncCompiles) > 0 || Volatile.Read(ref _activeDemandWork) > 0;
@@ -208,15 +237,17 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         _isGameplayActive = isGameplayActive;
         _getDeviceAllocatedBytes = getDeviceAllocatedBytes;
         _isActiveHeavyRendering = isActiveHeavyRendering;
-        // Cap in-game demand shader workers to 2 max so each thread owns 1 dedicated MTL4Compiler
-        // without multiplying concurrent MTLCompilerService XPC memory spikes.
-        const int demandCount = 2;
+        // Keep 2 base demand shader workers always ready (safe for low-RAM titles such as Hogwarts Legacy
+        // at 6-10% avail) plus a 3rd high-headroom burst worker that stays completely asleep unless
+        // >= 2.5 GiB free and avail >= 14% (e.g. SSBU at 18-22% avail) to drain async bursts +50% faster.
+        const int demandCount = 3;
         _demandThreads = new Thread[demandCount];
         for (int i = 0; i < _demandThreads.Length; i++)
         {
-            _demandThreads[i] = new Thread(RunDemandLane, CompileWorkerStackBytes)
+            int workerIdx = i;
+            _demandThreads[i] = new Thread(() => RunDemandLane(workerIdx), CompileWorkerStackBytes)
             {
-                Name = $"Metal.DemandCompile.{i}",
+                Name = $"Metal.DemandCompile.{workerIdx}",
                 IsBackground = true,
                 Priority = ThreadPriority.AboveNormal,
             };
@@ -280,6 +311,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     _normalDemandQueue.Enqueue(work);
                 }
                 _demandSignal.Release();
+                MaybeWakeExtraDemandWorker();
             }
             else
             {
@@ -315,6 +347,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 added = true;
             }
             _demandSignal.Release();
+            MaybeWakeExtraDemandWorker();
         }
         catch (InvalidOperationException)
         {
@@ -378,7 +411,73 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         }
     }
 
-    private void RunDemandLane()
+    private bool TryDequeueDemandWork(ref int urgentStreak, out Action work, out bool isUrgentCompute, out bool isNormal)
+    {
+        work = null;
+        isUrgentCompute = false;
+        isNormal = false;
+        if (_urgentComputeQueue.TryDequeue(out work))
+        {
+            isUrgentCompute = true;
+            urgentStreak++;
+            return true;
+        }
+        if (urgentStreak >= 3 && _normalDemandQueue.TryDequeue(out work))
+        {
+            urgentStreak = 0;
+            isNormal = true;
+            return true;
+        }
+        if (TryDequeueHighestHitUrgent(out work, out _))
+        {
+            urgentStreak++;
+            return true;
+        }
+        if (_normalDemandQueue.TryDequeue(out work))
+        {
+            urgentStreak = 0;
+            isNormal = true;
+            return true;
+        }
+        return false;
+    }
+
+    private bool ExecuteDemandWork(Action work, bool isUrgentCompute, bool isNormal)
+    {
+        if (isNormal && HasSyncCompile)
+        {
+            // Do not saturate MTLCompilerService XPC behind non-urgent graphics compiles
+            // while RenderThread is synchronously waiting on a shader/PSO compile.
+            if (_shutdownCts.Token.WaitHandle.WaitOne(15)) return false;
+        }
+        if (isUrgentCompute)
+        {
+            // Avoid p47 -> p37 XPC priority inversion when RenderThread blocks on compute.
+            TrySetDarwinThreadQos(0x21); // QOS_CLASS_USER_INTERACTIVE
+        }
+        Interlocked.Increment(ref _busyDemandWorkers);
+        try
+        {
+            work();
+        }
+        catch (Exception ex)
+        {
+            Logger.Warning?.Print(LogClass.Gpu, $"[MetalCompileDemand] Metal compile task error: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _busyDemandWorkers);
+            if (isUrgentCompute)
+            {
+                TrySetDarwinThreadQos(QosClassUserInitiated);
+            }
+            Volatile.Write(ref _lastForegroundCompileTicks, Stopwatch.GetTimestamp());
+            Interlocked.Decrement(ref _activeDemandWork);
+        }
+        return true;
+    }
+
+    private void RunDemandLane(int workerIndex)
     {
         TrySetDarwinThreadQos(QosClassUserInitiated);
         try
@@ -386,62 +485,26 @@ internal sealed partial class MetalCompileScheduler : IDisposable
             int urgentStreak = 0;
             while (!_disposed && !_shutdownCts.IsCancellationRequested)
             {
+                if (workerIndex >= 2)
+                {
+                    _extraDemandSignal.Wait(_shutdownCts.Token);
+                    Interlocked.Exchange(ref _extraDemandWakePending, 0);
+                    if (_disposed || _shutdownCts.IsCancellationRequested) break;
+                    while (!_disposed &&
+                           !_shutdownCts.IsCancellationRequested &&
+                           CanUseExtraDemandWorker() &&
+                           TryDequeueDemandWork(ref urgentStreak, out Action extraWork, out bool extraUrgentCompute, out bool extraNormal))
+                    {
+                        if (!ExecuteDemandWork(extraWork, extraUrgentCompute, extraNormal)) return;
+                    }
+                    continue;
+                }
+
                 _demandSignal.Wait(_shutdownCts.Token);
                 if (_disposed || _shutdownCts.IsCancellationRequested) break;
-                Action work = null;
-                bool isUrgentCompute = false;
-                bool isNormal = false;
-                if (_urgentComputeQueue.TryDequeue(out work))
+                if (TryDequeueDemandWork(ref urgentStreak, out Action work, out bool isUrgentCompute, out bool isNormal))
                 {
-                    isUrgentCompute = true;
-                    urgentStreak++;
-                }
-                else if (urgentStreak >= 3 && _normalDemandQueue.TryDequeue(out work))
-                {
-                    urgentStreak = 0;
-                    isNormal = true;
-                }
-                else if (TryDequeueHighestHitUrgent(out work, out _))
-                {
-                    urgentStreak++;
-                }
-                else if (_normalDemandQueue.TryDequeue(out work))
-                {
-                    urgentStreak = 0;
-                    isNormal = true;
-                }
-                if (work != null)
-                {
-                    if (isNormal && HasSyncCompile)
-                    {
-                        // Do not saturate MTLCompilerService XPC behind non-urgent graphics compiles
-                        // while RenderThread is synchronously waiting on a shader/PSO compile.
-                        if (_shutdownCts.Token.WaitHandle.WaitOne(15)) break;
-                    }
-                    if (isUrgentCompute)
-                    {
-                        // Avoid p47 -> p37 XPC priority inversion when RenderThread blocks on compute.
-                        TrySetDarwinThreadQos(0x21); // QOS_CLASS_USER_INTERACTIVE
-                    }
-                    Interlocked.Increment(ref _busyDemandWorkers);
-                    try
-                    {
-                        work();
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.Warning?.Print(LogClass.Gpu, $"[MetalCompileDemand] Metal compile task error: {ex.Message}");
-                    }
-                    finally
-                    {
-                        Interlocked.Decrement(ref _busyDemandWorkers);
-                        if (isUrgentCompute)
-                        {
-                            TrySetDarwinThreadQos(QosClassUserInitiated);
-                        }
-                        Volatile.Write(ref _lastForegroundCompileTicks, Stopwatch.GetTimestamp());
-                        Interlocked.Decrement(ref _activeDemandWork);
-                    }
+                    if (!ExecuteDemandWork(work, isUrgentCompute, isNormal)) break;
                 }
             }
         }
@@ -856,6 +919,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         if (allJoined)
         {
             _demandSignal.Dispose();
+            _extraDemandSignal.Dispose();
             _backgroundQueue.Dispose();
             _aotSignal.Dispose();
         }
@@ -2664,6 +2728,10 @@ internal sealed class MetalProgram : IProgram
     private int _preferredFlipVertY = 1;
     private int _preferredPointTopology;
     private int _initialVertexVariantIdx;
+    private int _pendingDrawHintState;
+    private RbxMetalRenderPipelineDesc _pendingDrawHintDesc;
+    private PrimitiveTopology _pendingDrawHintTopology;
+    private byte _pendingDrawHintFlipVertY;
 
     private static int _silentStageFailWarnCount;
     private static int _silentPsoFailWarnCount;
@@ -2673,9 +2741,34 @@ internal sealed class MetalProgram : IProgram
     public bool IsAsyncCompileEnabled => _info.EnableAsyncCompile && _info.AllowAsyncCompileSkip;
     internal bool IsDeferredCache => _isDeferredCache;
     public bool IsNativeReady => Volatile.Read(ref _nativeReady) != 0 && Volatile.Read(ref _disposed) == 0;
+    internal bool IsCompileInProgress =>
+        Volatile.Read(ref _compileClaimed) != 0 &&
+        Volatile.Read(ref _nativeReady) == 0 &&
+        Volatile.Read(ref _nativeFailed) == 0 &&
+        Volatile.Read(ref _disposed) == 0;
+    internal bool HasPendingDrawStateHint => Volatile.Read(ref _pendingDrawHintState) != 0;
     internal bool IsNativeFailed => Volatile.Read(ref _nativeFailed) != 0;
     internal bool AreDemandWorkersSaturated => _scheduler.AreDemandWorkersSaturated;
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    internal void RecordPendingDrawStateHint(in RbxMetalRenderPipelineDesc baseDesc, PrimitiveTopology topology, bool flipVertY)
+    {
+        if (_isCompute ||
+            baseDesc.VbLayoutCount >= 28u ||
+            Volatile.Read(ref _nativeReady) != 0 ||
+            Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+        if (Interlocked.CompareExchange(ref _pendingDrawHintState, 1, 0) != 0)
+        {
+            return;
+        }
+        _pendingDrawHintDesc = baseDesc;
+        _pendingDrawHintTopology = topology;
+        _pendingDrawHintFlipVertY = flipVertY ? (byte)1 : (byte)0;
+        Volatile.Write(ref _pendingDrawHintState, 2);
+    }
 
     internal void MarkUsed(long frame, long nowMs = 0)
     {
@@ -2908,11 +3001,17 @@ internal sealed class MetalProgram : IProgram
             // (zero draws skipped) and CheckProgramLink(true)/EnsureNativeReady(true) waits cleanly.
             _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: true, isUrgentCompute: _isCompute);
         }
+        else if (_isCompute)
+        {
+            _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: true, isUrgentCompute: true);
+        }
         else
         {
-            // Live non-cached async shaders belong to the active scene: route them to the
-            // UserInitiated DemandCompile pool instead of the single Utility Background lane.
-            _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: _isCompute, isUrgentCompute: _isCompute);
+            // Route live non-cached async graphics shaders directly onto the urgent demand lane with
+            // _demandEscalated = 1 so TryWaitNativeReady increments ticket.Hits instead of enqueueing
+            // a duplicate closure into _urgentDemandList and inflating _activeDemandWork 2x.
+            Volatile.Write(ref _demandEscalated, 1);
+            _scheduler.EnqueueUrgent(RunClaimedCompile, GetOrCreateUrgentProgramTicket());
         }
     }
 
@@ -4019,6 +4118,7 @@ internal sealed class MetalProgram : IProgram
             Interlocked.Exchange(ref _compileClaimed, 0);
             Interlocked.Exchange(ref _deferredQueued, 0);
             Interlocked.Exchange(ref _demandEscalated, 0);
+            Volatile.Write(ref _pendingDrawHintState, 0);
             return true;
         }
         finally
@@ -4032,6 +4132,7 @@ internal sealed class MetalProgram : IProgram
         if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
         {
             CompileSync(fromWorker: true);
+            TryCompletePendingDrawPsoOnWorker();
         }
     }
 
@@ -4040,6 +4141,120 @@ internal sealed class MetalProgram : IProgram
         if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
         {
             CompileDeferredSync(fromWorker: true);
+            TryCompletePendingDrawPsoOnWorker();
+        }
+    }
+
+    private static void RebaseFirstVbSlot(ref RbxMetalRenderPipelineDesc desc, uint firstVbSlot)
+    {
+        if (firstVbSlot == 0u) return;
+        int attribCount = (int)Math.Min(desc.AttribCount, 32u);
+        for (int i = 0; i < attribCount; i++)
+        {
+            var va = RbxMetalDescHelpers.GetAttrib(in desc, i);
+            va.BufferSlot = Math.Min(28u, va.BufferSlot + firstVbSlot);
+            RbxMetalDescHelpers.SetAttrib(ref desc, i, va);
+        }
+        int layoutCount = (int)Math.Min(desc.VbLayoutCount, 32u);
+        for (int i = 0; i < layoutCount; i++)
+        {
+            var vb = RbxMetalDescHelpers.GetVbLayout(in desc, i);
+            vb.Slot = Math.Min(28u, vb.Slot + firstVbSlot);
+            RbxMetalDescHelpers.SetVbLayout(ref desc, i, vb);
+        }
+    }
+
+    private void TryCompletePendingDrawPsoOnWorker()
+    {
+        if (_isCompute ||
+            Volatile.Read(ref _nativeReady) == 0 ||
+            Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+        int avail = HostMemoryBudget.DeviceAvailablePercent;
+        if (avail >= 0 && avail < 6)
+        {
+            return;
+        }
+
+        RbxMetalRenderPipelineDesc desc;
+        PrimitiveTopology topo;
+        bool flipVertY;
+        bool fromLiveHint = Volatile.Read(ref _pendingDrawHintState) == 2;
+        if (fromLiveHint)
+        {
+            desc = _pendingDrawHintDesc;
+            topo = _pendingDrawHintTopology;
+            flipVertY = _pendingDrawHintFlipVertY != 0;
+            bool wantPoint = topo == PrimitiveTopology.Points && _vertexDeclaresPointSize;
+            int vsIdx = GetVertexVariantIndex(enablePointSize: wantPoint, flipVertY: flipVertY);
+            if (Volatile.Read(ref _vertexVariantHandles[vsIdx]) == 0)
+            {
+                return;
+            }
+            RebaseFirstVbSlot(ref desc, _vertexVariantFirstVbSlots[vsIdx]);
+        }
+        else if (Volatile.Read(ref _demandEscalated) != 0 && _info.State.HasValue)
+        {
+            ProgramPipelineState st = _info.State.Value;
+            topo = st.Topology;
+            flipVertY = Volatile.Read(ref _preferredFlipVertY) != 0;
+            bool wantPoint = topo == PrimitiveTopology.Points && _vertexDeclaresPointSize;
+            int vsIdx = GetVertexVariantIndex(enablePointSize: wantPoint, flipVertY: flipVertY);
+            if (Volatile.Read(ref _vertexVariantHandles[vsIdx]) == 0)
+            {
+                return;
+            }
+            desc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[vsIdx]);
+        }
+        else
+        {
+            return;
+        }
+
+        var key = BuildKeyFromDesc(in desc, topo, flipVertY, isMetal4: _shaderCache?.IsMetal4 ?? false);
+        if (TryGetCachedGraphicsPipeline(in key, out _))
+        {
+            return;
+        }
+        if (TryGetArchivedGraphicsPipelineFast(in desc, in key, out _))
+        {
+            return;
+        }
+        if (!fromLiveHint && Volatile.Read(ref _demandEscalated) == 0)
+        {
+            return;
+        }
+        if (_scheduler.HasSyncCompile)
+        {
+            // Do not delay a synchronous blocking draw on RenderThread; queue urgent instead.
+            TryGetOrEnqueueGraphicsPipeline(in desc, in key, 0);
+            return;
+        }
+
+        var pending = GetOrCreatePendingGraphicsPipelines();
+        UrgentDemandTicket ticket = new()
+        {
+            LaneState = UrgentDemandTicket.LaneDemand,
+            Started = 1,
+            Hits = 16,
+        };
+        if (!pending.TryAdd(key, ticket))
+        {
+            return;
+        }
+        try
+        {
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                GetOrCreateGraphicsPipeline(in desc, in key, trackSync: false);
+            }
+        }
+        finally
+        {
+            pending.TryRemove(new KeyValuePair<GraphicsPipelineKey, UrgentDemandTicket>(key, ticket));
+            SignalWaiters();
         }
     }
 
@@ -4512,6 +4727,15 @@ internal sealed class MetalProgram : IProgram
                Volatile.Read(ref ticket.LaneState) == UrgentDemandTicket.LaneDemand;
     }
 
+    internal bool IsGraphicsPipelineInProgress(in GraphicsPipelineKey key)
+    {
+        var pending = Volatile.Read(ref _pendingGraphicsPipelines);
+        return pending != null &&
+               pending.TryGetValue(key, out UrgentDemandTicket ticket) &&
+               ticket != null &&
+               Volatile.Read(ref ticket.Started) != 0;
+    }
+
     internal bool ShouldSkipPendingGraphicsPipeline(in GraphicsPipelineKey key)
     {
         if (Volatile.Read(ref _failedGraphicsPipelines)?.ContainsKey(key) ?? false)
@@ -4846,7 +5070,7 @@ internal sealed class MetalProgram : IProgram
         if (ticket != null &&
             Volatile.Read(ref ticket.LaneState) == UrgentDemandTicket.LaneDemand &&
             Volatile.Read(ref ticket.Started) == 0 &&
-            _scheduler.BusyDemandWorkers >= _scheduler.DemandWorkerCount)
+            _scheduler.BusyDemandWorkers >= _scheduler.EffectiveDemandWorkerCount)
         {
             Interlocked.Add(ref ticket.Hits, 16);
             var fastMap = Volatile.Read(ref _graphicsPipelines);
@@ -5027,7 +5251,7 @@ internal sealed class MetalProgram : IProgram
                 bool allOk = stages != null && stages.Length > 0;
                 DeferredStageRef? fastVs = null;
                 DeferredStageRef? fastFs = null;
-                bool allowParallelStages = !fromWorker || _scheduler.HasSyncCompile || !IsAsyncCompileEnabled || _scheduler.ActiveDemandWork <= 2;
+                bool allowParallelStages = !fromWorker || _scheduler.HasSyncCompile || !IsAsyncCompileEnabled || _scheduler.ActiveDemandWork <= _scheduler.EffectiveDemandWorkerCount;
                 if (allOk && allowParallelStages && !_isCompute && stages.Length == 2)
                 {
                     for (int i = 0; i < stages.Length; i++)
@@ -5213,7 +5437,9 @@ internal sealed class MetalProgram : IProgram
                     Volatile.Write(ref _nativeReady, 1);
                     SignalWaiters();
 
-                    if (fromWorker)
+                    if (fromWorker &&
+                        Volatile.Read(ref _pendingDrawHintState) != 2 &&
+                        Volatile.Read(ref _demandEscalated) == 0)
                     {
                         bool syncPrewarm = !IsAsyncCompileEnabled && _scheduler.ActiveDemandWork <= 6;
                         bool gameplayDemanded = syncPrewarm ||
@@ -5338,7 +5564,7 @@ internal sealed class MetalProgram : IProgram
                 ReadOnlyMemory<byte> vertexSpirv = default;
                 ReadOnlyMemory<byte> parallelVsSpirv = default;
                 ReadOnlyMemory<byte> parallelFsSpirv = default;
-                bool allowParallelStages = !fromWorker || _scheduler.HasSyncCompile || !IsAsyncCompileEnabled || _scheduler.ActiveDemandWork <= 2;
+                bool allowParallelStages = !fromWorker || _scheduler.HasSyncCompile || !IsAsyncCompileEnabled || _scheduler.ActiveDemandWork <= _scheduler.EffectiveDemandWorkerCount;
                 if (allOk && allowParallelStages && !_isCompute)
                 {
                     bool validForParallel = true;
@@ -5522,7 +5748,10 @@ internal sealed class MetalProgram : IProgram
                     _status = ProgramLinkStatus.Failure;
                 }
 
-                if (allOk && fromWorker)
+                if (allOk &&
+                    fromWorker &&
+                    Volatile.Read(ref _pendingDrawHintState) != 2 &&
+                    Volatile.Read(ref _demandEscalated) == 0)
                 {
                     bool syncPrewarm = !IsAsyncCompileEnabled && _scheduler.ActiveDemandWork <= 6;
                     bool gameplayDemanded = syncPrewarm ||
