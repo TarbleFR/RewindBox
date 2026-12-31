@@ -6450,9 +6450,10 @@ private:
                     }
                 }
             } else if (isDqm3DWorld) {
-                // Full continuous 3D RPG world (DQM Joker): avoid per-frame quantile/actor-W cliffs
-                // so railings, walls, and characters stay 100% temporally stable on static cameras and stairs.
-                // Exclude only indoor/cave ceilings (and attached hanging stalactites) plus large backlit shell walls.
+                // Full continuous 3D RPG world (DQM Joker): rotation-invariant geometric caster filtering
+                // with zero quantile/actor-W/sun-angle cliffs. Keep characters, monsters, props, furniture,
+                // and railings as clean shadow casters while excluding ceilings/overhangs/stalactites,
+                // large enclosing walls (both backlit and sunlit), and giant room floor slabs.
                 sunOffscreenBatches_.clear();
                 sunOffscreenClipPos_.clear();
                 for (DrawBatch& b : batches_) {
@@ -6462,7 +6463,8 @@ private:
                     uint32_t totalTris = 0u;
                     uint32_t ceilTriCount = 0u;
                     float ceilNdcArea = 0.0f;
-                    float backlitWallNdcArea = 0.0f;
+                    float largeWallNdcArea = 0.0f;
+                    float largeFloorNdcArea = 0.0f;
                     for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
                         totalTris++;
                         float e0[3], e1[3], e2[3];
@@ -6487,9 +6489,7 @@ private:
                                 fnx = -fnx; fny = -fny; fnz = -fnz;
                             }
                         }
-                        const float invArea = 1.0f / triArea;
-                        const float triUpDot = (fnx * W_up[0] + fny * W_up[1] + fnz * W_up[2]) * invArea;
-                        const float triNdl = (fnx * L[0] + fny * L[1] + fnz * L[2]) * invArea;
+                        const float triUpDot = (fnx * W_up[0] + fny * W_up[1] + fnz * W_up[2]) / triArea;
                         const float w0 = std::max(clipPos[vi].w, 1e-4f);
                         const float w1 = std::max(clipPos[vi + 1u].w, 1e-4f);
                         const float w2 = std::max(clipPos[vi + 2u].w, 1e-4f);
@@ -6498,17 +6498,21 @@ private:
                         const float nx2 = clipPos[vi + 2u].x / w2, ny2 = clipPos[vi + 2u].y / w2;
                         const float triNdcArea = 0.5f * std::fabs((nx1 - nx0) * (ny2 - ny0) - (nx2 - nx0) * (ny1 - ny0));
                         batchMaxNdcY = std::max(batchMaxNdcY, std::max(ny0, std::max(ny1, ny2)));
-                        if (triUpDot < -0.25f) {
+                        if (triUpDot < -0.22f) {
                             ceilTriCount++;
                             ceilNdcArea += triNdcArea;
-                        } else if (triUpDot < 0.55f && triNdl < -0.20f && triNdcArea >= 0.015f) {
-                            backlitWallNdcArea += triNdcArea;
+                        } else if (triUpDot < 0.55f) {
+                            if (triNdcArea >= 0.015f) {
+                                largeWallNdcArea += triNdcArea;
+                            }
+                        } else if (triNdcArea >= 0.045f) {
+                            largeFloorNdcArea += triNdcArea;
                         }
                     }
                     const bool isCeilingBatch =
-                        (ceilNdcArea >= 0.050f && batchMaxNdcY > 0.35f) ||
+                        (ceilNdcArea >= 0.025f && batchMaxNdcY > 0.25f) ||
                         (ceilTriCount > 0u && ceilTriCount * 2u >= totalTris &&
-                         ceilNdcArea >= 0.012f && batchMaxNdcY > 0.25f);
+                         ceilNdcArea >= 0.008f && batchMaxNdcY > 0.20f);
                     if (isCeilingBatch) {
                         b.isShadowCaster = false;
                         if (dstVerts) {
@@ -6548,7 +6552,8 @@ private:
                             }
                         }
                     } else if (dstVerts) {
-                        const bool stripBacklitShellWalls = (backlitWallNdcArea >= 0.16f) && (batchMaxNdcY > 0.40f);
+                        const bool stripLargeWalls = (largeWallNdcArea >= 0.14f) && (batchMaxNdcY > 0.30f);
+                        const bool stripLargeFloors = (largeFloorNdcArea >= 0.45f);
                         uint32_t activeCasterTris = 0u;
                         for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
                             float e0[3], e1[3], e2[3];
@@ -6573,9 +6578,7 @@ private:
                                     fnx = -fnx; fny = -fny; fnz = -fnz;
                                 }
                             }
-                            const float invArea = 1.0f / triArea;
-                            const float triUpDot = (fnx * W_up[0] + fny * W_up[1] + fnz * W_up[2]) * invArea;
-                            const float triNdl = (fnx * L[0] + fny * L[1] + fnz * L[2]) * invArea;
+                            const float triUpDot = (fnx * W_up[0] + fny * W_up[1] + fnz * W_up[2]) / triArea;
                             const float w0 = std::max(clipPos[vi].w, 1e-4f);
                             const float w1 = std::max(clipPos[vi + 1u].w, 1e-4f);
                             const float w2 = std::max(clipPos[vi + 2u].w, 1e-4f);
@@ -6584,11 +6587,14 @@ private:
                             const float nx2 = clipPos[vi + 2u].x / w2, ny2 = clipPos[vi + 2u].y / w2;
                             const float triNdcArea = 0.5f * std::fabs((nx1 - nx0) * (ny2 - ny0) - (nx2 - nx0) * (ny1 - ny0));
                             const float triMaxNdcY = std::max(ny0, std::max(ny1, ny2));
-                            const bool isCeilTri = (triUpDot < -0.35f && triNdcArea >= 0.015f && triMaxNdcY > 0.25f);
-                            const bool isBacklitShellTri =
-                                stripBacklitShellWalls &&
-                                (triUpDot < 0.55f && triUpDot > -0.35f && triNdl < -0.20f && triNdcArea >= 0.015f);
-                            if (isCeilTri || isBacklitShellTri) {
+                            const bool isCeilTri = (triUpDot < -0.30f && triNdcArea >= 0.010f && triMaxNdcY > 0.20f);
+                            const bool isLargeWallTri =
+                                stripLargeWalls &&
+                                (triUpDot < 0.55f && triUpDot >= -0.30f && triNdcArea >= 0.015f);
+                            const bool isLargeFloorTri =
+                                stripLargeFloors &&
+                                (triUpDot >= 0.55f && triNdcArea >= 0.045f);
+                            if (isCeilTri || isLargeWallTri || isLargeFloorTri) {
                                 uint32_t mask = (1u << 19u);
                                 if (isCeilTri) {
                                     mask |= (1u << 23u);
@@ -6675,7 +6681,8 @@ private:
                                           : (isDqm3DWorld
                                                  ? 1.08f
                                                  : ((isTheme4Exp && !shadowCatcherBatches_.empty()) ? 1.24f : 1.16f));
-                const float rawSpan = std::max(std::max(maxX - minX, maxY - minY), sceneSpan * 0.10f) * spanPad;
+                const float minRawSpan = isDqm3DWorld ? (sceneSpan * 0.22f) : (sceneSpan * 0.10f);
+                const float rawSpan = std::max(std::max(maxX - minX, maxY - minY), minRawSpan) * spanPad;
                 if (isRacingTheme) {
                     const float shrinkRate = 0.18f;
                     if (smoothShadowSpan_ <= 0.0f || rawSpan < smoothShadowSpan_ * 0.4f || rawSpan > smoothShadowSpan_ * 2.5f) {
