@@ -1,0 +1,213 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index d5aad38..aa78dac 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -15670,6 +15670,16 @@ static int rb_active3d_single_msl_on(void) {
+     }
+     return r;
+ }
++static int rb_urgent_serial_fix_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_URGENT_SERIAL_FIX");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static unsigned rb_obs_pending_now(void);
+ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *src,
+                                               MTLCompileOptions *options, NSError **error,
+@@ -15698,8 +15708,9 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+                          (!single3d || !rb_bulk_busy()));
+     BOOL rb_scene_direct = execFix && !single3d && t_rb_scene_msl_claimed && rb_th <= 1 &&
+                            !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed);
++    BOOL rb_par2_claimed = !rb_urgent_serial_fix_on() || t_rb_scene_msl_claimed != 0;
+     if (!effSubmit && qc == QOS_CLASS_USER_INITIATED &&
+-        (rb_scene_direct || (rb_urgent_par2_on() && (rb_par2_nom || rb_par2_fair) && !rb_fu_burst_active()))) {
++        (rb_scene_direct || (rb_par2_claimed && rb_urgent_par2_on() && (rb_par2_nom || rb_par2_fair) && !rb_fu_burst_active()))) {
+         return s2a_mtl_source(device, src, options, error);
+     }
+     static dispatch_queue_t submit_q, urgent_q;
+@@ -15808,7 +15819,8 @@ static id<MTLLibrary> rb_measure_source(id<MTLDevice> device,NSString *src,MTLCo
+         ((t_rb_outer_flight && __atomic_load_n(&t_rb_outer_flight->submit_waiters, __ATOMIC_ACQUIRE) > 0) ||
+          (t_rb_lib_flight && __atomic_load_n(&t_rb_lib_flight->submit_waiters, __ATOMIC_ACQUIRE) > 0));
+     int use_high_qos = (on_sub && rb_submit_msl_qos_on()) || sub_waited ||
+-                       (!on_sub && t_rb_msl_urgent && rb_obs_msl_qos_on() && rb_cached_thermal() <= 1);
++                       (!on_sub && t_rb_msl_urgent && rb_obs_msl_qos_on() &&
++                        rb_cached_thermal() <= (rb_urgent_serial_fix_on() ? 2 : 1));
+     id<MTLLibrary> lib = use_high_qos
+         ? rb_high_qos_msl_compile(device,src,options,error,on_sub)
+         : s2a_mtl_source(device,src,options,error);
+@@ -21903,11 +21915,12 @@ static int rb_claim_scene_msl(void) {
+ static void rb_release_scene_msl(void) {
+     atomic_fetch_sub_explicit(&g_rb_obs_msl_active, 1, memory_order_release);
+ }
+-static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_worker) {
++static int rb_observed_shader_load_ex(NSString *key, int stage, int depth, int on_worker, int live_draw) {
+     if (!key || stage < 0) return 0;
+     depth = stage_depth_moded(stage) && depth;
+     NSString *identity = shader_identity(key,stage,0,depth);
+     const BOOL fixOn = rb_observed_promoted_fix_on() != 0;
++    const int count_live = rb_urgent_serial_fix_on() ? (live_draw != 0) : 1;
+     if (fixOn) {
+         os_unfair_lock_lock(&g_shader_lock);
+         BOOL cached = g_shcache[identity] != nil;
+@@ -21921,7 +21934,7 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+     }
+     if (!g_rb_observed_shaders) g_rb_observed_shaders = [NSMutableSet set];
+     [g_rb_observed_shaders addObject:identity];
+-    atomic_fetch_add_explicit(&g_rb_live_obs_shaders, 1u, memory_order_relaxed);
++    if (count_live) atomic_fetch_add_explicit(&g_rb_live_obs_shaders, 1u, memory_order_relaxed);
+     dispatch_block_t build = ^{
+         BOOL need = !nvn_be_stopping();
+         if (need && fixOn) {
+@@ -21944,15 +21957,21 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+             // A bound stage can finish translation while replay waits on a
+             // different shader or PSO. Keep one scene slot available then too,
+             // without admitting more background work through the MSL gate (patch 0400 / 0410).
++            // RewindBox (patch 0592): when rb_scene_msl_cap()==1 (active 3D) or g_fu_waiting>0,
++            // keep t_rb_msl_urgent=1 without claiming a direct parallel slot so observed lanes
++            // never fall into rb_msl_bg_enter() or bypass serial rb.urgent.msl (preserving 0491/0480).
+             int prev_urgent = t_rb_msl_urgent;
+             int prev_scene_claimed = t_rb_scene_msl_claimed;
+             const int maxTh = rb_bind_serious_on() ? 2 : 1;
+-            int claimed = !prev_urgent && rb_cached_thermal() <= maxTh &&
++            const int th = rb_cached_thermal();
++            int claimed = !prev_urgent && th <= maxTh &&
+                 !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) &&
+                 rb_claim_scene_msl();
+-            if (claimed) {
++            int urgent_serial = rb_urgent_serial_fix_on() && !prev_urgent && !claimed &&
++                th <= 1 && rb_obs_msl_qos_on();
++            if (claimed || urgent_serial) {
+                 t_rb_msl_urgent = 1;
+-                t_rb_scene_msl_claimed = 1;
++                if (claimed) t_rb_scene_msl_claimed = 1;
+             }
+             int built_flag = 0;
+             if (rb_shader_hint(key,stage,depth,&built_flag)) {
+@@ -21962,10 +21981,10 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+             } else if (built_flag && !nvn_be_stopping()) {
+                 sh_failed = YES;
+             }
+-            if (claimed) {
++            if (claimed || urgent_serial) {
+                 t_rb_scene_msl_claimed = prev_scene_claimed;
+                 t_rb_msl_urgent = prev_urgent;
+-                rb_release_scene_msl();
++                if (claimed) rb_release_scene_msl();
+             }
+         } else if (need && !nvn_be_stopping()) {
+             sh_failed = YES;
+@@ -21978,7 +21997,8 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+             if (!g_rb_sh_failed) g_rb_sh_failed = [NSMutableSet set];
+             if (g_rb_sh_failed.count < 512) [g_rb_sh_failed addObject:identity];
+         }
+-        BOOL wake_spec = atomic_fetch_sub_explicit(&g_rb_live_obs_shaders, 1u, memory_order_acq_rel) == 1u;
++        BOOL wake_spec = count_live &&
++            atomic_fetch_sub_explicit(&g_rb_live_obs_shaders, 1u, memory_order_acq_rel) == 1u;
+         os_unfair_lock_unlock(&g_shpre_mu);
+         if (wake_spec) rb_spec_wake(&g_spec_gate);
+     };
+@@ -21993,14 +22013,21 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+     BOOL wake_spec = NO;
+     if (!accepted) {
+         [g_rb_observed_shaders removeObject:identity];
+-        wake_spec = atomic_fetch_sub_explicit(&g_rb_live_obs_shaders, 1u, memory_order_acq_rel) == 1u;
++        wake_spec = count_live &&
++            atomic_fetch_sub_explicit(&g_rb_live_obs_shaders, 1u, memory_order_acq_rel) == 1u;
+     }
+     os_unfair_lock_unlock(&g_shpre_mu);
+     if (wake_spec) rb_spec_wake(&g_spec_gate);
+     return accepted;
+ }
++static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_worker) {
++    return rb_observed_shader_load_ex(key, stage, depth, on_worker, 0);
++}
+ static int rb_observed_shader(NSString *key, int stage, int depth) {
+-    return rb_observed_workers_on() && rb_observed_shader_load(key,stage,depth,0);
++    return rb_observed_workers_on() && rb_observed_shader_load_ex(key,stage,depth,0,0);
++}
++static int rb_observed_first_draw_shader(NSString *key, int stage, int depth) {
++    return rb_observed_workers_on() && rb_observed_shader_load_ex(key,stage,depth,0,1);
+ }
+ __attribute__((visibility("hidden")))
+ void rb_observed_stage_load(const char *hex, const char *name, int on_worker) {
+@@ -23247,25 +23274,30 @@ static void warm_task(WarmTask *t) {
+             int prev_urgent = t_rb_msl_urgent;
+             int prev_scene_claimed = t_rb_scene_msl_claimed;
+             const int maxTh = rb_bind_serious_on() ? 2 : 1;
++            const int th = rb_cached_thermal();
+             BOOL blockActive3d = (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) != 0;
+             BOOL liveWaiting = blockActive3d && rb_live_obs_priority_on() &&
+                 atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0;
+             int claimed = rb_observed_promoted_fix_on() && !prev_urgent &&
+                 !liveWaiting &&
+-                rb_cached_thermal() <= maxTh &&
++                th <= maxTh &&
+                 !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) &&
+                 rb_claim_scene_msl();
+-            if (claimed) {
++            // RewindBox (patch 0592): route unclaimed promoted rows through serial rb.urgent.msl
++            // instead of falling into rb_msl_bg_enter() + bypassing urgent_q (Seg 113 F603/F1981).
++            int urgent_serial = rb_urgent_serial_fix_on() && rb_observed_promoted_fix_on() &&
++                !prev_urgent && !claimed && th <= 1 && rb_obs_msl_qos_on();
++            if (claimed || urgent_serial) {
+                 t_rb_msl_urgent = 1;
+-                t_rb_scene_msl_claimed = 1;
++                if (claimed) t_rb_scene_msl_claimed = 1;
+             }
+             rb_warm_context = YES;
+             g_rb_picked_hint = 0;
+             warm_task_local(t);  // Includes its stage libraries and variants.
+-            if (claimed) {
++            if (claimed || urgent_serial) {
+                 t_rb_scene_msl_claimed = prev_scene_claimed;
+                 t_rb_msl_urgent = prev_urgent;
+-                rb_release_scene_msl();
++                if (claimed) rb_release_scene_msl();
+             }
+         }
+         dispatch_semaphore_signal(done);
+@@ -35644,11 +35676,11 @@ static int rb_first_skip_libraries(const p_draw_idx *di) {
+             if (rb_first_recovery()) {
+                 int st0 = rb_first_defer_enqueue_on() ? 1 : 0;
+                 for (int st = st0; st < 2; st++)
+-                    if (names[st] && !loaded[st]) rb_observed_shader(names[st], st, atomic_load(&g_depth_zero));
++                    if (names[st] && !loaded[st]) rb_observed_first_draw_shader(names[st], st, atomic_load(&g_depth_zero));
+             }
+             return rb_first_reject(blocked);
+         }
+-        return rb_first_library_pair(pair, names, rb_observed_shader, di);
++        return rb_first_library_pair(pair, names, rb_observed_first_draw_shader, di);
+     }
+     const prog_t *p=g_rb_first_snap;
+     if (!p || S.prog!=g_rb_first_live || S.bst[0]!=S.prog || S.bst[1]!=S.prog ||
+@@ -35684,11 +35716,11 @@ static int rb_first_skip_libraries(const p_draw_idx *di) {
+         if (rb_first_recovery()) {
+             int st0 = rb_first_defer_enqueue_on() ? 1 : 0;
+             for (int st=st0;st<2;st++)
+-                if (names[st]) rb_observed_shader(names[st],st,atomic_load(&g_depth_zero));
++                if (names[st]) rb_observed_first_draw_shader(names[st],st,atomic_load(&g_depth_zero));
+         }
+         return rb_first_reject(blocked);
+     }
+-    return rb_first_library_pair(pair,names,rb_observed_shader,di);
++    return rb_first_library_pair(pair,names,rb_observed_first_draw_shader,di);
+ }
+ // Only the shape fields are used by the first-use policy. A transform-feedback
+ // draw gets its count from a GPU buffer and must follow its actual encode path.
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 6810401..add4fa3 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -572,6 +572,7 @@ void nvn_be_begin_session(void) {
+     g_rb_depth_ready=0; g_rb_startup_queued=0;
+     atomic_store(&g_rb_live_option,0); atomic_store(&g_rb_tiers_option,0);
+     g_rb_observed_shaders = nil;
++    atomic_store_explicit(&g_rb_live_obs_shaders, 0u, memory_order_relaxed);
+     atomic_store(&rb_gov_all_titles, 0);
+     atomic_store(&rb_ws_option, 0);
+     atomic_store(&rb_ws_graphics_option, 0);   // RewindBox (patch 0621)
