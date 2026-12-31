@@ -268,18 +268,43 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         return rt.NativeWidth <= 256u || rt.NativeHeight <= 256u;
     }
 
+    private bool IsFullscreenCriticalDraw(uint count, uint instanceCount)
+    {
+        if (count == 0u || count > 6u || instanceCount != 1u)
+        {
+            return false;
+        }
+        if (_depthTest.TestEnable || _depthTest.WriteEnable)
+        {
+            return false;
+        }
+        int activeColors = 0;
+        int singleIdx = -1;
+        for (int i = 0; i < MaxColorTargets; i++)
+        {
+            MetalTexture rt = _colorTargets[i];
+            if (rt != null && rt.NativeHandle != 0)
+            {
+                activeColors++;
+                singleIdx = i;
+            }
+        }
+        return activeColors == 1 && !_blends[singleIdx].Enable;
+    }
+
     private bool ClassifyOffscreenFramebuffer(out bool isBoundedFirstFrameSceneRt)
     {
         isBoundedFirstFrameSceneRt = false;
         ulong frame = _renderer.AsyncFrame;
         bool anyAttachment = false;
+        bool hasPresentationTarget = false;
         bool incomplete = false;
         bool allHadPrevPass = true;
         bool anyClearedWhole = false;
         bool allColorsClearedWhole = true;
         bool hasNon2D = false;
         bool hasSmall2D = false;
-        bool hasSquareColor = false;
+        bool hasSquareAttachment = false;
         int colorCount = 0;
 
         for (int i = 0; i < MaxColorTargets; i++)
@@ -291,8 +316,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             MetalTextureAsyncState st = rt.AsyncState;
             if (st.IsPresentationTarget)
             {
-                isBoundedFirstFrameSceneRt = true;
-                return false;
+                hasPresentationTarget = true;
             }
             if (!st.HasCompleteRenderPass)
             {
@@ -320,7 +344,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             if (rt.NativeWidth == rt.NativeHeight)
             {
-                hasSquareColor = true;
+                hasSquareAttachment = true;
             }
         }
 
@@ -349,61 +373,60 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 hasSmall2D = true;
             }
+            if (_depthStencilTarget.NativeWidth == _depthStencilTarget.NativeHeight)
+            {
+                hasSquareAttachment = true;
+            }
+        }
+
+        // Presentation (swapchain) target: if NOT cleared whole this frame (e.g. fullscreen
+        // composite/tonemap overwriting an earlier triple-buffered swapchain image), hold
+        // strictly so stale frames never ghost/duplicate behind UI or effects.
+        if (hasPresentationTarget)
+        {
+            return !anyClearedWhole;
         }
 
         // Attachmentless (UAV/SSBO-only) and non-2D targets (1D LUT, 3D volume, cubemap, array)
-        // must always compile synchronously so persistent cached LUTs/volumes never drop to black.
-        // Square color targets and depthless multi-color-target passes also stay strictly synchronous
-        // unless they already completed a pass, ran on the previous frame, AND cleared in full
-        // (dynamic every-frame passes, unlike partial-subrect UE4 RVT atlas/tile bakes).
-        bool isDepthlessColorMrt = colorCount >= 2 && !hasDepthTarget;
+        // must always compile synchronously so persistent cached LUTs/volumes never drop.
         if (!anyAttachment || hasNon2D)
         {
             return true;
         }
-        if ((hasSquareColor && (incomplete || !allHadPrevPass || !anyClearedWhole)) ||
+
+        // Match Vulkan adapt_async_regenerated_targets: any offscreen target NOT cleared whole
+        // in this frame (bloom downsample/upsample, auto-exposure/luminance, tonemap, TAA/motion
+        // feedback, skybox overwrite, composite, persistent atlas/bake) MUST compile synchronously.
+        // Skipping a draw into an uncleared target leaves prior-frame pixels (character/effect
+        // duplication trails) or stale HDR radiance (white blowout progressing across the screen).
+        if (!anyClearedWhole)
+        {
+            return true;
+        }
+
+        // Square targets (reflection/shadow/RVT atlases, including square depth shadow maps),
+        // small 2D targets (<=256px LUTs, bloom/exposure mips, minimaps), and depthless MRTs
+        // stay strictly synchronous unless they already completed a pass, ran on the previous
+        // frame, and cleared cleanly.
+        bool isDepthlessColorMrt = colorCount >= 2 && !hasDepthTarget;
+        if ((hasSquareAttachment && (incomplete || !allHadPrevPass)) ||
+            (hasSmall2D && (incomplete || !allHadPrevPass)) ||
             (isDepthlessColorMrt && (incomplete || !allHadPrevPass || !allColorsClearedWhole)))
         {
             return true;
         }
 
-        // Dynamic every-frame 2D non-square targets (scene GBuffers, HDR SceneColor, deferred lighting,
-        // decals, translucency, post-process/bloom mips, and depth-only shadow/Z-prepasses) that already
-        // completed a render pass and ran on the previous frame are redrawn every frame; compile misses
-        // asynchronously on DemandCompile even when the pass did not clear the whole target (!anyClearedWhole)
-        // or renders a small 16:9 post-process mip (hasSmall2D), avoiding multi-second RenderThread freezes.
+        // Regenerated every-frame 2D targets (scene GBuffers, HDR SceneColor, character/stage
+        // passes, dynamic shadows) that already completed a pass, ran on the previous frame,
+        // and cleared whole in this frame compile misses asynchronously with zero ghosting.
         if (!incomplete && allHadPrevPass)
         {
             return false;
         }
 
-        // Depth-only 2D passes (shadow cascades / Z-prepass) and non-square small 2D passes
-        // (16:9 post-process / bloom / DoF mips) are redrawn dynamically; cap their first-frame
-        // synchronous wait to the per-frame hold budget (80 ms) instead of freezing RenderThread
-        // for 1.4-2.1 s on new outdoor material/shadow misses. Keep square color targets, non-2D
-        // LUTs/cubemaps, and depthless MRTs strictly synchronous above.
-        bool isDepthOnly2D = colorCount == 0 && hasDepthTarget;
-        if (isDepthOnly2D || hasSmall2D)
-        {
-            isBoundedFirstFrameSceneRt = true;
-            return false;
-        }
-
-        // Sporadic uncleared non-square color RTs on first encounter stay synchronous during
-        // initial boot/menu, and hold within the per-frame budget once in gameplay.
-        if (!anyClearedWhole)
-        {
-            if (_renderer.HasEnteredGameplay)
-            {
-                isBoundedFirstFrameSceneRt = true;
-                return false;
-            }
-            return true;
-        }
-
-        // Large (>256x256) whole-cleared 2D scene RTs on their first frame (e.g. UE4 level entry GBuffers/HDR RTs):
-        // hold synchronously within the per-frame critical hold budget (80 ms), then degrade cleanly to
-        // parallel DemandCompile so multi-hundred-shader level transitions never trip guest heartbeat watchdogs.
+        // Large (>256x256) non-square whole-cleared 2D scene RTs on their first frame (e.g.
+        // UE4/SSBU level/stage entry GBuffers/HDR RTs): hold within the per-frame budget so
+        // multi-hundred-shader transitions never freeze or trip guest heartbeat watchdogs.
         isBoundedFirstFrameSceneRt = true;
         return false;
     }
@@ -534,7 +557,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     internal void ResetFrameCompileBudget()
     {
-        _frameCriticalHoldBudgetMs = _renderer.HasEnteredGameplay ? 10.0 : 80.0;
+        _frameCriticalHoldBudgetMs = _renderer.HasEnteredGameplay ? 16.0 : 80.0;
     }
 
     internal MetalProgram CurrentProgram => _program;
@@ -2205,7 +2228,17 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             if (!classified)
             {
                 classified = true;
-                strictHold = ClassifyOffscreenFramebuffer(out boundedHoldCandidate);
+                if (_rasterizerDiscard ||
+                    _renderer.CounterPool.HasActiveOcclusionQuery ||
+                    IsFullscreenCriticalDraw(count, instanceCount))
+                {
+                    strictHold = true;
+                    boundedHoldCandidate = false;
+                }
+                else
+                {
+                    strictHold = ClassifyOffscreenFramebuffer(out boundedHoldCandidate);
+                }
             }
             useBoundedHold = !strictHold && boundedHoldCandidate && _frameCriticalHoldBudgetMs > 0.5;
             bool requiresCompletePipeline = strictHold || useBoundedHold;
@@ -2741,7 +2774,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             if (!classified)
             {
                 classified = true;
-                strictHold = ClassifyOffscreenFramebuffer(out boundedHoldCandidate);
+                if (_rasterizerDiscard || _renderer.CounterPool.HasActiveOcclusionQuery)
+                {
+                    strictHold = true;
+                    boundedHoldCandidate = false;
+                }
+                else
+                {
+                    strictHold = ClassifyOffscreenFramebuffer(out boundedHoldCandidate);
+                }
             }
             useBoundedHold = !strictHold && boundedHoldCandidate && _frameCriticalHoldBudgetMs > 0.5;
             bool requiresCompletePipeline = strictHold || useBoundedHold;
