@@ -2395,11 +2395,18 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                     rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, buffer);
                 } else {
                     // Deferred Metal 4 shadows may still be pending from a closed encoder;
-                    // replay before encoding a direct copy to an overlapping range.
-                    rbx_metal::EndActiveEncodersLocked(ctx);
+                    // replay and keep computeEnc4 open so the immediate copy merges into the same encoder.
+                    rbx_metal::EndActiveEncodersLocked(
+                        ctx,
+                        /*replayInPassShadows=*/true,
+                        /*keepReplayComputeEnc4=*/ctx->useMetal4Commands,
+                        /*deferInPassShadows=*/false);
                 }
                 it = ctx->buffers.find(buffer);
                 if (it == ctx->buffers.end()) {
+                    if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
+                        *out_ended_render_pass = 1u;
+                    }
                     return RBX_METAL_ERR_INVALID_ARG;
                 }
             }
@@ -2421,7 +2428,12 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                                                   length:static_cast<NSUInteger>(size)
                                                  options:MTLResourceStorageModeShared];
                 stagingOff = 0ull;
-                if (!staging) return RBX_METAL_ERR_OOM;
+                if (!staging) {
+                    if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
+                        *out_ended_render_pass = 1u;
+                    }
+                    return RBX_METAL_ERR_OOM;
+                }
                 rbx_metal::TrackTransientResidencyLocked(ctx, staging, size);
             }
             bool dstHasPendingGpuWrite =
@@ -2852,7 +2864,11 @@ rbx_metal_status_t rbx_metal_buffer_fill(
             if (rbx_metal::HasActiveComputeEncLocked(ctx)) {
                 rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, buffer);
             } else {
-                rbx_metal::EndActiveEncodersLocked(ctx);
+                rbx_metal::EndActiveEncodersLocked(
+                    ctx,
+                    /*replayInPassShadows=*/true,
+                    /*keepReplayComputeEnc4=*/ctx->useMetal4Commands,
+                    /*deferInPassShadows=*/false);
             }
             it = ctx->buffers.find(buffer);
             if (it == ctx->buffers.end() || offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
@@ -2990,7 +3006,11 @@ rbx_metal_status_t rbx_metal_buffer_convert_indices(
                     rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, dst);
                 }
             } else {
-                rbx_metal::EndActiveEncodersLocked(ctx);
+                rbx_metal::EndActiveEncodersLocked(
+                    ctx,
+                    /*replayInPassShadows=*/true,
+                    /*keepReplayComputeEnc4=*/ctx->useMetal4Commands,
+                    /*deferInPassShadows=*/false);
             }
             sit = ctx->buffers.find(src);
             dit = ctx->buffers.find(dst);
