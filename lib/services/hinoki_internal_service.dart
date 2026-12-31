@@ -13,6 +13,7 @@ import '../utils/vita_title_extractor.dart';
 import '../utils/vita_vitamin_detector.dart';
 import 'config_service.dart';
 import 'emulator_memory_cleanup.dart';
+import 'game_file_deletion.dart';
 import 'hinoki_jit_service.dart';
 import 'hinoki_settings_service.dart';
 import 'logger_service.dart';
@@ -43,6 +44,141 @@ abstract final class HinokiInternalService {
   static const String systemFolder = 'vita';
   static const String sessionExecutable = 'ios_hinoki_internal';
   static const String vitaminDumpErrorCode = 'vitaminDumpUnsupported';
+
+  static final RegExp _safeTitleIdPattern = RegExp(
+    r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$',
+  );
+  static final RegExp _bracketTitleIdPattern = RegExp(
+    r'\[([A-Za-z0-9]{9})\]',
+  );
+
+  static bool _isSafeTitleId(String value) {
+    if (value.isEmpty ||
+        value == '.' ||
+        value == '..' ||
+        value.contains('..') ||
+        value.contains('/') ||
+        value.contains('\\')) {
+      return false;
+    }
+    return _safeTitleIdPattern.hasMatch(value);
+  }
+
+  static Future<String?> _extractTitleIdForDelete(String romPath) async {
+    if (!romPath.toLowerCase().endsWith('.psvita')) return null;
+    final fromFile = (await VitaTitleExtractor.extractTitleId(romPath))?.trim();
+    if (fromFile != null && _isSafeTitleId(fromFile)) {
+      return fromFile;
+    }
+    final match = _bracketTitleIdPattern.firstMatch(
+      path.basenameWithoutExtension(romPath),
+    );
+    final fromName = match?.group(1)?.trim();
+    if (fromName != null && _isSafeTitleId(fromName)) {
+      return fromName;
+    }
+    return null;
+  }
+
+  static Future<bool> _deleteChildIfExists(
+    Directory parent,
+    List<String> segments,
+  ) async {
+    final parentNorm = path.normalize(parent.path);
+    final target = path.normalize(path.joinAll(<String>[parentNorm, ...segments]));
+    if (!path.isWithin(parentNorm, target)) {
+      throw FileSystemException(
+        'Refusing to delete path outside Hinoki root',
+        target,
+      );
+    }
+    final type = await FileSystemEntity.type(target, followLinks: false);
+    if (type == FileSystemEntityType.notFound) {
+      return false;
+    }
+    if (type == FileSystemEntityType.link) {
+      await Link(target).delete();
+      return true;
+    }
+    if (type == FileSystemEntityType.directory) {
+      await Directory(target).delete(recursive: true);
+      return true;
+    }
+    if (type == FileSystemEntityType.file) {
+      await File(target).delete();
+      return true;
+    }
+    return false;
+  }
+
+  /// Deletes a PS Vita game from RewindBox's library and Hinoki's installed
+  /// Vita filesystem (`ux0/app/<titleId>`, `license`, `patch`, `addcont`, and
+  /// per-title shader caches/config), while keeping user saves
+  /// (`ux0/user/*/savedata/<titleId>`) and savestates intact.
+  static Future<void> deleteGame(String romPath) async {
+    await ensureLayout();
+    final titleId = await _extractTitleIdForDelete(romPath);
+    await GameFileDeletion.delete(romPath);
+    if (titleId == null) {
+      _log.i('Hinoki deleteGame: removed non-stub file ${path.basename(romPath)}');
+      return;
+    }
+
+    final vitaDir = await vitaDirectory();
+    final cacheDir = await cacheDirectory();
+    final engineDir = await engineDirectory();
+    final gamesDir = await gamesDirectory();
+    var removedCount = 0;
+
+    // Authoritative removal of the installed app tree so future syncs never
+    // resurrect the deleted game.
+    if (await _deleteChildIfExists(vitaDir, <String>['ux0', 'app', titleId])) {
+      removedCount++;
+    }
+
+    // Best-effort cleanup of auxiliary installed content and per-title caches.
+    // Savedata (ux0/user/*/savedata) and Engine/savestates are intentionally kept.
+    final auxiliary = <(Directory, List<String>)>[
+      (vitaDir, <String>['ux0', 'license', titleId]),
+      (vitaDir, <String>['ux0', 'patch', titleId]),
+      (vitaDir, <String>['ux0', 'addcont', titleId]),
+      (cacheDir, <String>['shaders', titleId]),
+      (cacheDir, <String>['shaderlog', titleId]),
+      (engineDir, <String>['config', 'config_$titleId.xml']),
+    ];
+    for (final (root, segments) in auxiliary) {
+      try {
+        if (await _deleteChildIfExists(root, segments)) removedCount++;
+      } catch (error) {
+        _log.w(
+          'Hinoki deleteGame: could not remove ${segments.join('/')} for $titleId: $error',
+        );
+      }
+    }
+
+    // Remove any duplicate `.psvita` stubs in `Hinoki/Games` pointing to the
+    // same Title ID so no stale stub lingers.
+    if (await gamesDir.exists()) {
+      await for (final entity in gamesDir.list(followLinks: false)) {
+        if (entity is! File || !entity.path.toLowerCase().endsWith('.psvita')) {
+          continue;
+        }
+        try {
+          final stubTitle = (await entity.readAsString()).trim();
+          if (stubTitle == titleId) {
+            await entity.delete();
+            removedCount++;
+          }
+        } catch (error) {
+          _log.w('Hinoki deleteGame: failed inspecting stub ${entity.path}: $error');
+        }
+      }
+    }
+
+    _log.i(
+      'Hinoki deleteGame: removed $titleId ($removedCount installed path(s) deleted; saves preserved)',
+    );
+  }
 
   @visibleForTesting
   static Future<Directory> Function() documentsDirectory =
@@ -119,6 +255,7 @@ abstract final class HinokiInternalService {
       cacheRoot: (await cacheDirectory()).path,
     );
     final gamesDir = await gamesDirectory();
+    final vitaDir = await vitaDirectory();
     var written = 0;
     for (final app in apps) {
       if (app.titleId.isEmpty) continue;
@@ -137,8 +274,29 @@ abstract final class HinokiInternalService {
         written++;
       }
     }
+    var pruned = 0;
+    if (await gamesDir.exists()) {
+      await for (final entity in gamesDir.list(followLinks: false)) {
+        if (entity is! File || !entity.path.toLowerCase().endsWith('.psvita')) {
+          continue;
+        }
+        try {
+          final stubTitle = (await entity.readAsString()).trim();
+          if (!_isSafeTitleId(stubTitle)) continue;
+          final installedDir = Directory(
+            path.join(vitaDir.path, 'ux0', 'app', stubTitle),
+          );
+          if (!await installedDir.exists()) {
+            await entity.delete();
+            pruned++;
+          }
+        } catch (error) {
+          _log.w('Hinoki syncInstalledTitles: stub check failed for ${entity.path}: $error');
+        }
+      }
+    }
     _log.i(
-      'Hinoki syncInstalledTitles: ${apps.length} app(s), $written stub(s) updated in ${gamesDir.path}',
+      'Hinoki syncInstalledTitles: ${apps.length} app(s), $written stub(s) updated, $pruned stale stub(s) pruned in ${gamesDir.path}',
     );
     return written;
   }

@@ -271,6 +271,13 @@ class GameSettingsManageTabState extends State<GameSettingsManageTab> {
           mounted) {
         await context.read<SqliteConfigProvider>().refreshS2ArmInternalLibrary();
       }
+      if (Platform.isIOS &&
+          _targetSystemFolder.toLowerCase() == 'vita' &&
+          mounted) {
+        await context
+            .read<SqliteConfigProvider>()
+            .refreshHinokiInternalLibrary(syncCore: false);
+      }
       deleted = true;
     } catch (e) {
       _log.e('Game deletion failed: $e');

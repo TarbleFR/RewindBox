@@ -10,6 +10,7 @@ import '../data/datasources/sqlite_database_service.dart';
 import '../data/datasources/sqlite_service.dart';
 import '../providers/file_provider.dart';
 import '../services/game_file_deletion.dart';
+import '../services/hinoki_internal_service.dart';
 import '../services/rpcs3_internal_service.dart';
 import '../services/rpcs3_library_file_deletion.dart';
 import '../services/rpcs3_library_service.dart';
@@ -166,6 +167,16 @@ class GameRepository {
         // prepared data, saves kept; a linked export elsewhere loses its row only.
         final deletedExport = await S2ArmInternalService.deleteGame(romPath);
         log.i('GameDelete[$operation] s2arm_complete export=$deletedExport');
+        canRemoveSharedMedia = await SqliteService.deleteGame(
+          appSystemId,
+          filename,
+          romPath: romPath,
+        );
+      } else if (Platform.isIOS && systemFolderName.toLowerCase() == 'vita') {
+        // Remove the `.psvita` stub and Hinoki's installed `ux0/app/<titleId>`
+        // (plus license/patch/addcont and per-title caches), keeping saves.
+        await HinokiInternalService.deleteGame(romPath);
+        log.i('GameDelete[$operation] hinoki_complete');
         canRemoveSharedMedia = await SqliteService.deleteGame(
           appSystemId,
           filename,
