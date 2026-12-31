@@ -459,9 +459,18 @@ index 2844d14..b6f6db6 100644
  	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
  	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
-index eaf0b30..ae75312 100644
+index eaf0b30..c21af67 100644
 --- a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+@@ -98,7 +98,7 @@ namespace
+ 		a.device = "Apple A17 Pro GPU";
+ 		a.system = "Version 26.1 (Build 23B85)";
+ 		check(a.version == archive_format_version, "the identity carries the archive format version");
+-		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=10\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
++		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=11\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
+ 			"sidecar text: one field per line");
+ 
+ 		const std::string base = archive_base_name(a);
 @@ -552,8 +552,8 @@ namespace
  			"\tr0 = hdr_color;\n"
  			"}\n", true, false) == (1u << 1),
