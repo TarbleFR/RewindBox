@@ -352,7 +352,14 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
   __weak __typeof__(self) weakSelf = self;
   ctrl.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad* pad, GCControllerElement* elem) {
     __strong __typeof__(weakSelf) s = weakSelf;
-    if (!s || s.menuOpen) return;
+    if (!s || s.menuOpen || s.presentedViewController != nil) {
+      if (s && s.padMask != 0) {
+        s.padMask = 0;
+        [s pushButtons];
+        if (s.api && s.api->set_axes) s.api->set_axes(0, 0, 0, 0);
+      }
+      return;
+    }
     if (RBMenuGamepadShortcutMatchesPad(pad)) {
       s.padMask = 0;
       [s pushButtons];

@@ -24,9 +24,13 @@
 #include <config/state.h>
 #include <ctrl/functions.h>
 #include <ctrl/state.h>
+#include <dialog/state.h>
 #include <display/state.h>
 #include <emuenv/app_launch_request.h>
 #include <emuenv/state.h>
+#include <ime/functions.h>
+#include <ime/state.h>
+#include <ime/types.h>
 #include <mem/functions.h>
 #include <modules/module_parent.h>
 #include <packages/functions.h>
@@ -104,6 +108,368 @@ std::string g_active_title_id;
 
 std::thread g_session_thread;
 std::vector<std::pair<std::string, std::string>> g_session_settings;
+
+// Native iOS IME keyboard bridge state (main thread enqueues updates under
+// g_ime_mutex; session loop applies them safely to EmuEnvState).
+struct ImeBridgeState {
+    enum class Action { None, Submit, Cancel };
+
+    uint64_t next_token = 1;
+    uint64_t active_token = 0;
+    bool presented = false;
+    bool present_in_flight = false;
+    bool user_completed = false;
+    bool has_pending_text = false;
+    std::string pending_text;
+    Action pending_action = Action::None;
+    std::string final_text;
+
+    // Session-thread-only tracking.
+    bool awaiting_update_ack = false;
+    std::chrono::steady_clock::time_point ack_deadline{};
+    std::chrono::steady_clock::time_point retry_present_after{};
+    bool was_dialog = false;
+    uint32_t last_ime_buf_addr = 0;
+};
+
+std::mutex g_ime_mutex;
+ImeBridgeState g_ime_bridge;
+
+void on_ime_ui_text_changed(uint64_t token, const char *utf8_text) {
+    std::lock_guard<std::mutex> lock(g_ime_mutex);
+    if (token == 0 || token != g_ime_bridge.active_token)
+        return;
+    g_ime_bridge.pending_text = utf8_text ? utf8_text : "";
+    g_ime_bridge.has_pending_text = true;
+}
+
+void on_ime_ui_submitted(uint64_t token, const char *utf8_text) {
+    std::lock_guard<std::mutex> lock(g_ime_mutex);
+    if (token == 0 || token != g_ime_bridge.active_token)
+        return;
+    g_ime_bridge.final_text = utf8_text ? utf8_text : "";
+    g_ime_bridge.has_pending_text = false;
+    g_ime_bridge.pending_action = ImeBridgeState::Action::Submit;
+    g_ime_bridge.presented = false;
+    g_ime_bridge.present_in_flight = false;
+}
+
+void on_ime_ui_canceled(uint64_t token) {
+    std::lock_guard<std::mutex> lock(g_ime_mutex);
+    if (token == 0 || token != g_ime_bridge.active_token)
+        return;
+    g_ime_bridge.has_pending_text = false;
+    g_ime_bridge.pending_action = ImeBridgeState::Action::Cancel;
+    g_ime_bridge.presented = false;
+    g_ime_bridge.present_in_flight = false;
+}
+
+void on_ime_ui_presented(uint64_t token, bool shown) {
+    std::lock_guard<std::mutex> lock(g_ime_mutex);
+    if (token == 0 || token != g_ime_bridge.active_token)
+        return;
+    g_ime_bridge.present_in_flight = false;
+    g_ime_bridge.presented = shown;
+    if (!shown) {
+        g_ime_bridge.active_token = 0;
+        g_ime_bridge.retry_present_after =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+    }
+}
+
+std::u16string clamp_ime_utf16(const std::string &utf8, uint32_t max_len, bool allow_newlines) {
+    std::string filtered;
+    if (!allow_newlines) {
+        filtered.reserve(utf8.size());
+        for (char c : utf8) {
+            if (c != '\r' && c != '\n')
+                filtered.push_back(c);
+        }
+    } else {
+        filtered = utf8;
+    }
+    std::u16string u16 = string_utils::utf8_to_utf16(filtered);
+    const size_t cap = (max_len > 0)
+        ? std::min<size_t>(max_len, SCE_IME_MAX_TEXT_LENGTH)
+        : static_cast<size_t>(SCE_IME_MAX_TEXT_LENGTH);
+    if (u16.size() > cap) {
+        size_t cut = cap;
+        if (cut > 0 && u16[cut - 1] >= 0xD800 && u16[cut - 1] <= 0xDBFF)
+            --cut;
+        u16.resize(cut);
+    }
+    return u16;
+}
+
+void apply_ime_text_update(EmuEnvState &emuenv, bool dialog_active, const std::u16string &next_u16) {
+    if (dialog_active) {
+        // Lock dialog.mutex before ime.mutex (same lock order as finish_ime_dialog).
+        std::lock_guard<std::recursive_mutex> dialog_lock(emuenv.common_dialog.mutex);
+        std::lock_guard<std::mutex> ime_lock(emuenv.ime.mutex);
+        emuenv.ime.str = next_u16;
+        const uint32_t len = static_cast<uint32_t>(emuenv.ime.str.length());
+        emuenv.ime.caretIndex = len;
+        emuenv.ime.edit_text.caretIndex = len;
+        emuenv.ime.edit_text.preeditIndex = len;
+        emuenv.ime.edit_text.preeditLength = 0;
+        const std::string utf8 = string_utils::utf16_to_utf8(emuenv.ime.str);
+        std::snprintf(emuenv.common_dialog.ime.text, sizeof(emuenv.common_dialog.ime.text),
+                      "%s", utf8.c_str());
+        return;
+    }
+
+    std::lock_guard<std::mutex> ime_lock(emuenv.ime.mutex);
+    const std::u16string &prev = emuenv.ime.str;
+    size_t prefix = 0;
+    const size_t min_len = std::min(prev.size(), next_u16.size());
+    while (prefix < min_len && prev[prefix] == next_u16[prefix])
+        ++prefix;
+    const int32_t delta = static_cast<int32_t>(next_u16.size()) - static_cast<int32_t>(prev.size());
+    emuenv.ime.str = next_u16;
+    const uint32_t new_len = static_cast<uint32_t>(emuenv.ime.str.size());
+    emuenv.ime.edit_text.editIndex = static_cast<SceUInt32>(prefix);
+    emuenv.ime.edit_text.editLengthChange = delta;
+    emuenv.ime.edit_text.caretIndex = new_len;
+    emuenv.ime.edit_text.preeditIndex = new_len;
+    emuenv.ime.edit_text.preeditLength = 0;
+    emuenv.ime.caretIndex = new_len;
+    if (emuenv.ime.event_id == SCE_IME_EVENT_OPEN ||
+        emuenv.ime.event_id == SCE_IME_EVENT_UPDATE_TEXT) {
+        emuenv.ime.event_id = SCE_IME_EVENT_UPDATE_TEXT;
+    }
+}
+
+void reset_ime_bridge(bool dismiss_ui) {
+    uint64_t token_to_dismiss = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_ime_mutex);
+        token_to_dismiss = g_ime_bridge.active_token;
+        g_ime_bridge.active_token = 0;
+        g_ime_bridge.presented = false;
+        g_ime_bridge.present_in_flight = false;
+        g_ime_bridge.user_completed = false;
+        g_ime_bridge.has_pending_text = false;
+        g_ime_bridge.pending_text.clear();
+        g_ime_bridge.pending_action = ImeBridgeState::Action::None;
+        g_ime_bridge.final_text.clear();
+        g_ime_bridge.awaiting_update_ack = false;
+        g_ime_bridge.ack_deadline = {};
+        g_ime_bridge.retry_present_after = {};
+        g_ime_bridge.was_dialog = false;
+        g_ime_bridge.last_ime_buf_addr = 0;
+    }
+    if (dismiss_ui)
+        neo_hinoki_apple::dismiss_ime_input(token_to_dismiss);
+}
+
+void pump_ime_input(EmuEnvState &emuenv, app::AppSessionController &session) {
+    const bool dialog_active = is_ime_dialog_active(emuenv);
+    const bool sce_ime_active = !dialog_active && emuenv.ime.state.load(std::memory_order_acquire);
+    const bool any_active = dialog_active || sce_ime_active;
+
+    if (!any_active) {
+        bool needs_reset = false;
+        {
+            std::lock_guard<std::mutex> lock(g_ime_mutex);
+            needs_reset = (g_ime_bridge.active_token != 0 ||
+                           g_ime_bridge.presented ||
+                           g_ime_bridge.present_in_flight ||
+                           g_ime_bridge.user_completed ||
+                           g_ime_bridge.awaiting_update_ack);
+        }
+        if (needs_reset)
+            reset_ime_bridge(true);
+        return;
+    }
+
+    // Detect close + immediate reopen between 4 ms loop ticks.
+    uint32_t cur_buf_addr = 0u;
+    if (!dialog_active) {
+        std::lock_guard<std::mutex> ime_lock(emuenv.ime.mutex);
+        cur_buf_addr = emuenv.ime.param.inputTextBuffer.address();
+    }
+    {
+        bool reopened = false;
+        {
+            std::lock_guard<std::mutex> lock(g_ime_mutex);
+            if ((g_ime_bridge.active_token != 0 || g_ime_bridge.user_completed) &&
+                (dialog_active != g_ime_bridge.was_dialog ||
+                 (!dialog_active && cur_buf_addr != 0 && cur_buf_addr != g_ime_bridge.last_ime_buf_addr))) {
+                reopened = true;
+            }
+        }
+        if (reopened)
+            reset_ime_bridge(true);
+    }
+
+    if (session.is_paused()) {
+        uint64_t dismiss_tok = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_ime_mutex);
+            if (g_ime_bridge.presented || g_ime_bridge.present_in_flight) {
+                dismiss_tok = g_ime_bridge.active_token;
+                g_ime_bridge.active_token = 0;
+                g_ime_bridge.presented = false;
+                g_ime_bridge.present_in_flight = false;
+                g_ime_bridge.has_pending_text = false;
+                g_ime_bridge.pending_action = ImeBridgeState::Action::None;
+            }
+        }
+        if (dismiss_tok != 0)
+            neo_hinoki_apple::dismiss_ime_input(dismiss_tok);
+        return;
+    }
+
+    // Drain any UIKit main-thread callbacks without holding g_ime_mutex across Vita3K locks.
+    bool has_text = false;
+    std::string live_text;
+    ImeBridgeState::Action action = ImeBridgeState::Action::None;
+    std::string final_text;
+    bool awaiting_ack = false;
+    std::chrono::steady_clock::time_point ack_deadline{};
+    bool should_present = false;
+    const auto now = std::chrono::steady_clock::now();
+
+    {
+        std::lock_guard<std::mutex> lock(g_ime_mutex);
+        if (g_ime_bridge.has_pending_text) {
+            has_text = true;
+            live_text = std::move(g_ime_bridge.pending_text);
+            g_ime_bridge.pending_text.clear();
+            g_ime_bridge.has_pending_text = false;
+        }
+        if (g_ime_bridge.pending_action != ImeBridgeState::Action::None) {
+            action = g_ime_bridge.pending_action;
+            final_text = std::move(g_ime_bridge.final_text);
+            g_ime_bridge.final_text.clear();
+            g_ime_bridge.pending_action = ImeBridgeState::Action::None;
+            g_ime_bridge.user_completed = true;
+            g_ime_bridge.active_token = 0;
+        }
+        awaiting_ack = g_ime_bridge.awaiting_update_ack;
+        ack_deadline = g_ime_bridge.ack_deadline;
+        should_present = (!g_ime_bridge.presented &&
+                          !g_ime_bridge.present_in_flight &&
+                          !g_ime_bridge.user_completed &&
+                          action == ImeBridgeState::Action::None &&
+                          now >= g_ime_bridge.retry_present_after);
+    }
+
+    uint32_t max_len = 0;
+    bool allow_newlines = false;
+    if (dialog_active) {
+        std::lock_guard<std::recursive_mutex> dialog_lock(emuenv.common_dialog.mutex);
+        max_len = emuenv.common_dialog.ime.max_length;
+        allow_newlines = emuenv.common_dialog.ime.multiline;
+    } else {
+        std::lock_guard<std::mutex> ime_lock(emuenv.ime.mutex);
+        max_len = emuenv.ime.param.maxTextLength;
+        allow_newlines = (emuenv.ime.param.option & SCE_IME_OPTION_MULTILINE) != 0;
+    }
+
+    if (has_text && action == ImeBridgeState::Action::None) {
+        apply_ime_text_update(emuenv, dialog_active, clamp_ime_utf16(live_text, max_len, allow_newlines));
+    }
+
+    if (action == ImeBridgeState::Action::Submit) {
+        const std::u16string final_u16 = clamp_ime_utf16(final_text, max_len, allow_newlines);
+        apply_ime_text_update(emuenv, dialog_active, final_u16);
+        if (dialog_active) {
+            finish_ime_dialog(emuenv);
+            LOG_INFO("PS Vita IME dialog submitted ({} UTF-16 chars)", final_u16.size());
+        } else {
+            // SceIme delivers one event per sceImeUpdate() call: wait for the guest
+            // to consume SCE_IME_EVENT_UPDATE_TEXT before posting SCE_IME_EVENT_PRESS_ENTER.
+            std::lock_guard<std::mutex> lock(g_ime_mutex);
+            g_ime_bridge.awaiting_update_ack = true;
+            g_ime_bridge.ack_deadline = now + std::chrono::milliseconds(250);
+            awaiting_ack = true;
+            ack_deadline = g_ime_bridge.ack_deadline;
+            LOG_INFO("PS Vita SceIme text committed ({} UTF-16 chars), waiting for guest ack before PRESS_ENTER",
+                     final_u16.size());
+        }
+        flush_vita_log();
+    } else if (action == ImeBridgeState::Action::Cancel) {
+        {
+            std::lock_guard<std::mutex> lock(g_ime_mutex);
+            g_ime_bridge.awaiting_update_ack = false;
+        }
+        awaiting_ack = false;
+        dismiss_current_ime(emuenv);
+        LOG_INFO("PS Vita IME dismissed by user (mode={})", dialog_active ? "ImeDialog" : "SceIme");
+        flush_vita_log();
+    }
+
+    if (awaiting_ack && !dialog_active) {
+        bool post_enter = false;
+        bool clear_ack = false;
+        {
+            std::lock_guard<std::mutex> ime_lock(emuenv.ime.mutex);
+            if (!emuenv.ime.state.load(std::memory_order_acquire)) {
+                clear_ack = true;
+            } else if (emuenv.ime.event_id == SCE_IME_EVENT_OPEN || now >= ack_deadline) {
+                emuenv.ime.event_id = SCE_IME_EVENT_PRESS_ENTER;
+                post_enter = true;
+                clear_ack = true;
+            }
+        }
+        if (clear_ack) {
+            std::lock_guard<std::mutex> lock(g_ime_mutex);
+            g_ime_bridge.awaiting_update_ack = false;
+        }
+        if (post_enter) {
+            LOG_INFO("PS Vita SceIme posted SCE_IME_EVENT_PRESS_ENTER");
+            flush_vita_log();
+        }
+    }
+
+    if (should_present) {
+        g_last_buttons.store(0, std::memory_order_release);
+        v3k_pad_release_all();
+        neo_hinoki_apple::ImeInputRequest req;
+        if (dialog_active) {
+            std::lock_guard<std::recursive_mutex> dialog_lock(emuenv.common_dialog.mutex);
+            std::lock_guard<std::mutex> ime_lock(emuenv.ime.mutex);
+            req.title = emuenv.common_dialog.ime.title;
+            req.initial_text = string_utils::utf16_to_utf8(emuenv.ime.str);
+            req.max_length = emuenv.common_dialog.ime.max_length;
+            req.ime_type = SCE_IME_TYPE_DEFAULT;
+            req.ime_option = emuenv.common_dialog.ime.multiline ? SCE_IME_OPTION_MULTILINE : 0;
+            req.cancelable = emuenv.common_dialog.ime.cancelable;
+        } else {
+            std::lock_guard<std::mutex> ime_lock(emuenv.ime.mutex);
+            req.title = emuenv.current_app_title;
+            req.initial_text = string_utils::utf16_to_utf8(emuenv.ime.str);
+            req.confirm_label = emuenv.ime.enter_label;
+            req.max_length = emuenv.ime.param.maxTextLength;
+            req.ime_type = emuenv.ime.param.type;
+            req.ime_option = emuenv.ime.param.option;
+            req.cancelable = true;
+        }
+        if (req.title.empty())
+            req.title = "PS Vita";
+
+        {
+            std::lock_guard<std::mutex> lock(g_ime_mutex);
+            req.token = g_ime_bridge.next_token++;
+            g_ime_bridge.active_token = req.token;
+            g_ime_bridge.present_in_flight = true;
+            g_ime_bridge.was_dialog = dialog_active;
+            g_ime_bridge.last_ime_buf_addr = cur_buf_addr;
+        }
+
+        neo_hinoki_apple::ImeInputCallbacks cbs;
+        cbs.on_change = on_ime_ui_text_changed;
+        cbs.on_submit = on_ime_ui_submitted;
+        cbs.on_cancel = on_ime_ui_canceled;
+        cbs.on_presented = on_ime_ui_presented;
+
+        LOG_INFO("Presenting iOS IME keyboard (mode={}, max_len={}, type={}, cancelable={})",
+                 dialog_active ? "ImeDialog" : "SceIme", req.max_length, req.ime_type, req.cancelable);
+        flush_vita_log();
+        neo_hinoki_apple::present_ime_input(req, cbs);
+    }
+}
 
 // Saved Hinoki (Vita3K mem + Dynarmic fastmem) fault handlers. Both install
 // their SIGSEGV/SIGBUS handlers once per process (static guard / call_once), so
@@ -726,11 +1092,13 @@ void run_session_loop(std::string title_id) {
                 break;
             }
             touch_vsync_update(*emuenv);
+            pump_ime_input(*emuenv, *session);
             if (!session->is_running())
                 break;
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
         }
 
+        reset_ime_bridge(true);
         const bool relaunch = g_relaunch_requested.load(std::memory_order_acquire);
         LOG_INFO("Stopping PS Vita session for '{}' (relaunch={})", request.app_path, relaunch);
         flush_vita_log();
