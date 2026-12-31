@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show Locale;
+import 'dart:ui' show Locale, PlatformDispatcher;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -45,9 +45,10 @@ abstract final class HinokiInternalService {
   static const String sessionExecutable = 'ios_hinoki_internal';
   static const String vitaminDumpErrorCode = 'vitaminDumpUnsupported';
 
-  /// Maps RewindBox's active UI [locale] to Sony's PS Vita
-  /// `SceSystemParamLang` integer (`vita3k/util/include/util/system.h`).
-  static int vitaSystemLangForLocale(Locale locale) {
+  /// Maps a single [locale] to Sony's PS Vita `SceSystemParamLang` integer
+  /// (`vita3k/util/include/util/system.h`), or `null` when PS Vita does not
+  /// support that language.
+  static int? _vitaSystemLangOrNull(Locale locale) {
     final lang = locale.languageCode.toLowerCase();
     final country = locale.countryCode?.toUpperCase();
     final script = locale.scriptCode?.toLowerCase();
@@ -64,7 +65,8 @@ abstract final class HinokiInternalService {
       'ko' => 9, // SCE_SYSTEM_PARAM_LANG_KOREAN
       'zh' =>
         (script == 'hant' ||
-                const <String>{'TW', 'HK', 'MO'}.contains(country))
+                (script != 'hans' &&
+                    const <String>{'TW', 'HK', 'MO'}.contains(country)))
             ? 10 // SCE_SYSTEM_PARAM_LANG_CHINESE_T
             : 11, // SCE_SYSTEM_PARAM_LANG_CHINESE_S
       'fi' => 12, // SCE_SYSTEM_PARAM_LANG_FINNISH
@@ -73,8 +75,32 @@ abstract final class HinokiInternalService {
       'nb' || 'nn' || 'no' => 15, // SCE_SYSTEM_PARAM_LANG_NORWEGIAN
       'pl' => 16, // SCE_SYSTEM_PARAM_LANG_POLISH
       'tr' => 19, // SCE_SYSTEM_PARAM_LANG_TURKISH
-      _ => 1, // SCE_SYSTEM_PARAM_LANG_ENGLISH_US
+      _ => null,
     };
+  }
+
+  /// Maps a single [locale] to Sony's PS Vita `SceSystemParamLang` integer,
+  /// defaulting to English US (`1`) when unsupported.
+  static int vitaSystemLangForLocale(Locale locale) =>
+      _vitaSystemLangOrNull(locale) ?? 1;
+
+  /// Resolves PS Vita's system language from the iPhone's preferred locale
+  /// list (`PlatformDispatcher.instance.locales` / `NSLocale.preferredLanguages`)
+  /// in priority order, falling back to [fallbackLocale] and finally English US
+  /// (`1`) when no preferred language is supported by PS Vita.
+  static int vitaSystemLangForDeviceLocales(
+    Iterable<Locale> deviceLocales, {
+    Locale? fallbackLocale,
+  }) {
+    for (final locale in deviceLocales) {
+      final mapped = _vitaSystemLangOrNull(locale);
+      if (mapped != null) return mapped;
+    }
+    if (fallbackLocale != null) {
+      final mapped = _vitaSystemLangOrNull(fallbackLocale);
+      if (mapped != null) return mapped;
+    }
+    return 1; // SCE_SYSTEM_PARAM_LANG_ENGLISH_US
   }
 
   static final RegExp _safeTitleIdPattern = RegExp(
@@ -504,7 +530,19 @@ abstract final class HinokiInternalService {
 
     final gameKey = 'title:$titleId';
     final resolved = await settings.resolveForGame(gameKey);
-    resolved['sys-lang'] = vitaSystemLangForLocale(uiLocale).toString();
+    final rawDeviceLocales = PlatformDispatcher.instance.locales;
+    final effectiveDeviceLocales = rawDeviceLocales.isNotEmpty
+        ? rawDeviceLocales
+        : <Locale>[PlatformDispatcher.instance.locale];
+    final sysLang = vitaSystemLangForDeviceLocales(
+      effectiveDeviceLocales,
+      fallbackLocale: uiLocale,
+    );
+    resolved['sys-lang'] = sysLang.toString();
+    _log.i(
+      'Hinoki launch: titleId=$titleId sysLang=$sysLang '
+      'deviceLocales=${effectiveDeviceLocales.map((l) => l.toLanguageTag()).join(",")}',
+    );
     final overlay = await settings.overlayLevel();
 
     final localeTag = (uiLocale.languageCode.toLowerCase() == 'zh' &&
