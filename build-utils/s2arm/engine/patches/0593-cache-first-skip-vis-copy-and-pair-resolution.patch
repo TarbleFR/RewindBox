@@ -1,0 +1,340 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index aa78dac..b510ce4 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2406,6 +2406,7 @@ static int rb_live_on(void) {
+ }
+ static os_unfair_lock g_rb_exposure_lock = OS_UNFAIR_LOCK_INIT;
+ static rb_attachment_ranges g_rb_descriptor_bytes, g_rb_virtual_bytes;
++static _Atomic uint64_t g_rb_vbytes_gen;
+ enum { RB_BATCH_SHAPE, RB_BATCH_EXPOSURE, RB_BATCH_BACKING, RB_BATCH_LAYOUT, RB_BATCH_REASON_COUNT };
+ static _Atomic uint64_t g_rb_mrt_reason[RB_BATCH_REASON_COUNT];
+ static _Atomic uint64_t g_rb_mrt_cut, g_rb_mrt_no_landing, g_rb_mrt_batch, g_rb_mrt_no_plan;
+@@ -2418,6 +2419,7 @@ void nvn_be_rb_virtual_backing(uintptr_t start, uint64_t bytes) {
+     if (!rb_live_requested()) return;
+     os_unfair_lock_lock(&g_rb_exposure_lock);
+     rb_range_add(&g_rb_virtual_bytes, start, bytes);
++    atomic_fetch_add_explicit(&g_rb_vbytes_gen, 1, memory_order_release);
+     os_unfair_lock_unlock(&g_rb_exposure_lock);
+ }
+ static int rb_guest_span(const tex_t *t, rb_attachment_span *span) {
+@@ -19230,11 +19232,13 @@ static void prog_resolve(void) {
+     S.prog = np; g_pso_dirty = 1;
+     static unsigned n; if (!n++ || !(n & (n - 1))) MLOG("combined program taken again after a state restore: its ring slot had been reused (%u times so far)", n);
+ }
++static void rb_first_skip_cache_reset(void);
+ static void state_reset(void) {
+     memset(&S, 0, sizeof S); g_ed_clean = 0; g_rb_vbuf_dirty = 0xffffu;
+     g_rb_first_live = g_rb_first_snap = NULL;
+     g_rb_first_st_live[0] = g_rb_first_st_live[1] = NULL;
+     g_rb_first_st_snap[0] = g_rb_first_st_snap[1] = NULL;
++    rb_first_skip_cache_reset();
+     g_pso_dirty = g_dss_dirty = 1; g_rb_pso_state_gen++; g_rb_vlayout_dirty = g_rb_blend_dirty = 1; g_rb_pass_fmt_serial = 0;
+     for (int i = 0; i < 8; i++) S.blend[i] = (blend_st){i, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD, NVN_BLEND_EQUATION_ADD};
+     S.color = (color_st){0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS}; S.chmask.mask = 0xffffffffu;
+@@ -21832,6 +21836,7 @@ static void rb_drop_title_shaders(void) {
+     atomic_store_explicit(&g_rb_shader_all_end, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_shader_first_cursor, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_fu_last_end_ns, 0, memory_order_relaxed);
++    rb_first_skip_cache_reset();
+ }
+ static _Atomic int g_shpre_stopping;
+ static _Atomic int g_rb_burst_live;
+@@ -35303,10 +35308,69 @@ static int rb_first_stencil_writes(void) {
+ //     or only uses multi-pass / >=16-draw profiler spans without OP_RENDER_COND;
+ // (3) a ReportCounter(SAMPLES_PASSED) is reached after >=2 render target binds or >=16 draws
+ //     without OP_RENDER_COND (frame/pass-wide profiler counter, not a per-object occlusion query).
++// RewindBox (patch 0593): intra-submission memoization of positive rb_first_vis_dead() and
++// rb_first_copy_clear() proofs plus resolved pair names in rb_first_skip_libraries(),
++// eliminating repeated full command-buffer scans on every skipped draw (Seg 113 F1200:
++// 8,191 draws skipped under g_vis_counting -> +7.3 ms/frame CPU overhead).
++// Opt-out: S2A_RB_FIRST_SKIP_CACHE=0.
++static _Atomic int g_rb_first_skip_cache_opt = -1;
++static inline int rb_first_skip_cache_on(void) {
++    int v = atomic_load_explicit(&g_rb_first_skip_cache_opt, memory_order_relaxed);
++    if (__builtin_expect(v < 0, 0)) {
++        const char *e = getenv("S2A_RB_FIRST_SKIP_CACHE");
++        v = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&g_rb_first_skip_cache_opt, v, memory_order_relaxed);
++    }
++    return v;
++}
++typedef struct {
++    uint64_t sub, resets, reports;
++    int vis_counting, enc_vis, rc_used, mode;
++    uint32_t margin;
++} rb_first_vis_memo_t;
++static rb_first_vis_memo_t g_rb_first_vis_memo;
++static struct {
++    uint64_t sub, rt_gen, pool_gen, vbytes_gen;
++    uint8_t valid, cmask, dwr, span_ok, recur_ok;
++} g_rb_first_copy_memo;
++enum { RB_FIRST_PAIR_CACHE_N = 16 };
++static struct {
++    uint64_t pgen, ser0, ser1;
++    rb_material_pair pair;
++    __strong NSString *names[2];
++    uint8_t valid, is_pair, loaded_mask;
++} g_rb_first_pair_cache[RB_FIRST_PAIR_CACHE_N];
++static unsigned g_rb_first_pair_cache_next;
++static void rb_first_skip_cache_reset(void) {
++    g_rb_first_vis_memo.mode = 0;
++    g_rb_first_copy_memo.valid = 0;
++    for (int i = 0; i < RB_FIRST_PAIR_CACHE_N; i++) {
++        g_rb_first_pair_cache[i].valid = 0;
++        g_rb_first_pair_cache[i].names[0] = nil;
++        g_rb_first_pair_cache[i].names[1] = nil;
++    }
++    g_rb_first_pair_cache_next = 0;
++}
+ static int rb_first_vis_dead(void) {
+     if (!g_vis_counting && !g_enc_vis) return 1;
+-    if (g_cnt_reset[NVN_COUNTER_TYPE_SAMPLES_PASSED] >= 2 &&
+-        !g_cnt_report[NVN_COUNTER_TYPE_SAMPLES_PASSED]) return 1;
++    const uint64_t r_cnt = g_cnt_reset[NVN_COUNTER_TYPE_SAMPLES_PASSED];
++    const uint64_t p_cnt = g_cnt_report[NVN_COUNTER_TYPE_SAMPLES_PASSED];
++    if (r_cnt >= 2 && !p_cnt) return 1;
++    const int memo_on = rb_first_skip_cache_on() && !g_defer_replaying;
++    if (memo_on && g_rb_first_vis_memo.mode &&
++        g_rb_first_vis_memo.sub == g_sub_serial &&
++        g_rb_first_vis_memo.resets == r_cnt &&
++        g_rb_first_vis_memo.reports == p_cnt &&
++        g_rb_first_vis_memo.vis_counting == g_vis_counting &&
++        g_rb_first_vis_memo.enc_vis == g_enc_vis &&
++        g_rb_first_vis_memo.rc_used == g_rb_rc_used) {
++        if (g_rb_first_vis_memo.mode == 1) return 1;
++        if (g_rb_first_vis_memo.margin > 0) {
++            g_rb_first_vis_memo.margin--;
++            return 1;
++        }
++    }
++    g_rb_first_vis_memo.mode = 0;
+     fz_cursor c = rb_scan_cursor_from_exec();
+     if (!c.p || c.bad) return 0;
+     const uint8_t *p; op_hdr h; const void *a;
+@@ -35314,14 +35378,35 @@ static int rb_first_vis_dead(void) {
+     for (unsigned n = 0; n < 32768; n++) {
+         if (!rb_scan_next(&c, &p, &h, &a)) {
+             if (c.bad) return 0;
+-            if (g_cnt_reset[NVN_COUNTER_TYPE_SAMPLES_PASSED] >= 2 ||
+-                g_cnt_report[NVN_COUNTER_TYPE_SAMPLES_PASSED] >= 2) {
+-                if (!g_rb_vis_cross_sub) return 1;
++            if (r_cnt >= 2 || p_cnt >= 2) {
++                if (!g_rb_vis_cross_sub) {
++                    if (memo_on) {
++                        g_rb_first_vis_memo = (rb_first_vis_memo_t){
++                            .sub = g_sub_serial, .resets = r_cnt, .reports = p_cnt,
++                            .vis_counting = g_vis_counting, .enc_vis = g_enc_vis,
++                            .rc_used = g_rb_rc_used, .mode = 1, .margin = 0
++                        };
++                    }
++                    return 1;
++                }
+                 if (!g_rb_rc_used &&
+                     (g_rb_vis_profiler_span ||
+                      (uint64_t)g_rb_vis_span_rts + fwd_rts >= 2 ||
+-                     (uint64_t)g_rb_vis_span_draws + fwd_draws >= 16))
++                     (uint64_t)g_rb_vis_span_draws + fwd_draws >= 16)) {
++                    if (memo_on) {
++                        int m = (g_rb_vis_profiler_span || (uint64_t)g_rb_vis_span_rts + fwd_rts >= 2) ? 1 : 2;
++                        uint64_t rem = (m == 2 && (uint64_t)g_rb_vis_span_draws + fwd_draws > 16u)
++                            ? ((uint64_t)g_rb_vis_span_draws + fwd_draws - 16u) : 0u;
++                        if (m == 2 && !rem) m = 0;
++                        g_rb_first_vis_memo = (rb_first_vis_memo_t){
++                            .sub = g_sub_serial, .resets = r_cnt, .reports = p_cnt,
++                            .vis_counting = g_vis_counting, .enc_vis = g_enc_vis,
++                            .rc_used = g_rb_rc_used, .mode = m,
++                            .margin = rem > UINT32_MAX ? UINT32_MAX : (uint32_t)rem
++                        };
++                    }
+                     return 1;
++                }
+             }
+             return 0;
+         }
+@@ -35332,10 +35417,34 @@ static int rb_first_vis_dead(void) {
+         } else if ((h.op == OP_RESET_COUNTER || h.op == OP_REPORT_COUNTER) && h.size >= 16) {
+             uint64_t t = 0; memcpy(&t, a, 8);
+             if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) {
+-                if (h.op == OP_RESET_COUNTER) return 1;
+-                return !g_rb_rc_used &&
+-                       ((uint64_t)g_rb_vis_span_rts + fwd_rts >= 2 ||
+-                        (uint64_t)g_rb_vis_span_draws + fwd_draws >= 16);
++                if (h.op == OP_RESET_COUNTER) {
++                    if (memo_on) {
++                        g_rb_first_vis_memo = (rb_first_vis_memo_t){
++                            .sub = g_sub_serial, .resets = r_cnt, .reports = p_cnt,
++                            .vis_counting = g_vis_counting, .enc_vis = g_enc_vis,
++                            .rc_used = g_rb_rc_used, .mode = 1, .margin = 0
++                        };
++                    }
++                    return 1;
++                }
++                if (!g_rb_rc_used &&
++                    ((uint64_t)g_rb_vis_span_rts + fwd_rts >= 2 ||
++                     (uint64_t)g_rb_vis_span_draws + fwd_draws >= 16)) {
++                    if (memo_on) {
++                        int m = ((uint64_t)g_rb_vis_span_rts + fwd_rts >= 2) ? 1 : 2;
++                        uint64_t rem = (m == 2 && (uint64_t)g_rb_vis_span_draws + fwd_draws > 16u)
++                            ? ((uint64_t)g_rb_vis_span_draws + fwd_draws - 16u) : 0u;
++                        if (m == 2 && !rem) m = 0;
++                        g_rb_first_vis_memo = (rb_first_vis_memo_t){
++                            .sub = g_sub_serial, .resets = r_cnt, .reports = p_cnt,
++                            .vis_counting = g_vis_counting, .enc_vis = g_enc_vis,
++                            .rc_used = g_rb_rc_used, .mode = m,
++                            .margin = rem > UINT32_MAX ? UINT32_MAX : (uint32_t)rem
++                        };
++                    }
++                    return 1;
++                }
++                return 0;
+             }
+         }
+     }
+@@ -35440,6 +35549,34 @@ static int rb_first_scene(const p_draw_idx *di) {
+ static int rb_first_copy_clear(void) {
+     const int span_ok = rb_first_copy_span_on();
+     const int recur_ok = rb_first_copy_recur_on();
++    const int memo_on = rb_first_skip_cache_on() && !g_defer_replaying;
++    uint8_t cur_cmask = 0;
++    int cur_dwr = 0;
++    uint64_t pgen = 0, vbgen = 0;
++    if (memo_on) {
++        pgen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
++        vbgen = atomic_load_explicit(&g_rb_vbytes_gen, memory_order_acquire);
++        if (span_ok) {
++            if (R.rt.depth && (S.ds.dw || (S.ds.st && rb_first_stencil_writes()))) cur_dwr = 1;
++            for (int i = 0; i < R.rt.n && i < 8; i++)
++                if (R.rt.color[i] && ((S.chmask.mask >> (4 * i)) & 15)) cur_cmask |= (uint8_t)(1u << i);
++        } else {
++            cur_dwr = R.rt.depth != NULL;
++            for (int i = 0; i < R.rt.n && i < 8; i++)
++                if (R.rt.color[i]) cur_cmask |= (uint8_t)(1u << i);
++        }
++        if (g_rb_first_copy_memo.valid &&
++            g_rb_first_copy_memo.sub == g_sub_serial &&
++            g_rb_first_copy_memo.rt_gen == g_rb_rt_gen &&
++            g_rb_first_copy_memo.pool_gen == pgen &&
++            g_rb_first_copy_memo.vbytes_gen == vbgen &&
++            g_rb_first_copy_memo.span_ok == (uint8_t)span_ok &&
++            g_rb_first_copy_memo.recur_ok == (uint8_t)recur_ok &&
++            (cur_cmask & ~g_rb_first_copy_memo.cmask) == 0 &&
++            (!cur_dwr || g_rb_first_copy_memo.dwr)) {
++            return 1;
++        }
++    }
+     fz_cursor c = rb_scan_cursor_from_exec();
+     if (!c.p || c.bad) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
+     const tex_t *tainted[8];
+@@ -35447,7 +35584,32 @@ static int rb_first_copy_clear(void) {
+     int ntainted = 0;
+     const uint8_t *p; op_hdr h; const void *a;
+     for (unsigned n = 0; n < 32768; n++) {
+-        if (!rb_scan_next(&c, &p, &h, &a)) return !c.bad ? 1 : rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++        if (!rb_scan_next(&c, &p, &h, &a)) {
++            if (c.bad) return rb_first_pass_no(RB_FPASS_COPY_CLEAR);
++            if (memo_on) {
++                if (g_rb_first_copy_memo.valid &&
++                    g_rb_first_copy_memo.sub == g_sub_serial &&
++                    g_rb_first_copy_memo.rt_gen == g_rb_rt_gen &&
++                    g_rb_first_copy_memo.pool_gen == pgen &&
++                    g_rb_first_copy_memo.vbytes_gen == vbgen &&
++                    g_rb_first_copy_memo.span_ok == (uint8_t)span_ok &&
++                    g_rb_first_copy_memo.recur_ok == (uint8_t)recur_ok) {
++                    g_rb_first_copy_memo.cmask |= cur_cmask;
++                    g_rb_first_copy_memo.dwr |= (uint8_t)cur_dwr;
++                } else {
++                    g_rb_first_copy_memo.sub = g_sub_serial;
++                    g_rb_first_copy_memo.rt_gen = g_rb_rt_gen;
++                    g_rb_first_copy_memo.pool_gen = pgen;
++                    g_rb_first_copy_memo.vbytes_gen = vbgen;
++                    g_rb_first_copy_memo.cmask = cur_cmask;
++                    g_rb_first_copy_memo.dwr = (uint8_t)cur_dwr;
++                    g_rb_first_copy_memo.span_ok = (uint8_t)span_ok;
++                    g_rb_first_copy_memo.recur_ok = (uint8_t)recur_ok;
++                    g_rb_first_copy_memo.valid = 1;
++                }
++            }
++            return 1;
++        }
+         const tex_t *source=NULL;
+         rb_attachment_span read = {0};
+         int have_span = 0, virtual_src = 0;
+@@ -35634,10 +35796,24 @@ static int rb_first_library_pair(rb_material_pair pair, NSString * __strong cons
+     return 1;
+ }
+ static int rb_first_skip_libraries(const p_draw_idx *di) {
++    const int pair_cache_on = rb_first_skip_cache_on();
++    const uint64_t prog_gen = pair_cache_on ? atomic_load_explicit(&g_rb_prog_gen, memory_order_acquire) : 0;
+     if (S.prog == &g_rb_first_pair_prog) {
+         if (!S.bst[0] || !S.bst[1] || S.bst[2] || S.bst[3] || S.bst[4] || !S.bser[0] || !S.bser[1]) return 0;
+         __unsafe_unretained NvProg *loaded[2] = { serial_get(S.bser[0]), serial_get(S.bser[1]) };
+         if (loaded[0] && loaded[1]) return 0;
++        const uint8_t lmask = (uint8_t)((loaded[0] ? 1u : 0u) | (loaded[1] ? 2u : 0u));
++        if (pair_cache_on) {
++            for (int ci = 0; ci < RB_FIRST_PAIR_CACHE_N; ci++) {
++                if (g_rb_first_pair_cache[ci].valid && g_rb_first_pair_cache[ci].is_pair &&
++                    g_rb_first_pair_cache[ci].pgen == prog_gen &&
++                    g_rb_first_pair_cache[ci].ser0 == S.bser[0] &&
++                    g_rb_first_pair_cache[ci].ser1 == S.bser[1] &&
++                    g_rb_first_pair_cache[ci].loaded_mask == lmask) {
++                    return rb_first_library_pair(g_rb_first_pair_cache[ci].pair, g_rb_first_pair_cache[ci].names, rb_observed_first_draw_shader, di);
++                }
++            }
++        }
+         NSString *names[2] = { nil, nil };
+         rb_material_pair pair = {0};
+         int blocked = -1;
+@@ -35680,12 +35856,33 @@ static int rb_first_skip_libraries(const p_draw_idx *di) {
+             }
+             return rb_first_reject(blocked);
+         }
++        if (pair_cache_on && names[0] && names[1]) {
++            unsigned slot = g_rb_first_pair_cache_next++ & (RB_FIRST_PAIR_CACHE_N - 1);
++            g_rb_first_pair_cache[slot].pgen = prog_gen;
++            g_rb_first_pair_cache[slot].ser0 = S.bser[0];
++            g_rb_first_pair_cache[slot].ser1 = S.bser[1];
++            g_rb_first_pair_cache[slot].pair = pair;
++            g_rb_first_pair_cache[slot].names[0] = names[0];
++            g_rb_first_pair_cache[slot].names[1] = names[1];
++            g_rb_first_pair_cache[slot].is_pair = 1;
++            g_rb_first_pair_cache[slot].loaded_mask = lmask;
++            g_rb_first_pair_cache[slot].valid = 1;
++        }
+         return rb_first_library_pair(pair, names, rb_observed_first_draw_shader, di);
+     }
+     const prog_t *p=g_rb_first_snap;
+     if (!p || S.prog!=g_rb_first_live || S.bst[0]!=S.prog || S.bst[1]!=S.prog ||
+         S.bser[0]!=p->serial || S.bser[1]!=p->serial) return 0;
+     if (serial_get(p->serial)) { g_rb_first_live=g_rb_first_snap=NULL; return 0; }
++    if (pair_cache_on) {
++        for (int ci = 0; ci < RB_FIRST_PAIR_CACHE_N; ci++) {
++            if (g_rb_first_pair_cache[ci].valid && !g_rb_first_pair_cache[ci].is_pair &&
++                g_rb_first_pair_cache[ci].pgen == prog_gen &&
++                g_rb_first_pair_cache[ci].ser0 == p->serial) {
++                return rb_first_library_pair(g_rb_first_pair_cache[ci].pair, g_rb_first_pair_cache[ci].names, rb_observed_first_draw_shader, di);
++            }
++        }
++    }
+     NSString *names[2]={nil,nil};
+     rb_material_pair pair={0};
+     int blocked=-1;
+@@ -35720,6 +35917,18 @@ static int rb_first_skip_libraries(const p_draw_idx *di) {
+         }
+         return rb_first_reject(blocked);
+     }
++    if (pair_cache_on && names[0] && names[1]) {
++        unsigned slot = g_rb_first_pair_cache_next++ & (RB_FIRST_PAIR_CACHE_N - 1);
++        g_rb_first_pair_cache[slot].pgen = prog_gen;
++        g_rb_first_pair_cache[slot].ser0 = p->serial;
++        g_rb_first_pair_cache[slot].ser1 = p->serial;
++        g_rb_first_pair_cache[slot].pair = pair;
++        g_rb_first_pair_cache[slot].names[0] = names[0];
++        g_rb_first_pair_cache[slot].names[1] = names[1];
++        g_rb_first_pair_cache[slot].is_pair = 0;
++        g_rb_first_pair_cache[slot].loaded_mask = 0;
++        g_rb_first_pair_cache[slot].valid = 1;
++    }
+     return rb_first_library_pair(pair,names,rb_observed_first_draw_shader,di);
+ }
+ // Only the shape fields are used by the first-use policy. A transform-feedback
