@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../l10n/hinoki_locale.dart';
 import '../utils/vita_title_extractor.dart';
+import '../utils/vita_vitamin_detector.dart';
 import 'config_service.dart';
 import 'emulator_memory_cleanup.dart';
 import 'hinoki_jit_service.dart';
@@ -41,6 +42,7 @@ abstract final class HinokiInternalService {
 
   static const String systemFolder = 'vita';
   static const String sessionExecutable = 'ios_hinoki_internal';
+  static const String vitaminDumpErrorCode = 'vitaminDumpUnsupported';
 
   @visibleForTesting
   static Future<Directory> Function() documentsDirectory =
@@ -219,6 +221,24 @@ abstract final class HinokiInternalService {
           if (sourcePath == null) continue;
           final file = File(sourcePath);
           final expectedLength = await file.exists() ? await file.length() : -1;
+          final lowerPath = sourcePath.toLowerCase();
+          if ((lowerPath.endsWith('.vpk') || lowerPath.endsWith('.zip')) &&
+              await VitaVitaminDetector.isVitaminArchive(sourcePath)) {
+            _log.w('Blocked Vitamin PS Vita dump on import: $sourcePath');
+            if (expectedLength >= 0) {
+              await StoragePickerCopies.discardAfterVerifiedImport(
+                sourcePath,
+                expectedLength: expectedLength,
+              );
+            }
+            results.add(
+              const HinokiInstallResult(
+                ok: false,
+                message: vitaminDumpErrorCode,
+              ),
+            );
+            continue;
+          }
           final res = await HinokiInternalBridge.installContent(
             path: sourcePath,
             zrif: zrif,
@@ -259,6 +279,10 @@ abstract final class HinokiInternalService {
     if (romPath.toLowerCase().endsWith('.psvita')) {
       titleId = await VitaTitleExtractor.extractTitleId(romPath);
     } else if (romPath.toLowerCase().endsWith('.vpk')) {
+      if (await VitaVitaminDetector.isVitaminArchive(romPath)) {
+        _log.w('Blocked Vitamin PS Vita dump on launch: $romPath');
+        return const HinokiLaunchOutcome.failure(vitaminDumpErrorCode);
+      }
       final res = await HinokiInternalBridge.installContent(
         path: romPath,
         storageRoot: storageRoot,

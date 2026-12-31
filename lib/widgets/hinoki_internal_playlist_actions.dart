@@ -64,11 +64,29 @@ class _HinokiInternalPlaylistActionsState
         if (results != null && results.isNotEmpty) {
           final okCount = results.where((r) => r.ok).length;
           if (okCount > 0) await widget.onLibraryChanged();
-          _notice(
-            okCount > 0
-                ? _tf('imported', {'count': okCount})
-                : _tf('failed', {'reason': results.first.message}),
+          final hasVitamin = results.any(
+            (r) => !r.ok && r.message == HinokiInternalService.vitaminDumpErrorCode,
           );
+          if (okCount > 0) {
+            _notice(_tf('imported', {'count': okCount}));
+          } else if (!hasVitamin) {
+            _notice(_tf('failed', {'reason': results.first.message}));
+          }
+          if (hasVitamin && mounted) {
+            await showDialog<void>(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: Text(_t('vitaminDumpTitle')),
+                content: Text(_t('vitaminDumpUnsupported')),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                    child: Text(_t('ok')),
+                  ),
+                ],
+              ),
+            );
+          }
         }
       } else if (action == 'settings') {
         await HinokiSettingsScreen.open(context);
