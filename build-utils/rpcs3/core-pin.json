@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 1008,
- "note": "RPCS3 Core 1008 = Core 1007 + Seg 49 / IPA 1002 structural fixes (8 existing canonical files, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen 16118aca7c404271 unchanged (warm PPU cache), SPU codegen 669f6edffc06d6d2 (new \u2014 isolated SPU object cache rebuild), archive_format_version=10 unchanged, SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF, Core 1007 Metal 4 fragment fast-math & typeless compute wins intact): (1) SPU LLVM ARM64 loop store DSE/sinking unblock & noreturn escape (a9ac4b2, SPULLVMRecompiler.cpp): replace unconditional ensure_gpr_stores() in check_state() with per-register barrier only for unmaterialized !m_block->reg[index] (live/PHI registers already emit volatile stores in check: before m_test_state), guard single-pred loop sinking against m_entry, extend sinking to unique post-dominating external tail-call exits, and mark spu_escape noreturn+unreachable in m_test_state; (2) Metal 4 async guest-fault readback fence handoff (1277013 + f2c04b8, texture_cache.h, MTLTextureCache.h/.cpp, MTLGSRender.h/.cpp): add prepare_set_dma_transfers / prepare_deferred_readbacks so flush_pending_requests records and submits non-flush_always DMA readbacks without blocking RSX on 20-32.5 ms GPU fences, handing fence wait and CPU flush off to the faulting guest thread outside all locks with safe synchronous fallback; (3) Metal 4 ZCULL Vault cond_render stall fix (f0c99c0 + f2c04b8, IOSZcullPolicy953.h, MTLQueries.cpp): restore Metal 4 critical_age to 8/12 ms while keeping relaxed_sync_forces_hint=false (0 queue_depth flushes), and honor conditional_render_eval hints when supports_hw_conditional_render=false and report->value==0. Compilation & verification: reuses MoltenVK dep 52107629429 (source 5aba309c, libMoltenVK.a d19d3a42, host bridge f1adbcca), RPCS3 Metal renderer checks run 52846119972 (success), Private IPA artifact protection run 52846120075 (success), RPCS3 Core run 52846119961 (source 27db641db, job 163591775579, 22/22 executed steps success, 1 skipped, build-only; hostTests: not-run; ABI 30 / 92 exports identical; 139/139 markers; PPU=16118aca7c404271 SPU=669f6edffc06d6d2). non mesur\u00e9 sur iPhone.",
+ "build": 1009,
+ "note": "RPCS3 Core 1009 = Core 1008 + Seg 50 / IPA 1005 structural fixes (4 existing canonical files, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen 16118aca7c404271 unchanged (warm PPU cache), SPU codegen 38aed04f82eea659 (new \u2014 isolated SPU object cache rebuild), archive_format_version=11 bumped cleanly, SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF, Core 1008 SPU/Metal 4/ZCULL wins intact): (1) SPU LLVM natural-loop multi-block & multi-exit GPR store sinking (25c6620, SPULLVMRecompiler.cpp): add innermost-first LoopInfo pass right after RPCS3 single-exit sinker to sink loop-body spu->gpr[] stores onto all loop exit edges (direct single-pred exit or SplitEdge) when header carries a PHI, zero loads/unsafe calls touch reg_addr/m_thread, check_state blocks volatile-store r_i before m_test_state, and SSA values dominate every exit \u2014 attacking residual 115-184 ms/f SPU work and 70% CPU energy; (2) Metal 4 RSX fragment early discard via MSL 3.2 demote semantics (10c1398 + a62678e, MTLFragmentProgram.cpp, MTLPipelineCache.h, mtl_m5_unit_test.cpp): set disable_early_discard=false (MSL 3.2 discard_fragment() has formal demote-to-helper semantics preserving 2x2 quad derivatives while letting Apple Silicon AGX terminate fully-discarded quads/simdgroups early on KIL, ALPHAKILL, and POLYGON_STIPPLE) and bump archive_format_version 10->11 to rebuild fragment pipelines cleanly. Compilation & verification: reuses MoltenVK dep 52107629429 (source 5aba309c, libMoltenVK.a d19d3a42, host bridge f1adbcca), RPCS3 Metal renderer checks run 53057288219 (success), Private IPA artifact protection run 53057288191 (success), RPCS3 Core run 53057288201 (source e636bd525, job 164293524455, 22/22 executed steps success, 1 skipped, build-only; hostTests: not-run; ABI 30 / 92 exports identical; 139/139 markers; PPU=16118aca7c404271 SPU=38aed04f82eea659). non mesur\u00e9 sur iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,13 +19,13 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 1008 source closure and the native dependency",
+    "Authenticate the Core 1009 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 1008",
-    "Verify the actual binary and write its Core 1008 identity",
+    "Compile and link the actual iPhone Core 1009",
+    "Verify the actual binary and write its Core 1009 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 1008 without an application delivery",
+    "Upload the verified Core 1009 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
@@ -33,31 +33,31 @@
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "27db641dbfd2f105785c12835da17e87d2fe5fd7",
-   "run": 52846119961,
+   "source": "e636bd5257d23420b5f422d83fb0168bc7dfa5ca",
+   "run": 53057288201,
    "attempt": 1,
-   "job": 163591775579,
-   "artifact": 18278884721,
-   "name": "RPCS3Core-1008-27db641dbfd2f105785c12835da17e87d2fe5fd7",
-   "bytes": 31719051,
-   "sha256": "08d1ed4fff82d776ad5e613fd84dc63c871f951743339c8b2fd2ec67a7d76892",
-   "expiresAt": "2027-01-29T21:52:42Z"
+   "job": 164293524455,
+   "artifact": 18367627843,
+   "name": "RPCS3Core-1009-e636bd5257d23420b5f422d83fb0168bc7dfa5ca",
+   "bytes": 31723178,
+   "sha256": "2aa42b7d55e6c6435a73a2992405b94ee503c2a818a264d607243dbc987d0dd3",
+   "expiresAt": "2027-01-30T23:51:15Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core1008",
-  "dylibBytes": 83559816,
-  "dylibSha256": "b61446388154cdd1046782f0bc87ae18d2f7beeb9206be29ba4765a273d1bcb1",
-  "identitySha256": "d2527a27edb3e9b4397f9e9f36715db614c913168a93671328f92a99d15cb60f",
+  "type": "rpcs3-ios-core1009",
+  "dylibBytes": 83563944,
+  "dylibSha256": "1a3254fe1f07d433d84eb69083d3434febe6c8f4de42c32c53b40024087d4783",
+  "identitySha256": "29c1ee8eed3b4617c9c67fe6741407ec79aca5909ccbaf28dae7389247757f8a",
   "proofMember": "core610-proof.json",
-  "proofSha256": "b5ab66b083e1ec1bf3da31e110d6f8911337387d13453198ad26967886a8b08e",
-  "payloadFingerprint": "33d0c276b80ab2a69c423d62fa64d1d19745f0d015e460b0369fbe35900ce999"
+  "proofSha256": "5fb5a8c3818c1d3300200b8258f9f6ab7bad5594716f0b89db63727a4bcc38a0",
+  "payloadFingerprint": "5475c26cecdce9eefbf03df527e0c2e5776eeedfd1f3c0891ca705e58b7f4eb7"
  },
  "canonical": {
-  "patchSha256": "e323253a0ef2e23f0ace624364173957cdfcfa082ee69d3c58fc576940a00e1c",
+  "patchSha256": "c4429663b837df6d562bc193e0636f09ad9675f6de3a10c0a0eb8f5c8e4f4852",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -164,7 +164,7 @@
  },
  "codegen": {
   "PPU": "16118aca7c404271",
-  "SPU": "669f6edffc06d6d2"
+  "SPU": "38aed04f82eea659"
  },
  "host": {
   "path": "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm",
@@ -317,9 +317,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "e905a2c56657976605947581bcb925959d32a4b9",
-  "run": 52788846938,
-  "artifact": 18257835474,
-  "payloadFingerprint": "8e39103ee009a1a9e074101f58d104f2666a148ddadfbda3b6f324ee06624a2e"
+  "source": "27db641dbfd2f105785c12835da17e87d2fe5fd7",
+  "run": 52846119961,
+  "artifact": 18278884721,
+  "payloadFingerprint": "33d0c276b80ab2a69c423d62fa64d1d19745f0d015e460b0369fbe35900ce999"
  }
 }
