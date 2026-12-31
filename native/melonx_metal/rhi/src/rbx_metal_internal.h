@@ -329,6 +329,7 @@ struct StageDiskCache {
     uint64_t envHash = 0ull;
     uint64_t fileEndOffset = 0ull;
     std::unordered_map<uint64_t, std::vector<StageDiskIndexRecord>> index;
+    std::unordered_set<uint64_t> indexedFlagSizeKeys;
     std::vector<PendingStageDiskRecord> pendingWrites;
     std::vector<PendingStageDiskRecord> flushingWrites;
     size_t pendingBytes = 0u;
@@ -1133,6 +1134,7 @@ struct DeviceContext {
     SlotMap<ShaderRecord> shaders;
     std::unordered_map<uint64_t, std::vector<uint64_t>> liveShaderIndex;
     std::unordered_map<uint64_t, std::vector<CompiledShaderCacheEntry>> compiledShaderCache;
+    std::unordered_set<uint64_t> knownShaderFlagSizeKeys;
     std::shared_ptr<StageDiskCache> stageDiskCache;
     std::mutex inFlightShaderMutex;
     std::unordered_map<ShaderFlightKey, std::shared_ptr<InFlightCompileWait>, ShaderFlightKeyHash> inFlightShaders;

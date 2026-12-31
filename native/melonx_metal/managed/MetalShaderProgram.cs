@@ -652,9 +652,13 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 bool menuStageAllowedAtEntry = !gameplayAtEntry || CanRunMenuStageAot();
                 if (workerIndex > 0)
                 {
-                    if (!menuStageAllowedAtEntry || !IsAotAllowedByMemory(isStageOnly: false, secondaryWorker: true))
+                    if (!menuStageAllowedAtEntry ||
+                        !IsAotAllowedByMemory(isStageOnly: false, secondaryWorker: true) ||
+                        (!HasPendingAotManifest() && _aotStageQueue.IsEmpty))
                     {
-                        if (_shutdownCts.Token.WaitHandle.WaitOne(500)) return;
+                        // Worker 1 assists only confirmed manifest and stage-only hits; never let
+                        // two workers concurrently scan the large unarchived _aotQueue.
+                        if (_shutdownCts.Token.WaitHandle.WaitOne(150)) return;
                         continue;
                     }
                 }
@@ -678,9 +682,10 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 {
                     bool gameplayNow = _isGameplayActive?.Invoke() == true;
                     bool heavyNow = _isActiveHeavyRendering?.Invoke() == true;
-                    if ((!gameplayNow || !heavyNow) && _aotQueue.TryDequeue(out work))
+                    if (workerIndex == 0 && (!gameplayNow || !heavyNow) && _aotQueue.TryDequeue(out work))
                     {
-                        // Non-manifest fallback allowed during boot/menu/loading, never during heavy 3D rendering.
+                        // Non-manifest scan stays single-worker on Worker 0 during boot/menu/loading,
+                        // never during heavy 3D rendering or concurrently with Worker 1.
                     }
                     else if ((!gameplayNow || CanRunMenuStageAot()) && _aotStageQueue.TryDequeue(out work))
                     {
@@ -979,6 +984,16 @@ internal sealed class MetalDeferredStagePool : IDisposable
         public readonly bool DeclaresPointSize;
         public int RefCount;
 
+        // Lock-free per-stage StageDiskCache probe memoization (bits 0..3 = vertex variants, bit 4 = fragment).
+        // Positive hits remain valid for the session; negative misses are keyed by MetalShaderCache.StageCompiledGen.
+        private int _probePositiveMask;
+        private int _probeNegativeMask;
+        private int _probeNegativeGen = -1;
+        private uint _probeVb0;
+        private uint _probeVb1;
+        private uint _probeVb2;
+        private uint _probeVb3;
+
         public StageBlobEntry(byte[] payload, long fileOffset, int storedLength, int rawLength, bool compressed, bool declaresPointSize)
         {
             Payload = payload;
@@ -988,6 +1003,98 @@ internal sealed class MetalDeferredStagePool : IDisposable
             Compressed = compressed;
             DeclaresPointSize = declaresPointSize;
             RefCount = 1;
+        }
+
+        public bool TryGetCachedVertexProbe(int vIdx, int currentGen, out bool hit, out uint firstVbSlot)
+        {
+            int bit = 1 << (vIdx & 3);
+            if ((Volatile.Read(ref _probePositiveMask) & bit) != 0)
+            {
+                hit = true;
+                firstVbSlot = (vIdx & 3) switch
+                {
+                    0 => Volatile.Read(ref _probeVb0),
+                    1 => Volatile.Read(ref _probeVb1),
+                    2 => Volatile.Read(ref _probeVb2),
+                    _ => Volatile.Read(ref _probeVb3),
+                };
+                return true;
+            }
+            if (Volatile.Read(ref _probeNegativeGen) == currentGen &&
+                (Volatile.Read(ref _probeNegativeMask) & bit) != 0)
+            {
+                hit = false;
+                firstVbSlot = 0u;
+                return true;
+            }
+            hit = false;
+            firstVbSlot = 0u;
+            return false;
+        }
+
+        public void RecordVertexProbe(int vIdx, int probeGen, bool hit, uint firstVbSlot)
+        {
+            int bit = 1 << (vIdx & 3);
+            if (hit)
+            {
+                switch (vIdx & 3)
+                {
+                    case 0: Volatile.Write(ref _probeVb0, firstVbSlot); break;
+                    case 1: Volatile.Write(ref _probeVb1, firstVbSlot); break;
+                    case 2: Volatile.Write(ref _probeVb2, firstVbSlot); break;
+                    default: Volatile.Write(ref _probeVb3, firstVbSlot); break;
+                }
+                Interlocked.Or(ref _probePositiveMask, bit);
+                return;
+            }
+            int prevGen = Volatile.Read(ref _probeNegativeGen);
+            if (prevGen != probeGen)
+            {
+                Volatile.Write(ref _probeNegativeMask, bit);
+                Volatile.Write(ref _probeNegativeGen, probeGen);
+            }
+            else
+            {
+                Interlocked.Or(ref _probeNegativeMask, bit);
+            }
+        }
+
+        public bool TryGetCachedFragmentProbe(int currentGen, out bool hit)
+        {
+            const int bit = 1 << 4;
+            if ((Volatile.Read(ref _probePositiveMask) & bit) != 0)
+            {
+                hit = true;
+                return true;
+            }
+            if (Volatile.Read(ref _probeNegativeGen) == currentGen &&
+                (Volatile.Read(ref _probeNegativeMask) & bit) != 0)
+            {
+                hit = false;
+                return true;
+            }
+            hit = false;
+            return false;
+        }
+
+        public void RecordFragmentProbe(int probeGen, bool hit)
+        {
+            const int bit = 1 << 4;
+            if (hit)
+            {
+                Interlocked.Or(ref _probePositiveMask, bit);
+                return;
+            }
+            int prevGen = Volatile.Read(ref _probeNegativeGen);
+            if (prevGen != probeGen)
+            {
+                Volatile.Write(ref _probeNegativeMask, bit);
+                Volatile.Write(ref _probeNegativeGen, probeGen);
+            }
+            else
+            {
+                Interlocked.Or(ref _probeNegativeMask, bit);
+            }
         }
     }
 
@@ -2008,6 +2115,9 @@ internal sealed class MetalShaderCache : IDisposable
     private int _initialized;
     private int _dirtyCompiles;
     private int _dirtyStages;
+    private int _stageCompiledGen;
+    private ConcurrentDictionary<ulong, byte> _diskStageFlagSizes;
+    private int _diskStageIndexLoaded;
     private int _aotRetainedPrograms;
     private int _aotStageOnlyRetainedPrograms;
     private int _checkpointQueued;
@@ -2038,8 +2148,117 @@ internal sealed class MetalShaderCache : IDisposable
     public ulong NativeHandle => Volatile.Read(ref _archiveHandle);
     public int DirtyCompiles => Volatile.Read(ref _dirtyCompiles);
     public int DirtyStages => Volatile.Read(ref _dirtyStages);
+    public int StageCompiledGen => Volatile.Read(ref _stageCompiledGen);
     public int DirtyObservedPsos => Volatile.Read(ref _dirtyObservedPsos);
     internal MetalDeferredStagePool StagePool => _stagePool;
+
+    private const ulong StageDiskIndexMagic = 0x3143534D58425255UL; // "URBXMSC1"
+    private const uint StageDiskIndexVersion = 1u;
+    private const int StageDiskIndexHeaderBytes = 32;
+    private const int StageDiskIndexEntryBytes = 40;
+    private const uint MaxStageDiskIndexEntries = 49152u;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong MakeStageFlagSizeKey(
+        RbxMetalShaderStage stage,
+        uint spirvSize,
+        bool preciseMath,
+        bool flipVertY,
+        bool enablePointSize)
+    {
+        uint flags = ((uint)stage & 0xFu)
+                   | (preciseMath ? (1u << 4) : 0u)
+                   | (stage == RbxMetalShaderStage.Vertex && flipVertY ? (1u << 5) : 0u)
+                   | (stage == RbxMetalShaderStage.Vertex && enablePointSize ? (1u << 7) : 0u);
+        return ((ulong)flags << 32) | spirvSize;
+    }
+
+    private void LoadDiskStageSizeIndex(string sidxPath)
+    {
+        var map = new ConcurrentDictionary<ulong, byte>();
+        if (string.IsNullOrWhiteSpace(sidxPath) || !File.Exists(sidxPath))
+        {
+            _diskStageFlagSizes = map;
+            Volatile.Write(ref _diskStageIndexLoaded, 1);
+            return;
+        }
+        try
+        {
+            using var fs = new FileStream(sidxPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 16384);
+            if (fs.Length < StageDiskIndexHeaderBytes)
+            {
+                return;
+            }
+            Span<byte> hdr = stackalloc byte[StageDiskIndexHeaderBytes];
+            int hdrRead = 0;
+            while (hdrRead < StageDiskIndexHeaderBytes)
+            {
+                int n = fs.Read(hdr.Slice(hdrRead));
+                if (n <= 0) return;
+                hdrRead += n;
+            }
+            ulong magic = BinaryPrimitives.ReadUInt64LittleEndian(hdr.Slice(0, 8));
+            uint ver = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(8, 4));
+            uint count = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(12, 4));
+            if (magic != StageDiskIndexMagic || ver != StageDiskIndexVersion)
+            {
+                return;
+            }
+            long maxEntries = (fs.Length - StageDiskIndexHeaderBytes) / StageDiskIndexEntryBytes;
+            uint toRead = (uint)Math.Min(Math.Min((long)count, maxEntries), MaxStageDiskIndexEntries);
+            byte[] chunk = ArrayPool<byte>.Shared.Rent(StageDiskIndexEntryBytes * 256);
+            try
+            {
+                uint remaining = toRead;
+                while (remaining > 0u)
+                {
+                    int batch = (int)Math.Min(remaining, 256u);
+                    int needBytes = batch * StageDiskIndexEntryBytes;
+                    int got = 0;
+                    while (got < needBytes)
+                    {
+                        int n = fs.Read(chunk, got, needBytes - got);
+                        if (n <= 0) return;
+                        got += n;
+                    }
+                    ReadOnlySpan<byte> span = chunk.AsSpan(0, needBytes);
+                    for (int i = 0; i < batch; i++)
+                    {
+                        int off = i * StageDiskIndexEntryBytes;
+                        uint spvSize = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(off + 16, 4));
+                        uint cFlags = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(off + 20, 4));
+                        if (spvSize >= 20u)
+                        {
+                            map[((ulong)cFlags << 32) | spvSize] = 1;
+                        }
+                    }
+                    remaining -= (uint)batch;
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(chunk);
+            }
+            _diskStageFlagSizes = map;
+            Volatile.Write(ref _diskStageIndexLoaded, 1);
+        }
+        catch
+        {
+            Volatile.Write(ref _diskStageIndexLoaded, 0);
+        }
+    }
+
+    internal bool MayHaveDiskStageVariant(
+        RbxMetalShaderStage stage,
+        uint spirvSize,
+        bool preciseMath,
+        bool flipVertY,
+        bool enablePointSize)
+    {
+        if (Volatile.Read(ref _diskStageIndexLoaded) == 0) return true;
+        var map = _diskStageFlagSizes;
+        return map == null || map.ContainsKey(MakeStageFlagSizeKey(stage, spirvSize, preciseMath, flipVertY, enablePointSize));
+    }
 
     public bool TryReserveAotRetainedSlot()
     {
@@ -2119,6 +2338,7 @@ internal sealed class MetalShaderCache : IDisposable
                         if (MetalRhiNative.ArchiveOpen(_device, p, out ulong handle) == (int)RbxMetalStatus.Ok)
                         {
                             Volatile.Write(ref _archiveHandle, handle);
+                            LoadDiskStageSizeIndex(_archivePath + ".sidx");
                         }
                     }
 
@@ -2160,9 +2380,19 @@ internal sealed class MetalShaderCache : IDisposable
         Interlocked.Increment(ref _dirtyCompiles);
     }
 
-    public void NoteStageCompiled()
+    public void NoteStageCompiled(
+        RbxMetalShaderStage stage = RbxMetalShaderStage.Vertex,
+        uint spirvSize = 0u,
+        bool preciseMath = true,
+        bool flipVertY = false,
+        bool enablePointSize = false)
     {
         if (_disposed || Volatile.Read(ref _archiveHandle) == 0) return;
+        if (spirvSize >= 20u)
+        {
+            _diskStageFlagSizes?.TryAdd(MakeStageFlagSizeKey(stage, spirvSize, preciseMath, flipVertY, enablePointSize), 1);
+            Interlocked.Increment(ref _stageCompiledGen);
+        }
         Interlocked.Increment(ref _dirtyStages);
     }
 
@@ -2283,6 +2513,8 @@ internal sealed class MetalShaderCache : IDisposable
                 }
             }
             _disposed = true;
+            _diskStageFlagSizes = null;
+            Volatile.Write(ref _diskStageIndexLoaded, 0);
             SaveObservedManifest();
             _stagePool.Dispose();
             ulong handle = Interlocked.Exchange(ref _archiveHandle, 0);
@@ -2986,7 +3218,78 @@ internal sealed class MetalProgram : IProgram
         }
         if (!vsRef.HasValue) return false;
 
-        if (!_shaderCache.StagePool.TryRentStageBytes(vsRef.Value.Entry, out StageBytesLease vsLease))
+        // Zero-I/O gate before touching stages_v2.bin on SSD: eliminate 85-95% of uncached _aotQueue
+        // misses in nanoseconds via the in-memory .sidx (compileFlags, spirvSize) table and per-stage
+        // probe memoization so 15,000+ unarchived programs never cause boot/menu SSD+hashing freezes.
+        var vsEntry = vsRef.Value.Entry;
+        uint vsRawLen = (uint)Math.Max(0, vsEntry.RawLength);
+        int probeGen = _shaderCache.StageCompiledGen;
+        Span<bool> vsProbed = stackalloc bool[4];
+        Span<bool> vsCached = stackalloc bool[4];
+        Span<uint> vsFirstVb = stackalloc uint[4];
+
+        MetalShaderCache.ObservedPsoEntry[] manifestEntries = null;
+        bool hasManifest = _hasStagePairKey && !_shaderCache.IsAotRetainedFull &&
+                           _shaderCache.TryGetObservedPsos(_stagePairKey, out manifestEntries, out _);
+
+        int idxNoPtTrue = GetVertexVariantIndex(enablePointSize: false, flipVertY: true);
+        int idxNoPtFalse = GetVertexVariantIndex(enablePointSize: false, flipVertY: false);
+
+        Span<bool> vsCandidate = stackalloc bool[4];
+        vsCandidate[idxNoPtTrue] = true;
+        vsCandidate[idxNoPtFalse] = true;
+        if (hasManifest && manifestEntries != null)
+        {
+            for (int mi = 0; mi < manifestEntries.Length; mi++)
+            {
+                var me = manifestEntries[mi];
+                int vIdx = GetVertexVariantIndex(me.EnablePointSize != 0, me.FlipVertY != 0);
+                vsCandidate[vIdx] = true;
+            }
+        }
+
+        bool anyVsPossible = false;
+        for (int vi = 0; vi < 4; vi++)
+        {
+            if (!vsCandidate[vi]) continue;
+            bool vPoint = (vi & 1) != 0;
+            bool vFlip = (vi & 2) == 0;
+            if (!_shaderCache.MayHaveDiskStageVariant(RbxMetalShaderStage.Vertex, vsRawLen, _preciseMath, vFlip, vPoint))
+            {
+                vsProbed[vi] = true;
+                vsCached[vi] = false;
+                continue;
+            }
+            if (_preciseMath && vsEntry.TryGetCachedVertexProbe(vi, probeGen, out bool cachedHit, out uint cachedVb))
+            {
+                vsProbed[vi] = true;
+                vsCached[vi] = cachedHit;
+                vsFirstVb[vi] = cachedVb;
+                if (cachedHit) anyVsPossible = true;
+                continue;
+            }
+            anyVsPossible = true;
+        }
+        if (!anyVsPossible)
+        {
+            return false;
+        }
+
+        if (fsRef.HasValue)
+        {
+            var fsEntry = fsRef.Value.Entry;
+            uint fsRawLen = (uint)Math.Max(0, fsEntry.RawLength);
+            if (!_shaderCache.MayHaveDiskStageVariant(RbxMetalShaderStage.Fragment, fsRawLen, _preciseMath, false, false))
+            {
+                return false;
+            }
+            if (_preciseMath && fsEntry.TryGetCachedFragmentProbe(probeGen, out bool fsCachedHit) && !fsCachedHit)
+            {
+                return false;
+            }
+        }
+
+        if (!_shaderCache.StagePool.TryRentStageBytes(vsEntry, out StageBytesLease vsLease))
         {
             return false;
         }
@@ -2994,17 +3297,9 @@ internal sealed class MetalProgram : IProgram
         StageBytesLease fsLease = default;
         try
         {
-            // Zero-XPC gate: check StageDiskCache for any matching VS variant (including EnablePointSize
-            // variants recorded in observed_pso_v2.manifest for Draw(Points) particle effects) before
-            // reading FS from SSD or invoking MTL4Compiler. Skips ~90% of unarchived programs in us.
+            // Confirm StageDiskCache hits for remaining unprobed size-matching VS variants before
+            // reading FS from SSD or invoking MTL4Compiler.
             ReadOnlySpan<byte> vsSpan = vsLease.Span;
-            Span<bool> vsProbed = stackalloc bool[4];
-            Span<bool> vsCached = stackalloc bool[4];
-            Span<uint> vsFirstVb = stackalloc uint[4];
-
-            MetalShaderCache.ObservedPsoEntry[] manifestEntries = null;
-            bool hasManifest = _hasStagePairKey && !_shaderCache.IsAotRetainedFull &&
-                               _shaderCache.TryGetObservedPsos(_stagePairKey, out manifestEntries, out _);
 
             bool anyVsCached = false;
             if (hasManifest && manifestEntries != null)
@@ -3019,18 +3314,18 @@ internal sealed class MetalProgram : IProgram
                     {
                         vsProbed[vIdx] = true;
                         vsCached[vIdx] = TryProbeVertexStageCached(vsSpan, mFlip, out vsFirstVb[vIdx], enablePointSize: mPoint);
+                        if (_preciseMath) vsEntry.RecordVertexProbe(vIdx, probeGen, vsCached[vIdx], vsFirstVb[vIdx]);
                     }
                     if (vsCached[vIdx]) anyVsCached = true;
                 }
             }
-            int idxNoPtTrue = GetVertexVariantIndex(enablePointSize: false, flipVertY: true);
-            int idxNoPtFalse = GetVertexVariantIndex(enablePointSize: false, flipVertY: false);
             if (!anyVsCached)
             {
                 if (!vsProbed[idxNoPtTrue])
                 {
                     vsProbed[idxNoPtTrue] = true;
                     vsCached[idxNoPtTrue] = TryProbeVertexStageCached(vsSpan, flipVertY: true, out vsFirstVb[idxNoPtTrue]);
+                    if (_preciseMath) vsEntry.RecordVertexProbe(idxNoPtTrue, probeGen, vsCached[idxNoPtTrue], vsFirstVb[idxNoPtTrue]);
                 }
                 if (!vsCached[idxNoPtTrue])
                 {
@@ -3038,6 +3333,7 @@ internal sealed class MetalProgram : IProgram
                     {
                         vsProbed[idxNoPtFalse] = true;
                         vsCached[idxNoPtFalse] = TryProbeVertexStageCached(vsSpan, flipVertY: false, out vsFirstVb[idxNoPtFalse]);
+                        if (_preciseMath) vsEntry.RecordVertexProbe(idxNoPtFalse, probeGen, vsCached[idxNoPtFalse], vsFirstVb[idxNoPtFalse]);
                     }
                     if (!vsCached[idxNoPtFalse])
                     {
@@ -3088,6 +3384,7 @@ internal sealed class MetalProgram : IProgram
                 {
                     vsProbed[idxNoPtTrue] = true;
                     vsCached[idxNoPtTrue] = TryProbeVertexStageCached(vsSpan, flipVertY: true, out vsFirstVb[idxNoPtTrue]);
+                    if (_preciseMath) vsEntry.RecordVertexProbe(idxNoPtTrue, probeGen, vsCached[idxNoPtTrue], vsFirstVb[idxNoPtTrue]);
                 }
                 if (vsCached[idxNoPtTrue] && TryProbeArchivedRenderStage(vsSpan, fsSpan, fsRef.HasValue, in st, flipVertY: true, vsFirstVb[idxNoPtTrue]))
                 {
@@ -3101,6 +3398,7 @@ internal sealed class MetalProgram : IProgram
                     {
                         vsProbed[idxNoPtFalse] = true;
                         vsCached[idxNoPtFalse] = TryProbeVertexStageCached(vsSpan, flipVertY: false, out vsFirstVb[idxNoPtFalse]);
+                        if (_preciseMath) vsEntry.RecordVertexProbe(idxNoPtFalse, probeGen, vsCached[idxNoPtFalse], vsFirstVb[idxNoPtFalse]);
                     }
                     if (vsCached[idxNoPtFalse] && TryProbeArchivedRenderStage(vsSpan, fsSpan, fsRef.HasValue, in st, flipVertY: false, vsFirstVb[idxNoPtFalse]))
                     {
@@ -3119,18 +3417,31 @@ internal sealed class MetalProgram : IProgram
                 // low-priority MTLLibrary hydration (zero SPIRV-Cross) so combat DrawIndexed hits the
                 // archived PSO in <0.5 ms instead of stalling 50-150 ms compiling VS+FS on RenderThread.
                 if (!_shaderCache.IsAotStageOnlyRetainedFull &&
-                    (avail < 0 || avail >= 9) &&
-                    (!fsRef.HasValue || TryProbeFragmentStageCached(fsSpan)))
+                    (avail < 0 || avail >= 9))
                 {
-                    if (!vsProbed[idxNoPtTrue])
+                    bool fsReady = !fsRef.HasValue;
+                    if (!fsReady)
                     {
-                        vsProbed[idxNoPtTrue] = true;
-                        vsCached[idxNoPtTrue] = TryProbeVertexStageCached(vsSpan, flipVertY: true, out vsFirstVb[idxNoPtTrue]);
+                        var fsEntry = fsRef.Value.Entry;
+                        if (!_preciseMath || !fsEntry.TryGetCachedFragmentProbe(probeGen, out fsReady))
+                        {
+                            fsReady = TryProbeFragmentStageCached(fsSpan);
+                            if (_preciseMath) fsEntry.RecordFragmentProbe(probeGen, fsReady);
+                        }
                     }
-                    if (vsCached[idxNoPtTrue] || vsCached[idxNoPtFalse])
+                    if (fsReady)
                     {
-                        bool stageFlip = vsCached[idxNoPtTrue];
-                        _scheduler.EnqueueAotStage(() => RunAotStageOnlyHydrate(stageFlip));
+                        if (!vsProbed[idxNoPtTrue])
+                        {
+                            vsProbed[idxNoPtTrue] = true;
+                            vsCached[idxNoPtTrue] = TryProbeVertexStageCached(vsSpan, flipVertY: true, out vsFirstVb[idxNoPtTrue]);
+                            if (_preciseMath) vsEntry.RecordVertexProbe(idxNoPtTrue, probeGen, vsCached[idxNoPtTrue], vsFirstVb[idxNoPtTrue]);
+                        }
+                        if (vsCached[idxNoPtTrue] || vsCached[idxNoPtFalse])
+                        {
+                            bool stageFlip = vsCached[idxNoPtTrue];
+                            _scheduler.EnqueueAotStage(() => RunAotStageOnlyHydrate(stageFlip));
+                        }
                     }
                 }
                 return false;
@@ -5399,7 +5710,12 @@ internal sealed class MetalProgram : IProgram
             }
         }
 
-        _shaderCache?.NoteStageCompiled();
+        _shaderCache?.NoteStageCompiled(
+            stage,
+            (uint)spirv.Length,
+            _preciseMath,
+            stage == RbxMetalShaderStage.Vertex && flipVertY,
+            stage == RbxMetalShaderStage.Vertex && enablePointSize);
         return true;
     }
 

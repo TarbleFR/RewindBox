@@ -374,6 +374,8 @@ std::shared_ptr<rbx_metal::StageDiskCache> OpenStageDiskCache(
                         rbx_metal::StageDiskIndexRecord irec;
                         irec.disk = e;
                         cache->index[e.spirvHashHi].push_back(std::move(irec));
+                        cache->indexedFlagSizeKeys.insert(
+                            (static_cast<uint64_t>(e.compileFlags) << 32) | static_cast<uint64_t>(e.spirvSize));
                     }
                 }
                 cache->fileEndOffset = existingFileSize;
@@ -386,6 +388,7 @@ std::shared_ptr<rbx_metal::StageDiskCache> OpenStageDiskCache(
         [fm removeItemAtPath:dataPathNs error:nil];
         [fm removeItemAtPath:indexPathNs error:nil];
         cache->index.clear();
+        cache->indexedFlagSizeKeys.clear();
         cache->fileEndOffset = 0ull;
     }
 
@@ -656,6 +659,8 @@ void QueueStageDiskCacheWrite(
         cache->pendingBytes += blob.size();
         rec.blob = std::move(blob);
         cache->pendingWrites.push_back(std::move(rec));
+        cache->indexedFlagSizeKeys.insert(
+            (static_cast<uint64_t>(compileFlags) << 32) | static_cast<uint64_t>(spirvSize));
         cache->pendingCount.store(static_cast<uint32_t>(cache->pendingWrites.size()), std::memory_order_release);
         if (cache->pendingBytes >= kStageAutoFlushBytes) {
             bool expected = false;
@@ -1729,6 +1734,12 @@ struct InFlightPsoGuard {
 void IndexLiveShaderLocked(rbx_metal::DeviceContext *ctx, uint64_t handle, uint64_t hashHi) {
     if (!ctx || handle == 0ull) return;
     ctx->liveShaderIndex[hashHi].push_back(handle);
+    auto sit = ctx->shaders.find(handle);
+    if (sit != ctx->shaders.end()) {
+        ctx->knownShaderFlagSizeKeys.insert(
+            (static_cast<uint64_t>(sit->second.compileFlags) << 32) |
+            static_cast<uint64_t>(sit->second.spirvSize));
+    }
 }
 
 void UnindexLiveShaderLocked(rbx_metal::DeviceContext *ctx, uint64_t handle, uint64_t hashHi) {
@@ -1758,13 +1769,41 @@ bool ResolveCachedStageMeta(
         desc->spirv_byte_length < 20u || (desc->spirv_byte_length % 4u) != 0u) {
         return false;
     }
+    const bool enablePointSize =
+        (desc->stage == RBX_METAL_STAGE_VERTEX) &&
+        ((desc->reserved0 & RBX_METAL_SHADER_FLAG_ENABLE_POINT_SIZE) != 0u);
+    const uint32_t quickFlags =
+        (desc->stage & 0xFu) |
+        (desc->precise_math ? (1u << 4) : 0u) |
+        (desc->flip_vert_y ? (1u << 5) : 0u) |
+        (desc->allow_discrete_sets_0_to_3 ? (1u << 6) : 0u) |
+        (enablePointSize ? (1u << 7) : 0u);
+    const uint64_t flagSizeKey =
+        (static_cast<uint64_t>(quickFlags) << 32) | static_cast<uint64_t>(desc->spirv_byte_length);
+
+    bool inMemoryHint = false;
+    std::shared_ptr<rbx_metal::StageDiskCache> stageDiskCache;
+    {
+        std::lock_guard<std::mutex> lock(ctx->mutex);
+        inMemoryHint = (ctx->knownShaderFlagSizeKeys.count(flagSizeKey) != 0u);
+        stageDiskCache = ctx->stageDiskCache;
+    }
+    if (!inMemoryHint) {
+        if (!stageDiskCache) return false;
+        bool inDiskHint = false;
+        {
+            std::lock_guard<std::mutex> dlk(stageDiskCache->mutex);
+            inDiskHint = (stageDiskCache->indexedFlagSizeKeys.count(flagSizeKey) != 0u);
+        }
+        if (!inDiskHint) return false;
+    }
+
     uint64_t hashHi = 0ull;
     uint64_t hashLo = 0ull;
     uint32_t compileFlags = 0u;
     ComputeShaderCompileKey(desc, hashHi, hashLo, compileFlags);
 
-    std::shared_ptr<rbx_metal::StageDiskCache> stageDiskCache;
-    {
+    if (inMemoryHint) {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         auto lit = ctx->liveShaderIndex.find(hashHi);
         if (lit != ctx->liveShaderIndex.end()) {
@@ -1800,7 +1839,6 @@ bool ResolveCachedStageMeta(
                 }
             }
         }
-        stageDiskCache = ctx->stageDiskCache;
     }
     if (!stageDiskCache) return false;
     return TryReadStageDiskMeta(
@@ -4565,6 +4603,8 @@ void rbx_metal_shader_destroy(rbx_metal_device_t device, rbx_metal_shader_t shad
             ce.spirvSize = rec.spirvSize;
             ce.compileFlags = rec.compileFlags;
             ce.lastUseTick = ++ctx->shaderCacheUseCounter;
+            ctx->knownShaderFlagSizeKeys.insert(
+                (static_cast<uint64_t>(ce.compileFlags) << 32) | static_cast<uint64_t>(ce.spirvSize));
             ctx->compiledShaderCache[hashHi].push_back(std::move(ce));
         }
     }
