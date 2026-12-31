@@ -1,0 +1,475 @@
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index 69e25f0..a30e8ee 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -67,6 +67,7 @@ bool should_emit_spu_compile_diagnostic() noexcept
+ #pragma GCC diagnostic ignored "-Wstrict-aliasing"
+ #endif
+ #include <llvm/ADT/PostOrderIterator.h>
++#include <llvm/Analysis/LoopInfo.h>
+ #include <llvm/Analysis/PostDominators.h>
+ #include <llvm/Config/llvm-config.h>
+ #include <llvm/IR/CFG.h>
+@@ -4803,6 +4804,417 @@ public:
+ 					}
+ 				}
+ 			}
++
++			// Core 1009: sink loop-body GPR stores across multi-block, nested, and multi-exit natural loops.
++			// RPCS3's post-dominator sinker above only sinks single-block/single-post-dominating-exit stores
++			// (requiring targets.size() > 1 and pdt.dominates(exit, store)). In multi-block or multi-exit SPU
++			// loops, per-iteration spu->gpr[] stores remain live inside the loop body even after check_state()
++			// materializes live registers on the cold interrupt path.
++			if (!(m_finfo && m_finfo->fn) && m_interp_magn == 0)
++			{
++				llvm::LoopInfo li;
++				li.analyze(dt);
++
++				std::vector<llvm::Loop*> loops;
++				auto collect_loops = [&](auto&& self, llvm::Loop* l) -> void
++				{
++					for (llvm::Loop* sub : l->getSubLoops())
++					{
++						self(self, sub);
++					}
++					loops.push_back(l);
++				};
++				for (llvm::Loop* top : li)
++				{
++					collect_loops(collect_loops, top);
++				}
++
++				if (!loops.empty())
++				{
++					llvm::IRBuilder<>::InsertPointGuard ir_guard(*m_ir);
++
++					std::unordered_map<llvm::BasicBlock*, block_info*> end_bb_to_info;
++					end_bb_to_info.reserve(m_blocks.size());
++					for (auto& [a, b] : m_blocks)
++					{
++						if (b.block_end)
++						{
++							end_bb_to_info[b.block_end] = &b;
++						}
++					}
++
++					// Reuse split edge blocks across registers for the same (ExitingBB, ExitBB) edge,
++					// and track sunk stores/blocks so enclosing outer loops can sink inner exit stores too.
++					std::unordered_map<llvm::BasicBlock*, std::unordered_map<llvm::BasicBlock*, llvm::BasicBlock*>> split_edges;
++					std::unordered_set<llvm::BasicBlock*> sunk_edge_blocks;
++					std::unordered_set<llvm::StoreInst*> sunk_stores;
++
++					for (llvm::Loop* loop : loops)
++					{
++						llvm::BasicBlock* const header = loop->getHeader();
++						const auto header_it = bb_to_info.find(header);
++						if (header_it == bb_to_info.end() || !header_it->second)
++						{
++							// Skip synthetic internal loops (e.g. checksum or reduced-loop inner blocks).
++							continue;
++						}
++						block_info* const header_info = header_it->second;
++
++						std::vector<std::pair<llvm::BasicBlock*, llvm::BasicBlock*>> exit_edges;
++						std::vector<block_info*> loop_infos;
++						std::vector<llvm::BasicBlock*> check_state_blocks;
++						bool has_unsafe_call = false;
++
++						for (llvm::BasicBlock* bb : loop->blocks())
++						{
++							if (const auto it = bb_to_info.find(bb); it != bb_to_info.end() && it->second)
++							{
++								loop_infos.push_back(it->second);
++							}
++
++							bool calls_test_state = false;
++							for (llvm::Instruction& inst : *bb)
++							{
++								if (const auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
++								{
++									if (cb->isInlineAsm())
++									{
++										has_unsafe_call = true;
++										break;
++									}
++									const llvm::Function* callee = cb->getCalledFunction();
++									if (!callee)
++									{
++										has_unsafe_call = true;
++										break;
++									}
++									if (callee == m_test_state)
++									{
++										calls_test_state = true;
++										continue;
++									}
++									if (!callee->isIntrinsic())
++									{
++										for (const llvm::Value* arg : cb->args())
++										{
++											if (arg == m_thread)
++											{
++												has_unsafe_call = true;
++												break;
++											}
++										}
++										if (has_unsafe_call)
++										{
++											break;
++										}
++									}
++								}
++							}
++							if (has_unsafe_call)
++							{
++								break;
++							}
++							if (calls_test_state)
++							{
++								check_state_blocks.push_back(bb);
++							}
++
++							for (llvm::BasicBlock* succ : llvm::successors(bb))
++							{
++								if (!loop->contains(succ))
++								{
++									const std::pair<llvm::BasicBlock*, llvm::BasicBlock*> edge{bb, succ};
++									if (std::find(exit_edges.begin(), exit_edges.end(), edge) == exit_edges.end())
++									{
++										exit_edges.push_back(edge);
++									}
++								}
++							}
++						}
++
++						if (has_unsafe_call || exit_edges.empty() || loop_infos.empty())
++						{
++							continue;
++						}
++
++						bool all_exits_mapped = true;
++						for (const auto& [exiting_bb, exit_bb] : exit_edges)
++						{
++							if (!end_bb_to_info.contains(exiting_bb))
++							{
++								all_exits_mapped = false;
++								break;
++							}
++						}
++						if (!all_exits_mapped)
++						{
++							continue;
++						}
++
++						for (u32 i = 0; i <= s_reg_127; i++)
++						{
++							if (i == s_reg_sp)
++							{
++								continue;
++							}
++
++							llvm::Value* const reg_addr = m_reg_addr[i];
++							if (!reg_addr)
++							{
++								continue;
++							}
++
++							// Loop header must carry a PHI for r_i so every iteration (including check_state)
++							// observes the exact loop-carried SSA value rather than a stale preheader value.
++							if (!header_info->phi[i] || header_info->phi[i]->getParent() != header)
++							{
++								continue;
++							}
++
++							bool blocks_valid = true;
++							for (block_info* b : loop_infos)
++							{
++								if (b->store_context_ctr[i] != 1 || b->block_wide_reg_store_elimination || !b->reg[i] || !b->block_end)
++								{
++									blocks_valid = false;
++									break;
++								}
++							}
++							if (!blocks_valid)
++							{
++								continue;
++							}
++
++							// Collect all non-volatile stores to reg_addr inside the loop, and ensure no other
++							// non-store use (load, GEP, escape) of reg_addr exists anywhere inside the loop.
++							std::vector<llvm::StoreInst*> loop_stores;
++							bool addr_safe = true;
++							for (llvm::User* user : reg_addr->users())
++							{
++								auto* uinst = llvm::dyn_cast<llvm::Instruction>(user);
++								if (!uinst || !loop->contains(uinst->getParent()))
++								{
++									continue;
++								}
++								auto* si = llvm::dyn_cast<llvm::StoreInst>(uinst);
++								if (!si || si->getPointerOperand() != reg_addr || si->getValueOperand() == reg_addr)
++								{
++									addr_safe = false;
++									break;
++								}
++								if (!si->isVolatile())
++								{
++									loop_stores.push_back(si);
++								}
++							}
++							if (!addr_safe || loop_stores.empty())
++							{
++								continue;
++							}
++
++							// Every check_state cold block inside the loop must already volatile-store r_i
++							// before calling m_test_state, so an interrupt escape never sees stale spu->gpr[i].
++							bool checks_valid = true;
++							for (llvm::BasicBlock* chk_bb : check_state_blocks)
++							{
++								bool found_volatile_store = false;
++								for (llvm::Instruction& inst : *chk_bb)
++								{
++									if (const auto* si = llvm::dyn_cast<llvm::StoreInst>(&inst))
++									{
++										if (si->isVolatile() && si->getPointerOperand() == reg_addr)
++										{
++											found_volatile_store = true;
++											break;
++										}
++									}
++									if (const auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
++									{
++										if (cb->getCalledFunction() == m_test_state)
++										{
++											break;
++										}
++									}
++								}
++								if (!found_volatile_store)
++								{
++									checks_valid = false;
++									break;
++								}
++							}
++							if (!checks_valid)
++							{
++								continue;
++							}
++
++							// Every non-volatile store in the loop must belong to a known SPU block's final store
++							// or to a previously sunk inner-loop store.
++							std::unordered_set<block_info*> storing_infos;
++							for (llvm::StoreInst* si : loop_stores)
++							{
++								if (sunk_stores.contains(si))
++								{
++									continue;
++								}
++								llvm::BasicBlock* const sbb = si->getParent();
++								if (sunk_edge_blocks.contains(sbb))
++								{
++									continue;
++								}
++								if (const auto it = end_bb_to_info.find(sbb); it != end_bb_to_info.end() && it->second->store[i] == si)
++								{
++									storing_infos.insert(it->second);
++									continue;
++								}
++								if (const auto it = bb_to_info.find(sbb); it != bb_to_info.end() && it->second->store[i] == si)
++								{
++									storing_infos.insert(it->second);
++									continue;
++								}
++								blocks_valid = false;
++								break;
++							}
++							if (!blocks_valid)
++							{
++								continue;
++							}
++
++							// Verify SSA propagation across every SPU block in the loop.
++							for (block_info* b : loop_infos)
++							{
++								if (b->phi[i])
++								{
++									if (b->phi[i]->getParent() != b->block)
++									{
++										blocks_valid = false;
++										break;
++									}
++									for (llvm::BasicBlock* pred : llvm::predecessors(b->block))
++									{
++										if (b->phi[i]->getBasicBlockIndex(pred) < 0)
++										{
++											blocks_valid = false;
++											break;
++										}
++									}
++								}
++								else if (!storing_infos.contains(b))
++								{
++									for (llvm::BasicBlock* pred : llvm::predecessors(b->block))
++									{
++										if (!loop->contains(pred))
++										{
++											continue;
++										}
++										const auto pit = end_bb_to_info.find(pred);
++										if (pit == end_bb_to_info.end() || !pit->second || pit->second->reg[i] != b->reg[i])
++										{
++											blocks_valid = false;
++											break;
++										}
++									}
++								}
++								else
++								{
++									// A storing block without a PHI must not also run check_state with a potentially stale entry value.
++									for (llvm::BasicBlock* succ : llvm::successors(b->block))
++									{
++										if (std::find(check_state_blocks.begin(), check_state_blocks.end(), succ) != check_state_blocks.end())
++										{
++											blocks_valid = false;
++											break;
++										}
++									}
++								}
++								if (!blocks_valid)
++								{
++									break;
++								}
++							}
++							if (!blocks_valid)
++							{
++								continue;
++							}
++
++							// Dry-run validate every exit edge before mutating IR.
++							bool exits_valid = true;
++							for (const auto& [exiting_bb, exit_bb] : exit_edges)
++							{
++								block_info* const ex_info = end_bb_to_info[exiting_bb];
++								if (!ex_info || !ex_info->reg[i] || !loop->contains(ex_info->block))
++								{
++									exits_valid = false;
++									break;
++								}
++								if (!split_edges[exiting_bb][exit_bb] &&
++									exit_bb->getSinglePredecessor() != exiting_bb &&
++									llvm::count(llvm::successors(exiting_bb), exit_bb) != 1)
++								{
++									exits_valid = false;
++									break;
++								}
++								llvm::Value* const val = ex_info->reg[i];
++								if (!dt.dominates(val, exiting_bb->getTerminator()))
++								{
++									exits_valid = false;
++									break;
++								}
++							}
++							if (!exits_valid)
++							{
++								continue;
++							}
++
++							// Emit sunk stores on every unique exit edge, then erase all loop-body stores.
++							for (const auto& [exiting_bb, exit_bb] : exit_edges)
++							{
++								block_info* const ex_info = end_bb_to_info[exiting_bb];
++								llvm::Value* const val = ex_info->reg[i];
++
++								llvm::Instruction* insert_pt = nullptr;
++								if (auto& cached_split = split_edges[exiting_bb][exit_bb]; cached_split)
++								{
++									insert_pt = cached_split->getTerminator();
++								}
++								else if (exit_bb->getSinglePredecessor() == exiting_bb)
++								{
++									insert_pt = &*exit_bb->getFirstNonPHIIt();
++								}
++								else
++								{
++									llvm::BasicBlock* const split = llvm::SplitEdge(exiting_bb, exit_bb, &dt, &li);
++									cached_split = split;
++									sunk_edge_blocks.insert(split);
++									end_bb_to_info[split] = ex_info;
++									insert_pt = split->getTerminator();
++								}
++
++								m_ir->SetInsertPoint(insert_pt);
++								const bool is_xfloat = val->getType() == get_type<f64[4]>();
++								llvm::Value* const to_store = is_xfloat ? double_to_xfloat(val) : bitcast(val, get_reg_type(i));
++								auto* const new_store = spu_context_attr(m_ir->CreateStore(to_store, reg_addr));
++								sunk_stores.insert(new_store);
++							}
++
++							for (llvm::StoreInst* si : loop_stores)
++							{
++								for (block_info* b : loop_infos)
++								{
++									if (b->store[i] == si)
++									{
++										b->store[i] = nullptr;
++									}
++								}
++								sunk_stores.erase(si);
++								si->eraseFromParent();
++							}
++
++							spu_log.trace("Postponed r%u store from natural loop in chunk 0x%x (%zu stores -> %zu exits)",
++								i, m_entry, loop_stores.size(), exit_edges.size());
++						}
++					}
++				}
++			}
+ 		}
+ 
+ 		// Create function table if necessary
+diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+index 93a934c..a2d0349 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+@@ -388,8 +388,10 @@ void MTLFragmentDecompilerThread::insertGlobalFunctions(std::stringstream &OS)
+ 	m_shader_props.emulate_shadow_compare = device_props.emulate_depth_compare;
+ 
+ 	m_shader_props.low_precision_tests = device_props.has_low_precision_rounding && !(m_prog.ctrl & RSX_SHADER_CONTROL_ATTRIBUTE_INTERPOLATION);
+-	// Vulkan: !vk::is_NVIDIA(vendor). Apple GPUs are not NVIDIA.
+-	m_shader_props.disable_early_discard = !m_caps.low_precision_rounding;
++	// Core 1009: MSL 3.2 discard_fragment() has formal demote-to-helper semantics (Metal Spec §6.9.2 /
++	// spirv_msl.cpp MSL >= 2.3), preserving 2x2 quad derivatives (dFdx/dFdy/LOD) while letting Apple Silicon
++	// AGX terminate fully-discarded quads/simdgroups early on KIL, ALPHAKILL, and POLYGON_STIPPLE.
++	m_shader_props.disable_early_discard = false;
+ 	m_shader_props.supports_native_fp16 = device_props.has_native_half_support;
+ 
+ 	m_shader_props.ROP_output_rounding = (g_cfg.video.shader_precision != gpu_preset_level::low) && !!(m_prog.ctrl & RSX_SHADER_CONTROL_8BIT_FRAMEBUFFER);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+index 2844d14..b6f6db6 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+@@ -44,7 +44,7 @@ namespace mtl::pipeline_cache
+ 	// -----------------------------------------------------------------------------------------------------------------
+ 	// Archive identity
+ 
+-	constexpr u32 archive_format_version = 10;  // Core 1007: bump to rebuild RSX fragment pipelines with Relaxed + Fast SFU math
++	constexpr u32 archive_format_version = 11;  // Core 1009: bump to rebuild RSX fragment pipelines with MSL 3.2 early discard (demote)
+ 	constexpr std::string_view archive_prefix = "pipelines-";
+ 	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
+ 	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+index eaf0b30..ae75312 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+@@ -552,8 +552,8 @@ namespace
+ 			"\tr0 = hdr_color;\n"
+ 			"}\n", true, false) == (1u << 1),
+ 			"condition-code writes rc0/hc0 do not fail-close to 0xF");
+-		// Archive format version bumped for Core 1007.
+-		check(archive_format_version == 10, "archive format version bumped to 10 for Core 1007");
++		// Archive format version bumped for Core 1009.
++		check(archive_format_version == 11, "archive format version bumped to 11 for Core 1009");
+ 	}
+ }
+ 

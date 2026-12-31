@@ -78310,7 +78310,7 @@ index 0000000..9d19266
 +}
 +}
 diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
-index 9a1e4c7..69e25f0 100644
+index 9a1e4c7..a30e8ee 100644
 --- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
 +++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
 @@ -1,5 +1,12 @@
@@ -78369,9 +78369,11 @@ index 9a1e4c7..69e25f0 100644
  #include "Emu/CPU/CPUTranslator.h"
  
  #ifdef _MSC_VER
-@@ -40,20 +68,36 @@ const extern spu_decoder<spu_iflag> g_spu_iflag;
+@@ -39,21 +67,38 @@ const extern spu_decoder<spu_iflag> g_spu_iflag;
+ #pragma GCC diagnostic ignored "-Wstrict-aliasing"
  #endif
  #include <llvm/ADT/PostOrderIterator.h>
++#include <llvm/Analysis/LoopInfo.h>
  #include <llvm/Analysis/PostDominators.h>
 +#include <llvm/Config/llvm-config.h>
 +#include <llvm/IR/CFG.h>
@@ -78406,7 +78408,7 @@ index 9a1e4c7..69e25f0 100644
  #ifdef _MSC_VER
  #pragma warning(pop)
  #else
-@@ -61,9 +105,13 @@ const extern spu_decoder<spu_iflag> g_spu_iflag;
+@@ -61,9 +106,13 @@ const extern spu_decoder<spu_iflag> g_spu_iflag;
  #endif
  
  #ifdef ARCH_ARM64
@@ -78420,7 +78422,7 @@ index 9a1e4c7..69e25f0 100644
  
  namespace
  {
-@@ -76,6 +124,92 @@ void spu_llvm_set_compile_context(spu_llvm_compile_context* context) noexcept
+@@ -76,6 +125,92 @@ void spu_llvm_set_compile_context(spu_llvm_compile_context* context) noexcept
  }
  #endif
  
@@ -78513,7 +78515,7 @@ index 9a1e4c7..69e25f0 100644
  class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  {
  	// JIT Instance
-@@ -138,6 +272,16 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -138,6 +273,16 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  	// Function for check_state execution
  	llvm::Function* m_test_state{};
  
@@ -78530,7 +78532,7 @@ index 9a1e4c7..69e25f0 100644
  	// Chunk for external tail call (dispatch)
  	llvm::Function* m_dispatch{};
  
-@@ -256,6 +400,9 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -256,6 +401,9 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  		result->setLinkage(llvm::GlobalValue::InternalLinkage);
  		result->addParamAttr(0, llvm::Attribute::NoAlias);
  		result->addParamAttr(1, llvm::Attribute::NoAlias);
@@ -78540,7 +78542,7 @@ index 9a1e4c7..69e25f0 100644
  #if 1
  		result->setCallingConv(llvm::CallingConv::GHC);
  #endif
-@@ -280,6 +427,9 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -280,6 +428,9 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  				fn->setLinkage(llvm::GlobalValue::InternalLinkage);
  				fn->addParamAttr(0, llvm::Attribute::NoAlias);
  				fn->addParamAttr(1, llvm::Attribute::NoAlias);
@@ -78550,7 +78552,7 @@ index 9a1e4c7..69e25f0 100644
  #if 1
  				fn->setCallingConv(llvm::CallingConv::GHC);
  #endif
-@@ -706,19 +856,44 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -706,19 +857,44 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  	{
  		ensure(val && val->getType() == get_type<f64[4]>());
  
@@ -78595,7 +78597,7 @@ index 9a1e4c7..69e25f0 100644
  		// Use integer operations here so LLVM can fold the masks into VPTERNLOG
  		if (m_use_avx512)
  		{
-@@ -728,6 +903,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -728,6 +904,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  			const auto e = m_ir->CreateAnd(val, 0x7f800000);
  			return uint64_as_double(m_ir->CreateSelect(m_ir->CreateIsNotNull(e), f, s));
  		}
@@ -78603,7 +78605,7 @@ index 9a1e4c7..69e25f0 100644
  
  		const auto s = m_ir->CreateShl(m_ir->CreateAnd(x, 0x80000000), 32);
  		const auto a = m_ir->CreateAnd(x, 0x7fffffff);
-@@ -735,6 +911,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -735,6 +912,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  		const auto r = m_ir->CreateSelect(m_ir->CreateICmpSGT(a, splat<u64[4]>(0x7fffff).eval(m_ir)), m, splat<u64[4]>(0).eval(m_ir));
  		const auto f = m_ir->CreateOr(s, r);
  		return uint64_as_double(f);
@@ -78611,7 +78613,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	// Clamp double values to ±Smax, flush values smaller than ±Smin to positive zero
-@@ -742,6 +919,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -742,6 +920,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  	{
  		ensure(val && val->getType() == get_type<f64[4]>());
  
@@ -78619,7 +78621,7 @@ index 9a1e4c7..69e25f0 100644
  		// Use integer operations here so LLVM can fold the masks into VPTERNLOG
  		if (m_use_avx512)
  		{
-@@ -754,6 +932,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -754,6 +933,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  			const auto r = m_ir->CreateOr(c, m_ir->CreateAnd(d, 0x8000000000000000));
  			return uint64_as_double(m_ir->CreateSelect(n, r, splat<u64[4]>(0).eval(m_ir)));
  		}
@@ -78627,7 +78629,7 @@ index 9a1e4c7..69e25f0 100644
  
  		const auto smax = uint64_as_double(splat<u64[4]>(0x47ffffffe0000000).eval(m_ir));
  		const auto smin = uint64_as_double(splat<u64[4]>(0x3810000000000000).eval(m_ir));
-@@ -770,10 +949,279 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -770,10 +950,279 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  	// Expand 32-bit mask for xfloat values to 64-bit, 29 least significant bits are always zero
  	llvm::Value* conv_xfloat_mask(llvm::Value* val)
  	{
@@ -78907,7 +78909,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	llvm::Value* get_reg_raw(u32 index)
-@@ -1160,17 +1608,42 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -1160,17 +1609,42 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  		m_ir->SetInsertPoint(check);
  		update_pc(addr);
  
@@ -78952,7 +78954,7 @@ index 9a1e4c7..69e25f0 100644
  
  		if (may_be_unsafe_for_savestate)
  		{
-@@ -1181,34 +1654,122 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -1181,88 +1655,176 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  		m_ir->SetInsertPoint(_body);
  	}
  
@@ -78966,47 +78968,14 @@ index 9a1e4c7..69e25f0 100644
 -		m_block->store_context_ctr[s_reg_mfc_lsa]++;
 -		m_block->store_context_ctr[s_reg_mfc_tag]++;
 -		m_block->store_context_ctr[s_reg_mfc_size]++;
-+		const u32 raddr = eal;
-+
-+		const v128 rdata = read_from_ptr<v128>(_spu->rdata, ls_dst % 0x80);
-+		const v128 to_write = _spu->_ref<const nse_t<v128>>(ls_dst);
- 
+-
 -		static const auto on_fail = [](spu_thread* _spu, u32 addr)
-+		const auto dest = raddr | (ls_dst & 127);
-+		const auto _dest = vm::get_super_ptr<atomic_t<nse_t<v128>>>(dest);
-+
-+		if (rdata == to_write || ((lsa ^ ls_dst) & (SPU_LS_SIZE - 128)))
-+		{
-+			vm::reservation_update(raddr);
-+			_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
-+			_spu->raddr = 0;
-+			return true;
-+		}
-+
-+		auto& res = vm::reservation_acquire(eal);
-+
-+		if (res % 128)
- 		{
+-		{
 -			if (const u32 raddr = _spu->raddr)
-+			return false;
-+		}
-+
-+		{
-+			rsx::reservation_lock rsx_lock(raddr, 128);
-+
-+			// Touch memory
-+			utils::trigger_write_page_fault(vm::base(dest ^ (4096 / 2)));
-+
-+#ifdef __APPLE__
-+			// ARMSX3 7677744e3: fail if the line changed after the GETLLAR, matching the inline path.
-+			const u64 expected_rtime = _spu->rtime;
-+
-+			auto [old_res, ok] = res.fetch_op([&](u64& rval)
- 			{
+-			{
 -				// Last check for event before we clear the reservation
 -				if (~_spu->ch_events.load().events & SPU_EVENT_LR)
-+				if (rval != expected_rtime || (rval % 128))
- 				{
+-				{
 -					if (raddr == addr)
 -					{
 -						_spu->set_events(SPU_EVENT_LR);
@@ -79015,6 +78984,91 @@ index 9a1e4c7..69e25f0 100644
 -					{
 -						_spu->get_events(SPU_EVENT_LR);
 -					}
+-				}
++		const u32 raddr = eal;
+ 
+-				_spu->raddr = 0;
+-			}
+-		};
++		const v128 rdata = read_from_ptr<v128>(_spu->rdata, ls_dst % 0x80);
++		const v128 to_write = _spu->_ref<const nse_t<v128>>(ls_dst);
+ 
+-		const union putllc16_or_0_info
+-		{
+-			u64 data;
+-			bf_t<u64, 32, 18> required_pc;
+-			bf_t<u64, 30, 2> type;
+-			bf_t<u64, 29, 1> runtime16_select;
+-			bf_t<u64, 28, 1> no_notify;
+-			bf_t<u64, 18, 8> reg;
+-			bf_t<u64, 0, 18> off18;
+-			bf_t<u64, 0, 8> reg2;
+-		} info = std::bit_cast<putllc16_or_0_info>(pattern_info);
++		const auto dest = raddr | (ls_dst & 127);
++		const auto _dest = vm::get_super_ptr<atomic_t<nse_t<v128>>>(dest);
+ 
+-		enum : u32
++		if (rdata == to_write || ((lsa ^ ls_dst) & (SPU_LS_SIZE - 128)))
+ 		{
+-			v_const = 0,
+-			v_relative = 1,
+-			v_reg_offs = 2,
+-			v_reg2 = 3,
+-		};
++			vm::reservation_update(raddr);
++			_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
++			_spu->raddr = 0;
++			return true;
++		}
+ 
+-		const auto _raddr_match = llvm::BasicBlock::Create(m_context, "__raddr_match", m_function);
+-		const auto _lock_success = llvm::BasicBlock::Create(m_context, "__putllc16_lock", m_function);
+-		const auto _begin_op = llvm::BasicBlock::Create(m_context, "__putllc16_begin", m_function);
+-		const auto _repeat_lock = llvm::BasicBlock::Create(m_context, "__putllc16_repeat", m_function);
+-		const auto _repeat_lock_fail = llvm::BasicBlock::Create(m_context, "__putllc16_lock_fail", m_function);
+-		const auto _success = llvm::BasicBlock::Create(m_context, "__putllc16_success", m_function);
+-		const auto _inc_res = llvm::BasicBlock::Create(m_context, "__putllc16_inc_resv", m_function);
+-		const auto _inc_res_unlocked = llvm::BasicBlock::Create(m_context, "__putllc16_inc_resv_unlocked", m_function);
+-		const auto _success_and_unlock = llvm::BasicBlock::Create(m_context, "__putllc16_succ_unlock", m_function);
+-		const auto _fail = llvm::BasicBlock::Create(m_context, "__putllc16_fail", m_function);
+-		const auto _fail_and_unlock = llvm::BasicBlock::Create(m_context, "__putllc16_unlock", m_function);
+-		const auto _final = llvm::BasicBlock::Create(m_context, "__putllc16_final", m_function);
++		auto& res = vm::reservation_acquire(eal);
+ 
+-		const auto _eal = (get_reg_fixed<u32>(s_reg_mfc_eal) & -128).eval(m_ir);
+-		const auto _raddr = m_ir->CreateLoad(get_type<u32>(), spu_ptr(&spu_thread::raddr));
++		if (res % 128)
++		{
++			return false;
++		}
+ 
+-		m_ir->CreateCondBr(m_ir->CreateAnd(m_ir->CreateICmpEQ(_eal, _raddr), m_ir->CreateIsNotNull(_raddr)), _raddr_match, _fail, m_md_likely);
+-		m_ir->SetInsertPoint(_raddr_match);
++		{
++			rsx::reservation_lock rsx_lock(raddr, 128);
+ 
+-		value_t<u32> eal_val;
+-		eal_val.value = _eal;
++			// Touch memory
++			utils::trigger_write_page_fault(vm::base(dest ^ (4096 / 2)));
+ 
+-		auto get_reg32 = [&](u64 reg_)
+-		{
+-			const u32 reg = static_cast<u32>(reg_);
++#ifdef __APPLE__
++			// ARMSX3 7677744e3: fail if the line changed after the GETLLAR, matching the inline path.
++			const u64 expected_rtime = _spu->rtime;
+ 
+-			if (get_reg_type(reg) != get_type<u32[4]>())
++			auto [old_res, ok] = res.fetch_op([&](u64& rval)
+ 			{
+-				return get_reg_fixed(reg, get_type<u32>());
+-			}
+-
+-			return extract(get_reg_fixed(reg), 3).eval(m_ir);
+-		};
++				if (rval != expected_rtime || (rval % 128))
++				{
 +					return false;
 +				}
 +
@@ -79027,9 +79081,8 @@ index 9a1e4c7..69e25f0 100644
 +				if (rval % 128)
 +				{
 +					return false;
- 				}
- 
--				_spu->raddr = 0;
++				}
++
 +				rval |= 127;
 +				return true;
 +			});
@@ -79038,8 +79091,7 @@ index 9a1e4c7..69e25f0 100644
 +			if (!ok)
 +			{
 +				return false;
- 			}
--		};
++			}
 +
 +			if (!_dest->compare_and_swap_test(rdata, to_write))
 +			{
@@ -79092,10 +79144,64 @@ index 9a1e4c7..69e25f0 100644
 +		m_block->store_context_ctr[s_reg_mfc_lsa]++;
 +		m_block->store_context_ctr[s_reg_mfc_tag]++;
 +		m_block->store_context_ctr[s_reg_mfc_size]++;
++
++		const union putllc16_or_0_info
++		{
++			u64 data;
++			bf_t<u64, 32, 18> required_pc;
++			bf_t<u64, 30, 2> type;
++			bf_t<u64, 29, 1> runtime16_select;
++			bf_t<u64, 28, 1> no_notify;
++			bf_t<u64, 18, 8> reg;
++			bf_t<u64, 0, 18> off18;
++			bf_t<u64, 0, 8> reg2;
++		} info = std::bit_cast<putllc16_or_0_info>(pattern_info);
++
++		enum : u32
++		{
++			v_const = 0,
++			v_relative = 1,
++			v_reg_offs = 2,
++			v_reg2 = 3,
++		};
++
++		const auto _raddr_match = llvm::BasicBlock::Create(m_context, "__raddr_match", m_function);
++		const auto _lock_success = llvm::BasicBlock::Create(m_context, "__putllc16_lock", m_function);
++		const auto _begin_op = llvm::BasicBlock::Create(m_context, "__putllc16_begin", m_function);
++		const auto _repeat_lock = llvm::BasicBlock::Create(m_context, "__putllc16_repeat", m_function);
++		const auto _repeat_lock_fail = llvm::BasicBlock::Create(m_context, "__putllc16_lock_fail", m_function);
++		const auto _success = llvm::BasicBlock::Create(m_context, "__putllc16_success", m_function);
++		const auto _inc_res = llvm::BasicBlock::Create(m_context, "__putllc16_inc_resv", m_function);
++		const auto _inc_res_unlocked = llvm::BasicBlock::Create(m_context, "__putllc16_inc_resv_unlocked", m_function);
++		const auto _success_and_unlock = llvm::BasicBlock::Create(m_context, "__putllc16_succ_unlock", m_function);
++		const auto _fail = llvm::BasicBlock::Create(m_context, "__putllc16_fail", m_function);
++		const auto _fail_and_unlock = llvm::BasicBlock::Create(m_context, "__putllc16_unlock", m_function);
++		const auto _final = llvm::BasicBlock::Create(m_context, "__putllc16_final", m_function);
++
++		const auto _eal = (get_reg_fixed<u32>(s_reg_mfc_eal) & -128).eval(m_ir);
++		const auto _raddr = m_ir->CreateLoad(get_type<u32>(), spu_ptr(&spu_thread::raddr));
++
++		m_ir->CreateCondBr(m_ir->CreateAnd(m_ir->CreateICmpEQ(_eal, _raddr), m_ir->CreateIsNotNull(_raddr)), _raddr_match, _fail, m_md_likely);
++		m_ir->SetInsertPoint(_raddr_match);
++
++		value_t<u32> eal_val;
++		eal_val.value = _eal;
++
++		auto get_reg32 = [&](u64 reg_)
++		{
++			const u32 reg = static_cast<u32>(reg_);
++
++			if (get_reg_type(reg) != get_type<u32[4]>())
++			{
++				return get_reg_fixed(reg, get_type<u32>());
++			}
++
++			return extract(get_reg_fixed(reg), 3).eval(m_ir);
++		};
  
- 		const union putllc16_or_0_info
- 		{
-@@ -1300,79 +1861,13 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+ 		const auto _lsa = (get_reg_fixed<u32>(s_reg_mfc_lsa) & 0x3ff80).eval(m_ir);
+ 
+@@ -1300,79 +1862,13 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  
  		if (g_cfg.core.rsx_accurate_res_access)
  		{
@@ -79177,7 +79283,7 @@ index 9a1e4c7..69e25f0 100644
  			m_ir->CreateStore(m_ir->getInt64(spu_channel::bit_count | MFC_PUTLLC_FAILURE), spu_ptr(&spu_thread::ch_atomic_stat));
  			m_ir->CreateBr(_final);
  
-@@ -1491,13 +1986,35 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -1491,13 +1987,35 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  		m_ir->CreateBr(_fail);
  
  		m_ir->SetInsertPoint(_fail);
@@ -79214,7 +79320,7 @@ index 9a1e4c7..69e25f0 100644
  	void putllc0_pattern(const spu_program& /*prog*/, u64 pattern_info)
  	{
  		// Prevent store elimination
-@@ -1506,26 +2023,6 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -1506,26 +2024,6 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  		m_block->store_context_ctr[s_reg_mfc_tag]++;
  		m_block->store_context_ctr[s_reg_mfc_size]++;
  
@@ -79241,7 +79347,7 @@ index 9a1e4c7..69e25f0 100644
  		const union putllc16_or_0_info
  		{
  			u64 data;
-@@ -1578,7 +2075,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+@@ -1578,7 +2076,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
  		m_ir->CreateBr(_final);
  
  		m_ir->SetInsertPoint(_fail);
@@ -79250,7 +79356,7 @@ index 9a1e4c7..69e25f0 100644
  		m_ir->CreateStore(m_ir->getInt64(spu_channel::bit_count | MFC_PUTLLC_FAILURE), spu_ptr(&spu_thread::ch_atomic_stat));
  		m_ir->CreateBr(_final);
  
-@@ -1602,6 +2099,11 @@ public:
+@@ -1602,6 +2100,11 @@ public:
  			m_spurt = &g_fxo->get<spu_runtime>();
  			cpu_translator::initialize(m_jit.get_context(), m_jit.get_engine());
  
@@ -79262,46 +79368,10 @@ index 9a1e4c7..69e25f0 100644
  			const auto md_name = llvm::MDString::get(m_context, "branch_weights");
  			const auto md_low = llvm::ValueAsMetadata::get(llvm::ConstantInt::get(GetType<u32>(), 1));
  			const auto md_high = llvm::ValueAsMetadata::get(llvm::ConstantInt::get(GetType<u32>(), 999));
-@@ -1629,33 +2131,200 @@ public:
- 					return fn_name.starts_with("spu_") || fn_name.starts_with("tr_");
- 				};
+@@ -1657,6 +2160,173 @@ public:
+ 		m_spu_frsqest_fraction_lut = new llvm::GlobalVariable(*m_module, llvm::ArrayType::get(GetType<u32>(), 64), true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantDataArray::get(m_context, spu_frsqest_fraction_lut));
+ 	}
  
--				aarch64::GHC_frame_preservation_pass::config_t config =
--				{
--					.debug_info = false,         // Set to "true" to insert debug frames on x27
--					.use_stack_frames = false,   // We don't need this since the SPU GW allocates global scratch on the stack
--					.hypervisor_context_offset = ::offset32(&spu_thread::hv_ctx),
--					.exclusion_callback = should_exclude_function,
--					.base_register_lookup = {}   // Unused, always x19 on SPU
--				};
-+				aarch64::GHC_frame_preservation_pass::config_t config =
-+				{
-+					.debug_info = false,         // Set to "true" to insert debug frames on x27
-+					.use_stack_frames = false,   // We don't need this since the SPU GW allocates global scratch on the stack
-+					.hypervisor_context_offset = ::offset32(&spu_thread::hv_ctx),
-+					.exclusion_callback = should_exclude_function,
-+					.base_register_lookup = {}   // Unused, always x19 on SPU
-+				};
-+
-+				// Create transform pass
-+				std::unique_ptr<translator_pass> ghc_fixup_pass = std::make_unique<aarch64::GHC_frame_preservation_pass>(config);
-+
-+				// Register it
-+				register_transform_pass(ghc_fixup_pass);
-+			}
-+#endif
-+		}
-+
-+		reset_transforms();
-+	}
-+
-+	void init_luts()
-+	{
-+		// LUTs for some instructions
-+		m_spu_frest_fraction_lut = new llvm::GlobalVariable(*m_module, llvm::ArrayType::get(GetType<u32>(), 32), true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantDataArray::get(m_context, spu_frest_fraction_lut));
-+		m_spu_frsqest_fraction_lut = new llvm::GlobalVariable(*m_module, llvm::ArrayType::get(GetType<u32>(), 64), true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantDataArray::get(m_context, spu_frsqest_fraction_lut));
-+	}
-+
 +#if defined(RPCS3_IOS) && defined(ARCH_ARM64)
 +	// REWINDBOX_SPU_DIRECT_OBJECT_HIT_660 BINDINGS BEGIN: generated from every call("name", function) and
 +	// updateGlobalMapping("name", address) of the block translator outside compile_interpreter(),
@@ -79436,9 +79506,7 @@ index 9a1e4c7..69e25f0 100644
 +
 +			bindings.emplace(std::string(table[index].name), table[index].address);
 +		}
- 
--				// Create transform pass
--				std::unique_ptr<translator_pass> ghc_fixup_pass = std::make_unique<aarch64::GHC_frame_preservation_pass>(config);
++
 +		// The names tail_chunk() registers, regenerated, in ascending number. parse_patchpoint() accepts
 +		// only the module name, "-pp-" and the decimal number itself, so each is the symbol the classifier
 +		// accepted.
@@ -79446,42 +79514,35 @@ index 9a1e4c7..69e25f0 100644
 +		{
 +			std::string ppname = fmt::format("%s-pp-%u", m_hash, id);
 +			u32 parsed = 0;
- 
--				// Register it
--				register_transform_pass(ghc_fixup_pass);
++
 +			if (!direct::parse_patchpoint(m_hash, ppname, parsed) || parsed != id || bindings.contains(ppname))
 +			{
 +				offending = std::move(ppname);
 +				return direct::reason::malformed_patchpoint;
- 			}
--#endif
++			}
 +
 +			patchpoints.push_back(std::move(ppname));
- 		}
- 
--		reset_transforms();
++		}
++
 +		return direct::reason::accepted;
- 	}
- 
--	void init_luts()
++	}
++
 +	// One fresh stub per patchpoint name, made as tail_chunk() makes it (data 0), in the ascending
 +	// number order of direct_object_bindings(); the names are moved into the bindings.
 +	void direct_object_patchpoints(std::unordered_map<std::string, u64>& bindings, std::vector<std::string>& patchpoints)
- 	{
--		// LUTs for some instructions
--		m_spu_frest_fraction_lut = new llvm::GlobalVariable(*m_module, llvm::ArrayType::get(GetType<u32>(), 32), true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantDataArray::get(m_context, spu_frest_fraction_lut));
--		m_spu_frsqest_fraction_lut = new llvm::GlobalVariable(*m_module, llvm::ArrayType::get(GetType<u32>(), 64), true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantDataArray::get(m_context, spu_frsqest_fraction_lut));
++	{
 +		for (std::string& ppname : patchpoints)
 +		{
 +			bindings.emplace(std::move(ppname), reinterpret_cast<u64>(m_spurt->make_branch_patchpoint()));
 +		}
- 	}
++	}
 +	// REWINDBOX_SPU_DIRECT_OBJECT_HIT_660 HELPER END
 +#endif
- 
++
  	virtual spu_function_t compile(spu_program&& _func) override
  	{
-@@ -1664,6 +2333,8 @@ public:
+ 		if (_func.data.empty() && m_interp_magn)
+@@ -1664,6 +2334,8 @@ public:
  			return compile_interpreter();
  		}
  
@@ -79490,7 +79551,7 @@ index 9a1e4c7..69e25f0 100644
  		const u32 start0 = _func.entry_point;
  		const usz func_size = _func.data.size();
  
-@@ -1674,6 +2345,12 @@ public:
+@@ -1674,6 +2346,12 @@ public:
  			return nullptr;
  		}
  
@@ -79503,7 +79564,7 @@ index 9a1e4c7..69e25f0 100644
  		const spu_program& func = add_loc->data;
  
  		if (func.entry_point != start0)
-@@ -1689,6 +2366,10 @@ public:
+@@ -1689,6 +2367,10 @@ public:
  				add_loc->compiled.wait(nullptr, atomic_wait_timeout{10'000'000});
  			}
  
@@ -79514,7 +79575,7 @@ index 9a1e4c7..69e25f0 100644
  			return add_loc->compiled;
  		}
  
-@@ -1702,6 +2383,10 @@ public:
+@@ -1702,6 +2384,10 @@ public:
  				add_loc->llvm_compile_state.wait(1, atomic_wait_timeout{10'000'000});
  			}
  
@@ -79525,7 +79586,7 @@ index 9a1e4c7..69e25f0 100644
  			return add_loc->llvm_compile_state == 2 ? add_loc->compiled.load() : nullptr;
  		}
  
-@@ -1722,11 +2407,25 @@ public:
+@@ -1722,11 +2408,25 @@ public:
  
  		bool add_to_file = false;
  
@@ -79552,17 +79613,39 @@ index 9a1e4c7..69e25f0 100644
  		{
  			sha1_context ctx;
  			u8 output[20];
-@@ -1751,9 +2450,236 @@ public:
+@@ -1751,46 +2451,288 @@ public:
  		{
  			g_spu_llvm_compile_context->llvm_error.clear();
  		}
-+
+-#endif
+-
+-		spu_log.notice("Building function 0x%x... (size %u, %s)", func.entry_point, func.data.size(), m_hash);
+-
+-		m_pos = func.lower_bound;
+-		m_base = func.entry_point;
+-		m_size = ::size32(func.data) * 4;
+-		const u32 start = m_pos;
+-		const u32 end = start + m_size;
+-
+-		m_pp_id = 0;
+ 
+-		std::string function_log;
+-
+-		this->dump(func, function_log);
+-		bool to_log_func = false;
 +		// NEOSTATION_BUILD481_SPU_OBJECT_CACHE_V1: the register-pressure retries
 +		// generate different machine code for the same guest bytes; the object
 +		// name tells the variants apart (ARMSX3 a84572bcb).
 +		m_hash += rpcs3::spu::object_cache::variant_suffix(m_use_tbl2, m_use_fma);
 +#endif
-+
+ 
+-		if (g_cfg.core.spu_debug && !add_loc->logged.exchange(1))
+-		{
+-			if (!fs::write_file(m_spurt->get_cache_path() + "spu.log", fs::write + fs::append, function_log))
+-			{
+-				// Fallback: write to main log
+-				to_log_func = true;
+-			}
 +#ifdef RPCS3_IOS
 +		// NEOSTATION_BUILD481_SPU_OBJECT_CACHE_V1: read a previously generated
 +		// object before building the IR. A hit still builds the module (its
@@ -79605,9 +79688,10 @@ index 9a1e4c7..69e25f0 100644
 +		{
 +			admission.emplace(func.data.size() * sizeof(u32), [] { return Emu.IsStopped(); });
 +			if (!*admission) return nullptr;
-+		}
+ 		}
 +#endif
-+
+ 
+-		for (u32 data : func.data)
 +#if defined(RPCS3_IOS) && defined(ARCH_ARM64)
 +		// REWINDBOX_SPU_DIRECT_OBJECT_HIT_660 DIRECT BEGIN (ios/IOSSpuObjectBindings.h): a hit whose
 +		// undefined symbols are all known links its object without building the IR. Each binding is
@@ -79617,7 +79701,8 @@ index 9a1e4c7..69e25f0 100644
 +		// bindings decide them because no SPU object defines a table or patchpoint name. Any other
 +		// object goes on to the IR path below, untouched, with no LLVM error left and no stub made.
 +		if (spu_cached_object && g_spu_llvm_compile_context && rpcs3::ios::spu_direct_hit::enabled.load(std::memory_order_relaxed))
-+		{
+ 		{
+-			const spu_opcode_t op{std::bit_cast<be_t<u32>>(data)};
 +			namespace direct = rpcs3::ios::spu_direct_hit;
 +			std::string& llvm_error = g_spu_llvm_compile_context->llvm_error;
 +			const u64 direct_started = utils::get_tsc();
@@ -79627,9 +79712,13 @@ index 9a1e4c7..69e25f0 100644
 +			direct::reason direct_reason = direct_object_bindings(*spu_cached_object.buffer, func.data.size(), direct_map, direct_pp_names, direct_offending);
 +			const usz direct_bytes = spu_cached_object.buffer->getBufferSize();
 +			jit_cached_object direct_object;
-+
+ 
+-			const auto itype = g_spu_itype.decode(op.opcode);
+-
+-			if (itype == spu_itype::RDCH && op.ra == SPU_RdDec)
 +			if (direct_reason == direct::reason::accepted)
-+			{
+ 			{
+-				to_log_func = true;
 +				// MCJIT gets a copy: the validated object stays here for the IR path if it is refused. The
 +				// copy comes before any patchpoint stub: getMemBufferCopy() returns null when its allocation
 +				// fails, and the hit then keeps the IR path, which makes its own stubs.
@@ -79640,7 +79729,8 @@ index 9a1e4c7..69e25f0 100644
 +				{
 +					direct_reason = direct::reason::copy_failed;
 +				}
-+			}
+ 			}
+-		}
 +
 +			if (direct_reason == direct::reason::accepted)
 +			{
@@ -79781,21 +79871,21 @@ index 9a1e4c7..69e25f0 100644
 +			llvm_error.clear();
 +		}
 +		// REWINDBOX_SPU_DIRECT_OBJECT_HIT_660 DIRECT END
- #endif
- 
--		spu_log.notice("Building function 0x%x... (size %u, %s)", func.entry_point, func.data.size(), m_hash);
++#endif
++
 +		// NEOSTATION_BUILD499_SPU_AUDIT_V1: aggregate JITPROF/SPUPROF remain the default diagnostics.
 +		// Per-block messages are opt-in trace; avoid formatting and file writes on every compile.
 +		spu_log.trace("SPUCORE499 Building function 0x%x... (size %u, %s)", func.entry_point, func.data.size(), m_hash);
- 
- 		m_pos = func.lower_bound;
- 		m_base = func.entry_point;
-@@ -1764,33 +2690,48 @@ public:
- 		m_pp_id = 0;
- 
- 		std::string function_log;
--
--		this->dump(func, function_log);
++
++		m_pos = func.lower_bound;
++		m_base = func.entry_point;
++		m_size = ::size32(func.data) * 4;
++		const u32 start = m_pos;
++		const u32 end = start + m_size;
++
++		m_pp_id = 0;
++
++		std::string function_log;
 +		bool function_dump_ready = false;
 +		const auto prepare_function_log = [&]
 +		{
@@ -79805,33 +79895,24 @@ index 9a1e4c7..69e25f0 100644
 +				function_dump_ready = true;
 +			}
 +		};
- 		bool to_log_func = false;
- 
--		if (g_cfg.core.spu_debug && !add_loc->logged.exchange(1))
++		bool to_log_func = false;
++
 +		if (g_cfg.core.spu_debug)
- 		{
--			if (!fs::write_file(m_spurt->get_cache_path() + "spu.log", fs::write + fs::append, function_log))
++		{
 +			prepare_function_log();
 +			if (!add_loc->logged.exchange(1) && !fs::write_file(m_spurt->get_cache_path() + "spu.log", fs::write + fs::append, function_log))
- 			{
- 				// Fallback: write to main log
- 				to_log_func = true;
- 			}
- 		}
- 
--		for (u32 data : func.data)
++			{
++				// Fallback: write to main log
++				to_log_func = true;
++			}
++		}
++
 +		// NEOSTATION_BUILD499_SPU_AUDIT_V1: a decrementer read is ordinary guest code,
 +		// not a compilation error. Preserve its full dump only in explicit SPU debug mode.
 +		if (g_cfg.core.spu_debug)
- 		{
--			const spu_opcode_t op{std::bit_cast<be_t<u32>>(data)};
--
--			const auto itype = g_spu_itype.decode(op.opcode);
--
--			if (itype == spu_itype::RDCH && op.ra == SPU_RdDec)
++		{
 +			for (u32 data : func.data)
- 			{
--				to_log_func = true;
++			{
 +				const spu_opcode_t op{std::bit_cast<be_t<u32>>(data)};
 +	
 +				const auto itype = g_spu_itype.decode(op.opcode);
@@ -79841,8 +79922,8 @@ index 9a1e4c7..69e25f0 100644
 +					to_log_func = true;
 +					break;
 +				}
- 			}
- 		}
++			}
++		}
  
  		if (to_log_func)
  		{
@@ -79850,7 +79931,7 @@ index 9a1e4c7..69e25f0 100644
  			spu_log.notice("Function %s dump:\n%s", m_hash, function_log);
  		}
  
-@@ -1812,6 +2753,7 @@ public:
+@@ -1812,6 +2754,7 @@ public:
  		const auto main_func = llvm::cast<llvm::Function>(m_module->getOrInsertFunction(m_hash, get_ftype<void, u8*, u8*, u64>()).getCallee());
  		const auto main_arg2 = main_func->getArg(2);
  		main_func->setCallingConv(CallingConv::GHC);
@@ -79858,7 +79939,7 @@ index 9a1e4c7..69e25f0 100644
  		set_function(main_func);
  
  		init_luts();
-@@ -1875,6 +2817,7 @@ public:
+@@ -1875,6 +2818,7 @@ public:
  			[[maybe_unused]] u32 elements;
  			[[maybe_unused]] u32 dwords;
  
@@ -79866,7 +79947,7 @@ index 9a1e4c7..69e25f0 100644
  			if (m_use_avx512)
  			{
  				stride = 64;
-@@ -1888,6 +2831,7 @@ public:
+@@ -1888,6 +2832,7 @@ public:
  				dwords = 4;
  			}
  			else
@@ -79874,7 +79955,7 @@ index 9a1e4c7..69e25f0 100644
  			{
  				stride = 16;
  				elements = 4;
-@@ -2550,10 +3494,15 @@ public:
+@@ -2550,10 +3495,15 @@ public:
  		// Function that executes check_state and escapes if necessary
  		m_test_state = llvm::cast<llvm::Function>(m_module->getOrInsertFunction("spu_test_state", get_ftype<void, u8*>()).getCallee());
  		m_test_state->setLinkage(GlobalValue::InternalLinkage);
@@ -79892,7 +79973,7 @@ index 9a1e4c7..69e25f0 100644
  		m_test_state->setCallingConv(CallingConv::PreserveAll);
  #endif
  		m_ir->SetInsertPoint(BasicBlock::Create(m_context, "", m_test_state));
-@@ -2561,8 +3510,8 @@ public:
+@@ -2561,8 +3511,8 @@ public:
  		const auto escape_no = BasicBlock::Create(m_context, "", m_test_state);
  		m_ir->CreateCondBr(call("spu_exec_check_state", &exec_check_state, m_test_state->getArg(0)), escape_yes, escape_no);
  		m_ir->SetInsertPoint(escape_yes);
@@ -79903,7 +79984,7 @@ index 9a1e4c7..69e25f0 100644
  		m_ir->SetInsertPoint(escape_no);
  		m_ir->CreateRetVoid();
  
-@@ -2968,14 +3917,12 @@ public:
+@@ -2968,14 +3918,12 @@ public:
  
  					if (!is_second_time)
  					{
@@ -79920,7 +80001,7 @@ index 9a1e4c7..69e25f0 100644
  								if (prev_i == umax)
  								{
  									if (!is_last)
-@@ -3012,7 +3959,7 @@ public:
+@@ -3012,7 +3960,7 @@ public:
  
  								// Compare result with zero
  								const auto cond_nans = m_ir->CreateICmpEQ(elem, m_ir->getInt64(0));
@@ -79929,7 +80010,7 @@ index 9a1e4c7..69e25f0 100644
  								prev_i = umax;
  							}
  
-@@ -3343,6 +4290,21 @@ public:
+@@ -3343,6 +4291,21 @@ public:
  				ensure(m_block->block_end);
  			}
  
@@ -79951,7 +80032,7 @@ index 9a1e4c7..69e25f0 100644
  			// Work on register stores.
  			// 1. Remove stores which are overwritten later.
  			// 2. Sink stores to post-dominating blocks.
-@@ -3723,7 +4685,7 @@ public:
+@@ -3723,7 +4686,7 @@ public:
  							{
  								auto ins = &*b2->block->getFirstNonPHIIt();
  
@@ -79960,7 +80041,7 @@ index 9a1e4c7..69e25f0 100644
  								{
  									if (!dt.dominates(bs->getOperand(0), ins))
  										continue;
-@@ -3810,6 +4772,34 @@ public:
+@@ -3810,6 +4773,445 @@ public:
  								break;
  							}
  						}
@@ -79992,10 +80073,421 @@ index 9a1e4c7..69e25f0 100644
 +								break;
 +							}
 +						}
++					}
++				}
++			}
++
++			// Core 1009: sink loop-body GPR stores across multi-block, nested, and multi-exit natural loops.
++			// RPCS3's post-dominator sinker above only sinks single-block/single-post-dominating-exit stores
++			// (requiring targets.size() > 1 and pdt.dominates(exit, store)). In multi-block or multi-exit SPU
++			// loops, per-iteration spu->gpr[] stores remain live inside the loop body even after check_state()
++			// materializes live registers on the cold interrupt path.
++			if (!(m_finfo && m_finfo->fn) && m_interp_magn == 0)
++			{
++				llvm::LoopInfo li;
++				li.analyze(dt);
++
++				std::vector<llvm::Loop*> loops;
++				auto collect_loops = [&](auto&& self, llvm::Loop* l) -> void
++				{
++					for (llvm::Loop* sub : l->getSubLoops())
++					{
++						self(self, sub);
++					}
++					loops.push_back(l);
++				};
++				for (llvm::Loop* top : li)
++				{
++					collect_loops(collect_loops, top);
++				}
++
++				if (!loops.empty())
++				{
++					llvm::IRBuilder<>::InsertPointGuard ir_guard(*m_ir);
++
++					std::unordered_map<llvm::BasicBlock*, block_info*> end_bb_to_info;
++					end_bb_to_info.reserve(m_blocks.size());
++					for (auto& [a, b] : m_blocks)
++					{
++						if (b.block_end)
++						{
++							end_bb_to_info[b.block_end] = &b;
++						}
++					}
++
++					// Reuse split edge blocks across registers for the same (ExitingBB, ExitBB) edge,
++					// and track sunk stores/blocks so enclosing outer loops can sink inner exit stores too.
++					std::unordered_map<llvm::BasicBlock*, std::unordered_map<llvm::BasicBlock*, llvm::BasicBlock*>> split_edges;
++					std::unordered_set<llvm::BasicBlock*> sunk_edge_blocks;
++					std::unordered_set<llvm::StoreInst*> sunk_stores;
++
++					for (llvm::Loop* loop : loops)
++					{
++						llvm::BasicBlock* const header = loop->getHeader();
++						const auto header_it = bb_to_info.find(header);
++						if (header_it == bb_to_info.end() || !header_it->second)
++						{
++							// Skip synthetic internal loops (e.g. checksum or reduced-loop inner blocks).
++							continue;
++						}
++						block_info* const header_info = header_it->second;
++
++						std::vector<std::pair<llvm::BasicBlock*, llvm::BasicBlock*>> exit_edges;
++						std::vector<block_info*> loop_infos;
++						std::vector<llvm::BasicBlock*> check_state_blocks;
++						bool has_unsafe_call = false;
++
++						for (llvm::BasicBlock* bb : loop->blocks())
++						{
++							if (const auto it = bb_to_info.find(bb); it != bb_to_info.end() && it->second)
++							{
++								loop_infos.push_back(it->second);
++							}
++
++							bool calls_test_state = false;
++							for (llvm::Instruction& inst : *bb)
++							{
++								if (const auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
++								{
++									if (cb->isInlineAsm())
++									{
++										has_unsafe_call = true;
++										break;
++									}
++									const llvm::Function* callee = cb->getCalledFunction();
++									if (!callee)
++									{
++										has_unsafe_call = true;
++										break;
++									}
++									if (callee == m_test_state)
++									{
++										calls_test_state = true;
++										continue;
++									}
++									if (!callee->isIntrinsic())
++									{
++										for (const llvm::Value* arg : cb->args())
++										{
++											if (arg == m_thread)
++											{
++												has_unsafe_call = true;
++												break;
++											}
++										}
++										if (has_unsafe_call)
++										{
++											break;
++										}
++									}
++								}
++							}
++							if (has_unsafe_call)
++							{
++								break;
++							}
++							if (calls_test_state)
++							{
++								check_state_blocks.push_back(bb);
++							}
++
++							for (llvm::BasicBlock* succ : llvm::successors(bb))
++							{
++								if (!loop->contains(succ))
++								{
++									const std::pair<llvm::BasicBlock*, llvm::BasicBlock*> edge{bb, succ};
++									if (std::find(exit_edges.begin(), exit_edges.end(), edge) == exit_edges.end())
++									{
++										exit_edges.push_back(edge);
++									}
++								}
++							}
++						}
++
++						if (has_unsafe_call || exit_edges.empty() || loop_infos.empty())
++						{
++							continue;
++						}
++
++						bool all_exits_mapped = true;
++						for (const auto& [exiting_bb, exit_bb] : exit_edges)
++						{
++							if (!end_bb_to_info.contains(exiting_bb))
++							{
++								all_exits_mapped = false;
++								break;
++							}
++						}
++						if (!all_exits_mapped)
++						{
++							continue;
++						}
++
++						for (u32 i = 0; i <= s_reg_127; i++)
++						{
++							if (i == s_reg_sp)
++							{
++								continue;
++							}
++
++							llvm::Value* const reg_addr = m_reg_addr[i];
++							if (!reg_addr)
++							{
++								continue;
++							}
++
++							// Loop header must carry a PHI for r_i so every iteration (including check_state)
++							// observes the exact loop-carried SSA value rather than a stale preheader value.
++							if (!header_info->phi[i] || header_info->phi[i]->getParent() != header)
++							{
++								continue;
++							}
++
++							bool blocks_valid = true;
++							for (block_info* b : loop_infos)
++							{
++								if (b->store_context_ctr[i] != 1 || b->block_wide_reg_store_elimination || !b->reg[i] || !b->block_end)
++								{
++									blocks_valid = false;
++									break;
++								}
++							}
++							if (!blocks_valid)
++							{
++								continue;
++							}
++
++							// Collect all non-volatile stores to reg_addr inside the loop, and ensure no other
++							// non-store use (load, GEP, escape) of reg_addr exists anywhere inside the loop.
++							std::vector<llvm::StoreInst*> loop_stores;
++							bool addr_safe = true;
++							for (llvm::User* user : reg_addr->users())
++							{
++								auto* uinst = llvm::dyn_cast<llvm::Instruction>(user);
++								if (!uinst || !loop->contains(uinst->getParent()))
++								{
++									continue;
++								}
++								auto* si = llvm::dyn_cast<llvm::StoreInst>(uinst);
++								if (!si || si->getPointerOperand() != reg_addr || si->getValueOperand() == reg_addr)
++								{
++									addr_safe = false;
++									break;
++								}
++								if (!si->isVolatile())
++								{
++									loop_stores.push_back(si);
++								}
++							}
++							if (!addr_safe || loop_stores.empty())
++							{
++								continue;
++							}
++
++							// Every check_state cold block inside the loop must already volatile-store r_i
++							// before calling m_test_state, so an interrupt escape never sees stale spu->gpr[i].
++							bool checks_valid = true;
++							for (llvm::BasicBlock* chk_bb : check_state_blocks)
++							{
++								bool found_volatile_store = false;
++								for (llvm::Instruction& inst : *chk_bb)
++								{
++									if (const auto* si = llvm::dyn_cast<llvm::StoreInst>(&inst))
++									{
++										if (si->isVolatile() && si->getPointerOperand() == reg_addr)
++										{
++											found_volatile_store = true;
++											break;
++										}
++									}
++									if (const auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst))
++									{
++										if (cb->getCalledFunction() == m_test_state)
++										{
++											break;
++										}
++									}
++								}
++								if (!found_volatile_store)
++								{
++									checks_valid = false;
++									break;
++								}
++							}
++							if (!checks_valid)
++							{
++								continue;
++							}
++
++							// Every non-volatile store in the loop must belong to a known SPU block's final store
++							// or to a previously sunk inner-loop store.
++							std::unordered_set<block_info*> storing_infos;
++							for (llvm::StoreInst* si : loop_stores)
++							{
++								if (sunk_stores.contains(si))
++								{
++									continue;
++								}
++								llvm::BasicBlock* const sbb = si->getParent();
++								if (sunk_edge_blocks.contains(sbb))
++								{
++									continue;
++								}
++								if (const auto it = end_bb_to_info.find(sbb); it != end_bb_to_info.end() && it->second->store[i] == si)
++								{
++									storing_infos.insert(it->second);
++									continue;
++								}
++								if (const auto it = bb_to_info.find(sbb); it != bb_to_info.end() && it->second->store[i] == si)
++								{
++									storing_infos.insert(it->second);
++									continue;
++								}
++								blocks_valid = false;
++								break;
++							}
++							if (!blocks_valid)
++							{
++								continue;
++							}
++
++							// Verify SSA propagation across every SPU block in the loop.
++							for (block_info* b : loop_infos)
++							{
++								if (b->phi[i])
++								{
++									if (b->phi[i]->getParent() != b->block)
++									{
++										blocks_valid = false;
++										break;
++									}
++									for (llvm::BasicBlock* pred : llvm::predecessors(b->block))
++									{
++										if (b->phi[i]->getBasicBlockIndex(pred) < 0)
++										{
++											blocks_valid = false;
++											break;
++										}
++									}
++								}
++								else if (!storing_infos.contains(b))
++								{
++									for (llvm::BasicBlock* pred : llvm::predecessors(b->block))
++									{
++										if (!loop->contains(pred))
++										{
++											continue;
++										}
++										const auto pit = end_bb_to_info.find(pred);
++										if (pit == end_bb_to_info.end() || !pit->second || pit->second->reg[i] != b->reg[i])
++										{
++											blocks_valid = false;
++											break;
++										}
++									}
++								}
++								else
++								{
++									// A storing block without a PHI must not also run check_state with a potentially stale entry value.
++									for (llvm::BasicBlock* succ : llvm::successors(b->block))
++									{
++										if (std::find(check_state_blocks.begin(), check_state_blocks.end(), succ) != check_state_blocks.end())
++										{
++											blocks_valid = false;
++											break;
++										}
++									}
++								}
++								if (!blocks_valid)
++								{
++									break;
++								}
++							}
++							if (!blocks_valid)
++							{
++								continue;
++							}
++
++							// Dry-run validate every exit edge before mutating IR.
++							bool exits_valid = true;
++							for (const auto& [exiting_bb, exit_bb] : exit_edges)
++							{
++								block_info* const ex_info = end_bb_to_info[exiting_bb];
++								if (!ex_info || !ex_info->reg[i] || !loop->contains(ex_info->block))
++								{
++									exits_valid = false;
++									break;
++								}
++								if (!split_edges[exiting_bb][exit_bb] &&
++									exit_bb->getSinglePredecessor() != exiting_bb &&
++									llvm::count(llvm::successors(exiting_bb), exit_bb) != 1)
++								{
++									exits_valid = false;
++									break;
++								}
++								llvm::Value* const val = ex_info->reg[i];
++								if (!dt.dominates(val, exiting_bb->getTerminator()))
++								{
++									exits_valid = false;
++									break;
++								}
++							}
++							if (!exits_valid)
++							{
++								continue;
++							}
++
++							// Emit sunk stores on every unique exit edge, then erase all loop-body stores.
++							for (const auto& [exiting_bb, exit_bb] : exit_edges)
++							{
++								block_info* const ex_info = end_bb_to_info[exiting_bb];
++								llvm::Value* const val = ex_info->reg[i];
++
++								llvm::Instruction* insert_pt = nullptr;
++								if (auto& cached_split = split_edges[exiting_bb][exit_bb]; cached_split)
++								{
++									insert_pt = cached_split->getTerminator();
++								}
++								else if (exit_bb->getSinglePredecessor() == exiting_bb)
++								{
++									insert_pt = &*exit_bb->getFirstNonPHIIt();
++								}
++								else
++								{
++									llvm::BasicBlock* const split = llvm::SplitEdge(exiting_bb, exit_bb, &dt, &li);
++									cached_split = split;
++									sunk_edge_blocks.insert(split);
++									end_bb_to_info[split] = ex_info;
++									insert_pt = split->getTerminator();
++								}
++
++								m_ir->SetInsertPoint(insert_pt);
++								const bool is_xfloat = val->getType() == get_type<f64[4]>();
++								llvm::Value* const to_store = is_xfloat ? double_to_xfloat(val) : bitcast(val, get_reg_type(i));
++								auto* const new_store = spu_context_attr(m_ir->CreateStore(to_store, reg_addr));
++								sunk_stores.insert(new_store);
++							}
++
++							for (llvm::StoreInst* si : loop_stores)
++							{
++								for (block_info* b : loop_infos)
++								{
++									if (b->store[i] == si)
++									{
++										b->store[i] = nullptr;
++									}
++								}
++								sunk_stores.erase(si);
++								si->eraseFromParent();
++							}
++
++							spu_log.trace("Postponed r%u store from natural loop in chunk 0x%x (%zu stores -> %zu exits)",
++								i, m_entry, loop_stores.size(), exit_edges.size());
++						}
  					}
  				}
  			}
-@@ -3853,44 +4843,298 @@ public:
+@@ -3853,44 +5255,298 @@ public:
  			m_function_table->eraseFromParent();
  		}
  
@@ -80328,7 +80820,7 @@ index 9a1e4c7..69e25f0 100644
  		}
  
  		// Clear context (TODO)
-@@ -3904,12 +5148,33 @@ public:
+@@ -3904,12 +5560,33 @@ public:
  		std::string& llvm_log = function_log;
  		raw_string_ostream out(llvm_log);
  
@@ -80367,7 +80859,7 @@ index 9a1e4c7..69e25f0 100644
  			out.flush();
  			spu_log.error("LLVM: Verification failed at 0x%x:\n%s", func.entry_point, llvm_log);
  
-@@ -3951,22 +5216,39 @@ public:
+@@ -3951,22 +5628,39 @@ public:
  
  			if (recoverable)
  			{
@@ -80418,7 +80910,7 @@ index 9a1e4c7..69e25f0 100644
  				{
  					added = m_jit.try_add(std::move(_module), llvm_error);
  				}
-@@ -3983,19 +5265,7 @@ public:
+@@ -3983,19 +5677,7 @@ public:
  			}
  			else
  			{
@@ -80439,7 +80931,7 @@ index 9a1e4c7..69e25f0 100644
  
  				m_jit.fin();
  			}
-@@ -4018,11 +5288,84 @@ public:
+@@ -4018,11 +5700,84 @@ public:
  #endif
  		}
  
@@ -80524,7 +81016,7 @@ index 9a1e4c7..69e25f0 100644
  
  		// Rebuild trampoline if necessary
  		if (!m_spurt->rebuild_ubertrampoline(func.data[0]))
-@@ -4069,7 +5412,7 @@ public:
+@@ -4069,7 +5824,7 @@ public:
  				cache.add(func);
  			}
  
@@ -80533,7 +81025,7 @@ index 9a1e4c7..69e25f0 100644
  		}
  
  		return fn;
-@@ -4159,14 +5502,13 @@ public:
+@@ -4159,14 +5914,13 @@ public:
  		// Pinned constant, address of first register
  		m_interp_regs = _ptr(m_thread, get_reg_offset(0));
  
@@ -80552,7 +81044,7 @@ index 9a1e4c7..69e25f0 100644
  
  		// Decode (shift) and load function pointer
  		const auto first = m_ir->CreateLoad(get_type<u8*>(), m_ir->CreateGEP(get_type<u8*>(), m_interp_table, m_ir->CreateLShr(m_interp_op, 32u - m_interp_magn)));
-@@ -4444,17 +5786,34 @@ public:
+@@ -4444,17 +6198,34 @@ public:
  		for (auto& f : *_module)
  		{
  			run_transforms(f);
@@ -80592,7 +81084,7 @@ index 9a1e4c7..69e25f0 100644
  			out.flush();
  			spu_log.error("LLVM: Verification failed:\n%s", llvm_log);
  
-@@ -4466,6 +5825,11 @@ public:
+@@ -4466,6 +6237,11 @@ public:
  			fmt::throw_exception("Compilation failed");
  		}
  
@@ -80604,7 +81096,7 @@ index 9a1e4c7..69e25f0 100644
  		if (g_cfg.core.spu_debug)
  		{
  			// Testing only
-@@ -4479,11 +5843,22 @@ public:
+@@ -4479,11 +6255,22 @@ public:
  		{
  			m_jit.add(std::move(_module));
  		}
@@ -80627,7 +81119,7 @@ index 9a1e4c7..69e25f0 100644
  
  		for (u32 i = 0; i < spu_runtime::g_interpreter_table.size(); i++)
  		{
-@@ -4507,7 +5882,7 @@ public:
+@@ -4507,7 +6294,7 @@ public:
  
  	static bool exec_check_state(spu_thread* _spu)
  	{
@@ -80636,7 +81128,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	template <spu_intrp_func_t F>
-@@ -4648,6 +6023,247 @@ public:
+@@ -4648,6 +6435,247 @@ public:
  		}
  	}
  
@@ -80884,7 +81376,7 @@ index 9a1e4c7..69e25f0 100644
  	llvm::Value* get_rdch(spu_opcode_t op, u32 off, bool atomic)
  	{
  		const auto ptr = _ptr(m_thread, off);
-@@ -4671,10 +6287,16 @@ public:
+@@ -4671,10 +6699,16 @@ public:
  		const auto wait = llvm::BasicBlock::Create(m_context, "", m_function);
  		const auto cond = m_ir->CreateICmpSLT(val0, m_ir->getInt64(0));
  		val0 = m_ir->CreateTrunc(val0, get_type<u32>());
@@ -80902,7 +81394,7 @@ index 9a1e4c7..69e25f0 100644
  		m_ir->CreateBr(done);
  		m_ir->SetInsertPoint(done);
  		const auto rval = m_ir->CreatePHI(get_type<u32>(), 2);
-@@ -4747,7 +6369,15 @@ public:
+@@ -4747,7 +6781,15 @@ public:
  #if defined(ARCH_X64) || defined(ARCH_ARM64)
  			if (utils::get_tsc_freq() && !(g_cfg.core.spu_loop_detection) && (g_cfg.core.clocks_scale == 100))
  			{
@@ -80919,7 +81411,7 @@ index 9a1e4c7..69e25f0 100644
  				const auto timestamp = m_ir->CreateLoad(get_type<u64>(), spu_ptr(&spu_thread::ch_dec_start_timestamp));
  				const auto dec_value = m_ir->CreateLoad(get_type<u32>(), spu_ptr(&spu_thread::ch_dec_value));
  				const auto tsc = m_ir->CreateCall(get_intrinsic(llvm::Intrinsic::readcyclecounter));
-@@ -4832,23 +6462,52 @@ public:
+@@ -4832,23 +6874,52 @@ public:
  		return m_ir->CreateTrunc(m_ir->CreateXor(shv, inv), get_type<u32>());
  	}
  
@@ -80985,7 +81477,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	void RCHCNT(spu_opcode_t op) //
-@@ -4922,12 +6581,10 @@ public:
+@@ -4922,12 +6993,10 @@ public:
  			}
  			case SPU_RdInMbox:
  			{
@@ -81002,7 +81494,7 @@ index 9a1e4c7..69e25f0 100644
  				break;
  			}
  			default: break;
-@@ -5099,6 +6756,13 @@ public:
+@@ -5099,6 +7168,13 @@ public:
  		}
  	}
  
@@ -81016,7 +81508,7 @@ index 9a1e4c7..69e25f0 100644
  	void WRCH(spu_opcode_t op) //
  	{
  		const auto val = eval(extract(get_vr(op.rt), 3));
-@@ -5200,7 +6864,7 @@ public:
+@@ -5200,7 +7276,7 @@ public:
  				}
  			}
  
@@ -81025,7 +81517,7 @@ index 9a1e4c7..69e25f0 100644
  			//m_ir->CreateStore(val.value, spu_ptr(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::eah));
  			return;
  		}
-@@ -5361,7 +7025,19 @@ public:
+@@ -5361,7 +7437,19 @@ public:
  					}
  
  					m_ir->CreateStore(ci, spu_ptr(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::cmd));
@@ -81045,7 +81537,7 @@ index 9a1e4c7..69e25f0 100644
  					m_ir->CreateBr(next);
  					m_ir->SetInsertPoint(copy);
  
-@@ -5403,6 +7079,16 @@ public:
+@@ -5403,6 +7491,16 @@ public:
  					}
  					}
  
@@ -81062,7 +81554,7 @@ index 9a1e4c7..69e25f0 100644
  					// Check if the LS address is constant and 256 bit aligned
  					u64 clsa = umax;
  
-@@ -5411,20 +7097,19 @@ public:
+@@ -5411,20 +7509,19 @@ public:
  						clsa = ci->getZExtValue();
  					}
  
@@ -81085,7 +81577,7 @@ index 9a1e4c7..69e25f0 100644
  					{
  						// Generate fixed sequence of copy operations
  						for (u32 i = 0; i < csize; i += stride)
-@@ -5443,12 +7128,23 @@ public:
+@@ -5443,12 +7540,23 @@ public:
  					}
  					else if (csize)
  					{
@@ -81114,7 +81606,7 @@ index 9a1e4c7..69e25f0 100644
  					}
  
  					// Disable certain thing
-@@ -5483,6 +7179,22 @@ public:
+@@ -5483,6 +7591,22 @@ public:
  
  				// Get MFC slot, redirect to invalid memory address
  				const auto slot = m_ir->CreateLoad(get_type<u32>(), spu_ptr(&spu_thread::mfc_size));
@@ -81137,7 +81629,7 @@ index 9a1e4c7..69e25f0 100644
  				const auto off0 = m_ir->CreateAdd(m_ir->CreateMul(slot, m_ir->getInt32(sizeof(spu_mfc_cmd))), m_ir->getInt32(::offset32(&spu_thread::mfc_queue)));
  				const auto ptr0 = _ptr(m_thread, m_ir->CreateZExt(off0, get_type<u64>()));
  				const auto ptr1 = _ptr(m_memptr, 0xffdeadf0);
-@@ -5540,6 +7252,7 @@ public:
+@@ -5540,6 +7664,7 @@ public:
  				case MFC_EIEIO_CMD:
  				case MFC_SYNC_CMD:
  				{
@@ -81145,7 +81637,7 @@ index 9a1e4c7..69e25f0 100644
  					m_ir->CreateStore(m_ir->getInt32(-1), pb);
  					m_ir->CreateStore(m_ir->CreateOr(m_ir->CreateLoad(get_type<u32>(), pf), mask), pf);
  					break;
-@@ -5558,7 +7271,7 @@ public:
+@@ -5558,7 +7683,7 @@ public:
  			}
  
  			// Fallback to unoptimized WRCH implementation (TODO)
@@ -81154,7 +81646,7 @@ index 9a1e4c7..69e25f0 100644
  			break;
  		}
  		case MFC_WrListStallAck:
-@@ -5580,29 +7293,8 @@ public:
+@@ -5580,29 +7705,8 @@ public:
  			return;
  		}
  		case SPU_WrDec:
@@ -81186,7 +81678,7 @@ index 9a1e4c7..69e25f0 100644
  		case SPU_Set_Bkmk_Tag:
  		case SPU_PM_Start_Ev:
  		case SPU_PM_Stop_Ev:
-@@ -5702,14 +7394,34 @@ public:
+@@ -5702,14 +7806,34 @@ public:
  
  	void ABSDB(spu_opcode_t op)
  	{
@@ -81221,7 +81713,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	void ROTM(spu_opcode_t op)
-@@ -5747,7 +7459,13 @@ public:
+@@ -5747,7 +7871,13 @@ public:
  			return;
  		}
  
@@ -81235,7 +81727,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	void SHL(spu_opcode_t op)
-@@ -5766,7 +7484,13 @@ public:
+@@ -5766,7 +7896,13 @@ public:
  	void ROTH(spu_opcode_t op)
  	{
  		const auto [a, b] = get_vrs<u16[8]>(op.ra, op.rb);
@@ -81249,7 +81741,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	void ROTHM(spu_opcode_t op)
-@@ -5804,7 +7528,13 @@ public:
+@@ -5804,7 +7940,13 @@ public:
  			return;
  		}
  
@@ -81263,7 +81755,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	void SHLH(spu_opcode_t op)
-@@ -6258,13 +7988,12 @@ public:
+@@ -6258,13 +8400,12 @@ public:
  
  	void FSMB(spu_opcode_t op)
  	{
@@ -81281,7 +81773,7 @@ index 9a1e4c7..69e25f0 100644
  		const auto m = bitcast<bool[16]>(trunc<u16>(v));
  		set_vr(op.rt, sext<s8[16]>(m));
  #endif
-@@ -6273,7 +8002,17 @@ public:
+@@ -6273,7 +8414,17 @@ public:
  	template <typename TA>
  	static auto byteswap(TA&& a)
  	{
@@ -81299,7 +81791,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	static auto rotqby_reverse_base()
-@@ -6334,20 +8073,24 @@ public:
+@@ -6334,20 +8485,24 @@ public:
  				const auto sc = rotqby_reverse_base();
  				const auto sh = sc + (splat_scalar(b) >> 3);
  
@@ -81324,7 +81816,7 @@ index 9a1e4c7..69e25f0 100644
  
  			return eval(pshufb_for_x86_and_tbl_for_aarch64(a, (sh & 0xf)));
  		});
-@@ -6504,8 +8247,14 @@ public:
+@@ -6504,8 +8659,14 @@ public:
  			}
  		}
  
@@ -81339,7 +81831,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	void ROTQMBI(spu_opcode_t op)
-@@ -6518,15 +8267,27 @@ public:
+@@ -6518,15 +8679,27 @@ public:
  			minusb = eval(x);
  		}
  
@@ -81367,7 +81859,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  #if defined(ARCH_X64)
-@@ -6561,11 +8322,13 @@ public:
+@@ -6561,11 +8734,13 @@ public:
  			const auto sc = rotqby_reverse_base();
  			const auto sh = eval(sc + splat_scalar(b));
  
@@ -81381,7 +81873,7 @@ index 9a1e4c7..69e25f0 100644
  
  			set_vr(op.rt, pshufb_for_x86_and_tbl_for_aarch64(as, (sh & 0xf)));
  			return;
-@@ -6574,11 +8337,13 @@ public:
+@@ -6574,11 +8749,13 @@ public:
  		const auto sc = rotqby_forward_base();
  		const auto sh = eval(sc - splat_scalar(b));
  
@@ -81395,7 +81887,7 @@ index 9a1e4c7..69e25f0 100644
  
  		set_vr(op.rt, pshufb_for_x86_and_tbl_for_aarch64(a, (sh & 0xf)));
  	}
-@@ -6724,6 +8489,16 @@ public:
+@@ -6724,6 +8901,16 @@ public:
  	void ROTQBYI(spu_opcode_t op)
  	{
  		const auto a = get_vr<u8[16]>(op.ra);
@@ -81412,7 +81904,7 @@ index 9a1e4c7..69e25f0 100644
  		const auto sc = rotqby_forward_base();
  		const auto sh = (sc - get_imm<u8[16]>(op.i7, false)) & 0xf;
  		set_vr(op.rt, pshufb_for_x86_and_tbl_for_aarch64(a, sh));
-@@ -6732,6 +8507,16 @@ public:
+@@ -6732,6 +8919,16 @@ public:
  	void ROTQMBYI(spu_opcode_t op)
  	{
  		const auto a = get_vr<u8[16]>(op.ra);
@@ -81429,7 +81921,7 @@ index 9a1e4c7..69e25f0 100644
  		const auto sc = rotqby_zero_base();
  		const auto sh = sc + (-get_imm<u8[16]>(op.i7, false) & 0x1f);
  		set_vr(op.rt, pshufb_for_x86_and_tbl_for_aarch64(a, sh));
-@@ -6741,6 +8526,16 @@ public:
+@@ -6741,6 +8938,16 @@ public:
  	{
  		if (get_reg_raw(op.ra) && !op.i7) return set_reg_fixed(op.rt, get_reg_raw(op.ra), false); // For expressions matching
  		const auto a = get_vr<u8[16]>(op.ra);
@@ -81446,7 +81938,7 @@ index 9a1e4c7..69e25f0 100644
  		const auto sc = rotqby_forward_base();
  		const auto sh = sc - (get_imm<u8[16]>(op.i7, false) & 0x1f);
  		set_vr(op.rt, pshufb_for_x86_and_tbl_for_aarch64(a, sh));
-@@ -6773,6 +8568,7 @@ public:
+@@ -6773,6 +8980,7 @@ public:
  
  	void SUMB(spu_opcode_t op)
  	{
@@ -81454,7 +81946,7 @@ index 9a1e4c7..69e25f0 100644
  		if (m_use_avx512)
  		{
  			const auto [a, b] = get_vrs<u8[16]>(op.ra, op.rb);
-@@ -6789,6 +8585,7 @@ public:
+@@ -6789,6 +8997,7 @@ public:
  			set_vr(op.rt, shuffle2(ax, bx, 0, 9, 2, 11, 4, 13, 6, 15));
  			return;
  		}
@@ -81462,7 +81954,7 @@ index 9a1e4c7..69e25f0 100644
  
  #ifdef ARCH_ARM64
  		if (m_use_dotprod)
-@@ -6812,6 +8609,17 @@ public:
+@@ -6812,6 +9021,17 @@ public:
  			return;
  		}
  
@@ -81480,7 +81972,7 @@ index 9a1e4c7..69e25f0 100644
  		const auto [a, b] = get_vrs<u16[8]>(op.ra, op.rb);
  		const auto ahs = eval((a >> 8) + (a & 0xff));
  		const auto bhs = eval((b >> 8) + (b & 0xff));
-@@ -6850,11 +8658,31 @@ public:
+@@ -6850,11 +9070,31 @@ public:
  
  	void XSWD(spu_opcode_t op)
  	{
@@ -81512,7 +82004,7 @@ index 9a1e4c7..69e25f0 100644
  		set_vr(op.rt, get_vr<s32[4]>(op.ra) << 16 >> 16);
  	}
  
-@@ -6865,6 +8693,16 @@ public:
+@@ -6865,6 +9105,16 @@ public:
  
  	void XSBH(spu_opcode_t op)
  	{
@@ -81529,7 +82021,7 @@ index 9a1e4c7..69e25f0 100644
  		set_vr(op.rt, get_vr<s16[8]>(op.ra) << 8 >> 8);
  	}
  
-@@ -6925,16 +8763,28 @@ public:
+@@ -6925,16 +9175,28 @@ public:
  	void CGX(spu_opcode_t op)
  	{
  		const auto [a, b] = get_vrs<u32[4]>(op.ra, op.rb);
@@ -81558,7 +82050,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	void MPYHHA(spu_opcode_t op)
-@@ -7417,6 +9267,32 @@ public:
+@@ -7417,6 +9679,32 @@ public:
  			case 2:
  			case 1:
  			{
@@ -81591,7 +82083,7 @@ index 9a1e4c7..69e25f0 100644
  				set_vr(op.rt4, select(bitcast<s8[16]>(c) != 0, get_vr<u8[16]>(op.rb), get_vr<u8[16]>(op.ra)));
  				return;
  			}
-@@ -7439,7 +9315,15 @@ public:
+@@ -7439,7 +9727,15 @@ public:
  			return;
  		}
  
@@ -81607,7 +82099,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	void SHUFB(spu_opcode_t op) //
-@@ -7451,6 +9335,18 @@ public:
+@@ -7451,6 +9747,18 @@ public:
  			// If the mask comes from a constant generation instruction, replace SHUFB with insert
  			if (auto [ok, i] = match_expr(c, spu_get_insertion_shuffle_mask<VT>(match<u32>())); ok)
  			{
@@ -81626,7 +82118,7 @@ index 9a1e4c7..69e25f0 100644
  				set_vr(op.rt4, insert(get_vr<VT>(op.rb), i, get_scalar(get_vr<VT>(op.ra))));
  				return true;
  			}
-@@ -7461,6 +9357,21 @@ public:
+@@ -7461,6 +9769,21 @@ public:
  			return;
  		}
  
@@ -81648,7 +82140,7 @@ index 9a1e4c7..69e25f0 100644
  		const auto c = get_vr<u8[16]>(op.rc);
  
  		if (auto [ok, mask] = get_const_vector(c.value, m_pos); ok)
-@@ -7507,7 +9418,7 @@ public:
+@@ -7507,7 +9830,7 @@ public:
  					{ 0x1011121314151617, 0x000102031c1d1e1f, &cpu_translator::get_type<u32[4]>, 3, 1 },
  					{ 0x1011121314151617, 0x18191a1b00010203, &cpu_translator::get_type<u32[4]>, 3, 0 },
  					{ 0x0001020304050607, 0x18191a1b1c1d1e1f, &cpu_translator::get_type<u64[2]>, 1, 1 },
@@ -81657,7 +82149,7 @@ index 9a1e4c7..69e25f0 100644
  				};
  
  				// Check important constants from CWD-like constant generation instructions
-@@ -7568,6 +9479,16 @@ public:
+@@ -7568,6 +9891,16 @@ public:
  		[[maybe_unused]] const bool consts_never_msb = known_idx.Zero[5];
  		[[maybe_unused]] const bool consts_never_allones = known_idx.One[5];
  		[[maybe_unused]] const bool idx_selects_single = known_idx.extractBits(1, 4).isConstant();
@@ -81674,7 +82166,7 @@ index 9a1e4c7..69e25f0 100644
  
  		const auto a = get_vr<u8[16]>(op.ra);
  		const auto b = get_vr<u8[16]>(op.rb);
-@@ -7627,12 +9548,12 @@ public:
+@@ -7627,12 +9960,12 @@ public:
  			cv = eval(c ^ 0xf);
  		}
  
@@ -81692,7 +82184,7 @@ index 9a1e4c7..69e25f0 100644
  #else
  		const std::optional<value_t<u8[16]>> single_src = (idx_selects_single || (op.ra == op.rb && !m_interp_magn))
  #endif
-@@ -7650,6 +9571,22 @@ public:
+@@ -7650,6 +9983,22 @@ public:
  
  		// NOTE: LLVM doesn't emit BCAX	(llvm-project/issues/200699)
  		//		 Verify if `(x ^ 0x0F) & 0x?F` is reassociated when upstreamed
@@ -81715,7 +82207,7 @@ index 9a1e4c7..69e25f0 100644
  
  		if (single_src)
  		{
-@@ -7675,8 +9612,15 @@ public:
+@@ -7675,8 +10024,15 @@ public:
  				return;
  			}
  
@@ -81733,7 +82225,7 @@ index 9a1e4c7..69e25f0 100644
  			const auto cm = eval(cv & 0x8f);
  			set_vr(op.rt4, tbx(xv, only_src, cm));
  			return;
-@@ -7694,6 +9638,15 @@ public:
+@@ -7694,6 +10050,15 @@ public:
  			return;
  		}
  
@@ -81749,7 +82241,7 @@ index 9a1e4c7..69e25f0 100644
  		if (perm_only)
  		{
  			const auto cm = eval(cv & 0x1f);
-@@ -7701,8 +9654,15 @@ public:
+@@ -7701,8 +10066,15 @@ public:
  			return;
  		}
  
@@ -81767,7 +82259,7 @@ index 9a1e4c7..69e25f0 100644
  		const auto cm = eval(cv & 0x9f);
  		set_vr(op.rt4, tbx2(idx_base, av, bv, cm));
  		return;
-@@ -7930,7 +9890,7 @@ public:
+@@ -7930,7 +10302,7 @@ public:
  	value_t<f32[4]> clamp_positive_smax(value_t<f32[4]> v, std::optional<llvm::KnownFPClass> known_opt = std::nullopt)
  	{
  		constexpr auto overflow_classes = llvm::FPClassTest::fcNan | llvm::FPClassTest::fcPosInf;
@@ -81776,7 +82268,7 @@ index 9a1e4c7..69e25f0 100644
  		
  		if (known.isKnownNever(overflow_classes))
  			return v;
-@@ -7941,7 +9901,7 @@ public:
+@@ -7941,7 +10313,7 @@ public:
  	value_t<f32[4]> clamp_negative_smax(value_t<f32[4]> v, std::optional<llvm::KnownFPClass> known_opt = std::nullopt)
  	{
  		constexpr auto overflow_classes = llvm::FPClassTest::fcNan | llvm::FPClassTest::fcNegInf;
@@ -81785,7 +82277,7 @@ index 9a1e4c7..69e25f0 100644
  
  		if (known.isKnownNever(overflow_classes))
  			return v;
-@@ -7951,8 +9911,9 @@ public:
+@@ -7951,8 +10323,9 @@ public:
  
  	value_t<f32[4]> clamp_smax(value_t<f32[4]> v, std::optional<llvm::KnownFPClass> known_opt = std::nullopt)
  	{
@@ -81796,7 +82288,7 @@ index 9a1e4c7..69e25f0 100644
  		// Avoid pessimation when full clamping isn't needed
  		if (m_use_avx512 && !(known.isKnownNeverNaN() && (known.isKnownNeverPosInfinity() || known.isKnownNeverNegInfinity())))
  		{
-@@ -7960,6 +9921,7 @@ public:
+@@ -7960,6 +10333,7 @@ public:
  			// Normally doesn't cause issues as SNaN frequently gets quieted beforehand
  			return eval(vrangeps(v, fsplat<f32[4]>(std::bit_cast<f32, u32>(0x7f7fffff)), 0x2, 0xff));
  		}
@@ -81804,7 +82296,7 @@ index 9a1e4c7..69e25f0 100644
  
  		return eval(clamp_positive_smax(clamp_negative_smax(v, known), known));
  	}
-@@ -7993,6 +9955,7 @@ public:
+@@ -7993,6 +10367,7 @@ public:
  			const auto a_sign = (a & splat<u32[4]>(0x80000000));
  			value_t<u32[4]> final_result = eval(splat<u32[4]>(0));
  
@@ -81812,7 +82304,7 @@ index 9a1e4c7..69e25f0 100644
  			if (m_use_avx512)
  			{
  				value_t<u32[16]> lo_lut;
-@@ -8003,6 +9966,7 @@ public:
+@@ -8003,6 +10378,7 @@ public:
  				final_result = vperm2d128From512(lo_lut, a_fraction, hi_lut);
  			}
  			else
@@ -81820,7 +82312,7 @@ index 9a1e4c7..69e25f0 100644
  			{
  				for (u32 i = 0; i < 4; i++)
  				{
-@@ -8058,6 +10022,15 @@ public:
+@@ -8058,6 +10434,15 @@ public:
  	{
  		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
  		{
@@ -81836,7 +82328,7 @@ index 9a1e4c7..69e25f0 100644
  			set_vr(op.rt, sext<s32[4]>(fcmp_ord(get_vr<f64[4]>(op.ra) > get_vr<f64[4]>(op.rb))));
  			return;
  		}
-@@ -8095,6 +10068,21 @@ public:
+@@ -8095,6 +10480,21 @@ public:
  				}
  			}
  
@@ -81858,7 +82350,7 @@ index 9a1e4c7..69e25f0 100644
  			if (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra))
  			{
  				safe_finite_compare.set_unsafe(0);
-@@ -8110,6 +10098,11 @@ public:
+@@ -8110,6 +10510,11 @@ public:
  				return eval(sext<s32[4]>(bitcast<s32[4]>(a) > bitcast<s32[4]>(b)));
  			}
  
@@ -81870,7 +82362,7 @@ index 9a1e4c7..69e25f0 100644
  			if (safe_finite_compare.test(1u))
  			{
  				return eval(sext<s32[4]>(fcmp_uno(clamp_negative_smax(a) > b)));
-@@ -8123,19 +10116,13 @@ public:
+@@ -8123,19 +10528,13 @@ public:
  			const auto ai = eval(bitcast<s32[4]>(a));
  			const auto bi = eval(bitcast<s32[4]>(b));
  
@@ -81896,7 +82388,7 @@ index 9a1e4c7..69e25f0 100644
  #else
  			return eval(sext<s32[4]>(fcmp_uno(a != b) & select((ai & bi) >= 0, ai > bi, ai < bi)));
  #endif		
-@@ -8154,6 +10141,15 @@ public:
+@@ -8154,6 +10553,15 @@ public:
  	{
  		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
  		{
@@ -81912,7 +82404,7 @@ index 9a1e4c7..69e25f0 100644
  			set_vr(op.rt, sext<s32[4]>(fcmp_ord(fabs(get_vr<f64[4]>(op.ra)) > fabs(get_vr<f64[4]>(op.rb)))));
  			return;
  		}
-@@ -8211,12 +10207,6 @@ public:
+@@ -8211,12 +10619,6 @@ public:
  		set_vr(op.rt, fcmgt(get_vr<f32[4]>(op.ra), get_vr<f32[4]>(op.rb)));
  	}
  
@@ -81925,7 +82417,7 @@ index 9a1e4c7..69e25f0 100644
  	void FA(spu_opcode_t op)
  	{
  		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
-@@ -8225,15 +10215,7 @@ public:
+@@ -8225,15 +10627,7 @@ public:
  			return;
  		}
  
@@ -81942,7 +82434,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	void FS(spu_opcode_t op)
-@@ -8279,8 +10261,8 @@ public:
+@@ -8279,8 +10673,8 @@ public:
  			const auto a = value<f32[4]>(ci->getOperand(0));
  			const auto b = value<f32[4]>(ci->getOperand(1));
  
@@ -81953,7 +82445,7 @@ index 9a1e4c7..69e25f0 100644
  
  			const bool a_notnan = a_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(2))->getZExtValue() != 0;
  			const bool b_notnan = b_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(3))->getZExtValue() != 0;
-@@ -8422,16 +10404,25 @@ public:
+@@ -8422,16 +10816,25 @@ public:
  		set_vr(op.rt, frds(get_vr<f64[2]>(op.ra)));
  	}
  
@@ -81982,7 +82474,7 @@ index 9a1e4c7..69e25f0 100644
  			set_vr(op.rt, sext<s32[4]>(fcmp_ord(get_vr<f64[4]>(op.ra) == get_vr<f64[4]>(op.rb))));
  			return;
  		}
-@@ -8442,10 +10433,12 @@ public:
+@@ -8442,10 +10845,12 @@ public:
  			const auto b = value<f32[4]>(ci->getOperand(1));
  
  			constexpr auto interested_classes = llvm::FPClassTest::fcNan | spu_zero_fp_classes;
@@ -81998,7 +82490,7 @@ index 9a1e4c7..69e25f0 100644
  			const bool safe_int_compare = a_known.isKnownNever(spu_zero_fp_classes) && b_known.isKnownNever(spu_zero_fp_classes);
  
  			if (safe_float_compare)
-@@ -8468,19 +10461,30 @@ public:
+@@ -8468,19 +10873,30 @@ public:
  			}
  		});
  
@@ -82033,7 +82525,7 @@ index 9a1e4c7..69e25f0 100644
  			set_vr(op.rt, sext<s32[4]>(fcmp_ord(fabs(get_vr<f64[4]>(op.ra)) == fabs(get_vr<f64[4]>(op.rb)))));
  			return;
  		}
-@@ -8491,10 +10495,12 @@ public:
+@@ -8491,10 +10907,12 @@ public:
  			const auto b = value<f32[4]>(ci->getOperand(1));
  
  			constexpr auto interested_classes = llvm::FPClassTest::fcNan | spu_zero_fp_classes;
@@ -82049,7 +82541,7 @@ index 9a1e4c7..69e25f0 100644
  			const bool safe_int_compare = a_known.isKnownNever(spu_zero_fp_classes) && b_known.isKnownNever(spu_zero_fp_classes);
  
  			const auto fa = eval(fabs(a));
-@@ -8520,20 +10526,22 @@ public:
+@@ -8520,20 +10938,22 @@ public:
  			}
  		});
  
@@ -82076,7 +82568,7 @@ index 9a1e4c7..69e25f0 100644
  
  		// Optimization: Emit only a floating multiply if the addend is zero
  		// This is odd since SPU code could just use the FM instruction, but it seems common enough
-@@ -8565,11 +10573,9 @@ public:
+@@ -8565,11 +10985,9 @@ public:
  	// which changes the sign of a NaN bit pattern that represents an
  	// ordinary extended-range value on the SPU. Preserve that pattern and
  	// negate only ordered values; x86 folds the select away.
@@ -82090,7 +82582,7 @@ index 9a1e4c7..69e25f0 100644
  		{
  			return eval(-c);
  		}
-@@ -8577,10 +10583,10 @@ public:
+@@ -8577,10 +10995,10 @@ public:
  		return eval(select(fcmp_uno(c != c), c, -c));
  	}
  
@@ -82104,7 +82596,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	void FNMS(spu_opcode_t op)
-@@ -8598,19 +10604,23 @@ public:
+@@ -8598,19 +11016,23 @@ public:
  			const auto a = value<f32[4]>(ci->getOperand(0));
  			const auto b = value<f32[4]>(ci->getOperand(1));
  			const auto c = value<f32[4]>(ci->getOperand(2));
@@ -82131,7 +82623,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	template <typename T, typename U, typename V, typename W = llvm_place_stealer_t<u32>, typename X = llvm_place_stealer_t<u32>>
-@@ -8645,8 +10655,8 @@ public:
+@@ -8645,8 +11067,8 @@ public:
  			constexpr auto interested_classes = llvm::FPClassTest::fcNan | spu_zero_fp_classes;
  
  			// The "mask away with zero multiplier" case is already optimized for in fma32x4
@@ -82142,7 +82634,7 @@ index 9a1e4c7..69e25f0 100644
  
  			const bool a_notnan = a_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(3))->getZExtValue() != 0;
  			const bool b_notnan = b_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(4))->getZExtValue() != 0;
-@@ -8669,6 +10679,7 @@ public:
+@@ -8669,6 +11091,7 @@ public:
  					return eval(select(fcmp_uno(b != fsplat<f32[4]>(0.)), normal_fma, c));
  				}
  
@@ -82150,7 +82642,7 @@ index 9a1e4c7..69e25f0 100644
  				// Same number of operations well preventing a serial predicate chain pessimization
  				if (m_use_avx512)
  				{
-@@ -8677,6 +10688,7 @@ public:
+@@ -8677,6 +11100,7 @@ public:
  					const auto cb = vfixupimmps(b, a, splat<u32[4]>(0x00000800u), 0, 0xff);
  					return fma32x4(ca, cb, c, a_known, b_known);
  				}
@@ -82158,7 +82650,7 @@ index 9a1e4c7..69e25f0 100644
  
  				const auto normal_fma = fma32x4(a, b, c, a_known, b_known);
  				const auto a_cmp = fcmp_uno(a != fsplat<f32[4]>(0.));
-@@ -8689,6 +10701,7 @@ public:
+@@ -8689,6 +11113,7 @@ public:
  			}
  		});
  
@@ -82166,7 +82658,7 @@ index 9a1e4c7..69e25f0 100644
  		if (m_use_avx512)
  		{
  			register_intrinsic("spu_re_acc", [&](llvm::CallInst* ci)
-@@ -8702,6 +10715,7 @@ public:
+@@ -8702,6 +11127,7 @@ public:
  			});
  		}
  		else
@@ -82174,7 +82666,7 @@ index 9a1e4c7..69e25f0 100644
  		{
  			register_intrinsic("spu_re_acc", [&](llvm::CallInst* ci)
  			{
-@@ -8910,17 +10924,38 @@ public:
+@@ -8910,17 +11336,38 @@ public:
  
  		if (auto [ok_re, mystery] = match_expr(a, spu_re(MT)); ok_re)
  		{
@@ -82213,7 +82705,7 @@ index 9a1e4c7..69e25f0 100644
  		}
  
  		if (!m_interp_magn && op.ra == op.rb)
-@@ -8932,10 +10967,10 @@ public:
+@@ -8932,10 +11379,10 @@ public:
  		set_vr(op.rt4, fma(a, b, c, splat<u32>(a_notnan), splat<u32>(b_notnan)));
  	}
  
@@ -82227,7 +82719,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	void FMS(spu_opcode_t op)
-@@ -8953,14 +10988,17 @@ public:
+@@ -8953,14 +11400,17 @@ public:
  			const auto a = value<f32[4]>(ci->getOperand(0));
  			const auto b = value<f32[4]>(ci->getOperand(1));
  			const auto c = value<f32[4]>(ci->getOperand(2));
@@ -82247,7 +82739,7 @@ index 9a1e4c7..69e25f0 100644
  					return value<f32[4]>(sve_fnmls(c.value, ca.value, cb.value));
  				}
  #endif
-@@ -8969,10 +11007,10 @@ public:
+@@ -8969,10 +11419,10 @@ public:
  				const auto a_known = get_known_fp_class<4>(a, interested_classes);
  				const auto b_known = get_known_fp_class<4>(b, interested_classes);
  
@@ -82261,7 +82753,7 @@ index 9a1e4c7..69e25f0 100644
  			}
  			else
  			{
-@@ -8983,11 +11021,14 @@ public:
+@@ -8983,11 +11433,14 @@ public:
  				}
  #endif
  
@@ -82278,7 +82770,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	template <typename T, typename U>
-@@ -9046,6 +11087,7 @@ public:
+@@ -9046,6 +11499,7 @@ public:
  				const auto a_sign = (a & splat<u32[4]>(0x80000000));
  				value_t<u32[4]> b = eval(splat<u32[4]>(0));
  
@@ -82286,7 +82778,7 @@ index 9a1e4c7..69e25f0 100644
  				if (m_use_avx512)
  				{
  					value_t<u32[16]> lo_lut;
-@@ -9056,6 +11098,7 @@ public:
+@@ -9056,6 +11510,7 @@ public:
  					b = vperm2d128From512(lo_lut, a_fraction, hi_lut);
  				}
  				else
@@ -82294,7 +82786,7 @@ index 9a1e4c7..69e25f0 100644
  				{
  					for (u32 i = 0; i < 4; i++)
  					{
-@@ -9219,6 +11262,7 @@ public:
+@@ -9219,6 +11674,7 @@ public:
  		else
  		{
  			value_t<f32[4]> a = get_vr<f32[4]>(op.ra);
@@ -82302,7 +82794,7 @@ index 9a1e4c7..69e25f0 100644
  			value_t<f32[4]> s;
  			if (m_interp_magn)
  				s = eval(vsplat<f32[4]>(load_const<f32>(m_scale_float_to, get_imm<u8>(op.i8))));
-@@ -9230,6 +11274,21 @@ public:
+@@ -9230,6 +11686,21 @@ public:
  			value_t<s32[4]> r;
  			r.value = m_ir->CreateFPToSI(a.value, get_type<s32[4]>());
  #if defined(ARCH_ARM64)
@@ -82324,7 +82816,7 @@ index 9a1e4c7..69e25f0 100644
  			// FCVTZS already saturates on AArch64; the XOR below is an x86
  			// correction for cvttps2dq's integer-indefinite result and
  			// reverses the correct ARM64 high-side saturation.
-@@ -9301,6 +11360,7 @@ public:
+@@ -9301,6 +11772,7 @@ public:
  		else
  		{
  			value_t<f32[4]> a = get_vr<f32[4]>(op.ra);
@@ -82332,7 +82824,7 @@ index 9a1e4c7..69e25f0 100644
  			value_t<f32[4]> s;
  			if (m_interp_magn)
  				s = eval(vsplat<f32[4]>(load_const<f32>(m_scale_float_to, get_imm<u8>(op.i8))));
-@@ -9311,6 +11371,7 @@ public:
+@@ -9311,6 +11783,7 @@ public:
  
  			value_t<s32[4]> r;
  
@@ -82340,7 +82832,7 @@ index 9a1e4c7..69e25f0 100644
  			if (m_use_avx512)
  			{
  				const auto sc = eval(bitcast<f32[4]>(max(bitcast<s32[4]>(a),splat<s32[4]>(0x0))));
-@@ -9318,8 +11379,25 @@ public:
+@@ -9318,8 +11791,25 @@ public:
  				set_vr(op.rt, r);
  				return;
  			}
@@ -82366,7 +82858,7 @@ index 9a1e4c7..69e25f0 100644
  			set_vr(op.rt, select(bitcast<s32[4]>(a) > splat<s32[4]>(((32 + 127) << 23) - 1), splat<s32[4]>(-1), r & ~(bitcast<s32[4]>(a) >> 31)));
  		}
  	}
-@@ -9407,13 +11485,13 @@ public:
+@@ -9407,13 +11897,13 @@ public:
  	void make_store_ls(value_t<u64> addr, value_t<u8[16]> data)
  	{
  		const auto bswapped = byteswap(data);
@@ -82382,7 +82874,7 @@ index 9a1e4c7..69e25f0 100644
  		return byteswap(data);
  	}
  
-@@ -9493,20 +11571,45 @@ public:
+@@ -9493,20 +11983,45 @@ public:
  		return m_ir->CreateAdd(m_ir->CreateZExt(m_base_pc, get_type<u64>()), m_ir->getInt64(addr - m_base));
  	}
  
@@ -82436,7 +82928,7 @@ index 9a1e4c7..69e25f0 100644
  	}
  
  	void STQD(spu_opcode_t op)
-@@ -9650,7 +11753,7 @@ public:
+@@ -9650,7 +12165,7 @@ public:
  
  		if (_spu->ch_events.load().count)
  		{
@@ -82445,7 +82937,7 @@ index 9a1e4c7..69e25f0 100644
  			_spu->srr0 = addr;
  
  			// Test for BR/BRA instructions (they are equivalent at zero pc)
-@@ -9667,6 +11770,13 @@ public:
+@@ -9667,6 +12182,13 @@ public:
  		return addr;
  	}
  
@@ -82459,7 +82951,7 @@ index 9a1e4c7..69e25f0 100644
  	llvm::BasicBlock* add_block_indirect(spu_opcode_t op, value_t<u32> addr, bool ret = true)
  	{
  		if (m_interp_magn)
-@@ -9690,7 +11800,7 @@ public:
+@@ -9690,7 +12212,7 @@ public:
  			target->addIncoming(e_addr, e_exec);
  			m_ir->CreateCondBr(get_imm<bool>(op.d).value, d_exec, d_done, m_md_unlikely);
  			m_ir->SetInsertPoint(d_exec);
@@ -82468,7 +82960,7 @@ index 9a1e4c7..69e25f0 100644
  			m_ir->CreateBr(d_done);
  			m_ir->SetInsertPoint(d_done);
  			m_ir->CreateBr(m_interp_bblock);
-@@ -9736,7 +11846,15 @@ public:
+@@ -9736,7 +12258,15 @@ public:
  
  		if (op.e)
  		{
@@ -82485,7 +82977,7 @@ index 9a1e4c7..69e25f0 100644
  			addr.value = aarch64::spu_check_interrupts(*m_ir, spu_ptr(&spu_thread::ch_events),
  				spu_ptr(&spu_thread::interrupts_enabled), addr.value, SPU_EVENT_INTR_BUSY_CHECK, [&]
  				{
-@@ -9749,7 +11867,7 @@ public:
+@@ -9749,7 +12279,7 @@ public:
  
  		if (op.d)
  		{
@@ -82494,7 +82986,7 @@ index 9a1e4c7..69e25f0 100644
  		}
  
  		m_ir->CreateStore(addr.value, spu_ptr(&spu_thread::pc));
-@@ -10036,7 +12154,7 @@ public:
+@@ -10036,7 +12566,7 @@ public:
  		if (op.d && tfound != m_targets.end() && tfound->second.size() == 1 && tfound->second[0] == spu_branch_target(m_pos, 1))
  		{
  			// Interrupts-disable pattern
@@ -82503,7 +82995,7 @@ index 9a1e4c7..69e25f0 100644
  			return;
  		}
  
-@@ -10102,7 +12220,7 @@ public:
+@@ -10102,7 +12632,7 @@ public:
  			{
  				// Can't afford external tail call in true functions
  				m_ir->CreateStore(m_ir->getInt32("BIJT"_u32), _ptr(m_memptr, 0xffdead20));
@@ -102942,10 +103434,10 @@ index 0000000..01da0b9
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
 new file mode 100644
-index 0000000..93a934c
+index 0000000..a2d0349
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
-@@ -0,0 +1,747 @@
+@@ -0,0 +1,749 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2): RSX fragment program decompiler for the native Metal 4 renderer.
 +// The generated GLSL follows VKFragmentProgram.cpp line for line; only the device queries differ.
@@ -103336,8 +103828,10 @@ index 0000000..93a934c
 +	m_shader_props.emulate_shadow_compare = device_props.emulate_depth_compare;
 +
 +	m_shader_props.low_precision_tests = device_props.has_low_precision_rounding && !(m_prog.ctrl & RSX_SHADER_CONTROL_ATTRIBUTE_INTERPOLATION);
-+	// Vulkan: !vk::is_NVIDIA(vendor). Apple GPUs are not NVIDIA.
-+	m_shader_props.disable_early_discard = !m_caps.low_precision_rounding;
++	// Core 1009: MSL 3.2 discard_fragment() has formal demote-to-helper semantics (Metal Spec §6.9.2 /
++	// spirv_msl.cpp MSL >= 2.3), preserving 2x2 quad derivatives (dFdx/dFdy/LOD) while letting Apple Silicon
++	// AGX terminate fully-discarded quads/simdgroups early on KIL, ALPHAKILL, and POLYGON_STIPPLE.
++	m_shader_props.disable_early_discard = false;
 +	m_shader_props.supports_native_fp16 = device_props.has_native_half_support;
 +
 +	m_shader_props.ROP_output_rounding = (g_cfg.video.shader_precision != gpu_preset_level::low) && !!(m_prog.ctrl & RSX_SHADER_CONTROL_8BIT_FRAMEBUFFER);
@@ -109342,7 +109836,7 @@ index 0000000..8deb10a
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
 new file mode 100644
-index 0000000..2844d14
+index 0000000..b6f6db6
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
 @@ -0,0 +1,639 @@
@@ -109392,7 +109886,7 @@ index 0000000..2844d14
 +	// -----------------------------------------------------------------------------------------------------------------
 +	// Archive identity
 +
-+	constexpr u32 archive_format_version = 10;  // Core 1007: bump to rebuild RSX fragment pipelines with Relaxed + Fast SFU math
++	constexpr u32 archive_format_version = 11;  // Core 1009: bump to rebuild RSX fragment pipelines with MSL 3.2 early discard (demote)
 +	constexpr std::string_view archive_prefix = "pipelines-";
 +	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
 +	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
@@ -121022,7 +121516,7 @@ index 0000000..fc3e205
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 new file mode 100644
-index 0000000..eaf0b30
+index 0000000..ae75312
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 @@ -0,0 +1,577 @@
@@ -121580,8 +122074,8 @@ index 0000000..eaf0b30
 +			"\tr0 = hdr_color;\n"
 +			"}\n", true, false) == (1u << 1),
 +			"condition-code writes rc0/hc0 do not fail-close to 0xF");
-+		// Archive format version bumped for Core 1007.
-+		check(archive_format_version == 10, "archive format version bumped to 10 for Core 1007");
++		// Archive format version bumped for Core 1009.
++		check(archive_format_version == 11, "archive format version bumped to 11 for Core 1009");
 +	}
 +}
 +
