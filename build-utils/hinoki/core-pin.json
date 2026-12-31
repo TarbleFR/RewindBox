@@ -2,23 +2,23 @@
   "status": "verified",
   "source": "32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd",
   "release": "3.0.0",
-  "run": 52874195324,
-  "job": 163686822978,
+  "run": 52875829000,
+  "job": 163692236534,
   "attempt": 1,
   "workflow": ".github/workflows/hinoki-core.yml",
-  "artifact": 18292936343,
-  "name": "HinokiCore-1b8bbce322d75566b9ac7b29e1f7c527768697c4",
-  "bytes": 14239909,
-  "sha256": "288c2ad1c3931022e3fc1db2152e69243dedda7b33397a011b0d91a8668256c6",
-  "expiresAt": "2027-01-14T00:59:42Z",
+  "artifact": 18293227557,
+  "name": "HinokiCore-ec4d9bd51b809d37e4f3ddc5b0d8288ee9083502",
+  "bytes": 14241029,
+  "sha256": "77cded3a09da9a400c47a9af953f8af3ab8dd1ccfe239c74be4b753c3b7b1e25",
+  "expiresAt": "2027-01-14T01:10:58Z",
   "image": "Frameworks/HinokiCore.framework/HinokiCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "b8b2ff6cc394bfa276290f2680c0d406aff7c95f9b34299de43bc57c504f3999",
-      "bytes": 44380168
+      "sha256": "a04f832628f1e31864aec84fb0674d8545a80dfbaf234b1527168e871dafe855",
+      "bytes": 44380912
     }
   },
-  "packagedFingerprint": "dc4e5cdcba1114af16c4c49fcdb6280b71671d4bf01f97e44f9a47d009611aed",
+  "packagedFingerprint": "75fac634547ff1c2784283a3604bf3544f76fad3a0ddc0a4699b4a76ceda6602",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -50,9 +50,9 @@
   ],
   "replaces": {
     "source": "32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd",
-    "run": 52865234929,
-    "artifact": 18289290789,
-    "packagedFingerprint": "f55e87b40acdf9fd4907e512bb6a18310f2f15dc915df3b9af9401d602258d6f",
-    "reason": "Native iOS IME keyboard bridge (UIAlertController + UITextField) for SceIme and SceImeDialog with sequenced UPDATE_TEXT -> PRESS_ENTER delivery and live text sync (ABI v1 unchanged)"
+    "run": 52874195324,
+    "artifact": 18292936343,
+    "packagedFingerprint": "dc4e5cdcba1114af16c4c49fcdb6280b71671d4bf01f97e44f9a47d009611aed",
+    "reason": "Sync PS Vita system language (cfg.sys_lang, lang::set_locale, and regmgr /CONFIG/SYSTEM/language) with RewindBox UI locale (ABI v1 unchanged)"
   }
 }
