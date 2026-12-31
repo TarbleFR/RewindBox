@@ -5517,19 +5517,33 @@ private:
         }
         std::memcpy(nBuf.contents, packedNormalsScratch_.data(), totalVerts * sizeof(uint32_t));
 
-        // Pass 4: Build theme-calibrated texel-snapped orthographic Sun VP matrix (1536x1536, scale-invariant)
-        const ThemeLightingSpec ts = GetThemeLightingSpec(activeVisualTheme_);
+        // Pass 4: Build theme-calibrated texel-snapped orthographic Sun VP matrix (1536x1536/2048x2048, scale-invariant)
+        ThemeLightingSpec ts = GetThemeLightingSpec(activeVisualTheme_);
+        if (isDqmJoker) {
+            // Harmonized full-3D lighting for DQM Joker: crisp readable floor shadows with gentle
+            // vertical wall/character shading so camera rotation never creates harsh brightness swings.
+            ts.shadowStrength = 0.68f;
+            ts.shadowTint[0] = 0.42f;
+            ts.shadowTint[1] = 0.46f;
+            ts.shadowTint[2] = 0.56f;
+            ts.backFloor = 0.84f;
+            ts.sunLift = 0.05f;
+            ts.rimStrength = 0.24f;
+            ts.smoothNormalStrength = 0.28f;
+            ts.normalBiasScale = 1.15f;
+        }
         std::memset(&enhUniforms_, 0, sizeof(enhUniforms_));
         float L[3];
         float F[3];
         float R[3];
         float U[3];
         if (activeVisualTheme_ == 4u) {
-            // Static eye-space afternoon sun (matches Animal Crossing's locked sun angle):
-            // shadows never rotate or swim when the camera changes angle.
-            const float sx = isDqmJoker ? -0.62f : -0.80f;
-            const float sy = isDqmJoker ? 0.72f : 0.56f;
-            const float sz = isDqmJoker ? -0.32f : -0.22f;
+            // Static eye-space sun (matches Animal Crossing's locked sun angle):
+            // DQM Joker uses a steeper (~60 deg) overhead sun so shadows stay compact, grounded,
+            // and harmonious beneath characters/props on stairs and indoor rooms.
+            const float sx = isDqmJoker ? -0.42f : -0.80f;
+            const float sy = isDqmJoker ? 0.86f : 0.56f;
+            const float sz = isDqmJoker ? -0.28f : -0.22f;
             const float sInv = 1.0f / std::sqrt(sx * sx + sy * sy + sz * sz);
             L[0] = sx * sInv; L[1] = sy * sInv; L[2] = sz * sInv;
             F[0] = -L[0]; F[1] = -L[1]; F[2] = -L[2];

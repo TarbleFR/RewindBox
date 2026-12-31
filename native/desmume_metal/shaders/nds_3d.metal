@@ -2572,9 +2572,13 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
     const bool isRacing = (enh.flags & 8u) != 0u;
     const half upDot = in.litTintUp.w;
 
-    // A. True 3D Sun Shadow Map (1536x1536 Depth16Unorm, VS-hoisted UV/bias, simd_min/max quad-staggered 1-to-4 PCF)
+    // A. True 3D Sun Shadow Map (1536x1536 / 2048x2048 Depth16Unorm, VS-hoisted UV/bias, simd_min/max PCF)
     const bool hasSunMap = ((enh.flags & 1u) != 0u) && !noCastShadowRecv;
     const bool hasKeyShade = (hasSunMap || ((enh.flags & 256u) != 0u)) && !noCastShadowRecv;
+    const bool highPrecShadow = (enh.flags & 512u) != 0u;
+    // On full-3D RPG interiors/stairs (DQM Joker), restrict cast shadow-map occlusion to horizontal/sloped
+    // floors, stair treads, desks, and benches so vertical walls, bookshelves, stair risers, and faces stay clean.
+    const half floorRecv = highPrecShadow ? smoothstep(0.32h, 0.62h, upDot) : 1.0h;
     half sunVis = 1.0h;
     if (hasKeyShade) {
         const half ndl = in.sunRim.x;
@@ -2584,7 +2588,7 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
             const float2 suv = in.sunUvZ.xy;
             const float refZ = in.sunUvZ.z;
 
-            if (hasSunMap &&
+            if (hasSunMap && floorRecv > 0.004h &&
                 suv.x > 0.005f && suv.x < 0.995f && suv.y > 0.005f && suv.y < 0.995f &&
                 refZ > 0.0f && refZ < 0.999f) {
                 constexpr sampler sShadow(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::less);
@@ -2594,7 +2598,6 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
                 const half sgMin = simd_min(v0);
                 const half sgMax = simd_max(v0);
                 half pcfVis = v0;
-                const bool highPrecShadow = (enh.flags & 512u) != 0u;
                 if (sgMin < 0.996h && sgMax > 0.004h) {
                     if (highPrecShadow) {
                         const float2 tA = float2(0.85f, 0.35f) * invSz;
@@ -2616,7 +2619,7 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
                 const half2 sunNdcAbs = abs(half2(suv) * 2.0h - 1.0h);
                 const half edgeStart = highPrecShadow ? 0.90h : 0.84h;
                 const half edgeFade = 1.0h - smoothstep(edgeStart, 0.995h, max(sunNdcAbs.x, sunNdcAbs.y));
-                sunVis = mix(1.0h, pcfVis, edgeFade);
+                sunVis = mix(1.0h, pcfVis, edgeFade * floorRecv);
             }
             // Gentle back-face terminator so fronts/faces stay bright while trunks/heads round smoothly
             sunVis = min(sunVis, mix(1.0h, in.sunRim.y, distFade));
