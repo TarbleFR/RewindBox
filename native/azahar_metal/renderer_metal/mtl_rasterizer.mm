@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 
+#include <fmt/format.h>
 #include <nihstro/shader_bytecode.h>
 
 #include "common/alignment.h"
@@ -43,6 +44,11 @@ using TriangleTopology = Pica::PipelineRegs::TriangleTopology;
 using VideoCore::SurfaceType;
 
 constexpr u64 STREAM_BUFFER_SIZE = 16_MiB;
+
+constexpr bool IsDiagMainTarget(u32 w, u32 h) noexcept {
+    return (w == 256u && (h == 416u || h == 512u)) ||
+           (w == 240u && (h == 400u || h == 320u));
+}
 constexpr u64 INDEX_BUFFER_SIZE = 2_MiB;
 constexpr u64 UNIFORM_BUFFER_SIZE = 4_MiB;
 constexpr u64 LUT_BUFFER_SIZE = 1_MiB;
@@ -5261,10 +5267,10 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     PassLoadOverrides load_overrides{};
     bool subrect_pinned_discard = false;
     bool subrect_clean_overwrite = false;
-    // Temporary 1-shot [rb-metal-mk7clr] milestone frame latch (remove after IPA 1003).
+    // Temporary 1-shot [rb-metal-mk7clr] milestone frame latch (remove after IPA 1004).
     bool mk7clr_active_frame = false;
     {
-        static constexpr std::array<u64, 4> kMk7ClrFrames{240u, 600u, 1200u, 1800u};
+        static constexpr std::array<u64, 5> kMk7ClrFrames{240u, 600u, 1200u, 2400u, 4200u};
         if (mk7clr_stage < kMk7ClrFrames.size() && frame_counter >= kMk7ClrFrames[mk7clr_stage]) {
             mk7clr_frame = frame_counter;
             ++mk7clr_stage;
@@ -5306,7 +5312,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
         auto emit_p0_diag = [&](bool cov_res, bool pure_ok, bool tev_ok) {
             if (!mk7clr_active_frame || mk7clr_p0_logged || !color_surf || !depth_surf ||
-                color_surf->width != 256u || color_surf->height != 416u) {
+                !IsDiagMainTarget(color_surf->width, color_surf->height) ||
+                color_surf->height < 400u) {
                 return;
             }
             mk7clr_p0_logged = true;
@@ -5321,41 +5328,47 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 is_indexed, diag_w, diag_h, pipeline_info.dynamic_info.depth_clamp, &info, nullptr,
                 &cdiag);
             const auto& vp_d = pipeline_info.dynamic_info.viewport;
-            LOG_INFO(Render,
-                     "[rb-metal-mk7clr] p0d0 f={} c=0x{:08x}(upad={},pin={}) d=0x{:08x}(upad={}) "
-                     "req_c={}x{} req_d={}x{} sc={},{},{},{} vp={},{},{},{} flip={} cull={} gs={} "
-                     "topo={} nv={} idx={} fc={} fd={} dc={} dd={} ds={} st={}/{} pure={} tev={} "
-                     "cov={}/{} fail={} vs={}(pc={},op={}) tri={} rc={} up={} "
-                     "bb=[{:.1f}..{:.1f},{:.1f}..{:.1f}] p0=({:.1f},{:.1f}) p1=({:.1f},{:.1f}) "
-                     "p2=({:.1f},{:.1f}) p3=({:.1f},{:.1f}) hole=({:.1f},{:.1f},{:.1f},{:.1f}) "
-                     "z=[{:.4f}..{:.4f}] uz={} uc={} sub_p={} sub_c={} slots={}",
-                     frame_counter, static_cast<u32>(color_surf->addr),
-                     color_surf->has_upper_pad_write ? 1u : 0u, color_surf->IsPinned() ? 1u : 0u,
-                     static_cast<u32>(depth_surf->addr), depth_surf->has_upper_pad_write ? 1u : 0u,
-                     rcw, rch, rdw, rdh, scissor.left, scissor.bottom, scissor.right, scissor.top,
-                     vp_d.left, vp_d.bottom, vp_d.right, vp_d.top,
-                     static_cast<u32>(pipeline_info.state.rasterization.flip_viewport.Value()),
-                     static_cast<u32>(pipeline_info.state.rasterization.cull_mode.Value()),
-                     static_cast<u32>(regs.pipeline.use_gs.Value()),
-                     static_cast<u32>(regs.pipeline.triangle_topology.Value()),
-                     static_cast<u32>(regs.pipeline.num_vertices), is_indexed ? 1u : 0u,
-                     can_fuse_color ? 1u : 0u, can_fuse_depth ? 1u : 0u,
-                     can_discard_color ? 1u : 0u, can_discard_depth ? 1u : 0u,
-                     can_discard_stencil ? 1u : 0u, static_cast<u32>(ds.stencil_test_enable.Value()),
-                     static_cast<u32>(ds.stencil_pass_op.Value()),
-                     pure_clear_candidate ? 1u : 0u, (pure_ok && tev_ok) ? 1u : 0u,
-                     cov_res ? 1u : 0u, eval_cov ? 1u : 0u, cdiag.fail, cdiag.vs_fail_why,
-                     cdiag.vs_fail_pc, cdiag.vs_fail_op, cdiag.tri_count, cdiag.rect_count,
-                     cdiag.unpaired_count, cdiag.min_x, cdiag.max_x, cdiag.min_y, cdiag.max_y,
-                     cdiag.p4[0], cdiag.p4[1], cdiag.p4[2], cdiag.p4[3], cdiag.p4[4], cdiag.p4[5],
-                     cdiag.p4[6], cdiag.p4[7], cdiag.hole_x0, cdiag.hole_y0, cdiag.hole_x1,
-                     cdiag.hole_y1, cdiag.z_lo, cdiag.z_hi, info.uniform_z ? 1u : 0u,
-                     info.uniform_primary_color ? 1u : 0u, subrect_pinned_discard ? 1u : 0u,
-                     subrect_clean_overwrite ? 1u : 0u, color_surf->FormatBlitDetachSlots());
+            instance.EmitDiagnostic(
+                "rb-metal-mk7clr",
+                fmt::format(
+                    "p0d0 f={} c=0x{:08x}({}x{},upad={},pin={},pc={}) "
+                    "d=0x{:08x}({}x{},upad={},pc={},ml={}) "
+                    "req_c={}x{} req_d={}x{} sc={},{},{},{} vp={},{},{},{} flip={} cull={} gs={} "
+                    "topo={} nv={} idx={} fc={} fd={} dc={} dd={} ds={} st={}/{} pure={} tev={} "
+                    "cov={}/{} fail={} vs={}(pc={},op={}) tri={} rc={} up={} "
+                    "bb=[{:.1f}..{:.1f},{:.1f}..{:.1f}] p0=({:.1f},{:.1f}) p1=({:.1f},{:.1f}) "
+                    "p2=({:.1f},{:.1f}) p3=({:.1f},{:.1f}) hole=({:.1f},{:.1f},{:.1f},{:.1f}) "
+                    "z=[{:.4f}..{:.4f}] uz={} uc={} sub_p={} sub_c={} slots={}",
+                    frame_counter, static_cast<u32>(color_surf->addr), color_surf->width,
+                    color_surf->height, color_surf->has_upper_pad_write ? 1u : 0u,
+                    color_surf->IsPinned() ? 1u : 0u, color_surf->HasPendingClear() ? 1u : 0u,
+                    static_cast<u32>(depth_surf->addr), depth_surf->width, depth_surf->height,
+                    depth_surf->has_upper_pad_write ? 1u : 0u,
+                    depth_surf->HasPendingClear() ? 1u : 0u, depth_surf->is_memoryless ? 1u : 0u,
+                    rcw, rch, rdw, rdh, scissor.left, scissor.bottom, scissor.right, scissor.top,
+                    vp_d.left, vp_d.bottom, vp_d.right, vp_d.top,
+                    static_cast<u32>(pipeline_info.state.rasterization.flip_viewport.Value()),
+                    static_cast<u32>(pipeline_info.state.rasterization.cull_mode.Value()),
+                    static_cast<u32>(regs.pipeline.use_gs.Value()),
+                    static_cast<u32>(regs.pipeline.triangle_topology.Value()),
+                    static_cast<u32>(regs.pipeline.num_vertices), is_indexed ? 1u : 0u,
+                    can_fuse_color ? 1u : 0u, can_fuse_depth ? 1u : 0u,
+                    can_discard_color ? 1u : 0u, can_discard_depth ? 1u : 0u,
+                    can_discard_stencil ? 1u : 0u, static_cast<u32>(ds.stencil_test_enable.Value()),
+                    static_cast<u32>(ds.stencil_pass_op.Value()),
+                    pure_clear_candidate ? 1u : 0u, (pure_ok && tev_ok) ? 1u : 0u,
+                    cov_res ? 1u : 0u, eval_cov ? 1u : 0u, cdiag.fail, cdiag.vs_fail_why,
+                    cdiag.vs_fail_pc, cdiag.vs_fail_op, cdiag.tri_count, cdiag.rect_count,
+                    cdiag.unpaired_count, cdiag.min_x, cdiag.max_x, cdiag.min_y, cdiag.max_y,
+                    cdiag.p4[0], cdiag.p4[1], cdiag.p4[2], cdiag.p4[3], cdiag.p4[4], cdiag.p4[5],
+                    cdiag.p4[6], cdiag.p4[7], cdiag.hole_x0, cdiag.hole_y0, cdiag.hole_x1,
+                    cdiag.hole_y1, cdiag.z_lo, cdiag.z_hi, info.uniform_z ? 1u : 0u,
+                    info.uniform_primary_color ? 1u : 0u, subrect_pinned_discard ? 1u : 0u,
+                    subrect_clean_overwrite ? 1u : 0u, color_surf->FormatBlitDetachSlots()));
         };
         auto emit_p2_diag = [&]() {
             if (!mk7clr_active_frame || mk7clr_p2_logged >= 2u || depth_surf || !color_surf ||
-                color_surf->width != 256u || color_surf->height != 416u ||
+                !IsDiagMainTarget(color_surf->width, color_surf->height) ||
                 scissor.top > 320u * color_surf->res_scale) {
                 return;
             }
@@ -5372,26 +5385,28 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                              is_indexed, scissor.right, scissor.top,
                              pipeline_info.dynamic_info.depth_clamp, nullptr, nullptr, &sdiag);
             const auto& bl_d = pipeline_info.state.blending;
-            LOG_INFO(Render,
-                     "[rb-metal-mk7clr] p2d{} f={} c=0x{:08x}(upad={},pin={},db={},pf={}) "
-                     "sc={},{},{},{} nv={} topo={} bl_en={} bl_f=({},{},{},{}) cm=0x{:x} aa={} "
-                     "m=0x{:x} can_dc={} sc_ok={} s_cov={} sub_p={} sub_c={} sub_fail={} slots={}",
-                     idx, frame_counter, static_cast<u32>(color_surf->addr),
-                     color_surf->has_upper_pad_write ? 1u : 0u, color_surf->IsPinned() ? 1u : 0u,
-                     color_surf->HasDeferredBlit() ? 1u : 0u,
-                     color_surf->HasPartialFallback() ? 1u : 0u, scissor.left, scissor.bottom,
-                     scissor.right, scissor.top, static_cast<u32>(regs.pipeline.num_vertices),
-                     static_cast<u32>(regs.pipeline.triangle_topology.Value()),
-                     static_cast<u32>(bl_d.blend_enable),
-                     static_cast<u32>(bl_d.src_color_blend_factor.Value()),
-                     static_cast<u32>(bl_d.dst_color_blend_factor.Value()),
-                     static_cast<u32>(bl_d.src_alpha_blend_factor.Value()),
-                     static_cast<u32>(bl_d.dst_alpha_blend_factor.Value()),
-                     static_cast<u32>(bl_d.color_write_mask), alpha_always_draw ? 1u : 0u,
-                     static_cast<u32>(pipeline_cache.CurrentFSUsedTexMask()),
-                     can_discard_color ? 1u : 0u, sc_ok ? 1u : 0u, s_cov ? 1u : 0u,
-                     subrect_pinned_discard ? 1u : 0u, subrect_clean_overwrite ? 1u : 0u,
-                     sc_ok ? sdiag.fail : "sc_rng", color_surf->FormatBlitDetachSlots());
+            instance.EmitDiagnostic(
+                "rb-metal-mk7clr",
+                fmt::format(
+                    "p2d{} f={} c=0x{:08x}({}x{},upad={},pin={},db={},pf={}) "
+                    "sc={},{},{},{} nv={} topo={} bl_en={} bl_f=({},{},{},{}) cm=0x{:x} aa={} "
+                    "m=0x{:x} can_dc={} sc_ok={} s_cov={} sub_p={} sub_c={} sub_fail={} slots={}",
+                    idx, frame_counter, static_cast<u32>(color_surf->addr), color_surf->width,
+                    color_surf->height, color_surf->has_upper_pad_write ? 1u : 0u,
+                    color_surf->IsPinned() ? 1u : 0u, color_surf->HasDeferredBlit() ? 1u : 0u,
+                    color_surf->HasPartialFallback() ? 1u : 0u, scissor.left, scissor.bottom,
+                    scissor.right, scissor.top, static_cast<u32>(regs.pipeline.num_vertices),
+                    static_cast<u32>(regs.pipeline.triangle_topology.Value()),
+                    static_cast<u32>(bl_d.blend_enable),
+                    static_cast<u32>(bl_d.src_color_blend_factor.Value()),
+                    static_cast<u32>(bl_d.dst_color_blend_factor.Value()),
+                    static_cast<u32>(bl_d.src_alpha_blend_factor.Value()),
+                    static_cast<u32>(bl_d.dst_alpha_blend_factor.Value()),
+                    static_cast<u32>(bl_d.color_write_mask), alpha_always_draw ? 1u : 0u,
+                    static_cast<u32>(pipeline_cache.CurrentFSUsedTexMask()),
+                    can_discard_color ? 1u : 0u, sc_ok ? 1u : 0u, s_cov ? 1u : 0u,
+                    subrect_pinned_discard ? 1u : 0u, subrect_clean_overwrite ? 1u : 0u,
+                    sc_ok ? sdiag.fail : "sc_rng", color_surf->FormatBlitDetachSlots()));
         };
         if (can_discard_color || can_discard_depth || pure_clear_candidate) {
             const u32 color_lvl = framebuffer->ColorLevel();

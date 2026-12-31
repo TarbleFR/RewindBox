@@ -336,10 +336,16 @@ private:
     std::unordered_map<u64, u64> full_clear_depth_read_cooldowns;
     std::unordered_set<Surface*> live_surfaces;
     u64 current_frame{0};
-    // Temporary 1-shot [rb-metal-mk7clr] diagnostic counters (remove after IPA 1003).
+    // Temporary 1-shot [rb-metal-mk7clr] diagnostic counters (remove after IPA 1004).
     u32 diag_pad_logs{0};
     u32 diag_persist_logs{0};
+    PAddr diag_last_persist_addr{0};
+    const char* diag_last_persist_tag{nullptr};
+    u64 diag_last_persist_frame{0};
     u32 diag_fcread_logs{0};
+    PAddr diag_last_fcread_addr{0};
+    const char* diag_last_fcread_tag{nullptr};
+    u64 diag_last_fcread_frame{0};
     u32 diag_depth_stage{0};
     u32 diag_blit_stage{0};
     u64 diag_blit_frame{0};

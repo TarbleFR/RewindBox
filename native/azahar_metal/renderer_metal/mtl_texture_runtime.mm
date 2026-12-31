@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include <fmt/format.h>
+
 #include "common/alignment.h"
 #include "common/assert.h"
 #include "common/literals.h"
@@ -39,6 +41,11 @@ constexpr u64 DOWNLOAD_BUFFER_SIZE = 4_MiB;
 bool IsDepthFormat(MTLPixelFormat fmt) {
     return fmt == MTLPixelFormatDepth16Unorm || fmt == MTLPixelFormatDepth32Float ||
            fmt == MTLPixelFormatDepth32Float_Stencil8;
+}
+
+constexpr bool IsDiagMainTarget(u32 w, u32 h) noexcept {
+    return (w == 256u && (h == 416u || h == 512u)) ||
+           (w == 240u && (h == 400u || h == 320u));
 }
 
 bool HasStencilFormat(MTLPixelFormat fmt) {
@@ -908,9 +915,13 @@ void TextureRuntime::LogUpperPadWrite(PAddr addr, u32 type, u32 top, u32 thr,
                                       bool sc) noexcept {
     if (diag_pad_logs < 8u) {
         ++diag_pad_logs;
-        LOG_INFO(Render,
-                 "[rb-metal-mk7clr] upad_set addr=0x{:08x} type={} top={} thr={} sc={}",
-                 static_cast<u32>(addr), type, top, thr, sc ? 1u : 0u);
+        try {
+            instance.EmitDiagnostic(
+                "rb-metal-mk7clr",
+                fmt::format("upad_set addr=0x{:08x} type={} top={} thr={} sc={}",
+                            static_cast<u32>(addr), type, top, thr, sc ? 1u : 0u));
+        } catch (...) {
+        }
     }
 }
 
@@ -919,10 +930,18 @@ void TextureRuntime::MarkPersistentDepth(PAddr addr, u32 width, u32 height,
     if (addr == 0) {
         return;
     }
-    if (width == 256u && height == 416u && diag_persist_logs < 8u) {
+    const char* tag_s = tag ? tag : "other";
+    if (IsDiagMainTarget(width, height) && diag_persist_logs < 16u &&
+        (diag_last_persist_tag != tag_s || diag_last_persist_addr != addr ||
+         current_frame >= diag_last_persist_frame + 600u)) {
         ++diag_persist_logs;
-        LOG_INFO(Render, "[rb-metal-mk7clr] mark_persist tag={} addr=0x{:08x} cd={} f={}",
-                 tag ? tag : "other", static_cast<u32>(addr), cooldown_frames, current_frame);
+        diag_last_persist_tag = tag_s;
+        diag_last_persist_addr = addr;
+        diag_last_persist_frame = current_frame;
+        instance.EmitDiagnostic(
+            "rb-metal-mk7clr",
+            fmt::format("mark_persist tag={} addr=0x{:08x}({}x{}) cd={} f={}", tag_s,
+                        static_cast<u32>(addr), width, height, cooldown_frames, current_frame));
     }
     const u64 key = StorageHintKey(addr, width, height);
     const u64 expire = current_frame + cooldown_frames;
@@ -960,10 +979,18 @@ void TextureRuntime::MarkFullClearDepthRead(PAddr addr, u32 width, u32 height,
     if (addr == 0) {
         return;
     }
-    if (width == 256u && height == 416u && diag_fcread_logs < 8u) {
+    const char* tag_s = tag ? tag : "other";
+    if (IsDiagMainTarget(width, height) && diag_fcread_logs < 16u &&
+        (diag_last_fcread_tag != tag_s || diag_last_fcread_addr != addr ||
+         current_frame >= diag_last_fcread_frame + 600u)) {
         ++diag_fcread_logs;
-        LOG_INFO(Render, "[rb-metal-mk7clr] mark_fcread tag={} addr=0x{:08x} cd={} f={}",
-                 tag ? tag : "other", static_cast<u32>(addr), cooldown_frames, current_frame);
+        diag_last_fcread_tag = tag_s;
+        diag_last_fcread_addr = addr;
+        diag_last_fcread_frame = current_frame;
+        instance.EmitDiagnostic(
+            "rb-metal-mk7clr",
+            fmt::format("mark_fcread tag={} addr=0x{:08x}({}x{}) cd={} f={}", tag_s,
+                        static_cast<u32>(addr), width, height, cooldown_frames, current_frame));
     }
     const u64 key = StorageHintKey(addr, width, height);
     const u64 expire = current_frame + cooldown_frames;
@@ -1040,8 +1067,9 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
     HarvestCompletedPipelinedProbes();
     const bool memless_enabled = IsMemorylessDepthEnabled();
     u32 active_memoryless = 0;
-    static constexpr std::array<u64, 4> kMk7ClrFrames{240u, 600u, 1200u, 1800u};
+    static constexpr std::array<u64, 5> kMk7ClrFrames{240u, 600u, 1200u, 2400u, 4200u};
     bool log_depth_ml = false;
+    u32 logged_depth_this_frame = 0u;
     if (diag_depth_stage < kMk7ClrFrames.size() && frame_number >= kMk7ClrFrames[diag_depth_stage]) {
         log_depth_ml = true;
     }
@@ -1050,22 +1078,25 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
         if (!s) continue;
         if (IsDepthFormat(s->traits.native)) {
             if (s->depth_pass_count_in_frame > 0) {
-                if (log_depth_ml && s->width == 256u && s->height == 416u) {
+                if (log_depth_ml && logged_depth_this_frame < 2u &&
+                    IsDiagMainTarget(s->width, s->height)) {
                     const bool persist = IsPersistentDepth(s->addr, s->width, s->height);
                     const bool fcread = IsFullClearDepthRead(s->addr, s->width, s->height);
-                    LOG_INFO(Render,
-                             "[rb-metal-mk7clr] depth_ml f={} addr=0x{:08x} ml_en={} is_ml={} "
-                             "dpass={} dload={} streak={} fcdc={}/{} persist={} fcread={} "
-                             "pop_cp={} upad={} cur={} lvl={} scale={}",
-                             frame_number, static_cast<u32>(s->addr), memless_enabled ? 1u : 0u,
-                             s->is_memoryless ? 1u : 0u, s->depth_pass_count_in_frame,
-                             s->depth_loaded_in_frame ? 1u : 0u, s->single_pass_clear_streak,
-                             s->full_clear_dead_store_streak[0], s->full_clear_dead_store_streak[1],
-                             persist ? 1u : 0u, fcread ? 1u : 0u, s->populated_by_copy ? 1u : 0u,
-                             s->has_upper_pad_write ? 1u : 0u, static_cast<u32>(s->current),
-                             s->levels, s->res_scale);
-                    ++diag_depth_stage;
-                    log_depth_ml = false;
+                    instance.EmitDiagnostic(
+                        "rb-metal-mk7clr",
+                        fmt::format(
+                            "depth_ml f={} addr=0x{:08x}({}x{}) ml_en={} is_ml={} dpass={} "
+                            "dload={} streak={} fcdc={}/{} persist={} fcread={} pop_cp={} "
+                            "upad={} cur={} lvl={} scale={}",
+                            frame_number, static_cast<u32>(s->addr), s->width, s->height,
+                            memless_enabled ? 1u : 0u, s->is_memoryless ? 1u : 0u,
+                            s->depth_pass_count_in_frame, s->depth_loaded_in_frame ? 1u : 0u,
+                            s->single_pass_clear_streak, s->full_clear_dead_store_streak[0],
+                            s->full_clear_dead_store_streak[1], persist ? 1u : 0u,
+                            fcread ? 1u : 0u, s->populated_by_copy ? 1u : 0u,
+                            s->has_upper_pad_write ? 1u : 0u, static_cast<u32>(s->current),
+                            s->levels, s->res_scale));
+                    ++logged_depth_this_frame;
                 }
                 const bool eligible =
                     memless_enabled && s->depth_pass_count_in_frame >= 1 &&
@@ -1092,6 +1123,9 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
                 ++active_memoryless;
             }
         }
+    }
+    if (logged_depth_this_frame > 0u) {
+        ++diag_depth_stage;
     }
     instance.Metrics().memoryless_depth_active.store(active_memoryless > 0,
                                                      std::memory_order_relaxed);
@@ -2092,8 +2126,8 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
     const bool t2_eligible =
         exact_color_copy && whole_dest && format_compat && source.levels == 1 &&
         source.BlitDetachStreak(dest.width, dest.height) < 2u;
-    if (source.width == 256u && source.height == 416u) {
-        static constexpr std::array<u64, 4> kMk7ClrFrames{240u, 600u, 1200u, 1800u};
+    if (IsDiagMainTarget(source.width, source.height)) {
+        static constexpr std::array<u64, 5> kMk7ClrFrames{240u, 600u, 1200u, 2400u, 4200u};
         if (diag_blit_stage < kMk7ClrFrames.size() && current_frame >= kMk7ClrFrames[diag_blit_stage]) {
             diag_blit_frame = current_frame;
             ++diag_blit_stage;
@@ -2101,15 +2135,18 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         }
         if (diag_blit_frame != 0u && current_frame == diag_blit_frame && diag_blit_count < 2u) {
             ++diag_blit_count;
-            LOG_INFO(Render,
-                     "[rb-metal-mk7clr] blit f={} src=0x{:08x} dst=0x{:08x}({}x{}) exact={} "
-                     "whole={} fmt_ok={} lvl={} pds={} t2={} sr={},{},{},{} dr={},{},{},{} slots={}",
-                     current_frame, static_cast<u32>(source.addr), static_cast<u32>(dest.addr),
-                     dest.width, dest.height, exact_color_copy ? 1u : 0u, whole_dest ? 1u : 0u,
-                     format_compat ? 1u : 0u, source.levels,
-                     static_cast<u32>(source.BlitDetachStreak(dest.width, dest.height)),
-                     t2_eligible ? 1u : 0u, src.left, src.bottom, src.right, src.top, dst.left,
-                     dst.bottom, dst.right, dst.top, source.FormatBlitDetachSlots());
+            instance.EmitDiagnostic(
+                "rb-metal-mk7clr",
+                fmt::format(
+                    "blit f={} src=0x{:08x}({}x{}) dst=0x{:08x}({}x{}) exact={} whole={} "
+                    "fmt_ok={} lvl={} pds={} t2={} sr={},{},{},{} dr={},{},{},{} slots={}",
+                    current_frame, static_cast<u32>(source.addr), source.width, source.height,
+                    static_cast<u32>(dest.addr), dest.width, dest.height,
+                    exact_color_copy ? 1u : 0u, whole_dest ? 1u : 0u, format_compat ? 1u : 0u,
+                    source.levels,
+                    static_cast<u32>(source.BlitDetachStreak(dest.width, dest.height)),
+                    t2_eligible ? 1u : 0u, src.left, src.bottom, src.right, src.top, dst.left,
+                    dst.bottom, dst.right, dst.top, source.FormatBlitDetachSlots()));
         }
     }
     if (t2_eligible) {
