@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 52864295813,
-  "job": 163653443359,
+  "run": 53052561097,
+  "job": 164278201653,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18288900488,
-  "name": "DesmumeMetalCore-c3d3633f6dbef1d24a5b3e4de4d010faf96402ec",
-  "bytes": 1814018,
-  "sha256": "0f4cf869a616832f990bc5ee50f65ead1e3bef918c5d676b5281052c9f9c9b56",
-  "expiresAt": "2027-01-13T23:47:26Z",
+  "artifact": 18365549834,
+  "name": "DesmumeMetalCore-4ac7f912e7377b926d3305d4789a69d2e7a60766",
+  "bytes": 1813248,
+  "sha256": "413be6ba6ea06e032295b5de5ba5d814b99176eb20429760a4ca7b44cd415191",
+  "expiresAt": "2027-01-14T23:07:34Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "478de9c86ee9c4ec461a82395d876ab7c3de972614ab72a5570c0263fdb08e37",
+      "sha256": "50c6d36a13f1e8e222979a53e314c71a18a0fa6a1bede0136c85c9b3184fd788",
       "bytes": 5230936
     }
   },
   "metallib": {
-    "sha256": "14123be7db236dcc524b1b4d87f74cfc8cf00da1382935e1f1aba2c38fd27e6e",
-    "bytes": 704527
+    "sha256": "dbc76074d62b55ceeb24bb487eba19e0b8662606226c798a89930ff44369d43e",
+    "bytes": 705023
   },
-  "packagedFingerprint": "98946024321e1dcb8064444178418c5c2ecb830c89e40e9acc232735b27fa7da",
+  "packagedFingerprint": "a54bbb26be8ff95fbc97f44ed83f020f47d6378d48efee410a14993a38174961",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 52824094933,
-    "artifact": 18271906481,
-    "packagedFingerprint": "ba74059ffa32363e3ddece2380f9db366f820ea55ecdd50b4959a9613d67fa04",
-    "reason": "DQM Joker: block emissive lamp halo shadows, remove noisy depth/area cliffs and stalactite artifacts, upgrade shadow precision (2048, tight frustum, slope bias, 5-tap PCF)"
+    "run": 52864295813,
+    "artifact": 18288900488,
+    "packagedFingerprint": "98946024321e1dcb8064444178418c5c2ecb830c89e40e9acc232735b27fa7da",
+    "reason": "DQM Joker: rotation-invariant wall/ceiling/deck caster cleanup, harmonized ~60 deg static sun lighting, and floor-focused cast shadow reception"
   }
 }
