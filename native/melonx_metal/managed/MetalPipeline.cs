@@ -2195,6 +2195,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         EnsureRenderThreadActiveTrackingCurrent();
         bool flipVertY = !_viewportFlippedY;
         _program.HintPreferredFlipVertY(flipVertY);
+        _program.HintPreferredPointTopology(_topology == PrimitiveTopology.Points);
         _program.MarkUsed(_renderer.CurrentFrame);
         bool classified = false;
         bool strictHold = false;
@@ -2451,23 +2452,26 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         }
                         else
                         {
-                            if (_program.IsAsyncCompileEnabled)
+                            if (!_program.TryGetArchivedGraphicsPipelineFast(in desc, in psoKey, out pso))
                             {
-                                _asyncHeldDraws++;
-                            }
-                            bool flushedBeforePso = attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
-                            pso = _program.GetOrCreateGraphicsPipeline(in desc, in psoKey);
-                            if (flushedBeforePso)
-                            {
-                                if (pso == 0)
+                                if (_program.IsAsyncCompileEnabled)
                                 {
-                                    _currentPassHadSkippedDraw = true;
-                                    _skipDrawNoPso++;
-                                    return;
+                                    _asyncHeldDraws++;
                                 }
-                                exactKeyOverride = psoKey;
-                                exactPsoOverride = pso;
-                                continue;
+                                bool flushedBeforePso = attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
+                                pso = _program.GetOrCreateGraphicsPipeline(in desc, in psoKey);
+                                if (flushedBeforePso)
+                                {
+                                    if (pso == 0)
+                                    {
+                                        _currentPassHadSkippedDraw = true;
+                                        _skipDrawNoPso++;
+                                        return;
+                                    }
+                                    exactKeyOverride = psoKey;
+                                    exactPsoOverride = pso;
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -2727,6 +2731,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         EnsureRenderThreadActiveTrackingCurrent();
         bool flipVertY = !_viewportFlippedY;
         _program.HintPreferredFlipVertY(flipVertY);
+        _program.HintPreferredPointTopology(_topology == PrimitiveTopology.Points);
         _program.MarkUsed(_renderer.CurrentFrame);
         bool classified = false;
         bool strictHold = false;
@@ -2958,23 +2963,26 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         }
                         else
                         {
-                            if (_program.IsAsyncCompileEnabled)
+                            if (!_program.TryGetArchivedGraphicsPipelineFast(in desc, in key, out pso))
                             {
-                                _asyncHeldDraws++;
-                            }
-                            bool flushedBeforePso = attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
-                            pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
-                            if (flushedBeforePso)
-                            {
-                                if (pso == 0)
+                                if (_program.IsAsyncCompileEnabled)
                                 {
-                                    _currentPassHadSkippedDraw = true;
-                                    _skipDrawNoPso++;
-                                    return false;
+                                    _asyncHeldDraws++;
                                 }
-                                exactKeyOverride = key;
-                                exactPsoOverride = pso;
-                                continue;
+                                bool flushedBeforePso = attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
+                                pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
+                                if (flushedBeforePso)
+                                {
+                                    if (pso == 0)
+                                    {
+                                        _currentPassHadSkippedDraw = true;
+                                        _skipDrawNoPso++;
+                                        return false;
+                                    }
+                                    exactKeyOverride = key;
+                                    exactPsoOverride = pso;
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -5338,6 +5346,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (_program != null)
         {
             _program.HintPreferredFlipVertY(!_viewportFlippedY);
+            _program.HintPreferredPointTopology(_topology == PrimitiveTopology.Points);
             _program.MarkUsed(_renderer.CurrentFrame);
             // Promote deferred-cache shaders immediately on SetProgram (warm_bump) so
             // compilation overlaps with CPU state setup before DrawIndexed / DispatchCompute.

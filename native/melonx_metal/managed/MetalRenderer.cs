@@ -869,10 +869,14 @@ internal sealed class MetalRenderer : IRenderer
                 (!HasEnteredGameplay || availPct < 0 || availPct >= 7 ||
                  HostMemoryBudget.AvailableBytes >= 768UL * 1024UL * 1024UL))
             {
+                bool heavyCombat = IsActiveHeavyRendering;
                 int dirtyPsos = _shaderCache.DirtyCompiles;
                 int dirtyStages = _shaderCache.DirtyStages;
                 int dirtyObserved = _shaderCache.DirtyObservedPsos;
-                bool quietCandidate = dirtyPsos >= 24 || dirtyStages >= 64 || dirtyObserved >= 32;
+                // Keep responsive 30 s / 24-PSO checkpoints during menus/loading, but defer
+                // active 3D combat checkpoints to a coarse 90 s / 192-PSO quiet cap so archive
+                // serialization never tears down captureCompiler mid-fight.
+                bool quietCandidate = !heavyCombat && (dirtyPsos >= 24 || dirtyStages >= 64 || dirtyObserved >= 32);
                 bool capCandidate = dirtyPsos >= 192 || dirtyStages >= 256 || dirtyObserved >= 128;
                 if (quietCandidate || capCandidate)
                 {
@@ -880,11 +884,16 @@ internal sealed class MetalRenderer : IRenderer
                     long elapsedTicks = prevArchTick == 0 ? long.MaxValue : (nowTick - prevArchTick);
                     bool shouldSave =
                         (quietCandidate && elapsedTicks >= freq * 30L && _compileScheduler.IsQuietForArchiveSave(1000)) ||
-                        (capCandidate && elapsedTicks >= freq * 60L);
+                        (capCandidate &&
+                         elapsedTicks >= freq * (heavyCombat ? 90L : 60L) &&
+                         (!heavyCombat || _compileScheduler.IsQuietForArchiveSave(3000)));
                     if (shouldSave &&
                         Interlocked.CompareExchange(ref _lastArchiveCheckpointTick, nowTick, prevArchTick) == prevArchTick)
                     {
-                        _shaderCache.TryScheduleQuietCheckpoint(24, 64, 32);
+                        _shaderCache.TryScheduleQuietCheckpoint(
+                            minDirty: heavyCombat ? 192 : 24,
+                            minStages: heavyCombat ? 256 : 64,
+                            minObserved: heavyCombat ? 128 : 32);
                     }
                 }
             }

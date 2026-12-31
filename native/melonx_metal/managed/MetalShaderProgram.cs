@@ -2662,6 +2662,7 @@ internal sealed class MetalProgram : IProgram
     private int _aotRetainedSlotHeld;
     private int _aotStageOnlyRetainedSlotHeld;
     private int _preferredFlipVertY = 1;
+    private int _preferredPointTopology;
     private int _initialVertexVariantIdx;
 
     private static int _silentStageFailWarnCount;
@@ -2692,6 +2693,14 @@ internal sealed class MetalProgram : IProgram
         if (Volatile.Read(ref _compileClaimed) == 0 && Volatile.Read(ref _nativeReady) == 0)
         {
             Volatile.Write(ref _preferredFlipVertY, flipVertY ? 1 : 0);
+        }
+    }
+
+    internal void HintPreferredPointTopology(bool wantPoint)
+    {
+        if (Volatile.Read(ref _compileClaimed) == 0 && Volatile.Read(ref _nativeReady) == 0)
+        {
+            Volatile.Write(ref _preferredPointTopology, wantPoint ? 1 : 0);
         }
     }
 
@@ -2812,6 +2821,10 @@ internal sealed class MetalProgram : IProgram
         _preciseMath = preciseMath;
         _onDisposed = onDisposed;
         _isGameplayActive = isGameplayActive;
+        if (info.State.HasValue && info.State.Value.Topology == PrimitiveTopology.Points)
+        {
+            _preferredPointTopology = 1;
+        }
 
         for (int i = 0; i < _sources.Length; i++)
         {
@@ -4655,6 +4668,84 @@ internal sealed class MetalProgram : IProgram
         }
     }
 
+    internal bool TryGetArchivedGraphicsPipelineFast(in RbxMetalRenderPipelineDesc desc, in GraphicsPipelineKey key, out ulong pso)
+    {
+        pso = 0;
+        if (_status != ProgramLinkStatus.Success ||
+            Volatile.Read(ref _nativeReady) == 0 ||
+            Volatile.Read(ref _disposed) != 0)
+        {
+            return false;
+        }
+
+        if (Volatile.Read(ref _failedGraphicsPipelines)?.ContainsKey(key) == true)
+        {
+            return false;
+        }
+
+        var existingPsos = Volatile.Read(ref _graphicsPipelines);
+        if (existingPsos != null && existingPsos.TryGetValue(key, out ulong existing))
+        {
+            pso = existing;
+            return true;
+        }
+
+        if (_shaderCache == null ||
+            _shaderCache.NativeHandle == 0 ||
+            Volatile.Read(ref _archiveMissedPipelines)?.ContainsKey(key) == true)
+        {
+            return false;
+        }
+
+        PrimitiveTopology vsTopo = key.TopologyClass == RbxMetalTopologyClass.Point
+            ? PrimitiveTopology.Points
+            : PrimitiveTopology.Triangles;
+        ulong vsFast = GetVertexShaderForState(vsTopo, key.FlipVertY != 0, out _, out _, out _, out _, out _, out _, allowBlocking: false);
+        if (vsFast == 0)
+        {
+            return false;
+        }
+
+        RbxMetalRenderPipelineDesc archiveProbe = desc;
+        archiveProbe.VertexShader = vsFast;
+        archiveProbe.FragmentShader = Volatile.Read(ref _fragmentShaderHandle);
+        archiveProbe.BinaryArchive = _shaderCache.NativeHandle;
+        archiveProbe.ArchiveOnlyFastLookup = 1;
+        unsafe
+        {
+            if (MetalRhiNative.RenderPipelineCreate(_device, ref archiveProbe, out ulong fastPso, null, 0) == (int)RbxMetalStatus.Ok && fastPso != 0)
+            {
+                var psos = GetOrCreateGraphicsPipelines();
+                if (psos.TryAdd(key, fastPso))
+                {
+                    if (_hasStagePairKey)
+                    {
+                        _shaderCache.RecordObservedGraphicsPso(
+                            _stagePairKey,
+                            in desc,
+                            key.FlipVertY != 0,
+                            key.TopologyClass == RbxMetalTopologyClass.Point && _vertexDeclaresPointSize);
+                    }
+                    pso = fastPso;
+                    return true;
+                }
+                MetalRhiNative.PipelineDestroy(_device, fastPso);
+                if (psos.TryGetValue(key, out ulong raceHit))
+                {
+                    pso = raceHit;
+                    return true;
+                }
+                return false;
+            }
+            var missed = GetOrCreateArchiveMissedPipelines();
+            if (missed.Count < 256)
+            {
+                missed.TryAdd(key, 1);
+            }
+        }
+        return false;
+    }
+
     internal ulong TryGetOrEnqueueGraphicsPipeline(in RbxMetalRenderPipelineDesc desc, in GraphicsPipelineKey key, int timeoutMs)
     {
         if (timeoutMs < 0)
@@ -4674,60 +4765,9 @@ internal sealed class MetalProgram : IProgram
             return 0;
         }
 
-        var existingPsos = Volatile.Read(ref _graphicsPipelines);
-        if (existingPsos != null && existingPsos.TryGetValue(key, out ulong existing))
+        if (TryGetArchivedGraphicsPipelineFast(in desc, in key, out ulong archiveHit))
         {
-            return existing;
-        }
-
-        if (_shaderCache != null &&
-            _shaderCache.NativeHandle != 0 &&
-            Volatile.Read(ref _archiveMissedPipelines)?.ContainsKey(key) != true)
-        {
-            PrimitiveTopology vsTopo = key.TopologyClass == RbxMetalTopologyClass.Point
-                ? PrimitiveTopology.Points
-                : PrimitiveTopology.Triangles;
-            ulong vsFast = GetVertexShaderForState(vsTopo, key.FlipVertY != 0, out _, out _, out _, out _, out _, out _, allowBlocking: false);
-            if (vsFast != 0)
-            {
-                RbxMetalRenderPipelineDesc archiveProbe = desc;
-                archiveProbe.VertexShader = vsFast;
-                archiveProbe.FragmentShader = Volatile.Read(ref _fragmentShaderHandle);
-                archiveProbe.BinaryArchive = _shaderCache.NativeHandle;
-                archiveProbe.ArchiveOnlyFastLookup = 1;
-                unsafe
-                {
-                    if (MetalRhiNative.RenderPipelineCreate(_device, ref archiveProbe, out ulong fastPso, null, 0) == (int)RbxMetalStatus.Ok && fastPso != 0)
-                    {
-                        var psos = GetOrCreateGraphicsPipelines();
-                        if (psos.TryAdd(key, fastPso))
-                        {
-                            if (_hasStagePairKey)
-                            {
-                                _shaderCache.RecordObservedGraphicsPso(
-                                    _stagePairKey,
-                                    in desc,
-                                    key.FlipVertY != 0,
-                                    key.TopologyClass == RbxMetalTopologyClass.Point && _vertexDeclaresPointSize);
-                            }
-                            return fastPso;
-                        }
-                        MetalRhiNative.PipelineDestroy(_device, fastPso);
-                        if (psos.TryGetValue(key, out ulong raceHit))
-                        {
-                            return raceHit;
-                        }
-                    }
-                    else
-                    {
-                        var missed = GetOrCreateArchiveMissedPipelines();
-                        if (missed.Count < 256)
-                        {
-                            missed.TryAdd(key, 1);
-                        }
-                    }
-                }
-            }
+            return archiveHit;
         }
 
         var pending = GetOrCreatePendingGraphicsPipelines();
@@ -4881,7 +4921,13 @@ internal sealed class MetalProgram : IProgram
         }
 
         ProgramPipelineState st = _info.State.Value;
-        var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);
+        bool wantPoint = st.Topology == PrimitiveTopology.Points && _vertexDeclaresPointSize;
+        int prewarmVsIdx = GetVertexVariantIndex(enablePointSize: wantPoint, flipVertY: initFlipVertY);
+        if (Volatile.Read(ref _vertexVariantHandles[prewarmVsIdx]) == 0)
+        {
+            return;
+        }
+        var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[prewarmVsIdx]);
         prewarmDesc.ArchiveOnlyFastLookup = 0;
         var key = BuildKeyFromDesc(in prewarmDesc, st.Topology, flipVertY: initFlipVertY, isMetal4: _shaderCache?.IsMetal4 ?? false);
         if (Volatile.Read(ref _failedGraphicsPipelines)?.ContainsKey(key) == true ||
@@ -4963,7 +5009,19 @@ internal sealed class MetalProgram : IProgram
             DeferredStageRef[] stages = _deferredStages;
             bool keepVertexEntry = false;
             bool initFlipVertY = Volatile.Read(ref _preferredFlipVertY) != 0;
-            int initVsIdx = GetVertexVariantIndex(enablePointSize: false, flipVertY: initFlipVertY);
+            bool initEnablePointSize = false;
+            if (!_isCompute && stages != null && Volatile.Read(ref _preferredPointTopology) != 0)
+            {
+                for (int i = 0; i < stages.Length; i++)
+                {
+                    if (stages[i].Stage == ShaderStage.Vertex)
+                    {
+                        initEnablePointSize = stages[i].Entry.DeclaresPointSize;
+                        break;
+                    }
+                }
+            }
+            int initVsIdx = GetVertexVariantIndex(enablePointSize: initEnablePointSize, flipVertY: initFlipVertY);
             try
             {
                 bool allOk = stages != null && stages.Length > 0;
@@ -5002,6 +5060,7 @@ internal sealed class MetalProgram : IProgram
                                      vsLease.Memory,
                                      fsLease.Memory,
                                      initFlipVertY,
+                                     initEnablePointSize,
                                      out ulong vsHandle,
                                      out RbxMetalShaderBinding[] vsBindings,
                                      out uint vsFirstVb,
@@ -5078,7 +5137,7 @@ internal sealed class MetalProgram : IProgram
                             stageCompiled = CompileSingleStage(
                                 spvLease.Span,
                                 rhiStage,
-                                enablePointSize: false,
+                                enablePointSize: rhiStage == RbxMetalShaderStage.Vertex && initEnablePointSize,
                                 flipVertY: rhiStage == RbxMetalShaderStage.Vertex && initFlipVertY,
                                 out shaderHandle,
                                 out bindings,
@@ -5259,11 +5318,23 @@ internal sealed class MetalProgram : IProgram
             }
 
             bool initFlipVertY = Volatile.Read(ref _preferredFlipVertY) != 0;
-            int initVsIdx = GetVertexVariantIndex(enablePointSize: false, flipVertY: initFlipVertY);
+            bool initEnablePointSize = false;
             try
             {
                 ShaderSource[] sources = _sources ?? Array.Empty<ShaderSource>();
                 bool allOk = sources.Length > 0;
+                if (allOk && !_isCompute && Volatile.Read(ref _preferredPointTopology) != 0)
+                {
+                    for (int i = 0; i < sources.Length; i++)
+                    {
+                        if (sources[i].Stage == ShaderStage.Vertex && sources[i].Language == TargetLanguage.Spirv)
+                        {
+                            initEnablePointSize = MetalDeferredStagePool.SpirvDeclaresPointSize(GetSpirvSpan(in sources[i]));
+                            break;
+                        }
+                    }
+                }
+                int initVsIdx = GetVertexVariantIndex(enablePointSize: initEnablePointSize, flipVertY: initFlipVertY);
                 ReadOnlyMemory<byte> vertexSpirv = default;
                 ReadOnlyMemory<byte> parallelVsSpirv = default;
                 ReadOnlyMemory<byte> parallelFsSpirv = default;
@@ -5302,6 +5373,7 @@ internal sealed class MetalProgram : IProgram
                             parallelVsSpirv,
                             parallelFsSpirv,
                             initFlipVertY,
+                            initEnablePointSize,
                             out ulong vsHandle,
                             out RbxMetalShaderBinding[] vsBindings,
                             out uint vsFirstVb,
@@ -5364,7 +5436,7 @@ internal sealed class MetalProgram : IProgram
                     if (!CompileSingleStage(
                             spvMem.Span,
                             rhiStage,
-                            enablePointSize: false,
+                            enablePointSize: rhiStage == RbxMetalShaderStage.Vertex && initEnablePointSize,
                             flipVertY: rhiStage == RbxMetalShaderStage.Vertex && initFlipVertY,
                             out ulong shaderHandle,
                             out var bindings,
@@ -5481,6 +5553,7 @@ internal sealed class MetalProgram : IProgram
         ReadOnlyMemory<byte> vsMem,
         ReadOnlyMemory<byte> fsMem,
         bool initFlipVertY,
+        bool initEnablePointSize,
         out ulong vsHandle,
         out RbxMetalShaderBinding[] vsBindings,
         out uint vsFirstVb,
@@ -5563,7 +5636,7 @@ internal sealed class MetalProgram : IProgram
             vsOk = CompileSingleStage(
                 vsMem.Span,
                 RbxMetalShaderStage.Vertex,
-                enablePointSize: false,
+                enablePointSize: initEnablePointSize,
                 flipVertY: initFlipVertY,
                 out vsHandle,
                 out vsBindings,
