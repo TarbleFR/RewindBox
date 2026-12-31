@@ -109,6 +109,8 @@ std::string g_active_title_id;
 std::thread g_session_thread;
 std::vector<std::pair<std::string, std::string>> g_session_settings;
 
+void flush_vita_log();
+
 // Native iOS IME keyboard bridge state (main thread enqueues updates under
 // g_ime_mutex; session loop applies them safely to EmuEnvState).
 struct ImeBridgeState {
@@ -559,8 +561,6 @@ std::string read_zrif_sidecar(const fs::path &pkg_path) {
         line.pop_back();
     return line;
 }
-
-void flush_vita_log();
 
 void remove_stale_pref_path(const fs::path &config_dir) {
     const fs::path cfg_file = config_dir / "config.yml";
