@@ -144,7 +144,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
       @"backend-renderer", @"resolution-multiplier", @"anisotropic-filtering",
       @"audio-volume", @"screen-filter", @"v-sync", @"cpu-opt", @"ngs-enable",
       @"high-accuracy", @"texture-cache", @"stretch-display", @"pstv-mode",
-      @"async-pipeline-compilation", @"fps-hack"
+      @"async-pipeline-compilation", @"fps-hack", @"sys-lang"
     ]];
   });
   return keys;

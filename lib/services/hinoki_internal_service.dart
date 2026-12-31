@@ -45,6 +45,38 @@ abstract final class HinokiInternalService {
   static const String sessionExecutable = 'ios_hinoki_internal';
   static const String vitaminDumpErrorCode = 'vitaminDumpUnsupported';
 
+  /// Maps RewindBox's active UI [locale] to Sony's PS Vita
+  /// `SceSystemParamLang` integer (`vita3k/util/include/util/system.h`).
+  static int vitaSystemLangForLocale(Locale locale) {
+    final lang = locale.languageCode.toLowerCase();
+    final country = locale.countryCode?.toUpperCase();
+    final script = locale.scriptCode?.toLowerCase();
+    return switch (lang) {
+      'ja' => 0, // SCE_SYSTEM_PARAM_LANG_JAPANESE
+      'en' => country == 'GB' ? 18 : 1, // ENGLISH_GB / ENGLISH_US
+      'fr' => 2, // SCE_SYSTEM_PARAM_LANG_FRENCH
+      'es' => 3, // SCE_SYSTEM_PARAM_LANG_SPANISH
+      'de' => 4, // SCE_SYSTEM_PARAM_LANG_GERMAN
+      'it' => 5, // SCE_SYSTEM_PARAM_LANG_ITALIAN
+      'nl' => 6, // SCE_SYSTEM_PARAM_LANG_DUTCH
+      'pt' => country == 'BR' ? 17 : 7, // PORTUGUESE_BR / PORTUGUESE_PT
+      'ru' => 8, // SCE_SYSTEM_PARAM_LANG_RUSSIAN
+      'ko' => 9, // SCE_SYSTEM_PARAM_LANG_KOREAN
+      'zh' =>
+        (script == 'hant' ||
+                const <String>{'TW', 'HK', 'MO'}.contains(country))
+            ? 10 // SCE_SYSTEM_PARAM_LANG_CHINESE_T
+            : 11, // SCE_SYSTEM_PARAM_LANG_CHINESE_S
+      'fi' => 12, // SCE_SYSTEM_PARAM_LANG_FINNISH
+      'sv' => 13, // SCE_SYSTEM_PARAM_LANG_SWEDISH
+      'da' => 14, // SCE_SYSTEM_PARAM_LANG_DANISH
+      'nb' || 'nn' || 'no' => 15, // SCE_SYSTEM_PARAM_LANG_NORWEGIAN
+      'pl' => 16, // SCE_SYSTEM_PARAM_LANG_POLISH
+      'tr' => 19, // SCE_SYSTEM_PARAM_LANG_TURKISH
+      _ => 1, // SCE_SYSTEM_PARAM_LANG_ENGLISH_US
+    };
+  }
+
   static final RegExp _safeTitleIdPattern = RegExp(
     r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$',
   );
@@ -472,6 +504,7 @@ abstract final class HinokiInternalService {
 
     final gameKey = 'title:$titleId';
     final resolved = await settings.resolveForGame(gameKey);
+    resolved['sys-lang'] = vitaSystemLangForLocale(uiLocale).toString();
     final overlay = await settings.overlayLevel();
 
     final localeTag = (uiLocale.languageCode.toLowerCase() == 'zh' &&

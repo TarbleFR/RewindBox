@@ -31,10 +31,12 @@
 #include <ime/functions.h>
 #include <ime/state.h>
 #include <ime/types.h>
+#include <lang/state.h>
 #include <mem/functions.h>
 #include <modules/module_parent.h>
 #include <packages/functions.h>
 #include <packages/pkg.h>
+#include <regmgr/functions.h>
 #include <renderer/functions.h>
 #include <renderer/state.h>
 #include <savestate/savestate.h>
@@ -44,6 +46,7 @@
 #include <util/log.h>
 #include <util/string_utils.h>
 #include <util/sysinfo.h>
+#include <util/system.h>
 
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
@@ -664,6 +667,7 @@ void apply_session_settings(EmuEnvState &emuenv) {
         target.cpu_opt = true;
         target.screen_filter = "Bilinear";
         target.memory_mapping = "double-buffer";
+        target.sys_lang = static_cast<int>(SCE_SYSTEM_PARAM_LANG_ENGLISH_US);
 
         for (const auto &[key, value] : g_session_settings) {
             if (key == "backend-renderer") {
@@ -702,12 +706,20 @@ void apply_session_settings(EmuEnvState &emuenv) {
                 target.async_pipeline_compilation = parse_bool(value, target.async_pipeline_compilation);
             } else if (key == "fps-hack") {
                 target.fps_hack = parse_bool(value, target.fps_hack);
+            } else if (key == "sys-lang") {
+                try {
+                    target.sys_lang = std::clamp(
+                        std::stoi(value),
+                        static_cast<int>(SCE_SYSTEM_PARAM_LANG_JAPANESE),
+                        static_cast<int>(SCE_SYSTEM_PARAM_LANG_TURKISH));
+                } catch (...) {}
             }
         }
     };
 
     apply_fields(emuenv.cfg);
     apply_fields(emuenv.cfg.current_config);
+    lang::set_locale(emuenv.cfg.current_config.sys_lang);
 
     const bool use_vulkan = (to_lower(emuenv.cfg.backend_renderer) == "vulkan");
     setenv("V3K_RENDERER", use_vulkan ? "vulkan" : "metal", 1);
@@ -1008,6 +1020,8 @@ void run_session_loop(std::string title_id) {
             break;
         }
         LOG_INFO("begin_launch ok for '{}'", request.app_path);
+        emuenv->cfg.current_config.sys_lang = emuenv->cfg.sys_lang;
+        lang::set_locale(emuenv->cfg.current_config.sys_lang);
         flush_vita_log();
 
         if (!session->initialize_renderer(g_frame_host)) {
@@ -1032,6 +1046,24 @@ void run_session_loop(std::string title_id) {
             break;
         }
         runtime_initialized_any = true;
+        {
+            bool has_reg_lang = false;
+            {
+                std::lock_guard<std::mutex> reg_lock(emuenv->regmgr.mutex);
+                const auto cat_it = emuenv->regmgr.system_dreg.find("/CONFIG/SYSTEM/");
+                if (cat_it != emuenv->regmgr.system_dreg.end()) {
+                    const auto key_it = cat_it->second.find("language");
+                    has_reg_lang = (key_it != cat_it->second.end() &&
+                                    key_it->second.size() >= sizeof(int32_t));
+                }
+            }
+            if (has_reg_lang) {
+                regmgr::set_int_value(emuenv->regmgr, "/CONFIG/SYSTEM/", "language",
+                                      emuenv->cfg.current_config.sys_lang);
+            }
+            LOG_INFO("PS Vita system language set: sys_lang={} (regmgr={})",
+                     emuenv->cfg.current_config.sys_lang, has_reg_lang);
+        }
         LOG_INFO("initialize_runtime ok");
         flush_vita_log();
 
