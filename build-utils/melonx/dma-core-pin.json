@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "4a9a8f152e63a22cf777ebd5ddeac73875c608a0",
-  "run": 52865576053,
-  "job": 163657824283,
+  "source": "7a93a6182d86cfbfac7699045fc7862d5c4f0064",
+  "run": 53053021297,
+  "job": 164279676708,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18289427705,
-  "name": "MeloNX-engine-4a9a8f152e63a22cf777ebd5ddeac73875c608a0",
-  "bytes": 105891920,
-  "sha256": "8979dafee798b4eaf2257f680f1007e310da49bcab79cdf009f04ce13626ba69",
-  "expiresAt": "2027-03-30T23:52:23Z",
+  "artifact": 18366233169,
+  "name": "MeloNX-engine-7a93a6182d86cfbfac7699045fc7862d5c4f0064",
+  "bytes": 105919919,
+  "sha256": "932556dc31e8600febe8a889a67c456c710645d948769272ff22a49864626087",
+  "expiresAt": "2027-03-31T23:06:49Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "746aec3a3b954314beb9548459375806570390d48949aeaeded73b5e34c34499",
-      "bytes": 43238296
+      "sha256": "99ba90254c32c35a947f84d08d510831f03bff995935f3b9870bf4570c19e4d0",
+      "bytes": 43271136
     },
     "iossimulator-arm64": {
-      "sha256": "1852ae3a5a7f7f73442bf5c737116c9aa93b4aa5abf9cbcb3a8d35cb6f7ade50",
-      "bytes": 43492008
+      "sha256": "6722d7803897eb401efc2d9ff0cc5ad64d7f1da423c9d4a2471feb30726411ff",
+      "bytes": 43508584
     }
   },
   "identities": {
-    "ios-arm64": "184b973b2705d0ca6f3661721da762b195ba84166c6c04d91a4a2563ab9a500e",
-    "iossimulator-arm64": "4239bc72312fdde0dbe4e9c0c125c0fd5f32ea5daaf62f7c03ef650943fae0c1"
+    "ios-arm64": "2d14da0bb5246b59f05dca25b6776a822b08818c9eb88548bdd9e56a17963cb1",
+    "iossimulator-arm64": "4e42232392731cfa4cda0d439c4844a72e41a9da0f509ae43cc53f885b223352"
   },
-  "contractSha256": "060d68607f7a4eeb09cfe5cbeb29ea326edbc751f43873f7ffe81ad54961ee2e",
-  "resultSha256": "4567d8c85ff24c252719e7bcffab0e7af7d6f516f5bfff4cee736a7eec7d14bb",
-  "packagedFingerprint": "cd92730c707c0ea9443172a0827a712c8b0ca015f39a32fda9a36abc22e6b3f4",
+  "contractSha256": "5eb1e8f8a0ba24e6f7adef484e19642117a467e53403e1454eda3381e881826c",
+  "resultSha256": "58d1f6ea2151c9656b1e907725a57d17b98e6104b4ae14b2a4615019bd252f82",
+  "packagedFingerprint": "a4826e5a6971db35e46c688a977b1d314bf2eabed812aa271b81f67cbc210dd4",
   "replaces": {
-    "source": "1232c7806991012977fbb54e443f9f155d6811e9",
-    "run": 52848333340,
-    "artifact": 18282541028,
-    "packagedFingerprint": "bb31df05efa624580058765e82e53b07f9f77050327b1c95bfed9aa5bf4ad0ee",
-    "reason": "Segment 104 post-analysis lot on SSBU 01006A800016E000 Mishima Dojo (IPA 1003 1232c7806991, Kazuya vs Olimar with Poke Balls & Assist Trophies, th=1 Fair, P-core med 1.68 GHz < 2.5 GHz non-comparable to Nominal, active median 57.2 FPS [+3.2 vs Seg 103 matching Golden Baseline IPA 991 despite th=1], p10 24.9, p90 60.2, >50 ms 1.6%, >100 ms 1.1%, fp_max 2959 MiB in pid gen 3, 0% GC CPU, 0 fullBlocking GC, 0 memoryWarning, 0 crash, 0 visual defect across all 3 MP4 clips, skip=0/0/0/0/0/0/0/0). Confirmed Seg 103 wins: 64b49ab9a preloaded 958 shaders / 1091 PSOs (+107%/+136% vs Seg 103) cutting DrawIndexed by -12.2 s despite +25% draws and halving peak gapMs 4517->2075 ms; 3651dbb3d grew M4 archive monotonically 129/7323->137/7448 (+125 PSOs, 0 cannibalization); 7e1464b1a cut GFW write waits 11897->4216 ms (-7.7 s). Remaining Pareto walls proven: (1) Blocking sync shader/PSO compiles on RenderThread (+25.7 s / 3.96 ms/f = 81% of FPS deficit, Draw +11.2 s & DrawIndexed +11.3 s, freezes 183-2075 ms): RunAotLane switched quietMs 50->250 ms & paceMs 0.5->6 ms after first Present even in 2D menus (t=19..33s at 0-3% AOT CPU), AotPreload.1 died at avail<18% (t=41..43s) and devBytes>=512 MiB, HighHeadroomMaxDeviceBytes=650 MiB dropped caps 1280->768 & 768->128, RunAotArchivePreload skipped all EnablePointSize!=0 particle PSOs (Draw(Points) Poke Balls/Final Smash), blocking RenderThread slept in Monitor.Wait instead of stealing pending FS stage compiles in parallel when both DemandCompile workers were saturated, and sharedM4CaptureSlots=2 dropped cold M4 captures on 3-way bursts; (2) NoteGuestFlushWaits (13385 ms / 2.06 ms/f, 9160 ms read on Compute+StorageWrite 0x1185d38000 & 4216 ms write on 0x114f6ac000): non-strict WaitForIdle syncs skipped commit inside 0.5 ms allowing the next 3D render pass to swallow pending Compute+StorageWrite, and FlushPendingGpuWorkBeforeBlockingCompile did not track uncommitted CreateSync calls. Four isolated commits: (1) def9aae2f aligns 2D-menu high-headroom AOT gates (secondary/menu avail>=14%, device<800/850 MiB while keeping >=2.5 GiB free & !IsActiveHeavyRendering so Hogwarts Legacy at 6-10% avail is untouched), restores 50 ms quiet / 1 ms pace in 2D menus, and adds full 4-variant EnablePointSize support to RunAotArchivePreload & TryProbeVertexStageCached; (2) 74ba9ec62 adds TryHelpPendingParallelStage() work-stealing on blocking RenderThread waits in EnsureNativeReady/CheckProgramLink (zero lock contention / zero deadlock) and expands lazy sharedM4CaptureSlots 2->3; (3) 8384723d5 commits non-strict WaitForIdle Compute+StorageWrite immediately outside render passes (and always sets flushMode=2 inside passes without splitting TBDR) and tracks _hasPendingUnsignaledSync in FlushPendingGpuWorkBeforeBlockingCompile; (4) 4a9a8f152 syncs dma-core-contract.json (060d6860..., 401/317, pure LF). Preserves Hogwarts Legacy 1024 MiB TXM arena, SSBU 512 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, Metal 4 barriers untouched (0 barrier risk), and 94 C-ABI exports. Verified CI runs 52866240142 (MeloNX Metal RHI checks, success in 7m30s) and 52865576053 (MeloNX embedded engine, success in 15m05s, job 163657824283, build-smoke, 2/2 sim, 2/2 backing release, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "4a9a8f152e63a22cf777ebd5ddeac73875c608a0",
+    "run": 52865576053,
+    "artifact": 18289427705,
+    "packagedFingerprint": "cd92730c707c0ea9443172a0827a712c8b0ca015f39a32fda9a36abc22e6b3f4",
+    "reason": "Segment 105 post-analysis lot on SSBU 01006A800016E000 Green Hill Zone (IPA 1005 4a9a8f152e63, Ike vs Duck Hunt with Assist Trophies & Poke Balls, th=0 Nominal, P-core med 1.76 GHz, E-core 2.30 GHz, pc=63%, active median 58.6 FPS [NEW RECORD, +1.4 FPS over Golden Baseline IPA 991], p10 18.3, avg 48.3, p90 60.1, >50 ms 2.0%, >100 ms 1.5%, fp_max 2309 MiB [lowest ever], device_avail_min 20%, lohFrag 33.4 MiB, 0% GC CPU, 0 fullBlocking GC, 0 memoryWarning, 0 crash, 0 visual defect across all 3 MP4 clips, skip=0/0/0/0/0/0/0/0 held=0). Confirmed Seg 104 wins: def9aae2f preloaded 1474 stages (+516 vs Seg 104) driving the 58.6 FPS median record; 74ba9ec62 cut Draw 12930 ms (77.4 us) -> 4627 ms (54.2 us) and grew M4 archive 149/7553 -> 154/7755 (+202 PSOs across 5 shards, 0 dropped); 8384723d5 collapsed NoteGuestFlushWaits reads 9160 -> 607.8 ms (-93%, already signalled 52-61%, m4SlotW=0/0.0). Remaining Pareto walls proven: (1) Menu/boot AOT scan freeze (FREEZE #1 266.7 ms & FREEZE #2 1400.1 ms, Metal.AotPreload.0 989.9 ms + .1 983.4 ms = 1973 ms CPU in MeloNXCore+0x161aa0/ab4, 3887 VM faults / 206 decompressions / +62 MiB compressed RAM): both AOT workers scanned 15400 uncached _aotQueue programs via stages_v2.bin SSD preads + double byte-by-byte FNV1a/Alt64 hashes; (2) Blocking sync shader/PSO compiles & write-wait cascades (Draw 3094/2071 ms, FREEZE #10/#19/#22 625-1408 ms, GFW write 19644 ms mostly 400-1354 ms behind blocking compiles): Draw(Points) particle shaders compiled VS twice (enablePointSize=false then true), warm archive PSO lookups still flushed/split active TBDR passes before checking the archive, and 30 s active-combat archive checkpoints collided with gameplay; (3) Metal 4 barriers (med 92.7 / p90 111.5 bar/f, cQ 35.6/f, rq_b 30.6/f): immediate buffer write/fill/convert-indices blits closed and immediately reopened computeEnc4 across shadow replay emitting redundant cQ barriers. Four isolated commits: (1) fbd36e74b adds zero-I/O .sidx (compileFlags, spirvSize) stage pre-filter in native/managed caches, lock-free StageBlobEntry probe memoization skipping SSD preads on uncached misses, and restricts Metal.AotPreload.1 to confirmed _aotManifestQueue/_aotStageQueue; (2) 6b1ec2d65 adds HintPreferredPointTopology for single-pass Points VS compile, extracts TryGetArchivedGraphicsPipelineFast before FlushPendingGpuWorkBeforeBlockingCompile (zero TBDR split on warm hits), and defers active-combat archive checkpoints to 90 s / 192 PSOs / 3 s quiet; (3) 562a933fe keeps computeEnc4 open across shadow replay before immediate buffer blits (keepReplayComputeEnc4 = ctx->useMetal4Commands); (4) 7a93a6182 syncs dma-core-contract.json (5eb1e8f8..., 401/317, pure LF). Preserves Hogwarts Legacy 1024 MiB TXM arena, SSBU 512 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, and 94 C-ABI exports. Verified CI runs 53053021142 (MeloNX Metal RHI checks, success incl. macOS GPU probe Phases 0-4, iOS/sim archives, .NET 10) and 53053021297 (MeloNX embedded engine, success in 15m30s, job 164279676708, build-smoke, 2/2 sim, 2/2 backing release, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
