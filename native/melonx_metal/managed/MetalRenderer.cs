@@ -715,6 +715,7 @@ internal sealed class MetalRenderer : IRenderer
             else if (_pipeline.HasPendingComputeWrite)
             {
                 deferComputeWriteSync = true;
+                flushMode = 3;
             }
             else if (_pipeline.HasPendingBufferCopy)
             {

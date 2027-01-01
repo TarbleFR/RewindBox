@@ -1931,6 +1931,7 @@ void DiscardActiveMetal4CmdsLocked(DeviceContext *ctx) {
             ctx->activeM4Slot = -1;
         }
         ctx->activeCmd4 = nil;
+        ctx->flushBeforeNextRenderPass = false;
         ResetMetal4BarrierTrackingLocked(ctx, /*clearCommitted=*/false);
     }
 #endif
@@ -3240,6 +3241,7 @@ static inline void PrepareM4RenderDrawLocked(
 rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool waitCompleted) {
     EndActiveEncodersLocked(ctx);
     ctx->urgentFlushRequested.store(false, std::memory_order_release);
+    ctx->flushBeforeNextRenderPass = false;
     if (ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire)) {
         if (ctx->pendingPreloadBlit) {
             [ctx->pendingPreloadBlit endEncoding];
@@ -10556,6 +10558,19 @@ rbx_metal_status_t rbx_metal_cmd_flush(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
     @autoreleasepool {
         std::unique_lock<std::mutex> lock(ctx->mutex);
+        if (wait_completed == 2u) {
+            if (!ctx->flushBeforeNextRenderPass) {
+                return RBX_METAL_ERR_CANCELLED;
+            }
+            ctx->flushBeforeNextRenderPass = false;
+            if (!rbx_metal::HasActiveCmdLocked(ctx) &&
+                !rbx_metal::HasPendingPreloadLocked(ctx) &&
+                ctx->inPassShadowBufHandles.empty() &&
+                ctx->dirtyFallbackTextures.empty()) {
+                return RBX_METAL_ERR_CANCELLED;
+            }
+            return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+        }
         rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
         if (st != RBX_METAL_OK) return st;
         if (wait_completed) {
@@ -10589,6 +10604,7 @@ static bool TryFastSignalSyncWithoutCmdLocked(rbx_metal::DeviceContext *ctx) {
         }
         rbx_metal::AdvanceCompletedSync(ctx->asyncState, target);
         ctx->pendingSignalSync = 0ull;
+        ctx->flushBeforeNextRenderPass = false;
         return true;
     }
 #if RBX_HAS_METAL4_SDK
@@ -10603,6 +10619,7 @@ static bool TryFastSignalSyncWithoutCmdLocked(rbx_metal::DeviceContext *ctx) {
                 }
             }
             ctx->pendingSignalSync = 0ull;
+            ctx->flushBeforeNextRenderPass = false;
             return true;
         }
     }
@@ -10624,6 +10641,7 @@ rbx_metal_status_t rbx_metal_sync_signal(
             ctx->asyncState->lastCompletedSync.store(sync_id, std::memory_order_release);
             ctx->pendingSignalSync = 0;
         }
+        ctx->flushBeforeNextRenderPass = false;
         return RBX_METAL_OK;
     }
     uint64_t waitTarget = ctx->asyncState
@@ -10655,6 +10673,27 @@ rbx_metal_status_t rbx_metal_sync_signal(
             }
             return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
         }
+    }
+    if (flush_now == 3u) {
+        if (waiterNeedFlush) {
+            if (rbx_metal::HasActiveRenderEncLocked(ctx)) {
+                ctx->urgentFlushRequested.store(true, std::memory_order_release);
+                return RBX_METAL_OK;
+            }
+            @autoreleasepool {
+                if (TryFastSignalSyncWithoutCmdLocked(ctx)) {
+                    return RBX_METAL_OK;
+                }
+                if (!rbx_metal::HasActiveCmdLocked(ctx)) {
+                    if (!rbx_metal::EnsureActiveCommandBufferLocked(ctx)) return RBX_METAL_ERR_INTERNAL;
+                }
+                return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+            }
+        }
+        if (!TryFastSignalSyncWithoutCmdLocked(ctx)) {
+            ctx->flushBeforeNextRenderPass = true;
+        }
+        return RBX_METAL_OK;
     }
     if (waiterNeedFlush) {
         if (rbx_metal::HasActiveRenderEncLocked(ctx)) {

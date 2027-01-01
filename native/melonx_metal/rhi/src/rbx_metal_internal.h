@@ -1291,6 +1291,7 @@ struct DeviceContext {
     std::atomic<uint32_t> querySlotPoolExhaustedWarnCount{0};
     std::atomic<uint32_t> compileCancelEpoch{0};
     std::atomic<bool> urgentFlushRequested{false};
+    bool flushBeforeNextRenderPass = false;
     std::unordered_set<uint64_t> archiveMissedPsoHashes;
 
     // Telemetry counters

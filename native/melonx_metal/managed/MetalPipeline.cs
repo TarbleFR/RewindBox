@@ -1504,10 +1504,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (!_renderPassActive && Volatile.Read(ref _hasPendingComputeWriteSync))
         {
             // Flush coalesced non-strict Compute+StorageWrite syncs once right before the next 3D
-            // render pass opens so 3D draws never queue behind GPU compute skinning/collision output
-            // while avoiding redundant mid-compute Metal 4 commits on back-to-back WaitForIdle calls.
-            MetalRhiNative.CmdFlush(_device, waitCompleted: 0);
-            NotifyCommandBufferCommitted();
+            // render pass opens — waitCompleted=2 commits natively ONLY if the deferred compute CB
+            // was not already committed cross-thread by rbx_metal_sync_wait or waiterNeedFlush,
+            // preventing redundant tiny Metal 4 commits and extra cQ/rQ transitions.
+            Volatile.Write(ref _hasPendingComputeWriteSync, false);
+            if (MetalRhiNative.CmdFlush(_device, waitCompleted: 2) == (int)RbxMetalStatus.Ok)
+            {
+                NotifyCommandBufferCommitted();
+            }
         }
 
         if (MetalRhiNative.CmdBeginRenderPass(_device, ref pass) == (int)RbxMetalStatus.Ok)
