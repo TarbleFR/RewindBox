@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 1013,
- "note": "RPCS3 Core 1013 = Core 1012 + Seg 55 / IPA 1009 GTA V double-wall Metal 4 GPU + CPU/SPU structural optimization and Snow MSAA resolve/blit NaN/Inf sanitization lot (15 existing canonical files, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen b49d0166a5170273 unchanged (warm PPU cache preserved), SPU codegen 40e1b9d1c67c81f8 (new \u2014 isolated ARM64 SPU cache rebuild), archive_format_version=13 bumped from 12 to rebuild RSX fragment pipelines with Relaxed+Fast math, SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF, Core 1012 328fed4 vertex readback sync fix + 3b79bc0 + 19ca56e kept): (26ad70b, MTLAPIApple.mm + MTLProgramBuffer.cpp + MTLBlit.cpp + MTLPipelineCache.h + mtl_m5_unit_test.cpp): revert Core 1012 081338a Safe+Precise regression (Seg 55 7a9f4ff7.mp4 proved Safe+Precise did not eliminate Snow Road 16x16 blocks while adding +11.6..+16 ms/f GPU: Vault 40.1 ms, Snow 51.9-58.3 ms, 2,270 frames > 33 ms) back to Relaxed+Fast SFU math on RSX fragment and floating blit CS shaders and bump archive_v13 (VS and internal conversion/typeless/resolve/present/tile shaders stay Safe+Precise); (b956bfa, MTLM4Shaders.h + MTLBlit.cpp): sanitize non-finite IEEE-754 values (exponent mask 0x7F800000u, fast-math-immune select(c, 0, bad)) in m4_color_resolve, m4_color_unresolve, blit_cs_nearest/linear, and blit_nearest/linear (bit-exact on all finite pixels); (7211e03+a6ec7f6, MTLCommandContext.h/.cpp + MTLTransferPass.cpp + MTLGSRender.h/.cpp + MTLDraw.cpp + mtl_m4_unit_test.cpp): coalesce render attachment and initial FS/VS texture barriers in begin_render(), batch use_render_textures() per draw in bind_textures_cached(), and coalesce transfer/present barriers (cutting ~150-220 q_bar/f); (73c5b88, SPULLVMRecompiler.cpp): revert stagnant 25c6620 multi-block LoopInfo store sinker (0 FPS gain across 3 IPAs, -424 lines) while preserving all 13160a7 bb_to_info null guards and a9ac4b2; (34b468f, SPULLVMRecompiler.cpp): run run_transforms(f) + ARM64 lowering + CFG-preserving EarlyCSE+DSE+ADCE before widened bounded __spu-cx inlining (<=10 BB / <=128 insts / combined <=640 / max 96), fixing the bug where spu_fm/spu_fma pseudo-intrinsics failed !isIntrinsic() and blocked 100% of FP helper inlining; (bcb26f2+a6ec7f6, SPUARM64Lowering.h + SPULLVMRecompiler.cpp): add bit-exact fold_word_lane_reversals() converting single-owner <4 x float>/<4 x i32>/<4 x i1> SIMD DAGs between LQD and STQD from 16B TBL1 to 1-cycle 4-wide REV32 / llvm.bswap.v4i32 with zero constant register. Compilation & verification: reuses MoltenVK dep 52107629429 (source 5aba309c, libMoltenVK.a d19d3a42, host bridge f1adbcca), RPCS3 Metal renderer checks run 53153483812 (success, 14/14, 944190/944190 unit checks), Private IPA artifact protection run 53153483796 (success), RPCS3 Core run 53153483900 (source 3bffcc907, job 164597740854, 22/22 executed steps success, 1 skipped, build-only; hostTests: not-run; ABI 30 / 92 exports identical; 139/139 markers; PPU=b49d0166a5170273 SPU=40e1b9d1c67c81f8). non mesur\u00e9 sur iPhone.",
+ "build": 1014,
+ "note": "RPCS3 Core 1014 = Core 1013 + Seg 56 / IPA 1010 GTA V double-wall Cell SPU+PPU LLVM ARM64 + Metal 4 GPU AGX constant-preloader & dynamic copy caching structural lot (11 existing canonical files, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen 27a404199792e041 (new \u2014 isolated ARM64 PPU cache rebuild), SPU codegen 33cbc454db97af1d (new \u2014 isolated ARM64 SPU cache rebuild), archive_format_version=14 bumped from 13 to rebuild VS/FS pipelines with constant-0 offsets and without draw_params_payload, SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF, all Core 1013 wins preserved intact): (0293649+9c37384, SPULLVMRecompiler.cpp): vectorize FREST, FRSQEST, FI->spu_re, and FI->spu_rsqrte LUTs via bit-exact ARM64 NEON tbl4+tbx4 (0 memory loads, 0 scalar umov/ins transfers); (d9186e7, SPULLVMRecompiler.cpp): allow non-tail PreserveAll/PreserveMost helpers (m_test_state, m_spu_memcpy_pa, cold DMA/channel) inside inlined __spu-cx chunks, run 2 bottom-up passes (<=12 BB, <=160 insts, combined <=768, 6 sites/caller, max 128), and add LICM+DSE to fpm_arm64_post; (d75619d+9c37384, SPUARM64Lowering.h): extend fold_word_lane_reversals() to closed cross-BB connected components with loop-carried PHINodes, constant-lane ExtractElement sinks (k->3-k), and multi-rev_out sinks (RPO SSA reconstruction, dropAllReferences cyclic PHI cleanup); (7434745, PPUThread.cpp + CMakeLists.txt): wire ARM64 byte/table/word-lane REV32 lowering pre-inline and post-opt + fpm_arm64_post (LICM/EarlyCSE/InstCombine/DSE/ADCE) into PPU LLVM Extended, track lowering headers in NEOSTATION_PPU_CODEGEN_SOURCE, and widen is_inline_safe_ppu to 2 bottom-up passes (<=8 BB, <=96 insts, combined <=512, 6 sites); (d0db6c2+5c1c9f4, MTLVertexProgram.cpp + MTLFragmentProgram.cpp + MTLPipelineCache.h + mtl_m5_unit_test.cpp): specialize all 6 always-zero per-draw ring offsets (vs_context_offset, xform_constants_offset, _fs_constants_offset, _fs_context_offset, _fs_texture_base_index, _fs_stipple_pattern_array_offset) to compile-time 0u, eliminate 16B/vertex flat uvec4 draw_params_payload varying and 4 VS DRAM loads to unlock AGX constant preloading, bump archive_v14; (9aaaa19, MTLTexture.h + MTLTextureCache.h/.cpp): stamp single-source copies (src_uid, write_generation, rect, format, layout; cleared on mark_modified) to skip unchanged update_image_contents() and pool up to 16 do_not_cache cyclic FBO views with ref-counted in-draw reuse, keeping active TBDR passes open. Compilation & verification: reuses MoltenVK dep 52107629429 (source 5aba309c, libMoltenVK.a d19d3a42, host bridge f1adbcca), RPCS3 Metal renderer checks run 53202678355 (success, 14/14, shader stack + offline iOS MSL + iOS 26 SDK compile + 944190 M4 + 140 M5 unit checks + Metal 4 GPU probe), Private IPA artifact protection run 53202678366 (success), RPCS3 Core run 53202678468 (source fc5010095, job 164753185713, 22/22 executed steps success, 1 skipped, build-only; hostTests: not-run; ABI 30 / 92 exports identical; 139/139 markers; PPU=27a404199792e041 SPU=33cbc454db97af1d). non mesur\u00e9 sur iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,13 +19,13 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 1013 source closure and the native dependency",
+    "Authenticate the Core 1014 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 1013",
-    "Verify the actual binary and write its Core 1013 identity",
+    "Compile and link the actual iPhone Core 1014",
+    "Verify the actual binary and write its Core 1014 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 1013 without an application delivery",
+    "Upload the verified Core 1014 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
@@ -33,31 +33,31 @@
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "3bffcc907f76f9d9452e1cdbee7a641e0e9d520f",
-   "run": 53153483900,
+   "source": "fc50100957bd701fe31e82298d4d966aaacae170",
+   "run": 53202678468,
    "attempt": 1,
-   "job": 164597740854,
-   "artifact": 18407012846,
-   "name": "RPCS3Core-1013-3bffcc907f76f9d9452e1cdbee7a641e0e9d520f",
-   "bytes": 31727509,
-   "sha256": "6d301fd84298b8ea50ed0fe5a5a4b8f2080e0171160511910e88f74480534025",
-   "expiresAt": "2027-01-31T14:48:56Z"
+   "job": 164753185713,
+   "artifact": 18427760016,
+   "name": "RPCS3Core-1014-fc50100957bd701fe31e82298d4d966aaacae170",
+   "bytes": 31743681,
+   "sha256": "3a070239b9644787880fdcc98b1b58d26b35ed014f56f8f07b9e197e8b45b5b8",
+   "expiresAt": "2027-01-31T21:37:29Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core1013",
-  "dylibBytes": 83594904,
-  "dylibSha256": "ba9ac78fc6fc6173b2cd8eb48a4318d5497c7f8569b9966a08c3e91140c7dba0",
-  "identitySha256": "a5a3fdedc06e8d1a5779c8a53823bf3e1b71fd94f2c6a591df093124e46a3231",
+  "type": "rpcs3-ios-core1014",
+  "dylibBytes": 83596392,
+  "dylibSha256": "7a6caa137e3e9c85921d4cdcc6de7192f2c7e1f5842fdc11960c4bcd7871e22a",
+  "identitySha256": "6d6b9c36a0f47a61666b30baa0d9f7cc4617eb192d55db4b9e42fdd9a112103e",
   "proofMember": "core610-proof.json",
-  "proofSha256": "e1f33d01d7f5b758e09d24324d168d5566d0b997c350649745c600b5dd61f44b",
-  "payloadFingerprint": "e1ee29b2470f96f67cc742a077d508df1bd6ee585740c27d5ba1d218a80ef2f0"
+  "proofSha256": "e38d3eae8df64721f516cb3b9c7ca00433f45841e99dab730e4d8c638a50ab1c",
+  "payloadFingerprint": "0091e1390eb61ab0549ecbd2264a636fa49637f04e23b905e31d9b73e573fadb"
  },
  "canonical": {
-  "patchSha256": "1b05400265ccd2a4b39123b7713bbd4b42b4442d1380d533afb66096fc914332",
+  "patchSha256": "f7ae533ce2ffb76d718b52aeca2d8eee4b84a3362dff0946be4052be16866895",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -163,8 +163,8 @@
   "count": 92
  },
  "codegen": {
-  "PPU": "b49d0166a5170273",
-  "SPU": "40e1b9d1c67c81f8"
+  "PPU": "27a404199792e041",
+  "SPU": "33cbc454db97af1d"
  },
  "host": {
   "path": "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm",
@@ -317,9 +317,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "5f07773bc07dcdaeeff087cc92c5547e55e3f82b",
-  "run": 53133987709,
-  "artifact": 18399088228,
-  "payloadFingerprint": "11e45e9af11b4ae74ecac78825534b6cacba7d11523c89b8bdc35d2236699c10"
+  "source": "3bffcc907f76f9d9452e1cdbee7a641e0e9d520f",
+  "run": 53153483900,
+  "artifact": 18407012846,
+  "payloadFingerprint": "e1ee29b2470f96f67cc742a077d508df1bd6ee585740c27d5ba1d218a80ef2f0"
  }
 }
