@@ -259,6 +259,8 @@ class FileProvider extends ChangeNotifier {
     'wbfs',
     'gcm',
     'rpx',
+    'psvita',
+    'vpk',
   };
 
   /// Strips a ROM filename's extension using the same multi-stage logic

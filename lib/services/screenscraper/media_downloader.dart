@@ -11,6 +11,7 @@ import 'media_placeholder.dart';
 import 'media_resolver.dart';
 import 'screenscraper_client.dart';
 import '../nintendo_eshop_catalogue.dart';
+import '../vita_media_catalogue.dart';
 
 /// Media asset downloader for ScreenScraper.
 ///
@@ -66,6 +67,7 @@ class ScreenscraperMediaDownloader {
     String userDataDir, {
     required String mediaType,
     bool forceOverwrite = false,
+    bool isUpgradeable = false,
     int? maxDailyRequests,
     String? systemFolder,
     ScreenscraperMediaVariants? variants,
@@ -80,10 +82,10 @@ class ScreenscraperMediaDownloader {
         final validExisting = await isValidMediaFile(File(existingPath), mediaType);
         if (validExisting && !forceOverwrite) {
           // Content already present is kept, unless it is an imported
-          // console icon or, when the choices changed, a ScreenScraper
-          // picture of another variant than the best one for them.
-          final placeholder =
-              systemFolder != null && ScrapeMediaPlaceholder.isPlaceholder(systemFolder, mediaType, existingPath);
+          // console icon, a local Vita sce_sys fallback being upgraded by
+          // online art, or a ScreenScraper picture of another variant.
+          final placeholder = isUpgradeable ||
+              (systemFolder != null && ScrapeMediaPlaceholder.isPlaceholder(systemFolder, mediaType, existingPath));
           final otherVariant = !placeholder && variants != null && await variants.isOtherVariant(existingPath);
           if (!placeholder && !otherVariant) {
             if (existingPath == fullPath) await _removeCompetingImageVariants(fullPath);
@@ -100,12 +102,20 @@ class ScreenscraperMediaDownloader {
       }
 
       final uri = Uri.parse(url);
-      // Pictures from Nintendo's catalogues and the publisher entries are
-      // fetched directly, never through ScreenScraper's client and quota.
-      final publisherMedia = uri.scheme == 'https' &&
+      // Pictures and preview videos from Nintendo's eShop catalogues and the
+      // free legal PS Vita fallback sources are fetched directly, never through
+      // ScreenScraper's client and quota.
+      final nintendoMedia =
+          uri.scheme == 'https' &&
           NintendoEshopCatalogue.pictureHosts.contains(uri.host);
-      final response = publisherMedia
+      final vitaCatalogueMedia = VitaMediaCatalogue.isDirectMediaUri(uri);
+      final response = nintendoMedia
           ? await NintendoEshopCatalogue.fetchPicture(uri)
+          : vitaCatalogueMedia
+          ? await VitaMediaCatalogue.fetchMedia(
+              uri,
+              isVideo: mediaType == 'video',
+            )
           : await ScreenscraperClient.httpGetWithRetry(
               uri,
               timeout: const Duration(seconds: 60),
@@ -319,6 +329,7 @@ class ScreenscraperMediaDownloader {
     bool forceOverwrite = false,
     int? maxDailyRequests,
     Set<String> protectedTypes = const {},
+    Set<String> upgradeableTypes = const {},
     bool replaceOtherVariants = false,
   }) async {
     final mediaTypes = expandMediaTypes(
@@ -418,6 +429,7 @@ class ScreenscraperMediaDownloader {
             userDataDir,
             mediaType: task['mediaType'] as String,
             forceOverwrite: forceOverwrite,
+            isUpgradeable: upgradeableTypes.contains(task['mediaType'] as String),
             maxDailyRequests: maxDailyRequests,
             systemFolder: systemFolder,
             variants: task['variants'] as ScreenscraperMediaVariants?,

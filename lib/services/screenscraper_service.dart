@@ -27,6 +27,8 @@ import 'screenscraper/game_id_media_fallback.dart';
 import 'screenscraper/screenscraper_exceptions.dart';
 import 'switch2_export_content.dart';
 import 'switch2_publisher_catalogue.dart';
+import 'vita_local_media_service.dart';
+import 'vita_media_catalogue.dart';
 import '../providers/scraping_provider.dart';
 import '../l10n/app_locale.dart';
 import '../widgets/scraping_summary_dialog.dart';
@@ -409,6 +411,7 @@ class ScreenScraperService {
     String? gameName,
     String? serialNumber,
     List<String?> alternativeNames = const [],
+    bool useTitleSearch = false,
   }) async {
     try {
       final credentials = _cachedCredentials ?? await getSavedCredentials();
@@ -429,19 +432,23 @@ class ScreenScraperService {
         } catch (_) {}
       }
 
-      // Switch 2 exports use ScreenScraper's game-name search. The NPDM
-      // filename and hash describe the export, not a ROM in its catalogue.
+      // Switch 2 exports (and explicit title-search fallbacks such as PS Vita)
+      // use ScreenScraper's game-name search (`jeuRecherche.php`).
       final isSwitch2 = targetAppSystemId == 'switch2';
+      final isTitleSearch = isSwitch2 || useTitleSearch;
       if (isSwitch2 && Switch2ExportContent.isGenericTitle(gameName)) {
         _log.w('Scraper: Switch 2 row without a title is not looked up');
         return null;
       }
-      final cleanRomName = isSwitch2
-          ? gameName!.trim()
+      final cleanRomName = isTitleSearch
+          ? (gameName ?? bareTitleOf(romName)).trim()
           : await ScreenscraperRomHasher.getCleanRomName(
               gameName ?? romName,
               targetAppSystemId,
             );
+      if (isTitleSearch && cleanRomName.isEmpty) {
+        return null;
+      }
 
       final queryParameters = <String, String>{
         'devid': _devId,
@@ -450,7 +457,7 @@ class ScreenScraperService {
         'output': 'json',
         'ssid': credentials['username'] ?? '',
         'sspassword': credentials['password'] ?? '',
-        if (isSwitch2) ...{
+        if (isTitleSearch) ...{
           'systemeid': systemId,
           'recherche': cleanRomName,
         } else
@@ -466,11 +473,11 @@ class ScreenScraperService {
         queryParameters['langue'] = preferredLanguage;
       }
 
-      if (!isSwitch2 && md5 != null && md5.isNotEmpty) {
+      if (!isTitleSearch && md5 != null && md5.isNotEmpty) {
         queryParameters['md5'] = md5;
       }
 
-      final endpoint = isSwitch2 ? 'jeuRecherche.php' : 'jeuInfos.php';
+      final endpoint = isTitleSearch ? 'jeuRecherche.php' : 'jeuInfos.php';
       final url = Uri.parse('$_baseUrl/$endpoint')
           .replace(queryParameters: queryParameters);
 
@@ -484,10 +491,10 @@ class ScreenScraperService {
         final data = json.decode(response.body);
         if (data['header']['success'].toString() == 'true') {
           final results = data['response'];
-          final gameInfo = isSwitch2
+          final gameInfo = isTitleSearch
               ? findSwitch2GameByName(results['jeux'], [cleanRomName, ...alternativeNames])
               : results['jeu'];
-          if (isSwitch2 && gameInfo == null) return null;
+          if (isTitleSearch && gameInfo == null) return null;
           return {
             'gameInfo': gameInfo,
             'userInfo': results['ssuser'],
@@ -705,6 +712,7 @@ class ScreenScraperService {
 
   static Future<bool> canScrapeGame(String? systemId, String? programId) async =>
       (systemId == 'switch2' && Switch2PublisherCatalogue.title(programId) != null) ||
+      (systemId == 'vita' && await GameBoxPreferences.scrapeExtraSources()) ||
       await hasSavedCredentials();
 
   static Map<String, dynamic>? _switch2PublisherGame(String romPath, String? programId) =>
@@ -713,6 +721,24 @@ class ScreenScraperService {
   /// Systems whose games Nintendo's eShop catalogues can describe.
   static bool hasNintendoCatalogue(String appSystemId) =>
       appSystemId == 'switch2' || appSystemId == 'switch';
+
+  /// Systems whose missing media/metadata the free legal PS Vita fallback
+  /// sources ([VitaMediaCatalogue] + [VitaLocalMediaService]) can complete.
+  static bool hasVitaCatalogue(String appSystemId) => appSystemId == 'vita';
+
+  static Future<bool> _isLocalVitaFanartUpgradeable({
+    required bool isVita,
+    required String filename,
+    required String? vitaTitleId,
+  }) async {
+    if (!isVita || vitaTitleId == null || vitaTitleId.isEmpty) return false;
+    final existing = await VitaLocalMediaService.findExistingFanart(filename);
+    if (existing == null) return false;
+    return VitaLocalMediaService.isCopiedFromLocalSceSys(
+      existing.path,
+      vitaTitleId,
+    );
+  }
 
   /// What Nintendo says of a Switch 2 export or a Switch game, in the shape of
   /// a ScreenScraper `jeu`, or null (docs/s2arm-switch2-library.md, Scraping).
@@ -781,6 +807,7 @@ class ScreenScraperService {
     required List<String> mediaTypes,
     required bool fillMetadata,
     bool forceOverwrite = false,
+    Set<String> upgradeableTypes = const {},
     String? folderFallbackName,
     String system = 'switch2',
     String? systemFolder,
@@ -821,6 +848,7 @@ class ScreenScraperService {
       preferredLanguage: preferredLanguage,
       allowedMediaTypes: mediaTypes,
       forceOverwrite: forceOverwrite,
+      upgradeableTypes: upgradeableTypes,
       shouldCancel: shouldCancel,
       onProgress: onProgress,
     );
@@ -832,6 +860,7 @@ class ScreenScraperService {
   static Future<Set<String>> _ensureVirtualMediaByGameId({
     required bool isMeloNxVirtual,
     required bool isRpcs3Virtual,
+    bool isVita = false,
     required Map<String, dynamic> gameInfo,
     required int screenScraperSystemId,
     required String systemFolder,
@@ -851,7 +880,7 @@ class ScreenScraperService {
         (value) => value.toString(),
       ),
     };
-    if (!isMeloNxVirtual && !isRpcs3Virtual) return successfulTypes;
+    if (!isMeloNxVirtual && !isRpcs3Virtual && !isVita) return successfulTypes;
 
     final credentials = await getSavedCredentials();
     final gameId = gameInfo['id']?.toString() ?? '';
@@ -875,6 +904,8 @@ class ScreenScraperService {
           sourceMedias: sourceMedias,
           debugFileName: isRpcs3Virtual
               ? 'rpcs3_scraper_media_debug.txt'
+              : isVita
+              ? 'vita_scraper_media_debug.txt'
               : 'melonx_scraper_media_debug.txt',
           maxDailyRequests: maxDailyRequests,
           keepExisting: keepExisting,
@@ -924,9 +955,12 @@ class ScreenScraperService {
     try {
       onProgress?.call(AppLocale.checkingCredentials, 0.05);
       final isSwitch2 = appSystemId == 'switch2';
+      final isVita = appSystemId == 'vita' || systemFolder == 'vita';
       final publisher = isSwitch2 ? _switch2PublisherGame(romPath, serialNumber) : null;
+      final extraSources = await GameBoxPreferences.scrapeExtraSources();
+      final vitaCatalogueEnabled = hasVitaCatalogue(appSystemId) && extraSources;
       final hasCredentials = await hasSavedCredentials();
-      if (!hasCredentials && publisher == null) {
+      if (!hasCredentials && publisher == null && !vitaCatalogueEnabled) {
         return {'success': false, 'message': AppLocale.scrapeNoCredentials};
       }
 
@@ -941,7 +975,7 @@ class ScreenScraperService {
         }
       }
 
-      if (screenScraperSystemId == null && publisher == null) {
+      if (screenScraperSystemId == null && publisher == null && !vitaCatalogueEnabled) {
         return {'success': false, 'message': AppLocale.scrapeSystemNotMapped};
       }
 
@@ -951,12 +985,30 @@ class ScreenScraperService {
       final isMeloNxVirtual = lowerRomPath.startsWith('melonx://');
       final isRpcs3Virtual = lowerRomPath.startsWith('rpcs3-library://');
       var effectiveGameName = gameName;
+      final vitaTitleId = isVita
+          ? await VitaLocalMediaService.resolveTitleId(
+              existingTitleId: serialNumber,
+              filename: romName,
+              romPath: romPath,
+            )
+          : null;
+      if (isVita) {
+        final bareVitaTitle = VitaMediaCatalogue.cleanSearchTitle(
+          (effectiveGameName?.trim().isNotEmpty ?? false)
+              ? effectiveGameName!
+              : romName,
+        );
+        if (bareVitaTitle.isNotEmpty) {
+          effectiveGameName = bareVitaTitle;
+        }
+      }
       final preferredLanguage = (await getSavedCredentials())?['preferred_language']?.toString() ??
-          (isSwitch2 ? WidgetsBinding.instance.platformDispatcher.locale.languageCode : 'en');
+          ((isSwitch2 || isVita)
+              ? WidgetsBinding.instance.platformDispatcher.locale.languageCode
+              : 'en');
       // Nintendo's catalogues, asked at most once per scrape, with the other
       // sources (docs/s2arm-switch2-library.md, Scraping).
-      final nintendoSources =
-          hasNintendoCatalogue(appSystemId) && await GameBoxPreferences.scrapeExtraSources();
+      final nintendoSources = hasNintendoCatalogue(appSystemId) && extraSources;
       Map<String, dynamic>? nintendo = publisher;
       var nintendoAsked = publisher != null || !nintendoSources;
       Future<Map<String, dynamic>?> nintendoGame() async {
@@ -1010,7 +1062,7 @@ class ScreenScraperService {
       int attempts = 0;
       while (screenScraperSystemId != null &&
           (!isSwitch2 || effectiveGameName != null) &&
-          attempts < (isSwitch2 ? 1 : 3)) {
+          attempts < ((isSwitch2 || isVita) ? 1 : 3)) {
         if (attempts > 0) await Future.delayed(const Duration(seconds: 2));
         gameInfoResult = await fetchGameInfo(
           screenScraperSystemId.toString(),
@@ -1021,14 +1073,48 @@ class ScreenScraperService {
               (systemFolder == 'android' ||
                   isMeloNxVirtual ||
                   isRpcs3Virtual ||
-                  isSwitch2)
+                  isSwitch2 ||
+                  isVita)
               ? effectiveGameName
               : null,
-          serialNumber: isRpcs3Virtual ? serialNumber : null,
+          serialNumber: isRpcs3Virtual
+              ? serialNumber
+              : isVita
+              ? vitaTitleId
+              : null,
           alternativeNames: [officialTitle],
         );
         if (gameInfoResult != null && gameInfoResult['gameInfo'] != null) break;
         attempts++;
+      }
+
+      if ((gameInfoResult == null || gameInfoResult['gameInfo'] == null) &&
+          screenScraperSystemId != null &&
+          isVita &&
+          (vitaTitleId?.isNotEmpty ?? false) &&
+          (effectiveGameName?.isNotEmpty ?? false)) {
+        gameInfoResult = await fetchGameInfo(
+          screenScraperSystemId.toString(),
+          romName,
+          appSystemId: appSystemId,
+          maxDailyRequests: 0,
+          gameName: effectiveGameName,
+          serialNumber: null,
+        );
+      }
+
+      if ((gameInfoResult == null || gameInfoResult['gameInfo'] == null) &&
+          screenScraperSystemId != null &&
+          isVita &&
+          (effectiveGameName?.isNotEmpty ?? false)) {
+        gameInfoResult = await fetchGameInfo(
+          screenScraperSystemId.toString(),
+          romName,
+          appSystemId: appSystemId,
+          maxDailyRequests: 0,
+          gameName: effectiveGameName,
+          useTitleSearch: true,
+        );
       }
 
       if ((gameInfoResult == null || gameInfoResult['gameInfo'] == null) &&
@@ -1089,11 +1175,58 @@ class ScreenScraperService {
             'message': fallback.useful ? AppLocale.scrapeSuccessful : AppLocale.scrapeMediaDownloadsFailed,
           };
         }
+        if (isVita) {
+          final upgradeableFanart = await _isLocalVitaFanartUpgradeable(
+            isVita: isVita,
+            filename: filename,
+            vitaTitleId: vitaTitleId,
+          );
+          var useful = false;
+          if (vitaCatalogueEnabled) {
+            final vitaSource = await VitaMediaCatalogue.gameInfo(
+              title: effectiveGameName ?? romName,
+              titleId: vitaTitleId,
+              language: preferredLanguage,
+              neededMediaTypes: ScreenscraperMediaDownloader.expandMediaTypes(
+                allowedMediaTypes,
+              ).toSet(),
+              needMetadata: saveMetadata,
+            );
+            if (vitaSource != null) {
+              onProgress?.call(AppLocale.downloadingImages, 0.2);
+              final fallback = await _fillSwitch2FromPublisher(
+                vitaSource,
+                filename: filename,
+                romPath: romPath,
+                mediaTypes: allowedMediaTypes,
+                fillMetadata: saveMetadata,
+                forceOverwrite: forceOverwrite,
+                upgradeableTypes: upgradeableFanart ? const {'fanart'} : const {},
+                system: appSystemId,
+                systemFolder: systemFolder,
+                preferredLanguage: preferredLanguage,
+                onProgress: (p) =>
+                    onProgress?.call(AppLocale.downloadingImages, 0.2 + (p * 0.8)),
+              );
+              useful = fallback.useful;
+            }
+          }
+          if (allowedMediaTypes.contains('fanart') && vitaTitleId != null) {
+            final extracted = await VitaLocalMediaService.ensureLocalFanart(
+              titleId: vitaTitleId,
+              romName: filename,
+            );
+            useful = useful || extracted;
+          }
+          if (useful) {
+            return {'success': true, 'message': AppLocale.scrapeSuccessful};
+          }
+        }
         return {'success': false, 'message': AppLocale.scrapeGameNotFound};
       }
 
       final gameInfo = gameInfoResult['gameInfo'] as Map<String, dynamic>;
-
+      String? resolvedScrapedTitle;
       if (saveMetadata) {
         final metadata = await _mapGameInfoToMetadata(
           filename,
@@ -1104,6 +1237,7 @@ class ScreenScraperService {
         if (isSwitch2 && metadata['real_name'] == filename) {
           metadata['real_name'] = effectiveGameName;
         }
+        resolvedScrapedTitle = metadata['real_name']?.toString();
         await _saveGameMetadata(metadata, appSystemId, isFullyScraped: true);
       }
 
@@ -1113,6 +1247,11 @@ class ScreenScraperService {
         return {'success': true, 'message': AppLocale.scrapeSuccessful};
       }
 
+      final localVitaFanartUpgradeable = await _isLocalVitaFanartUpgradeable(
+        isVita: isVita,
+        filename: filename,
+        vitaTitleId: vitaTitleId,
+      );
       final medias = gameInfo['medias'] as List<dynamic>? ?? [];
       final downloadResult =
           await ScreenscraperMediaDownloader.downloadGameMedia(
@@ -1124,16 +1263,22 @@ class ScreenScraperService {
             preferredLanguage: preferredLanguage,
             allowedMediaTypes: allowedMediaTypes,
             forceOverwrite: forceOverwrite || isMeloNxVirtual || isRpcs3Virtual,
+            upgradeableTypes: localVitaFanartUpgradeable
+                ? const {'fanart'}
+                : const {},
             maxDailyRequests: null,
             onProgress: (p) =>
                 onProgress?.call(AppLocale.downloadingImages, 0.2 + (p * 0.8)),
           );
 
       var mediaSuccess = downloadResult['success'] == true;
-      if (screenScraperSystemId != null && (isMeloNxVirtual || isRpcs3Virtual)) {
+      final available = _downloadedOrExistingMedia(downloadResult);
+      if (screenScraperSystemId != null &&
+          (isMeloNxVirtual || isRpcs3Virtual || isVita)) {
         final successfulTypes = await _ensureVirtualMediaByGameId(
           isMeloNxVirtual: isMeloNxVirtual,
           isRpcs3Virtual: isRpcs3Virtual,
+          isVita: isVita,
           gameInfo: gameInfo,
           screenScraperSystemId: screenScraperSystemId,
           systemFolder: systemFolder,
@@ -1143,14 +1288,32 @@ class ScreenScraperService {
           downloadResult: downloadResult,
           sourceMedias: medias,
           maxDailyRequests: null,
+          keepExisting: isVita && !forceOverwrite,
         );
-        mediaSuccess = _hasUsefulVirtualMedia(
-          allowedMediaTypes,
-          successfulTypes,
-        );
+        available.addAll(successfulTypes);
+        if (isMeloNxVirtual || isRpcs3Virtual) {
+          mediaSuccess = _hasUsefulVirtualMedia(
+            allowedMediaTypes,
+            successfulTypes,
+          );
+        } else if (successfulTypes.isNotEmpty) {
+          mediaSuccess = true;
+        }
       }
-      // What ScreenScraper lacks, from the publisher entry or Nintendo.
-      final available = _downloadedOrExistingMedia(downloadResult);
+      // If the PS Vita fanart on disk is still only the local sce_sys copy,
+      // allow free online HD sources (PlayStation Store / Steam) to upgrade it.
+      final stillLocalVitaFanart =
+          localVitaFanartUpgradeable &&
+          await _isLocalVitaFanartUpgradeable(
+            isVita: isVita,
+            filename: filename,
+            vitaTitleId: vitaTitleId,
+          );
+      if (stillLocalVitaFanart) {
+        available.remove('fanart');
+      }
+      // What ScreenScraper lacks, from the publisher entry, Nintendo or PS Vita
+      // free legal sources.
       final missing = ScreenscraperMediaDownloader.expandMediaTypes(allowedMediaTypes)
           .where((type) => !available.contains(type))
           .toList();
@@ -1171,6 +1334,39 @@ class ScreenScraperService {
           preferredLanguage: preferredLanguage,
         );
         mediaSuccess = mediaSuccess || fallback.useful;
+      }
+      if (isVita &&
+          vitaCatalogueEnabled &&
+          missing.any(VitaMediaCatalogue.mediaTypes.contains)) {
+        final vitaSource = await VitaMediaCatalogue.gameInfo(
+          title: resolvedScrapedTitle ?? effectiveGameName ?? romName,
+          titleId: vitaTitleId,
+          language: preferredLanguage,
+          neededMediaTypes: missing.toSet(),
+          needMetadata: false,
+        );
+        if (vitaSource != null) {
+          final fallback = await _fillSwitch2FromPublisher(
+            vitaSource,
+            filename: filename,
+            romPath: romPath,
+            mediaTypes: missing,
+            fillMetadata: false,
+            forceOverwrite: forceOverwrite,
+            upgradeableTypes: stillLocalVitaFanart ? const {'fanart'} : const {},
+            system: appSystemId,
+            systemFolder: systemFolder,
+            preferredLanguage: preferredLanguage,
+          );
+          mediaSuccess = mediaSuccess || fallback.useful;
+        }
+      }
+      if (isVita && allowedMediaTypes.contains('fanart') && vitaTitleId != null) {
+        final extracted = await VitaLocalMediaService.ensureLocalFanart(
+          titleId: vitaTitleId,
+          romName: filename,
+        );
+        mediaSuccess = mediaSuccess || extracted;
       }
 
       return {
@@ -1662,6 +1858,17 @@ class ScreenScraperService {
       final isMeloNxVirtual = lowerRomPath.startsWith('melonx://');
       final isRpcs3Virtual = lowerRomPath.startsWith('rpcs3-library://');
       final isSwitch2 = appSystemId == 'switch2';
+      final isVita = appSystemId == 'vita' || systemFolder == 'vita';
+      final isVitaStub =
+          lowerRomPath.endsWith('.psvita') ||
+          filename.toLowerCase().endsWith('.psvita');
+      final vitaTitleId = isVita
+          ? await VitaLocalMediaService.resolveTitleId(
+              existingTitleId: titleId,
+              filename: filename,
+              romPath: romPath,
+            )
+          : null;
       final nacpTitle = isSwitch2
           ? Switch2ExportContent.authoritativeTitle(
               romPath,
@@ -1679,6 +1886,16 @@ class ScreenScraperService {
                 fallback: titleName,
               ))
           : titleName;
+      if (isVita) {
+        final bareVitaTitle = VitaMediaCatalogue.cleanSearchTitle(
+          (effectiveTitleName?.trim().isNotEmpty ?? false)
+              ? effectiveTitleName!
+              : filename,
+        );
+        if (bareVitaTitle.isNotEmpty) {
+          effectiveTitleName = bareVitaTitle;
+        }
+      }
       if (isRpcs3Virtual &&
           !shouldRetryRpcs3ByNameForTesting(effectiveTitleName, titleId) &&
           (titleId?.isNotEmpty ?? false)) {
@@ -1687,7 +1904,7 @@ class ScreenScraperService {
             effectiveTitleName;
       }
       final displayName =
-          (isMeloNxVirtual || isRpcs3Virtual || isSwitch2) &&
+          (isMeloNxVirtual || isRpcs3Virtual || isSwitch2 || isVita) &&
               (effectiveTitleName?.trim().isNotEmpty ?? false)
           ? effectiveTitleName!.trim()
           : filename;
@@ -1822,9 +2039,13 @@ class ScreenScraperService {
         return {'success': false, 'cancelled': false, 'requests': 0};
       }
 
-      var matchedBy = isRpcs3Virtual && (titleId?.isNotEmpty ?? false)
+      var matchedBy =
+          ((isRpcs3Virtual && (titleId?.isNotEmpty ?? false)) ||
+                  (isVita && (vitaTitleId?.isNotEmpty ?? false)))
           ? GameBoxMatch.serial
-          : isSwitch2 ? GameBoxMatch.title : GameBoxMatch.fileName;
+          : isSwitch2
+          ? GameBoxMatch.title
+          : GameBoxMatch.fileName;
       final gameResult = await fetchGameInfo(
         screenscraperSystemId.toString(),
         filename,
@@ -1834,14 +2055,52 @@ class ScreenScraperService {
             (systemFolder == 'android' ||
                   isMeloNxVirtual ||
                   isRpcs3Virtual ||
-                  isSwitch2)
+                  isSwitch2 ||
+                  isVita)
             ? effectiveTitleName
             : null,
-        serialNumber: isRpcs3Virtual ? titleId : null,
+        serialNumber: isRpcs3Virtual
+            ? titleId
+            : isVita
+            ? vitaTitleId
+            : null,
         alternativeNames: [officialTitle],
       );
       var gameInfo = gameResult?['gameInfo'];
       int requestsMade = 1;
+
+      if (gameInfo == null &&
+          isVita &&
+          (vitaTitleId?.isNotEmpty ?? false) &&
+          (effectiveTitleName?.isNotEmpty ?? false)) {
+        final nameResult = await fetchGameInfo(
+          screenscraperSystemId.toString(),
+          filename,
+          appSystemId: appSystemId,
+          maxDailyRequests: maxDailyRequests,
+          gameName: effectiveTitleName,
+          serialNumber: null,
+        );
+        gameInfo = nameResult?['gameInfo'];
+        matchedBy = GameBoxMatch.title;
+        requestsMade++;
+      }
+
+      if (gameInfo == null &&
+          isVita &&
+          (effectiveTitleName?.isNotEmpty ?? false)) {
+        final searchResult = await fetchGameInfo(
+          screenscraperSystemId.toString(),
+          filename,
+          appSystemId: appSystemId,
+          maxDailyRequests: maxDailyRequests,
+          gameName: effectiveTitleName,
+          useTitleSearch: true,
+        );
+        gameInfo = searchResult?['gameInfo'];
+        matchedBy = GameBoxMatch.title;
+        requestsMade++;
+      }
 
       if (gameInfo == null &&
           isSwitch2 &&
@@ -1900,11 +2159,13 @@ class ScreenScraperService {
         return {'success': false, 'cancelled': true, 'requests': requestsMade};
       }
       final romFile = File(romPath);
-      // Switch 2 rows are `.../base/exefs/main.npdm`: neither the file name
-      // ("main") nor an MD5 of the NPDM identifies the game, only its title.
+      // Switch 2 rows are `.../base/exefs/main.npdm` and PS Vita `.psvita` rows
+      // are 10-byte Title ID stubs: neither filename nor stub MD5 identifies a
+      // ROM in ScreenScraper's catalogue.
       if (gameInfo == null &&
           systemFolder != 'android' &&
           !isSwitch2 &&
+          !isVitaStub &&
           romFile.existsSync()) {
         final size = romFile.lengthSync();
         if (size <= batchMd5Limit) {
@@ -1973,6 +2234,75 @@ class ScreenScraperService {
         };
       }
 
+      if (gameInfo == null && isVita) {
+        final enabledMedia = await ScraperRepository.getEnabledMediaTypes();
+        final fillMetadata = scraperConfig['scrape_metadata'] as bool? ?? true;
+        final upgradeableFanart = await _isLocalVitaFanartUpgradeable(
+          isVita: isVita,
+          filename: filename,
+          vitaTitleId: vitaTitleId,
+        );
+        var useful = false;
+        var added = 0;
+        if (extraSources && !(shouldCancel?.call() ?? false)) {
+          final vitaSource = await VitaMediaCatalogue.gameInfo(
+            title: effectiveTitleName ?? filename,
+            titleId: vitaTitleId,
+            language: preferredLanguage,
+            neededMediaTypes: ScreenscraperMediaDownloader.expandMediaTypes(
+              enabledMedia,
+            ).toSet(),
+            needMetadata: fillMetadata,
+          );
+          if (vitaSource != null && !(shouldCancel?.call() ?? false)) {
+            final fallback = await _fillSwitch2FromPublisher(
+              vitaSource,
+              filename: filename,
+              romPath: romPath,
+              mediaTypes: enabledMedia,
+              fillMetadata: fillMetadata,
+              forceOverwrite: scrapeMode == 'all',
+              upgradeableTypes: upgradeableFanart ? const {'fanart'} : const {},
+              system: appSystemId,
+              systemFolder: systemFolder,
+              preferredLanguage: preferredLanguage,
+              shouldCancel: shouldCancel,
+            );
+            useful = fallback.useful;
+            added += fallback.added;
+          }
+        }
+        if (enabledMedia.contains('fanart') &&
+            vitaTitleId != null &&
+            !(shouldCancel?.call() ?? false)) {
+          final extracted = await VitaLocalMediaService.ensureLocalFanart(
+            titleId: vitaTitleId,
+            romName: filename,
+          );
+          if (extracted) {
+            useful = true;
+            added++;
+          }
+        }
+        if (useful) {
+          scrapingProvider.updateThreadProgress(
+            threadId: threadId,
+            gameName: displayName,
+            systemName: systemName,
+            isActive: false,
+            status: ThreadStatus.completed,
+            currentStep: ThreadProcessingStep.completed,
+            progress: 1.0,
+          );
+          return {
+            'success': !(shouldCancel?.call() ?? false),
+            'cancelled': shouldCancel?.call() ?? false,
+            'requests': requestsMade,
+            'mediaAdded': added,
+          };
+        }
+      }
+
       if (gameInfo != null) {
         String? gameName;
         if (scraperConfig['scrape_metadata'] as bool? ?? true) {
@@ -2015,6 +2345,11 @@ class ScreenScraperService {
           if (shouldCancel != null && shouldCancel()) {
             return {'success': false, 'cancelled': true, 'requests': requestsMade};
           }
+          final localVitaFanartUpgradeable = await _isLocalVitaFanartUpgradeable(
+            isVita: isVita,
+            filename: filename,
+            vitaTitleId: vitaTitleId,
+          );
           // One media at a time per game: the run's threads already use all
           // the account's request slots; more would wait for a slot until
           // the 15 s limit fails them (docs/game-box-3d.md § 19).
@@ -2032,6 +2367,9 @@ class ScreenScraperService {
             // already present is replaced by "All content" only.
             forceOverwrite: scrapeMode == 'all',
             protectedTypes: ownedTypes,
+            upgradeableTypes: localVitaFanartUpgradeable
+                ? const {'fanart'}
+                : const {},
             replaceOtherVariants: scrapeMode == 'new_only',
           );
           final replaced = (res['replacedTypes'] as List<dynamic>? ?? const []).length;
@@ -2045,8 +2383,48 @@ class ScreenScraperService {
             };
           }
 
-          // What ScreenScraper lacks, from the publisher entry or Nintendo.
           final available = _downloadedOrExistingMedia(res);
+          var mediaSucceeded = res['success'] == true;
+          if (isMeloNxVirtual || isRpcs3Virtual || isVita) {
+            final successfulTypes = await _ensureVirtualMediaByGameId(
+              isMeloNxVirtual: isMeloNxVirtual,
+              isRpcs3Virtual: isRpcs3Virtual,
+              isVita: isVita,
+              gameInfo: Map<String, dynamic>.from(gameInfo as Map),
+              screenScraperSystemId: screenscraperSystemId,
+              systemFolder: systemFolder,
+              romName: filename,
+              appSystemId: appSystemId,
+              allowedMediaTypes: allowedTypes,
+              downloadResult: res,
+              sourceMedias: sourceMedias,
+              maxDailyRequests: maxDailyRequests,
+              keepExisting: scrapeMode != 'all',
+            );
+            available.addAll(successfulTypes);
+            if (isMeloNxVirtual || isRpcs3Virtual) {
+              mediaSucceeded = _hasUsefulVirtualMedia(
+                allowedTypes,
+                successfulTypes,
+              );
+            } else if (successfulTypes.isNotEmpty) {
+              mediaSucceeded = true;
+            }
+          }
+
+          final stillLocalVitaFanart =
+              localVitaFanartUpgradeable &&
+              await _isLocalVitaFanartUpgradeable(
+                isVita: isVita,
+                filename: filename,
+                vitaTitleId: vitaTitleId,
+              );
+          if (stillLocalVitaFanart) {
+            available.remove('fanart');
+          }
+
+          // What ScreenScraper lacks, from the publisher entry, Nintendo, or
+          // free legal PS Vita fallback sources.
           final missing = ScreenscraperMediaDownloader.expandMediaTypes(allowedTypes)
               .where((type) => !available.contains(type) && !ownedTypes.contains(type))
               .toList();
@@ -2068,27 +2446,49 @@ class ScreenScraperService {
             );
             mediaAdded += fallback.added;
           }
-
-          var mediaSucceeded = res['success'] == true;
-          if (isMeloNxVirtual || isRpcs3Virtual) {
-            final successfulTypes = await _ensureVirtualMediaByGameId(
-              isMeloNxVirtual: isMeloNxVirtual,
-              isRpcs3Virtual: isRpcs3Virtual,
-              gameInfo: Map<String, dynamic>.from(gameInfo as Map),
-              screenScraperSystemId: screenscraperSystemId,
-              systemFolder: systemFolder,
+          if (isVita &&
+              extraSources &&
+              missing.any(VitaMediaCatalogue.mediaTypes.contains) &&
+              !(shouldCancel?.call() ?? false)) {
+            final vitaSource = await VitaMediaCatalogue.gameInfo(
+              title: gameName ?? effectiveTitleName ?? filename,
+              titleId: vitaTitleId,
+              language: preferredLanguage,
+              neededMediaTypes: missing.toSet(),
+              needMetadata: false,
+            );
+            if (vitaSource != null && !(shouldCancel?.call() ?? false)) {
+              final fallback = await _fillSwitch2FromPublisher(
+                vitaSource,
+                filename: filename,
+                romPath: romPath,
+                mediaTypes: missing,
+                fillMetadata: false,
+                forceOverwrite: scrapeMode == 'all',
+                upgradeableTypes: stillLocalVitaFanart
+                    ? const {'fanart'}
+                    : const {},
+                system: appSystemId,
+                systemFolder: systemFolder,
+                preferredLanguage: preferredLanguage,
+                shouldCancel: shouldCancel,
+              );
+              mediaAdded += fallback.added;
+              if (fallback.useful) mediaSucceeded = true;
+            }
+          }
+          if (isVita &&
+              allowedTypes.contains('fanart') &&
+              vitaTitleId != null &&
+              !(shouldCancel?.call() ?? false)) {
+            final extracted = await VitaLocalMediaService.ensureLocalFanart(
+              titleId: vitaTitleId,
               romName: filename,
-              appSystemId: appSystemId,
-              allowedMediaTypes: allowedTypes,
-              downloadResult: res,
-              sourceMedias: sourceMedias,
-              maxDailyRequests: maxDailyRequests,
-              keepExisting: scrapeMode != 'all',
             );
-            mediaSucceeded = _hasUsefulVirtualMedia(
-              allowedTypes,
-              successfulTypes,
-            );
+            if (extracted) {
+              mediaAdded++;
+              mediaSucceeded = true;
+            }
           }
 
           if (mediaSucceeded) {

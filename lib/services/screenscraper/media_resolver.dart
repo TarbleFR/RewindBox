@@ -60,11 +60,12 @@ class ScreenscraperMediaResolver {
   }
 
   /// ScreenScraper types searched for one media setting, the HD variant
-  /// first where ScreenScraper has one.
+  /// first where ScreenScraper has one (and normalized H.264 video first).
   static List<String> typesOf(String mediaType) => switch (mediaType) {
         'wheel' => const ['wheel-hd', 'wheel'],
         'ss' => const ['ss-hd', 'ss'],
         'box2D' => const ['box-2D'],
+        'video' => const ['video-normalized', 'video'],
         _ => [mediaType],
       };
 
@@ -128,8 +129,11 @@ class ScreenscraperMediaResolver {
         }
       }
 
-      final bool isHD = (media['type']?.toString() ?? '').endsWith('-hd');
-      final int totalPriority = regionValue + languageBonus + (isHD ? 1 : 0);
+      final String rawType = media['type']?.toString() ?? '';
+      final bool isPreferredVariant =
+          rawType.endsWith('-hd') || rawType == 'video-normalized';
+      final int totalPriority =
+          regionValue + languageBonus + (isPreferredVariant ? 1 : 0);
 
       if (totalPriority > bestPriority) {
         bestPriority = totalPriority;

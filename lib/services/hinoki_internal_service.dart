@@ -19,6 +19,7 @@ import 'hinoki_settings_service.dart';
 import 'logger_service.dart';
 import 'storage/storage_import_activity.dart';
 import 'storage/storage_picker_copies.dart';
+import 'vita_local_media_service.dart';
 
 class HinokiLaunchOutcome {
   const HinokiLaunchOutcome.success()
@@ -324,13 +325,19 @@ abstract final class HinokiInternalService {
           .replaceAll(RegExp(r'\s+'), ' ')
           .trim();
       final effectiveName = safeName.isEmpty ? app.titleId : safeName;
-      final stub = File(
-        path.join(gamesDir.path, '$effectiveName [${app.titleId}].psvita'),
-      );
+      final stubName = '$effectiveName [${app.titleId}].psvita';
+      final stub = File(path.join(gamesDir.path, stubName));
       if (!await stub.exists() || (await stub.readAsString()).trim() != app.titleId) {
         await stub.writeAsString('${app.titleId}\n');
         written++;
       }
+      // Best-effort instant wallpaper from the player's own installed sce_sys
+      // (pic0.png / livearea/contents/bg.png), never overwriting existing art.
+      await VitaLocalMediaService.ensureLocalFanart(
+        titleId: app.titleId,
+        romName: stubName,
+        vitaRootOverride: vitaDir,
+      );
     }
     var pruned = 0;
     if (await gamesDir.exists()) {

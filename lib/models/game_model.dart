@@ -386,7 +386,8 @@ class GameModel {
     FileProvider? fileProvider,
   ]) {
     final lookupNames = _mediaLookupNames();
-    final imageExtensions = systemFolderName == 'switch2'
+    final imageExtensions =
+        (systemFolderName == 'switch2' || systemFolderName == 'vita')
         ? const ['png', 'jpg', 'jpeg', 'webp']
         : const ['png', 'jpg', 'jpeg'];
 

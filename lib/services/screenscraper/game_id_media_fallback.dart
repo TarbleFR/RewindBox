@@ -234,7 +234,7 @@ class ScreenscraperGameIdMediaFallback {
     String mediaType,
     Map<String, List<String>> sourceRegionsByType,
   ) {
-    if (mediaType == 'video') return const ['video'];
+    if (mediaType == 'video') return const ['video-normalized', 'video'];
 
     final regions = <String>[];
     void addRegion(String value) {
