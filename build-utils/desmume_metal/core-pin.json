@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 53052561097,
-  "job": 164278201653,
+  "run": 53106082730,
+  "job": 164449471050,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18365549834,
-  "name": "DesmumeMetalCore-4ac7f912e7377b926d3305d4789a69d2e7a60766",
-  "bytes": 1813248,
-  "sha256": "413be6ba6ea06e032295b5de5ba5d814b99176eb20429760a4ca7b44cd415191",
-  "expiresAt": "2027-01-14T23:07:34Z",
+  "artifact": 18389065250,
+  "name": "DesmumeMetalCore-2b5513f77c01f3f0f4ee2bb96ec2b6d20704b2d2",
+  "bytes": 1831928,
+  "sha256": "cd1b6450bb414536e99ad107d4845d477bb07fa7e03bdeafc016af198d9655e6",
+  "expiresAt": "2027-01-15T07:23:39Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "50c6d36a13f1e8e222979a53e314c71a18a0fa6a1bede0136c85c9b3184fd788",
-      "bytes": 5230936
+      "sha256": "45926324ead924e192e576606faa77fba676ab2058f3dac304a48e64d4b9971e",
+      "bytes": 5247872
     }
   },
   "metallib": {
-    "sha256": "dbc76074d62b55ceeb24bb487eba19e0b8662606226c798a89930ff44369d43e",
-    "bytes": 705023
+    "sha256": "aa1d18622c47d84e4b7c65d6d71863fd9195a698b308c54ec61f7ce4dded5726",
+    "bytes": 724996
   },
-  "packagedFingerprint": "a54bbb26be8ff95fbc97f44ed83f020f47d6378d48efee410a14993a38174961",
+  "packagedFingerprint": "e25cae8b28bebc33c3ca7c82bc14052e557d5ae26c7a1d798ade415d9a9546af",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 52864295813,
-    "artifact": 18288900488,
-    "packagedFingerprint": "98946024321e1dcb8064444178418c5c2ecb830c89e40e9acc232735b27fa7da",
-    "reason": "DQM Joker: rotation-invariant wall/ceiling/deck caster cleanup, harmonized ~60 deg static sun lighting, and floor-focused cast shadow reception"
+    "run": 53052561097,
+    "artifact": 18365549834,
+    "packagedFingerprint": "a54bbb26be8ff95fbc97f44ed83f020f47d6378d48efee410a14993a38174961",
+    "reason": "Actor-only MXAO mask, static world shadows with actor-only dynamic cast shadows, and SMAA Ultra Max (aaPreset=3) in Suikoden Tierkreis"
   }
 }
