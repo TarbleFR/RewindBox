@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 1010,
- "note": "RPCS3 Core 1010 = Core 1009 + Seg 52 / IPA 1006 P0 SPU Worker boot segfault root-cause fix (1 existing canonical file, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen 16118aca7c404271 unchanged (warm PPU cache), SPU codegen 5184a0092bb50fd8 (new \u2014 isolated SPU object cache rebuild from crashed Core 1009), archive_format_version=11 unchanged (warm 475/475 Metal 4 early-discard pipeline cache preserved), SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF, Core 1009 SPU natural-loop GPR sinker + Metal 4 early discard intact): (13160a7, SPULLVMRecompiler.cpp): fix exact null-pointer dereference at block_info::store[i] (0xca0+8*i: 0xce0 r8, 0xea0 r64, ARM64 PC 0x295fcf8) caused by pre-existing DSE bb_to_info[cur] operator[] inserting {cur, nullptr} entries for non-entry blocks and unchecked it->second->store[i] in the natural-loop GPR store sinker; switch all DSE/sinker bb_to_info and end_bb_to_info lookups to find() + non-null checks and null-guard split_edges/ex_info lookups. Compilation & verification: reuses MoltenVK dep 52107629429 (source 5aba309c, libMoltenVK.a d19d3a42, host bridge f1adbcca), RPCS3 Metal renderer checks run 53105773254 (success), Private IPA artifact protection run 53105773296 (success), RPCS3 Core run 53105773324 (source 28bc4768e, job 164448500245, 22/22 executed steps success, 1 skipped, build-only; hostTests: not-run; ABI 30 / 92 exports identical; 139/139 markers; PPU=16118aca7c404271 SPU=5184a0092bb50fd8). non mesur\u00e9 sur iPhone.",
+ "build": 1011,
+ "note": "RPCS3 Core 1011 = Core 1010 + Seg 53 / IPA 1007 P0 CPU/SPU structural optimization lot (3 existing canonical files, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen 16118aca7c404271 unchanged (warm PPU cache), SPU codegen caeee2492d5c215b (new \u2014 isolated ARM64 SPU object cache rebuild), archive_format_version=11 unchanged (warm 477/477 Metal 4 early-discard pipeline cache preserved), SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF, Core 1010 crash fix + Core 1009 early discard intact): (b657b5f, SPULLVMRecompiler.cpp + SPUThread.cpp): enable relocatable stack_mirror return-patchpoint fast path in SPU Safe (standard %s-pp-%u patchpoints stored on BRSL/BRASL/BISL $LR calls, tail-called directly on matching BI/BI* $LR returns, bypassing tr_all + 8 MiB g_dispatcher + ubertrampolines while preserving full spu_verification and direct object cache hits); (eec6a68, SPUCommonRecompiler.cpp): 32B Armv8-A B2.2.5 CMODX-safe direct-B patchpoints (removing 3 NOPs, __TEXT literal load and indirect br x9), scaled lsl+ldr tr_all (removing mul #8), and branchless ubertrampolines (ldr [x7,#imm12], movz/movk, 4-8B direct b/b.cond); (87b6535, SPULLVMRecompiler.cpp): fast Apple Silicon balanced XOR+OR spu_verification for small (<192 B) SPU Safe blocks (bit-exact, no cmeq+udot+uaddv); (630addc, SPUThread.cpp): single-pass do_putllc (to_write, rdata) NEON diff mask + balanced XOR+OR cmp_rdata on iOS ARM64 (removing 3 redundant 128B scans across 1.6M putllc_ok/5s). Compilation & verification: reuses MoltenVK dep 52107629429 (source 5aba309c, libMoltenVK.a d19d3a42, host bridge f1adbcca), RPCS3 Metal renderer checks run 53119216154 (success), Private IPA artifact protection run 53119216165 (success), RPCS3 Core run 53119216235 (source 1adb1a3a6, job 164490427652, 22/22 executed steps success, 1 skipped, build-only; hostTests: not-run; ABI 30 / 92 exports identical; 139/139 markers; PPU=16118aca7c404271 SPU=caeee2492d5c215b). non mesur\u00e9 sur iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,13 +19,13 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 1010 source closure and the native dependency",
+    "Authenticate the Core 1011 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 1010",
-    "Verify the actual binary and write its Core 1010 identity",
+    "Compile and link the actual iPhone Core 1011",
+    "Verify the actual binary and write its Core 1011 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 1010 without an application delivery",
+    "Upload the verified Core 1011 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
@@ -33,31 +33,31 @@
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "28bc4768ec0f9bff1b8ec5472f9a64cd1b2230d0",
-   "run": 53105773324,
+   "source": "1adb1a3a694a99407c8e13ff903dd1d10160e0f5",
+   "run": 53119216235,
    "attempt": 1,
-   "job": 164448500245,
-   "artifact": 18388820719,
-   "name": "RPCS3Core-1010-28bc4768ec0f9bff1b8ec5472f9a64cd1b2230d0",
-   "bytes": 31722988,
-   "sha256": "d8de3a76b2db36d6219407e5a91bba65ee4c314a81c85d3d0ae9bf92d4beb088",
-   "expiresAt": "2027-01-31T07:24:51Z"
+   "job": 164490427652,
+   "artifact": 18394290535,
+   "name": "RPCS3Core-1011-1adb1a3a694a99407c8e13ff903dd1d10160e0f5",
+   "bytes": 31722549,
+   "sha256": "4def9e72cf18e6af7d5563ad8b85d9473964aedb2334b5bf7b848c91f206b267",
+   "expiresAt": "2027-01-31T09:35:44Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core1010",
-  "dylibBytes": 83564360,
-  "dylibSha256": "6a30c551468d508c791f6eaacc3ccd2071c58c126060b4f4f54c4fe67a07bc9b",
-  "identitySha256": "d73b292d27edacbd6255a7424a3711aa25c8bbc9de3dc01128599a31a6032d7f",
+  "type": "rpcs3-ios-core1011",
+  "dylibBytes": 83565152,
+  "dylibSha256": "62f30fe6002f0d12a8de1474b92e4e428c4a8a9658531fd294ea922d657a21fd",
+  "identitySha256": "ca1b690d705d7d9228f2ee6cc4d48199319f20dcada185ebe24a7a8a5ff7eee8",
   "proofMember": "core610-proof.json",
-  "proofSha256": "d07527b12d6f262710080b1eff02d45459d1b4d75408d623c877ecc3d4816046",
-  "payloadFingerprint": "d91e72bcb4ad571f8075a7bf127f3c35ca9764c36bab24499fd2a7392c972a03"
+  "proofSha256": "a68371677ca20fc45d5a5acb5b786640ab14ccf424f8a8096b1387b697993045",
+  "payloadFingerprint": "cd19a075f29fc701875417ecc24b11cbdc8817ee6e702e9e6b6cda3c0c4b1640"
  },
  "canonical": {
-  "patchSha256": "421283b5ff5aaf7827af007b53d7bcfa3115f75f4403a083b9495a6771a97897",
+  "patchSha256": "9a625750df3693fa723d21c607b7f9a943a6cd6f9f80db5b9256c17ba57f3adb",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -164,7 +164,7 @@
  },
  "codegen": {
   "PPU": "16118aca7c404271",
-  "SPU": "5184a0092bb50fd8"
+  "SPU": "caeee2492d5c215b"
  },
  "host": {
   "path": "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm",
@@ -317,9 +317,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "e636bd5257d23420b5f422d83fb0168bc7dfa5ca",
-  "run": 53057288201,
-  "artifact": 18367627843,
-  "payloadFingerprint": "5475c26cecdce9eefbf03df527e0c2e5776eeedfd1f3c0891ca705e58b7f4eb7"
+  "source": "28bc4768ec0f9bff1b8ec5472f9a64cd1b2230d0",
+  "run": 53105773324,
+  "artifact": 18388820719,
+  "payloadFingerprint": "d91e72bcb4ad571f8075a7bf127f3c35ca9764c36bab24499fd2a7392c972a03"
  }
 }
