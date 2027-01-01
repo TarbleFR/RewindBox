@@ -258,7 +258,7 @@ class DesmumeMetalSettings {
   /// Unified RewindBox preset index (kept for compatibility): 0 = DS Natif, 2 = All-Max.
   int get rewindBoxPreset => rewindBoxPresetEnabled ? 2 : 0;
 
-  /// Toggles the single unified RewindBox preset (ON activates ALL enhancements + Anime4K HD automatically).
+  /// Toggles the single unified RewindBox preset (ON activates ALL enhancements + MetalFX upscaler + Anime4K HD automatically).
   DesmumeMetalSettings withRewindBoxPreset(bool enabled, {bool? smoothText}) {
     if (!enabled) {
       final wantSmooth = smoothText ?? false;
@@ -269,6 +269,7 @@ class DesmumeMetalSettings {
         textureScaling: 1,
         textureFilterMode: 3,
         textureSmoothing: false,
+        metalfxSpatial: false,
         postFilter: wantSmooth ? 7 : 1,
         lighting: DesmumeMetalLightingSettings.off,
       );
@@ -281,6 +282,7 @@ class DesmumeMetalSettings {
       textureScaling: 4,
       textureFilterMode: 2,
       textureSmoothing: true,
+      metalfxSpatial: true,
       postFilter: wantSmooth ? 6 : 1,
       lighting: DesmumeMetalLightingSettings.presetDefaults,
     );

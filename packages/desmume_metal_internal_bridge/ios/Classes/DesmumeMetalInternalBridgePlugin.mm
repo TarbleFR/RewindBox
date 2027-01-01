@@ -2428,6 +2428,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         self.msaaSamples = 1u;     // Avoid redundant MSAA stacking over post-AA
         nc.textureScaling = 4u;
         nc.textureSmoothing = 1u;
+        nc.metalfxSpatial = self.metalfxSpatialSupported ? 1u : 0u;
         nc.postFilter = NEO_NDS_POST_HD_SMOOTH;
     } else {
         self.shadowMode = 0u;
@@ -2435,6 +2436,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         self.msaaSamples = 1u;
         nc.textureScaling = 1u;
         nc.textureSmoothing = 0u;
+        nc.metalfxSpatial = 0u;
         nc.postFilter = NEO_NDS_POST_BILINEAR;
     }
     self.lightingConfig = nl;
