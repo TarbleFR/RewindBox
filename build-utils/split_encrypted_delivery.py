@@ -7,10 +7,10 @@ assert {f.name for f in a.source.iterdir()}==names
 files={n:(a.source/n).read_bytes() for n in names}
 assert json.loads(files['format.json'])=={'cipher':'AES-256-CBC PBKDF2 200000','keyEnvelope':'RSA OAEP SHA256','content':'tar','publication':'encrypted delivery only'}
 data=files['artifact.tar.enc'];width=(len(data)+3)//4
-# Four pieces of at most 96 MiB (384 MiB in all). The former 64 MiB bound (256 MiB in all, build 518) was reached: IPA
-# 721 was 267033667 bytes, 99.5 % of it, and IPA 722 (skins PR 169, +3.9 MB of Pocket archives) passed it (run
-# 42848698413). Each piece is still checked against the manifest by build-utils/verify_downloaded_delivery.py.
-MAX_PIECE=96*1024*1024
+# Four pieces of at most 128 MiB (512 MiB in all). The former 96 MiB bound (384 MiB in all, build 722) was reached:
+# IPA 1009 was 398637600 bytes (99.0 % of 384 MiB), and IPA 1010 (Xenia 2.4.12 + ARMSX2 2.7.0) passed it (run
+# 53185458317). Each piece is still checked against the manifest by build-utils/verify_downloaded_delivery.py.
+MAX_PIECE=128*1024*1024
 assert 0<width<=MAX_PIECE
 parts=[data[i*width:(i+1)*width] for i in range(4)]
 manifest=dict(schemaVersion=1,source=os.environ['GITHUB_SHA'],run=int(os.environ['GITHUB_RUN_ID']),
