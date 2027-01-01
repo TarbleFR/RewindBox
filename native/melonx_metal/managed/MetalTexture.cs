@@ -96,24 +96,31 @@ internal sealed class MetalTextureAsyncState
 
     internal bool AsyncClearedEveryFramePipelined(ulong frame)
     {
-        // Double-buffered engines (e.g. SSBU) clear Frame N+1's offscreen scene color/depth right
-        // before Window.Present(Frame N) increments AsyncFrame, leaving _asyncClearFrame == frame - 1
-        // (or frame - 2 when two queued presents drain back-to-back before the next 3D draw pass).
-        // Requiring both proven consecutive per-frame clearing (_isPipelinedRegenerated) AND that
-        // no prior frame's draw pass has consumed this clear (_clearConsumedFrame == 0 || == frame)
-        // guarantees one-shot caches, periodic bakes, and paused/uncleared frames stay strictly held
-        // while surviving 1-frame Final Smash cut-ins and queued double-presents without freezes.
+        // Double-buffered engines (e.g. SSBU) clear Frame N+1's offscreen scene color/depth and
+        // often start its first opaque pass before Window.Present(Frame N) increments AsyncFrame,
+        // leaving _asyncClearFrame == frame - 1 with _clearConsumedFrame == frame - 1 (or
+        // _asyncClearFrame == frame - 2 when two queued presents drain back-to-back before the
+        // first 3D draw pass).
+        // - For delta == 1: proven consecutive per-frame clearing (_asyncClearPrevious ||
+        //   _isPipelinedRegenerated) unblocks both steady gameplay and post-cut-in Final Smashes
+        //   while keeping one-shot caches and periodic bakes strictly held.
+        // - For delta == 2: additionally require zero prior-frame draw passes since that clear
+        //   (_clearConsumedFrame == 0 || == frame) so paused/uncleared frames remain strictly held.
         if (frame <= 1 || _asyncClearFrame == 0 || frame <= _asyncClearFrame)
         {
             return false;
         }
         ulong delta = frame - _asyncClearFrame;
-        if (delta > 2ul)
+        if (delta == 1ul)
         {
-            return false;
+            return _asyncClearPrevious || _isPipelinedRegenerated;
         }
-        return (_asyncClearPrevious || _isPipelinedRegenerated) &&
-               (_clearConsumedFrame == 0 || _clearConsumedFrame == frame);
+        if (delta == 2ul)
+        {
+            return _isPipelinedRegenerated &&
+                   (_clearConsumedFrame == 0 || _clearConsumedFrame == frame);
+        }
+        return false;
     }
 
     internal uint GetClearFrameDelta(ulong frame)
