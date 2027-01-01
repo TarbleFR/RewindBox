@@ -1,0 +1,309 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 69f8f2e..0eecc4a 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -617,7 +617,7 @@ void nvn_be_blocked_ns(uint64_t out[4]) { memcpy(out, t_rb_blk, sizeof t_rb_blk)
+ // completed handler and passes it the command buffer, which answers error / GPUStartTime / GPUEndTime as the commit feedback does (the only things the handlers read)
+ typedef void (^fb_fn)(id<MTL4CommitFeedback> f);
+ static inline id fb_new(void) { return g_m3 ? [NSMutableArray array] : [MTL4CommitOptions new]; }
+-static inline void fb_add(id o, fb_fn h) { if (g_m3) [(NSMutableArray *)o addObject:h]; else [(MTL4CommitOptions *)o addFeedbackHandler:h]; }
++static inline void fb_add(id o, fb_fn h) { if (g_m3 || [o isKindOfClass:[NSMutableArray class]]) [(NSMutableArray *)o addObject:h]; else [(MTL4CommitOptions *)o addFeedbackHandler:h]; }
+ // Metal 3 commit: the feedback handlers become completed handlers and a fence signal is encoded at its end (Metal 4 signals on the queue after the commit, rec_signal).
+ // With the encode thread on this runs on that thread (rec_commit_m3 records it), which is why the handlers must be recorded with it
+ // A Metal 3 command buffer on g_q3. Unretained references as on Metal 4, where command buffers retain nothing: the replay already keeps what a command buffer uses alive until its fence
+@@ -5662,7 +5662,14 @@ uint64_t nvn_be_sub_commit(void) {
+     if (n) memcpy(ops, g_post, n * sizeof *ops);
+     NSArray<dispatch_block_t> *commit_blocks = [g_commit_blocks copy];
+     NSArray<NSString *> *qsus = quar_take();   // this commit's suspects for a GPU error (quar_fault)
+-    id o = fb_new();
++    int rb_batch = 0;
++    if (!g_m3 && rec_on() && g_rb_started && rb_m4_batch_commit_on() &&
++        [g_cb isKindOfClass:[DmRecCB class]] && !g_rb_piece.each && g_rb_piece.depth > 0 &&
++        g_gp_state == 0) {
++        rb_batch = 1;
++        for (int i = 0; i < n; i++) if (ops[i].kind == 1) { rb_batch = 0; break; }
++    }
++    id o = rb_batch ? [NSMutableArray arrayWithCapacity:2] : fb_new();
+     rb_fx_commit_feedback(o, atomic_load(&g_cur_frame), g_seg, "submission");
+     atomic_fetch_add(&g_seg_inflight, 1);
+     // RewindBox (patch 0072): one completion handler for the submission's command buffer, not two (the first one's work now opens the second): Metal and libdispatch work tied
+@@ -5754,9 +5761,15 @@ uint64_t nvn_be_sub_commit(void) {
+     if (g_m3) { rec_commit_m3(g_cb, o, g_ev, fence, 1); rec_drain(); }   // the handlers and the signal go with the commit record; the encode thread makes them on the real buffer
+     else {
+         [g_cb endCommandBuffer];
+-        rec_commit(g_cb, o);
+-        rec_signal(g_ev, fence);
+-        if (!g_rb_started || rb_piece_end_waits(&g_rb_piece)) rec_drain(); else rec_handover();   // RewindBox (patch 0337): another piece of this submit call may follow; the call's end waits (no encode thread: nothing to hand over or count)
++        if (rb_batch) {
++            uint64_t bdraws = g_stat_draw >= g_sub_draw0 ? g_stat_draw - g_sub_draw0 : 0;
++            rec_commit_batch(o, fence, bdraws);
++            if (rb_piece_end_waits(&g_rb_piece)) rec_drain(); else rec_handover();
++        } else {
++            rec_commit(g_cb, o);
++            rec_signal(g_ev, fence);
++            if (!g_rb_started || rb_piece_end_waits(&g_rb_piece)) rec_drain(); else rec_handover();   // RewindBox (patch 0337): another piece of this submit call may follow; the call's end waits (no encode thread: nothing to hand over or count)
++        }
+     }
+     g_alloc_fence[g_alloc_cur] = fence;
+     {
+@@ -5778,6 +5791,11 @@ uint64_t nvn_be_last_fence(void) { return g_fence; }
+ int mtl_last_commit_error(void) { return atomic_load(&g_last_commit_error); }
+ 
+ int nvn_be_wait(uint64_t fence, uint64_t timeout_ns) {
++    if (!g_m3 && g_rb_started && rb_m4_batch_commit_on() &&
++        fence > atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_acquire) &&
++        atomic_load_explicit(&g_rb_m4_batch_pending, memory_order_acquire) > 0) {
++        rec_m4_request_flush(fence);
++    }
+     if (!timeout_ns) {
+         pthread_mutex_lock(&g_mu);
+         int ready = rb_fence_poll_locked(&g_guest_fences, g_done, fence);
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index f9206c6..8e67f7d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -7,6 +7,7 @@
+ // Everything else the replay creates (textures, views, pipelines, buffers, residency) stays on the submit thread: device calls, safe from any thread. Queue commits take the residency lock,
+ // since the submit thread may be adding to the set at the same time.
+ // A selector the stand-ins do not implement stops the host with its name (forwardingTargetForSelector), so a missing one cannot silently drop work.
++#include <errno.h>
+ 
+ // ---------- Copy queue: large uniform shadows (ubp_get) are filled by a worker thread ----------
+ // A shadow is the bytes of a uniform range as the GPU will read them at that point of the submission (nvn_mtl.m ubp_get): memory, or the previous shadow of the range, with the inline
+@@ -185,6 +186,11 @@ enum {
+     // RewindBox (patch 0027): a queue operation, a[0] the block (rec_queue_block). Ported (MIT, Copyright (c) 2026 seedds) from seedds/nxnative 1d4b8e82 (dm/gfx/nvn/nvn_rec.h:87 at 0c078130).
+     //   S2Arm: last, not after RO_SIGNAL as upstream, so no record above changes its number
+     RO_Q_BLOCK,
++    // RewindBox (patch 0599): batch Metal 4 per-piece command buffers on dm-encode into a single
++    // [g_q4 commit:cbs count:N options:opt] + [g_q4 signalEvent:g_ev value:max_fence] call to cut
++    // IOGPUCommandQueueSubmitCommandBuffers kernel traps (Seg 115: 6 pieces + 1 present = 7 traps/f).
++    RO_COMMIT_BATCH,
++    RO_BATCH_FLUSH,
+ };
+ typedef struct { uint32_t op, nobj; uint64_t a[15]; } rec_t;   // the first nobj slots hold retained objects (0 for nil), released once the call is made
+ enum { REC_BLK = 256 };
+@@ -260,6 +266,83 @@ static id rec_begin_render(id cb, id descriptor, id<MTLTexture> pending, int cla
+     return nil;
+ }
+ static id g_rx_cb, g_rx_enc;   // the encode thread's real command buffer and open encoder
++// RewindBox (patch 0599): Metal 4 per-frame command buffer commit batching on dm-encode.
++// Opt-out: S2A_RB_M4_BATCH_COMMIT=0.
++enum { RB_M4_BATCH_MAX = 8, RB_M4_BATCH_IDLE_DRAWS = 256 };
++typedef void (^rec_fb_fn)(id<MTL4CommitFeedback> f);
++static int rb_m4_batch_commit_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_M4_BATCH_COMMIT");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static id<MTL4CommandBuffer> g_m4_batch_cb[RB_M4_BATCH_MAX];
++static NSMutableArray *g_m4_batch_fb;
++static uint64_t g_m4_batch_fence, g_m4_batch_draws;
++static unsigned g_m4_batch_n;
++static _Atomic int g_rb_q4_inflight;
++static _Atomic int g_rb_m4_batch_pending;
++static _Atomic uint64_t g_rb_m4_committed_fence;
++static _Atomic uint64_t g_rb_m4_flush_req_fence;
++static uint64_t g_rb_m4_batches, g_rb_m4_batched_cbs, g_rb_m4_next_log = 3000;
++static uint64_t g_rb_m4_flush_why[6];   // 0=drain 1=order 2=cap 3=wait 4=idle 5=timeout
++static inline void rb_m4_note_committed_fence(uint64_t f) {
++    uint64_t cur = atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_relaxed);
++    while (f > cur && !atomic_compare_exchange_weak_explicit(&g_rb_m4_committed_fence, &cur, f, memory_order_release, memory_order_relaxed)) {}
++}
++static void rec_m4_request_flush(uint64_t fence) {
++    uint64_t cur = atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_relaxed);
++    while (fence > cur && !atomic_compare_exchange_weak_explicit(&g_rb_m4_flush_req_fence, &cur, fence, memory_order_release, memory_order_relaxed)) {}
++    pthread_mutex_lock(&g_rb_mu);
++    if (g_rb_sleeping) pthread_cond_signal(&g_rb_work);
++    pthread_mutex_unlock(&g_rb_mu);
++}
++static void rec_m4_batch_flush(int why) {
++    unsigned n = g_m4_batch_n;
++    if (!n) return;
++    id<MTL4CommandBuffer> cbs[RB_M4_BATCH_MAX];
++    for (unsigned i = 0; i < n; i++) { cbs[i] = g_m4_batch_cb[i]; g_m4_batch_cb[i] = nil; }
++    NSArray *handlers = g_m4_batch_fb;
++    uint64_t max_fence = g_m4_batch_fence;
++    g_m4_batch_n = 0;
++    g_m4_batch_fb = nil;
++    g_m4_batch_fence = 0;
++    g_m4_batch_draws = 0;
++    atomic_fetch_sub_explicit(&g_rb_m4_batch_pending, (int)n, memory_order_acq_rel);
++    if (gpu_go()) {
++        MTL4CommitOptions *opt = [MTL4CommitOptions new];
++        atomic_fetch_add_explicit(&g_rb_q4_inflight, 1, memory_order_relaxed);
++        [opt addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
++            atomic_fetch_sub_explicit(&g_rb_q4_inflight, 1, memory_order_relaxed);
++            for (rec_fb_fn h in handlers) h(fb);
++        }];
++        pthread_mutex_lock(&g_res_mu);
++        [g_q4 commit:cbs count:(NSUInteger)n options:opt];
++        pthread_mutex_unlock(&g_res_mu);
++        if (max_fence && !mtl_gpu_halted()) {
++            [g_q4 signalEvent:g_ev value:max_fence];
++            atomic_store_explicit(&g_rb_ev_submitted, max_fence, memory_order_release);
++        }
++    }
++    if (max_fence) rb_m4_note_committed_fence(max_fence);
++    for (unsigned i = 0; i < n; i++) cbs[i] = nil;
++    g_rb_m4_batches++;
++    g_rb_m4_batched_cbs += n;
++    if (why >= 0 && why < 6) g_rb_m4_flush_why[why]++;
++    if (g_rb_m4_batched_cbs >= g_rb_m4_next_log) {
++        g_rb_m4_next_log = g_rb_m4_batched_cbs + 3000;
++        MLOG("[rb-m4-batch] batches=%llu cbs=%llu avg=%.2f why(drain=%llu order=%llu cap=%llu wait=%llu idle=%llu timeout=%llu)",
++             (unsigned long long)g_rb_m4_batches, (unsigned long long)g_rb_m4_batched_cbs,
++             g_rb_m4_batches ? (double)g_rb_m4_batched_cbs / (double)g_rb_m4_batches : 0.0,
++             (unsigned long long)g_rb_m4_flush_why[0], (unsigned long long)g_rb_m4_flush_why[1],
++             (unsigned long long)g_rb_m4_flush_why[2], (unsigned long long)g_rb_m4_flush_why[3],
++             (unsigned long long)g_rb_m4_flush_why[4], (unsigned long long)g_rb_m4_flush_why[5]);
++    }
++}
+ static void dlss_fx_run(id cb, const uint64_t *a);   // nvn_dlss.inc: a[0] scaler, a[1..4] color / depth / motion / output (retained by the record), the rest its parameters
+ static void rec_exec(const rec_t *r) {
+     const uint64_t *a = r->a; id e = g_rx_enc;
+@@ -268,6 +351,7 @@ static void rec_exec(const rec_t *r) {
+     case RO_CB_BEGIN: if (!g_m3) [(id<MTL4CommandBuffer>)g_rx_cb beginCommandBufferWithAllocator:rec_id(a[0])]; break;   // Metal 3: the old command buffer has no allocator
+     case RO_CB_END: if (!g_m3) [(id<MTL4CommandBuffer>)g_rx_cb endCommandBuffer]; break;   // Metal 3: m3_commit takes a buffer without endCommandBuffer, as on the submit thread
+     case RO_COMMIT: case RO_COMMIT_REAL: {
++        if (g_m4_batch_n) rec_m4_batch_flush(1);
+         if (r->op == RO_COMMIT) ubc_wait(a[2]);   // the uniform shadows this command buffer reads
+         id<MTL4CommandBuffer> buffers[] = {r->op == RO_COMMIT ? g_rx_cb : rec_id(a[1])}; MTL4CommitOptions *o = rec_id(a[0]);
+         if (gpu_go()) {   // GPU 安全停（nvn_mtl.m mtl_gpu_halt）后不交
+@@ -277,11 +361,51 @@ static void rec_exec(const rec_t *r) {
+         }
+         if (r->op == RO_COMMIT) g_rx_cb = nil;
+         break; }
+-    case RO_SIGNAL: if (!mtl_gpu_halted()) { id ev = rec_id(a[0]); [g_q4 signalEvent:ev value:a[1]]; if (ev == (id)g_ev) atomic_store_explicit(&g_rb_ev_submitted, a[1], memory_order_release); } break;
++    case RO_COMMIT_BATCH: {
++        ubc_wait(a[2]);
++        id<MTL4CommandBuffer> cb = g_rx_cb;
++        g_rx_cb = nil;
++        if (cb) {
++            if (!g_m4_batch_fb) g_m4_batch_fb = [NSMutableArray arrayWithCapacity:12];
++            NSArray *src_fb = rec_id(a[0]);
++            if (src_fb) [g_m4_batch_fb addObjectsFromArray:src_fb];
++            g_m4_batch_cb[g_m4_batch_n++] = cb;
++            if (a[1] > g_m4_batch_fence) g_m4_batch_fence = a[1];
++            g_m4_batch_draws += a[3];
++            uint64_t req = atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire);
++            if (mtl_gpu_halted()) rec_m4_batch_flush(1);
++            else if (req >= g_m4_batch_fence && g_m4_batch_fence) rec_m4_batch_flush(3);
++            else if (g_m4_batch_n >= RB_M4_BATCH_MAX) rec_m4_batch_flush(2);
++            else if (atomic_load_explicit(&g_rb_q4_inflight, memory_order_relaxed) == 0 &&
++                     g_m4_batch_draws >= RB_M4_BATCH_IDLE_DRAWS) rec_m4_batch_flush(4);
++        } else {
++            atomic_fetch_sub_explicit(&g_rb_m4_batch_pending, 1, memory_order_acq_rel);
++        }
++        break; }
++    case RO_BATCH_FLUSH:
++        if (g_m4_batch_n) rec_m4_batch_flush(0);
++        break;
++    case RO_SIGNAL:
++        if (g_m4_batch_n) rec_m4_batch_flush(1);
++        if (!mtl_gpu_halted()) {
++            id ev = rec_id(a[0]);
++            [g_q4 signalEvent:ev value:a[1]];
++            if (ev == (id)g_ev) {
++                atomic_store_explicit(&g_rb_ev_submitted, a[1], memory_order_release);
++                rb_m4_note_committed_fence(a[1]);
++            }
++        }
++        break;
+     // RewindBox (patch 0027): a queue operation (rec_queue_block) in its place among the commits. Ported (MIT, Copyright (c) 2026 seedds) from seedds/nxnative 1d4b8e82
+     //   (dm/gfx/nvn/nvn_rec.h:149 at 0c078130). S2Arm: not run after a GPU safe stop, as RO_SIGNAL (the block is still released below)
+-    case RO_Q_BLOCK: if (!mtl_gpu_halted()) ((void (^)(void))rec_id(a[0]))(); break;
+-    case RO_FX: dlss_fx_run(g_rx_cb, a); break;
++    case RO_Q_BLOCK:
++        if (g_m4_batch_n) rec_m4_batch_flush(1);
++        if (!mtl_gpu_halted()) ((void (^)(void))rec_id(a[0]))();
++        break;
++    case RO_FX:
++        if (g_m4_batch_n) rec_m4_batch_flush(1);
++        dlss_fx_run(g_rx_cb, a);
++        break;
+     case RO_RE_BEGIN: g_rx_enc = rec_begin_render(g_rx_cb, rec_id(a[0]), r->nobj==2 ? rec_id(a[1]) : nil, g_m3); break;
+     case RO_CE_BEGIN: g_rx_enc = [(id<MTL4CommandBuffer>)g_rx_cb computeCommandEncoder]; break;
+     case RO_END: {
+@@ -519,11 +643,48 @@ static void *rec_thread(void *arg) {
+     rb_rt_start(0); uint64_t rb_rt_last = 0;   // RewindBox (patch 0073)
+     for (;;) {
+         pthread_mutex_lock(&g_rb_mu);
+-        while (!g_rb_head) { g_rb_sleeping = 1; pthread_cond_wait(&g_rb_work, &g_rb_mu); g_rb_sleeping = 0; }
++        while (!g_rb_head) {
++            if (g_m4_batch_n > 0) {
++                uint64_t req = atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire);
++                if (req > atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_relaxed)) {
++                    g_rb_busy = 1;
++                    pthread_mutex_unlock(&g_rb_mu);
++                    @autoreleasepool { rec_m4_batch_flush(3); }
++                    pthread_mutex_lock(&g_rb_mu);
++                    g_rb_busy = 0;
++                    if (!g_rb_head) pthread_cond_broadcast(&g_rb_idle);
++                    continue;
++                }
++                g_rb_sleeping = 1;
++                struct timespec ts = {0, 12000000};
++                int rc = pthread_cond_timedwait_relative_np(&g_rb_work, &g_rb_mu, &ts);
++                g_rb_sleeping = 0;
++                if (!g_rb_head && g_m4_batch_n > 0 &&
++                    (rc == ETIMEDOUT ||
++                     atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire) >
++                         atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_relaxed))) {
++                    g_rb_busy = 1;
++                    pthread_mutex_unlock(&g_rb_mu);
++                    @autoreleasepool { rec_m4_batch_flush(rc == ETIMEDOUT ? 5 : 3); }
++                    pthread_mutex_lock(&g_rb_mu);
++                    g_rb_busy = 0;
++                    if (!g_rb_head) pthread_cond_broadcast(&g_rb_idle);
++                }
++                continue;
++            }
++            g_rb_sleeping = 1; pthread_cond_wait(&g_rb_work, &g_rb_mu); g_rb_sleeping = 0;
++        }
+         rec_blk *b = g_rb_head; g_rb_head = b->next; if (!g_rb_head) g_rb_tail = NULL; g_rb_busy = 1;
+         pthread_mutex_unlock(&g_rb_mu);
+         uint64_t lv0[2][4], lv1[2][4]; thr_lv_take(lv0);
+-        @autoreleasepool { for (int i = 0; i < b->n; i++) rec_exec(&b->r[i]); }
++        @autoreleasepool {
++            for (int i = 0; i < b->n; i++) rec_exec(&b->r[i]);
++            if (g_m4_batch_n > 0 &&
++                atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire) >
++                    atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_relaxed)) {
++                rec_m4_batch_flush(3);
++            }
++        }
+         thr_lv_take(lv1); thr_lv_add(0, lv0, lv1);
+         pthread_mutex_lock(&g_rb_mu);
+         b->n = 0; b->next = g_rb_free; g_rb_free = b; g_rb_busy = 0;
+@@ -585,6 +746,10 @@ static void rec_drain(void) {
+     if (!g_rlane) geo_run_flush();   // inside a lane (a run's main-pass draw uploading a texture, up_begin): only the stream handed over so far is drained; the lanes are not waited for
+     int lane = g_rlane; g_rlane = 0;
+     if (!g_rb_started) { g_rlane = lane; return; }
++    if (!g_m3 && rb_m4_batch_commit_on() &&
++        atomic_load_explicit(&g_rb_m4_batch_pending, memory_order_acquire) > 0) {
++        rec_put(RO_BATCH_FLUSH, 0);
++    }
+     rec_publish();
+     pthread_mutex_lock(&g_rb_mu);
+     if (g_rb_head || g_rb_busy) { uint64_t w0 = now_ns(); while (g_rb_head || g_rb_busy) pthread_cond_wait(&g_rb_idle, &g_rb_mu); t_rb_blk[1] += now_ns() - w0; }   // RewindBox (patch 0068): timed (nvn_mtl.m t_rb_blk)
+@@ -834,4 +999,14 @@ static void rec_queue_block(void (^block)(void)) {
+     if (rec_on() && g_rb_started) { int lane = g_rlane; g_rlane = 0; rec_put(RO_Q_BLOCK, 1)->a[0] = rec_obj([block copy]); g_rlane = lane; return; }
+     if (!mtl_gpu_halted()) block();
+ }
+-static void rec_signal(id ev, uint64_t v) { geo_run_flush(); if (rec_on() && g_rb_started) { rec_t *r = rec_put(RO_SIGNAL, 1); r->a[0] = rec_obj(ev); r->a[1] = v; } else if (!mtl_gpu_halted()) { [g_q4 signalEvent:ev value:v]; if (ev == (id)g_ev) atomic_store_explicit(&g_rb_ev_submitted, v, memory_order_release); } }
++static void rec_commit_batch(NSMutableArray *fb_list, uint64_t fence, uint64_t draws) {
++    geo_run_flush();
++    ubq_flush();
++    atomic_fetch_add_explicit(&g_rb_m4_batch_pending, 1, memory_order_release);
++    rec_t *r = rec_put(RO_COMMIT_BATCH, 1);
++    r->a[0] = rec_obj(fb_list);
++    r->a[1] = fence;
++    r->a[2] = ubc_head();
++    r->a[3] = draws;
++}
++static void rec_signal(id ev, uint64_t v) { geo_run_flush(); if (rec_on() && g_rb_started) { rec_t *r = rec_put(RO_SIGNAL, 1); r->a[0] = rec_obj(ev); r->a[1] = v; } else if (!mtl_gpu_halted()) { [g_q4 signalEvent:ev value:v]; if (ev == (id)g_ev) { atomic_store_explicit(&g_rb_ev_submitted, v, memory_order_release); rb_m4_note_committed_fence(v); } } }
