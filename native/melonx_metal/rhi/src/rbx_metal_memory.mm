@@ -2259,7 +2259,21 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
             uint64_t alignedOff = (ctx->uploadRingOffset + 15ull) & ~15ull;
             if (alignedOff + size <= ctx->uploadRingActiveLen) {
                 if (rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &staging, &stagingOff) && staging) {
-                    if (!it->second.inPassShadows.empty()) {
+                    bool dstHasPendingGpuWrite =
+                        rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size) ||
+                        rbx_metal::IsBufferRangePreloadActiveLocked(ctx, it->second, offset, size) ||
+                        (it->second.lastGpuMutateSeq > completedSeq) ||
+                        (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
+                        dstMayAliasTex ||
+                        !it->second.nonAliasSourceBufTexHandles.empty();
+                    if (!ctx->inPassShadowBufHandles.empty() &&
+                        ctx->inPassShadowTotalBytes + size > rbx_metal::kInPassShadowMaxTotalBytes) {
+                        rbx_metal::FlushAllInPassShadowsIntoActiveComputeLocked(ctx);
+                        it = ctx->buffers.find(buffer);
+                        if (it == ctx->buffers.end()) {
+                            return RBX_METAL_ERR_INVALID_ARG;
+                        }
+                    } else if (!it->second.inPassShadows.empty()) {
                         rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, buffer);
                         it = ctx->buffers.find(buffer);
                         if (it == ctx->buffers.end()) {
@@ -2270,13 +2284,6 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                         ? ctx->uploadRingActivePtr
                         : static_cast<uint8_t *>([staging contents]);
                     std::memcpy(dstBase + stagingOff, src, static_cast<size_t>(size));
-                    bool dstHasPendingGpuWrite =
-                        rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size) ||
-                        rbx_metal::IsBufferRangePreloadActiveLocked(ctx, it->second, offset, size) ||
-                        (it->second.lastGpuMutateSeq > completedSeq) ||
-                        (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
-                        dstMayAliasTex ||
-                        !it->second.nonAliasSourceBufTexHandles.empty();
                     if (rbx_metal::EncodeCopyBufferLocked(
                             ctx, /*preload=*/false, staging, stagingOff, it->second.buffer, offset, size,
                             /*dstMayAliasTexture=*/dstMayAliasTex,
@@ -2390,12 +2397,25 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 TryRecordInPassShadowLocked(ctx, buffer, it->second, offset, src, size, /*fastRingOnly=*/false)) {
                 return RBX_METAL_OK;
             }
-            if (!it->second.inPassShadows.empty() && (hadComputeEnc || hasShadowOverlap)) {
+            bool dstHasPendingGpuWrite =
+                rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size) ||
+                rbx_metal::IsBufferRangePreloadActiveLocked(ctx, it->second, offset, size) ||
+                (it->second.lastGpuMutateSeq > completedSeq) ||
+                (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
+                dstMayAliasTex ||
+                !it->second.nonAliasSourceBufTexHandles.empty();
+            if (!ctx->inPassShadowBufHandles.empty()) {
                 if (hadComputeEnc) {
-                    rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, buffer);
+                    if (ctx->inPassShadowTotalBytes + size > rbx_metal::kInPassShadowMaxTotalBytes) {
+                        rbx_metal::FlushAllInPassShadowsIntoActiveComputeLocked(ctx);
+                    } else if (!it->second.inPassShadows.empty()) {
+                        rbx_metal::FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, buffer);
+                    }
                 } else {
-                    // Deferred Metal 4 shadows may still be pending from a closed encoder;
-                    // replay and keep computeEnc4 open so the immediate copy merges into the same encoder.
+                    // We are already falling back to an immediate GPU copy (closing renderEnc4
+                    // if open and opening computeEnc4/blitEnc); replay all deferred in-pass
+                    // shadows into that same encoder so full per-buffer or total shadow budgets
+                    // reset immediately instead of cascading mid-pass render-pass splits.
                     rbx_metal::EndActiveEncodersLocked(
                         ctx,
                         /*replayInPassShadows=*/true,
@@ -2436,13 +2456,6 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 }
                 rbx_metal::TrackTransientResidencyLocked(ctx, staging, size);
             }
-            bool dstHasPendingGpuWrite =
-                rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size) ||
-                rbx_metal::IsBufferRangePreloadActiveLocked(ctx, it->second, offset, size) ||
-                (it->second.lastGpuMutateSeq > completedSeq) ||
-                (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
-                dstMayAliasTex ||
-                !it->second.nonAliasSourceBufTexHandles.empty();
             if (!rbx_metal::EncodeCopyBufferLocked(
                     ctx, /*preload=*/false, staging, stagingOff, it->second.buffer, offset, size,
                     /*dstMayAliasTexture=*/dstMayAliasTex,
