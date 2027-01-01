@@ -1,0 +1,807 @@
+diff --git a/rpcs3/Emu/Cell/SPUCommonRecompiler.cpp b/rpcs3/Emu/Cell/SPUCommonRecompiler.cpp
+index 6bf94b8..a799af1 100644
+--- a/rpcs3/Emu/Cell/SPUCommonRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPUCommonRecompiler.cpp
+@@ -495,13 +495,10 @@ static spu_function_t build_spu_tr_all(std::array<atomic_t<spu_function_t>, (1 <
+ 			// Load dispatcher
+ 			c.mov(a64::x4, Imm(reinterpret_cast<u64>(dispatcher)));
+ 			// Update block hash
+-			c.mov(a64::x5, Imm(0));
+-			c.str(a64::x5, arm::Mem(a64::x19, ::offset32(&spu_thread::block_hash))); // REG_Base + offset(spu_thread::block_hash)
++			c.str(a64::xzr, arm::Mem(a64::x19, ::offset32(&spu_thread::block_hash))); // REG_Base + offset(spu_thread::block_hash)
+ 			// Jump to [dispatcher + idx * 8]
+-			c.mov(a64::x6, Imm(8));
+-			c.mul(a64::x6, a64::x3, a64::x6);
+-			c.add(a64::x4, a64::x4, a64::x6);
+-			c.ldr(a64::x4, arm::Mem(a64::x4));
++			c.lsl(a64::x3, a64::x3, Imm(3));
++			c.ldr(a64::x4, arm::Mem(a64::x4, a64::x3));
+ 			c.br(a64::x4);
+ 			// Unreachable guard
+ 			c.brk(0x42);
+@@ -2365,76 +2362,87 @@ spu_function_t spu_runtime::rebuild_ubertrampoline(u32 id_inst)
+ 		{
+ 			return wxptr + (writable - writable_base);
+ 		};
++		const auto emit32 = [&](u32 insn)
++		{
++			std::memcpy(raw, &insn, 4);
++			raw += 4;
++		};
++		// Internal tree edges stay within the ubertrampoline allocation (< 1 MiB for rel19 b.cond).
++		const bool short_stubs = allocation_size < (1u << 20);
+ 
+ 		auto make_jump = [&](asmjit::arm::CondCode op, auto target)
+ 		{
+-			// 36 bytes
+ 			// Fallback to dispatch if no target
+ 			const u64 taddr = target ? reinterpret_cast<u64>(target) : reinterpret_cast<u64>(tr_dispatch);
++			const u64 pc = reinterpret_cast<u64>(executable_at(raw));
++			const bool is_stub = (taddr == pc);
+ 
+-			// ldr x9, #16 -> ldr x9, taddr
+-			*raw++ = 0x89;
+-			*raw++ = 0x00;
+-			*raw++ = 0x00;
+-			*raw++ = 0x58;
+-
+-			if (op == asmjit::arm::CondCode::kAlways)
++			u32 cond = 14u;
++			if (op == asmjit::arm::CondCode::kUnsignedLT)
+ 			{
+-				// br x9
+-				*raw++ = 0x20;
+-				*raw++ = 0x01;
+-				*raw++ = 0x1F;
+-				*raw++ = 0xD6;
+-
+-				// nop
+-				*raw++ = 0x1F;
+-				*raw++ = 0x20;
+-				*raw++ = 0x03;
+-				*raw++ = 0xD5;
++				cond = 3u; // b.lo
++			}
++			else if (op == asmjit::arm::CondCode::kUnsignedGT)
++			{
++				cond = 8u; // b.hi
++			}
++			else if (op != asmjit::arm::CondCode::kAlways)
++			{
++				asm("brk 0x42");
++			}
+ 
+-				// nop
+-				*raw++ = 0x1F;
+-				*raw++ = 0x20;
+-				*raw++ = 0x03;
+-				*raw++ = 0xD5;
++			if (is_stub && short_stubs)
++			{
++				ensure(raw + 4 <= writable_base + allocation_size);
++				emit32(op == asmjit::arm::CondCode::kAlways ? 0x14000000u : (0x54000000u | cond));
++				return;
+ 			}
+-			else
++
++			if (!is_stub)
+ 			{
+-				// b.COND #8 -> b.COND do_branch
+-				switch (op)
++				const s64 rel = static_cast<s64>(taddr) - static_cast<s64>(pc);
++				if ((rel & 3) == 0)
+ 				{
+-				case asmjit::arm::CondCode::kUnsignedLT:
+-					*raw++ = 0x43;
+-					break;
+-				case asmjit::arm::CondCode::kUnsignedGT:
+-					*raw++ = 0x48;
+-					break;
+-				default:
+-					asm("brk 0x42");
++					if (op == asmjit::arm::CondCode::kAlways && rel >= -(1LL << 27) && rel < (1LL << 27))
++					{
++						ensure(raw + 4 <= writable_base + allocation_size);
++						emit32(0x14000000u | (static_cast<u32>(rel >> 2) & 0x03FFFFFFu)); // b rel26
++						return;
++					}
++					if (op != asmjit::arm::CondCode::kAlways && rel >= -(1LL << 20) && rel < (1LL << 20))
++					{
++						ensure(raw + 4 <= writable_base + allocation_size);
++						emit32(0x54000000u | ((static_cast<u32>(rel >> 2) & 0x7FFFFu) << 5) | cond); // b.cond rel19
++						return;
++					}
++					if (op != asmjit::arm::CondCode::kAlways && (rel - 4) >= -(1LL << 27) && (rel - 4) < (1LL << 27))
++					{
++						ensure(raw + 8 <= writable_base + allocation_size);
++						emit32(0x54000040u | (cond ^ 1u)); // b.!cond #8
++						emit32(0x14000000u | (static_cast<u32>((rel - 4) >> 2) & 0x03FFFFFFu)); // b rel26
++						return;
++					}
+ 				}
++			}
+ 
+-				*raw++ = 0x00;
+-				*raw++ = 0x00;
+-				*raw++ = 0x54;
+-
+-				// b #16 -> b cont
+-				*raw++ = 0x04;
+-				*raw++ = 0x00;
+-				*raw++ = 0x00;
+-				*raw++ = 0x14;
+-
+-				// do_branch: br x9
+-				*raw++ = 0x20;
+-				*raw++ = 0x01;
+-				*raw++ = 0x1f;
+-				*raw++ = 0xD6;
++			// Far fallback (36 bytes)
++			ensure(raw + 36 <= writable_base + allocation_size);
++			emit32(0x58000089u); // ldr x9, #16
++			if (op == asmjit::arm::CondCode::kAlways)
++			{
++				emit32(0xD61F0120u); // br x9
++				emit32(0xD503201Fu); // nop
++				emit32(0xD503201Fu); // nop
++			}
++			else
++			{
++				emit32(0x54000040u | cond); // b.cond #8
++				emit32(0x14000004u);        // b #16
++				emit32(0xD61F0120u);        // br x9
+ 			}
+ 
+-			// taddr
+ 			std::memcpy(raw, &taddr, 8);
+ 			raw += 8;
+-
+-			// cont: next instruction
+ 		};
+ #elif defined(ARCH_X64)
+ 		// Allocate some writable executable memory
+@@ -2560,7 +2568,26 @@ spu_function_t spu_runtime::rebuild_ubertrampoline(u32 id_inst)
+ 				const s32 r32 = ::narrow<s32>(raw - w.rel32);
+ 				std::memcpy(w.rel32 - 4, &r32, 4);
+ #elif defined(ARCH_ARM64)
+-				//	Rewrite jump address
++				// Rewrite jump address / branch immediate
++				if (short_stubs)
++				{
++					u8* const stub_ptr = w.rel32 - 4;
++					u32 stub = 0;
++					std::memcpy(&stub, stub_ptr, 4);
++					const s64 rel = static_cast<s64>(raw - stub_ptr);
++					if ((stub & 0xFC000000u) == 0x14000000u)
++					{
++						ensure((rel & 3) == 0 && rel >= -(1LL << 27) && rel < (1LL << 27));
++						stub = 0x14000000u | (static_cast<u32>(rel >> 2) & 0x03FFFFFFu);
++					}
++					else
++					{
++						ensure((rel & 3) == 0 && rel >= -(1LL << 20) && rel < (1LL << 20));
++						stub = 0x54000000u | ((static_cast<u32>(rel >> 2) & 0x7FFFFu) << 5) | (stub & 0xFu);
++					}
++					std::memcpy(stub_ptr, &stub, 4);
++				}
++				else
+ 				{
+ 					u64 raw64 = reinterpret_cast<u64>(executable_at(raw));
+ 					memcpy(w.rel32 - 8, &raw64, 8);
+@@ -2633,7 +2660,7 @@ spu_function_t spu_runtime::rebuild_ubertrampoline(u32 id_inst)
+ #if defined(ARCH_X64)
+ 			ensure(raw + 12 <= wxptr + size0 * 22 + 16); // "Asm overflow"
+ #elif defined(ARCH_ARM64)
+-			ensure(raw + (4 * 4) <= writable_base + allocation_size);
++			ensure(raw + 24 <= writable_base + allocation_size);
+ #else
+ #error "Unimplemented"
+ #endif
+@@ -2657,27 +2684,18 @@ spu_function_t spu_runtime::rebuild_ubertrampoline(u32 id_inst)
+ 					raw += 4;
+ 				}
+ #elif defined(ARCH_ARM64)
+-				// ldr w9, #8
+-				*raw++ = 0x49;
+-				*raw++ = 0x00;
+-				*raw++ = 0x00;
+-				*raw++ = 0x18;
+-
+-				// b #8
+-				*raw++ = 0x02;
+-				*raw++ = 0x00;
+-				*raw++ = 0x00;
+-				*raw++ = 0x14;
+-
+-				// cmp_lsa
+-				std::memcpy(raw, &cmp_lsa, 4);
+-				raw += 4;
+-
+-				// ldr w1, [x7, x9]
+-				*raw++ = 0xE1;
+-				*raw++ = 0x68;
+-				*raw++ = 0x69;
+-				*raw++ = 0xB8;
++				if (cmp_lsa < 16384u)
++				{
++					// ldr w1, [x7, #cmp_lsa]
++					emit32(0xB94000E1u | ((cmp_lsa >> 2) << 10));
++				}
++				else
++				{
++					// movz w9, #(cmp_lsa & 0xffff); movk w9, #(cmp_lsa >> 16), lsl #16; ldr w1, [x7, x9]
++					emit32(0x52800009u | ((cmp_lsa & 0xFFFFu) << 5));
++					emit32(0x72A00009u | (((cmp_lsa >> 16) & 0xFFFFu) << 5));
++					emit32(0xB86968E1u);
++				}
+ #else
+ #error "Unimplemented"
+ #endif
+@@ -2689,27 +2707,13 @@ spu_function_t spu_runtime::rebuild_ubertrampoline(u32 id_inst)
+ 			std::memcpy(raw, &x, 4);
+ 			raw += 4;
+ #elif defined(ARCH_ARM64)
+-			// ldr w9, #8
+-			*raw++ = 0x49;
+-			*raw++ = 0x00;
+-			*raw++ = 0x00;
+-			*raw++ = 0x18;
+-
+-			// b #8
+-			*raw++ = 0x02;
+-			*raw++ = 0x00;
+-			*raw++ = 0x00;
+-			*raw++ = 0x14;
+-
+-			// x
+-			std::memcpy(raw, &x, 4);
+-			raw += 4;
+-
+-			// cmp w1, w9
+-			*raw++ = 0x3f;
+-			*raw++ = 0x00;
+-			*raw++ = 0x09;
+-			*raw++ = 0x6B;
++			// movz w9, #(x & 0xffff); [movk w9, #(x >> 16), lsl #16]; cmp w1, w9
++			emit32(0x52800009u | ((x & 0xFFFFu) << 5));
++			if (x >> 16)
++			{
++				emit32(0x72A00009u | (((x >> 16) & 0xFFFFu) << 5));
++			}
++			emit32(0x6B09003Fu);
+ #else
+ #error "Unimplemented"
+ #endif
+@@ -2957,48 +2961,39 @@ spu_function_t spu_runtime::make_branch_patchpoint(u16 data) const
+ 	jit_write_protect(false);
+ #endif
+ 
+-	u8* const patch_fn = ensure(jit_runtime::alloc(36, 16));
+-	u8* raw = ensure(jit_runtime::writable(patch_fn, 36));
+-
+-	// adr x21, #16
+-	*raw++ = 0x95;
+-	*raw++ = 0x00;
+-	*raw++ = 0x00;
+-	*raw++ = 0x10;
+-
+-	// nop x3
+-	for (int i = 0; i < 3; i++)
+-	{
+-		*raw++ = 0x1F;
+-		*raw++ = 0x20;
+-		*raw++ = 0x03;
+-		*raw++ = 0xD5;
+-	}
+-
+-	// ldr x9, #8
+-	*raw++ = 0x49;
+-	*raw++ = 0x00;
+-	*raw++ = 0x00;
+-	*raw++ = 0x58;
++	// 32-byte Armv8-A B2.2.5 CMODX-safe patchpoint (16-byte aligned):
++	//   +0 : adr x21, #4     (rip = patch_fn + 4)
++	//   +4 : nop | b rel26   (rip + 0: patched atomically via 32-bit CMODX-safe NOP <-> B)
++	//   +8 : ldr x9, #8      (rip + 4: immutable far-target fallback, loads patch_fn + 16)
++	//   +12: br x9           (rip + 8)
++	//   +16: .quad target    (rip + 12: 16B aligned, always valid target, updated before rip + 0)
++	//   +24: data[2]         (rip + 20..21)
++	u8* const patch_fn = ensure(jit_runtime::alloc(32, 16));
++	u8* raw = ensure(jit_runtime::writable(patch_fn, 32));
++	const auto emit32 = [&](u32 insn)
++	{
++		std::memcpy(raw, &insn, 4);
++		raw += 4;
++	};
+ 
+-	// br x9
+-	*raw++ = 0x20;
+-	*raw++ = 0x01;
+-	*raw++ = 0x1F;
+-	*raw++ = 0xD6;
++	emit32(0x10000035u); // adr x21, #4
++	emit32(0xD503201Fu); // nop (replaced by b rel26 when patched within +/-128 MiB)
++	emit32(0x58000049u); // ldr x9, #8 (loads patch_fn + 16)
++	emit32(0xD61F0120u); // br x9
+ 
+-	u64 branch_target = reinterpret_cast<u64>(tr_branch);
++	const u64 branch_target = reinterpret_cast<u64>(tr_branch);
+ 	std::memcpy(raw, &branch_target, 8);
+ 	raw += 8;
+ 
+ 	*raw++ = static_cast<u8>(data >> 8);
+ 	*raw++ = static_cast<u8>(data & 0xff);
++	std::memset(raw, 0, 6);
+ 
+ #if defined(__APPLE__) && !defined(RPCS3_IOS)
+ 	jit_write_protect(true);
+ #endif
+ 
+-	jit_runtime::flush(patch_fn, 36);
++	jit_runtime::flush(patch_fn, 32);
+ 
+ 	return reinterpret_cast<spu_function_t>(patch_fn);
+ #else
+@@ -3006,6 +3001,29 @@ spu_function_t spu_runtime::make_branch_patchpoint(u16 data) const
+ #endif
+ }
+ 
++#if defined(ARCH_ARM64)
++static void patch_arm64_branch_patchpoint(u8* rip, u64 target)
++{
++	// Armv8-A B2.2.5 CMODX-safe patch: publish the 64-bit fallback target at rip + 12 first,
++	// then atomically switch rip + 0 between NOP and B rel26 (both CMODX-safe).
++#if defined(__APPLE__) && !defined(RPCS3_IOS)
++	jit_write_protect(false);
++#endif
++	auto* const writable_rip = ensure(jit_runtime::writable(rip, 20));
++	atomic_storage<u64>::release(*reinterpret_cast<u64*>(writable_rip + 12), target);
++
++	const s64 rel = static_cast<s64>(target) - static_cast<s64>(reinterpret_cast<u64>(rip));
++	const u32 insn = ((rel & 3) == 0 && rel >= -(1LL << 27) && rel < (1LL << 27))
++		? (0x14000000u | (static_cast<u32>(rel >> 2) & 0x03FFFFFFu)) // b rel26
++		: 0xD503201Fu; // nop (fall through to ldr x9, #8; br x9)
++	atomic_storage<u32>::release(*reinterpret_cast<u32*>(writable_rip), insn);
++#if defined(__APPLE__) && !defined(RPCS3_IOS)
++	jit_write_protect(true);
++#endif
++	jit_runtime::flush(rip, 20);
++}
++#endif
++
+ spu_recompiler_base::spu_recompiler_base()
+ {
+ }
+@@ -3036,35 +3054,7 @@ void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
+ 
+ 		atomic_storage<u64>::release(*reinterpret_cast<u64*>(rip - 8), result);
+ #elif defined(ARCH_ARM64)
+-		union
+-		{
+-			u8 bytes[16];
+-			u128 result;
+-		};
+-
+-		// ldr x9, #8
+-		bytes[0] = 0x49;
+-		bytes[1] = 0x00;
+-		bytes[2] = 0x00;
+-		bytes[3] = 0x58;
+-
+-		// br x9
+-		bytes[4] = 0x20;
+-		bytes[5] = 0x01;
+-		bytes[6] = 0x1F;
+-		bytes[7] = 0xD6;
+-
+-		const u64 target = reinterpret_cast<u64>(spu_runtime::tr_all);
+-		std::memcpy(bytes + 8, &target, 8);
+-#if defined(__APPLE__) && !defined(RPCS3_IOS)
+-		jit_write_protect(false);
+-#endif
+-		auto* const writable_rip = ensure(jit_runtime::writable(rip, sizeof(result)));
+-		atomic_storage<u128>::release(*reinterpret_cast<u128*>(writable_rip), result);
+-#if defined(__APPLE__) && !defined(RPCS3_IOS)
+-		jit_write_protect(true);
+-#endif
+-		jit_runtime::flush(rip, sizeof(result));
++		patch_arm64_branch_patchpoint(rip, reinterpret_cast<u64>(spu_runtime::tr_all));
+ #else
+ #error "Unimplemented"
+ #endif
+@@ -3159,7 +3149,7 @@ void spu_recompiler_base::branch(spu_thread& spu, void*, u8* rip)
+ #if defined(ARCH_X64)
+ 	if (const u32 ls_off = ((rip[6] << 8) | rip[7]) * 4)
+ #elif defined(ARCH_ARM64)
+-	if (const u32 ls_off = ((rip[16] << 8) | rip[17]) * 4) // See branch_patchpoint `data`
++	if (const u32 ls_off = ((rip[20] << 8) | rip[21]) * 4) // See branch_patchpoint `data`
+ #else
+ #error "Unimplemented"
+ #endif
+@@ -3212,35 +3202,7 @@ void spu_recompiler_base::branch(spu_thread& spu, void*, u8* rip)
+ 
+ 	atomic_storage<u64>::release(*reinterpret_cast<u64*>(rip), result);
+ #elif defined(ARCH_ARM64)
+-	union
+-	{
+-		u8 bytes[16];
+-		u128 result;
+-	};
+-
+-	// ldr x9, #8
+-	bytes[0] = 0x49;
+-	bytes[1] = 0x00;
+-	bytes[2] = 0x00;
+-	bytes[3] = 0x58;
+-
+-	// br x9
+-	bytes[4] = 0x20;
+-	bytes[5] = 0x01;
+-	bytes[6] = 0x1F;
+-	bytes[7] = 0xD6;
+-
+-	const u64 target = reinterpret_cast<u64>(func);
+-	std::memcpy(bytes + 8, &target, 8);
+-#if defined(__APPLE__) && !defined(RPCS3_IOS)
+-	jit_write_protect(false);
+-#endif
+-	auto* const writable_rip = ensure(jit_runtime::writable(rip, sizeof(result)));
+-	atomic_storage<u128>::release(*reinterpret_cast<u128*>(writable_rip), result);
+-#if defined(__APPLE__) && !defined(RPCS3_IOS)
+-	jit_write_protect(true);
+-#endif
+-	jit_runtime::flush(rip, sizeof(result));
++	patch_arm64_branch_patchpoint(rip, reinterpret_cast<u64>(func));
+ #else
+ #error "Unimplemented"
+ #endif
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index c64868d..4fe426c 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -444,6 +444,18 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+ 		return &empl.first->second;
+ 	}
+ 
++	llvm::Function* create_branch_patchpoint()
++	{
++		// Register under a unique linkable name
++		const std::string ppname = fmt::format("%s-pp-%u", m_hash, m_pp_id++);
++		m_engine->updateGlobalMapping(ppname, reinterpret_cast<u64>(m_spurt->make_branch_patchpoint()));
++
++		// Create function with not exactly correct type
++		const auto ppfunc = llvm::cast<llvm::Function>(m_module->getOrInsertFunction(ppname, m_finfo->chunk->getFunctionType()).getCallee());
++		ppfunc->setCallingConv(m_finfo->chunk->getCallingConv());
++		return ppfunc;
++	}
++
+ 	// Create tail call to the function chunk (non-tail calls are just out of question)
+ 	void tail_chunk(llvm::FunctionCallee callee, llvm::Value* base_pc = nullptr)
+ 	{
+@@ -457,13 +469,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+ 			// Create branch patchpoint if chunk == nullptr
+ 			ensure(m_finfo && (!m_finfo->fn || m_function == m_finfo->chunk));
+ 
+-			// Register under a unique linkable name
+-			const std::string ppname = fmt::format("%s-pp-%u", m_hash, m_pp_id++);
+-			m_engine->updateGlobalMapping(ppname, reinterpret_cast<u64>(m_spurt->make_branch_patchpoint()));
+-
+-			// Create function with not exactly correct type
+-			const auto ppfunc = llvm::cast<llvm::Function>(m_module->getOrInsertFunction(ppname, m_finfo->chunk->getFunctionType()).getCallee());
+-			ppfunc->setCallingConv(m_finfo->chunk->getCallingConv());
++			const auto ppfunc = create_branch_patchpoint();
+ 
+ 			if (m_finfo->chunk->getReturnType() != get_type<void>())
+ 			{
+@@ -3182,8 +3188,79 @@ public:
+ 				m_ir->CreateCondBr(cond, label_diff, label_body, m_md_unlikely);
+ #endif
+ 			}
+-#ifdef ARCH_ARM64
++#if defined(ARCH_ARM64) && defined(RPCS3_IOS)
+ 			else
++			{
++				// Apple Silicon has 4 single-cycle NEON ALU pipes: a balanced 2-way XOR+OR tree is
++				// bit-exact and eliminates the 14-18 cycle cmeq + udot + 4-acc + uaddv chain on
++				// small (< 192 B) SPU Safe blocks.
++				llvm::Value* acc0 = nullptr;
++				llvm::Value* acc1 = nullptr;
++				bool toggle = true;
++
++				for (u32 j = starta; j < end; j += 16)
++				{
++					int indices[4];
++					bool holes = false;
++					bool data = false;
++
++					for (u32 i = 0; i < 4; i++)
++					{
++						const u32 k = j + i * 4;
++
++						if (k < start || k >= end || !func.data[(k - start) / 4])
++						{
++							indices[i] = 4;
++							holes      = true;
++						}
++						else
++						{
++							indices[i] = i;
++							data       = true;
++						}
++					}
++
++					if (!data)
++					{
++						continue;
++					}
++
++					llvm::Value* vls = m_ir->CreateAlignedLoad(get_type<u32[4]>(), _ptr(data_addr, j - starta), llvm::MaybeAlign{4});
++
++					if (holes)
++					{
++						vls = m_ir->CreateShuffleVector(vls, ConstantAggregateZero::get(vls->getType()), llvm::ArrayRef(indices, 4));
++					}
++
++					u32 words[4];
++
++					for (u32 i = 0; i < 4; i++)
++					{
++						const u32 k = j + i * 4;
++						words[i] = k >= start && k < end ? func.data[(k - start) / 4] : 0;
++					}
++
++					const auto diff = m_ir->CreateXor(vls, ConstantDataVector::get(m_context, llvm::ArrayRef(words, 4)));
++
++					if (toggle)
++					{
++						acc0 = acc0 ? m_ir->CreateOr(acc0, diff) : diff;
++					}
++					else
++					{
++						acc1 = acc1 ? m_ir->CreateOr(acc1, diff) : diff;
++					}
++					toggle = !toggle;
++					check_iterations++;
++				}
++
++				llvm::Value* acc = (acc0 && acc1) ? m_ir->CreateOr(acc0, acc1) : (acc0 ? acc0 : ConstantAggregateZero::get(get_type<u32[4]>()));
++				acc = m_ir->CreateBitCast(acc, get_type<u64[2]>());
++				const auto elem = m_ir->CreateOr(m_ir->CreateExtractElement(acc, u64{0}), m_ir->CreateExtractElement(acc, u64{1}));
++				const auto cond = m_ir->CreateICmpNE(elem, m_ir->getInt64(0));
++				m_ir->CreateCondBr(cond, label_diff, label_body, m_md_unlikely);
++			}
++#elif defined(ARCH_ARM64)
+ 			{
+ 				const auto acc_init = m_use_dotprod ? ConstantAggregateZero::get(get_type<u32[4]>()) : ConstantAggregateZero::get(get_type<s16[8]>());
+ 				llvm::Value* acc0 = acc_init;
+@@ -12255,8 +12332,10 @@ public:
+ 
+ 		// Load stack addr if necessary
+ 		value_t<u32> sp;
++		const bool safe_stack_mirror = ret && g_cfg.core.spu_block_size == spu_block_size_type::safe &&
++			g_cfg.core.spu_verification && m_finfo && !m_finfo->fn && m_block && op.opcode && op.ra == 0;
+ 
+-		if (ret && g_cfg.core.spu_block_size != spu_block_size_type::safe)
++		if ((ret && g_cfg.core.spu_block_size != spu_block_size_type::safe) || safe_stack_mirror)
+ 		{
+ 			if (op.opcode)
+ 			{
+@@ -12300,6 +12379,34 @@ public:
+ 
+ 		m_ir->CreateStore(addr.value, spu_ptr(&spu_thread::pc));
+ 
++		if (safe_stack_mirror)
++		{
++			// SPU Safe: fast return path via stack_mirror[sp]. The stored target is a relocatable
++			// branch patchpoint to the caller continuation's main_func (which runs spu_verification),
++			// bypassing tr_all, the 8 MiB g_dispatcher and ubertrampolines on shared-callee BI $LR.
++			const auto stack0 = eval(zext<u64>(sp) + ::offset32(&spu_thread::stack_mirror));
++			const auto stack1 = eval(stack0 + 8);
++			const auto _ret = m_ir->CreateLoad(get_type<u64>(), _ptr(m_thread, stack0.value));
++			const auto link = m_ir->CreateLoad(get_type<u64>(), _ptr(m_thread, stack1.value));
++			const auto fail = llvm::BasicBlock::Create(m_context, "", m_function);
++			const auto done = llvm::BasicBlock::Create(m_context, "", m_function);
++			m_ir->CreateCondBr(m_ir->CreateICmpEQ(m_ir->CreateZExt(addr.value, get_type<u64>()), link), done, fail, m_md_likely);
++			m_ir->SetInsertPoint(done);
++
++			// Clear stack_mirror return PC and tail-call the return patchpoint directly
++			m_ir->CreateStore(m_ir->getInt64(umax), _ptr(m_thread, stack1.value));
++			const auto fval = m_ir->CreateIntToPtr(_ret, get_type<u8*>());
++			if (m_finfo->chunk->getReturnType() != get_type<void>())
++			{
++				m_ir->CreateRet(fval);
++			}
++			else
++			{
++				tail_chunk({m_finfo->chunk->getFunctionType(), fval}, m_ir->getInt32(0));
++			}
++			m_ir->SetInsertPoint(fail);
++		}
++
+ 		if (ret && g_cfg.core.spu_block_size >= spu_block_size_type::mega)
+ 		{
+ 			// Compare address stored in stack mirror with addr
+@@ -13045,6 +13152,22 @@ public:
+ 			m_ir->CreateStore(ptr_plus_op, _ptr(m_thread, stack0.value));
+ 			m_ir->CreateStore(base_plus_pc, _ptr(m_thread, stack1.value));
+ 		}
++		else if (g_cfg.core.spu_block_size == spu_block_size_type::safe && g_cfg.core.spu_verification &&
++			m_finfo && !m_finfo->fn && m_block && op.rt == 0)
++		{
++			const auto itype = g_spu_itype.decode(op.opcode);
++			if ((itype == spu_itype::BRSL && spu_branch_target(m_pos, op.i16) != m_pos + 4) ||
++				itype == spu_itype::BRASL || itype == spu_itype::BISL)
++			{
++				// SPU Safe: store a relocatable return branch patchpoint and expected return PC at stack_mirror[sp]
++				const auto ppfunc = create_branch_patchpoint();
++				const auto stack0 = eval(zext<u64>(extract(get_reg_fixed(1), 3) & 0x3fff0) + ::offset32(&spu_thread::stack_mirror));
++				const auto stack1 = eval(stack0 + 8);
++				const auto next_pc = eval(value<u32>(get_pc(m_pos + 4)) & 0x3fffc);
++				m_ir->CreateStore(m_ir->CreatePtrToInt(ppfunc, get_type<u64>()), _ptr(m_thread, stack0.value));
++				m_ir->CreateStore(m_ir->CreateZExt(next_pc.value, get_type<u64>()), _ptr(m_thread, stack1.value));
++			}
++		}
+ 	}
+ 
+ 	llvm::Value* get_segment_base()
+diff --git a/rpcs3/Emu/Cell/SPUThread.cpp b/rpcs3/Emu/Cell/SPUThread.cpp
+index 66d14bc..9533d26 100644
+--- a/rpcs3/Emu/Cell/SPUThread.cpp
++++ b/rpcs3/Emu/Cell/SPUThread.cpp
+@@ -283,7 +283,7 @@ static FORCE_INLINE bool cmp_rdata_avx(const __m256i* lhs, const __m256i* rhs)
+ // Accummulate those results, and compare the accumulated value to the expected count
+ // Benchmarks showed this to be faster even on arm machines that aren't capable of more loads than ALU operations
+ // Tested on Tensor G1, Snapdragon 8 gen 2, and the Snapdragon 8 Elite gen 5
+-#if defined(ARCH_ARM64)
++#if defined(ARCH_ARM64) && !defined(RPCS3_IOS)
+ static FORCE_INLINE int16x8_t cmp16_pair_accum_arm64(
+ 	int16x8_t acc, const v128& lhs0, const v128& rhs0, const v128& lhs1, const v128& rhs1)
+ {
+@@ -308,6 +308,22 @@ extern bool cmp_rdata(const spu_rdata_t& _lhs, const spu_rdata_t& _rhs)
+ 	}
+ #endif
+ 
++#if defined(ARCH_ARM64) && defined(RPCS3_IOS)
++	// Apple Silicon has 4 single-cycle NEON ALU pipes: a balanced XOR+OR tree avoids
++	// the serial 4-deep vmlaq_s16 + vaddvq_s16 chain (~19 cycles -> ~6 cycles, bit-exact).
++	const auto* a = reinterpret_cast<const u64*>(_lhs);
++	const auto* b = reinterpret_cast<const u64*>(_rhs);
++	const uint64x2_t d0 = vorrq_u64(veorq_u64(vld1q_u64(a + 0), vld1q_u64(b + 0)),
++	                                veorq_u64(vld1q_u64(a + 2), vld1q_u64(b + 2)));
++	const uint64x2_t d1 = vorrq_u64(veorq_u64(vld1q_u64(a + 4), vld1q_u64(b + 4)),
++	                                veorq_u64(vld1q_u64(a + 6), vld1q_u64(b + 6)));
++	const uint64x2_t d2 = vorrq_u64(veorq_u64(vld1q_u64(a + 8), vld1q_u64(b + 8)),
++	                                veorq_u64(vld1q_u64(a + 10), vld1q_u64(b + 10)));
++	const uint64x2_t d3 = vorrq_u64(veorq_u64(vld1q_u64(a + 12), vld1q_u64(b + 12)),
++	                                veorq_u64(vld1q_u64(a + 14), vld1q_u64(b + 14)));
++	const uint64x2_t r = vorrq_u64(vorrq_u64(d0, d1), vorrq_u64(d2, d3));
++	return (vgetq_lane_u64(r, 0) | vgetq_lane_u64(r, 1)) == 0;
++#else
+ 	const auto lhs = reinterpret_cast<const v128*>(_lhs);
+ 	const auto rhs = reinterpret_cast<const v128*>(_rhs);
+ #if defined(ARCH_ARM64)
+@@ -326,6 +342,7 @@ extern bool cmp_rdata(const spu_rdata_t& _lhs, const spu_rdata_t& _rhs)
+ 	const v128 r = (a | b) | (c | d);
+ 	return gv_testz(r);
+ #endif
++#endif
+ }
+ 
+ // Bracket reservation snapshots, and order later guest loads after data-based
+@@ -370,6 +387,31 @@ static FORCE_INLINE void mov_rdata_avx(__m256i* dst, const __m256i* src)
+ }
+ #endif
+ 
++#if defined(ARCH_ARM64) && defined(RPCS3_IOS)
++// Return an 8-bit mask of which 16-byte blocks differ in a 128-byte reservation.
++// Matches aarch64::spu_scan16_rdata so do_putllc computes both unchanged status and
++// sole changed 16-byte lane index in a single 128-byte NEON pass.
++static FORCE_INLINE u32 spu_diff16_mask_arm64(const void* lhs, const void* rhs)
++{
++	const auto* a = static_cast<const u8*>(lhs);
++	const auto* b = static_cast<const u8*>(rhs);
++	const auto d0 = veorq_u8(vld1q_u8(a), vld1q_u8(b));
++	const auto d1 = veorq_u8(vld1q_u8(a + 16), vld1q_u8(b + 16));
++	const auto d2 = veorq_u8(vld1q_u8(a + 32), vld1q_u8(b + 32));
++	const auto d3 = veorq_u8(vld1q_u8(a + 48), vld1q_u8(b + 48));
++	const auto d4 = veorq_u8(vld1q_u8(a + 64), vld1q_u8(b + 64));
++	const auto d5 = veorq_u8(vld1q_u8(a + 80), vld1q_u8(b + 80));
++	const auto d6 = veorq_u8(vld1q_u8(a + 96), vld1q_u8(b + 96));
++	const auto d7 = veorq_u8(vld1q_u8(a + 112), vld1q_u8(b + 112));
++	const auto p03 = vpmaxq_u8(vpmaxq_u8(d0, d1), vpmaxq_u8(d2, d3));
++	const auto p47 = vpmaxq_u8(vpmaxq_u8(d4, d5), vpmaxq_u8(d6, d7));
++	const auto pairs = vpmaxq_u8(p03, p47);
++	const auto blocks = vget_low_u8(vpmaxq_u8(pairs, pairs));
++	const uint8x8_t weights = {1, 2, 4, 8, 16, 32, 64, 128};
++	return vaddv_u8(vand_u8(vcgt_u8(blocks, vdup_n_u8(0)), weights));
++}
++#endif
++
+ // Check if only a single 16-bytes block has changed
+ // Returning its position, or -1 if that is not the situation
+ static inline usz scan16_rdata(const decltype(spu_thread::rdata)& _lhs, const decltype(spu_thread::rdata)& _rhs)
+@@ -2173,11 +2215,8 @@ spu_thread::spu_thread(lv2_spu_group* group, u32 index, std::string_view name, u
+ 
+ 	if (g_cfg.core.spu_decoder == spu_decoder_type::asmjit || g_cfg.core.spu_decoder == spu_decoder_type::llvm)
+ 	{
+-		if (g_cfg.core.spu_block_size != spu_block_size_type::safe)
+-		{
+-			// Initialize stack mirror
+-			std::memset(stack_mirror.data(), 0xff, sizeof(stack_mirror));
+-		}
++		// Initialize stack mirror (used in Safe, Mega and Giga LLVM modes)
++		std::memset(stack_mirror.data(), 0xff, sizeof(stack_mirror));
+ 	}
+ 
+ 	if (get_type() >= spu_type::raw)
+@@ -2241,11 +2280,8 @@ spu_thread::spu_thread(utils::serial& ar, lv2_spu_group* group)
+ 
+ 	if (g_cfg.core.spu_decoder != spu_decoder_type::_static && g_cfg.core.spu_decoder != spu_decoder_type::dynamic)
+ 	{
+-		if (g_cfg.core.spu_block_size != spu_block_size_type::safe)
+-		{
+-			// Initialize stack mirror
+-			std::memset(stack_mirror.data(), 0xff, sizeof(stack_mirror));
+-		}
++		// Initialize stack mirror (used in Safe, Mega and Giga LLVM modes)
++		std::memset(stack_mirror.data(), 0xff, sizeof(stack_mirror));
+ 	}
+ 
+ 	range_lock = vm::alloc_range_lock();
+@@ -3861,7 +3897,16 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+ 		// needed for this existing no-write case.
+ 		// This setting is static for the running emulation session.
+ 		const bool accurate = static_cast<bool>(g_cfg.core.spu_accurate_reservations);
+-		const bool unchanged = !accurate && cmp_rdata(to_write, rdata);
++#if defined(ARCH_ARM64) && defined(RPCS3_IOS)
++		// Single 128-byte NEON pass produces both unchanged status and sole changed 16B lane index,
++		// eliminating up to three redundant scans of (to_write, rdata) per accurate PUTLLC (~1.6M/5s).
++		const u32 diff16_mask = spu_diff16_mask_arm64(&to_write, &rdata);
++		const bool same_data = (diff16_mask == 0);
++		const usz precomputed_diff16 = std::has_single_bit(diff16_mask) ? static_cast<usz>(std::countr_zero(diff16_mask)) : usz{umax};
++#else
++		const bool same_data = cmp_rdata(to_write, rdata);
++#endif
++		const bool unchanged = !accurate && same_data;
+ 		if (unchanged)
+ 		{
+ #ifdef RPCS3_IOS
+@@ -3882,7 +3927,7 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+ 		// REWINDBOX_SPU_NOOP_SPIN_WAIT_627: this PUTLLC changes data.
+ 		// REWINDBOX_SPU_NOOP_SPIN_ACCURATE_911: with Accurate SPU Reservations the write-back of unchanged data
+ 		// arrives here too, and it is not progress.
+-		if (!(accurate && cmp_rdata(to_write, rdata)))
++		if (!(accurate && same_data))
+ 		{
+ 			t_ios_noop_spin.on_progress();
+ 
+@@ -3903,7 +3948,7 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+ 		// REWINDBOX_CAPTURE_912: until a later point says otherwise, this PUTLLC fails on the reservation time below.
+ 		// REWINDBOX_CAPTURE_914: the capture is identified here, when the event starts; record() accepts the event only
+ 		// while that same capture still collects.
+-		if (accurate && rpcs3::ios::capture912::putllc_trace::is_collecting() && !cmp_rdata(to_write, rdata))
++		if (accurate && rpcs3::ios::capture912::putllc_trace::is_collecting() && !same_data)
+ 		{
+ 			ios_trace_generation = rpcs3::ios::capture912::putllc_trace::token();
+ 
+@@ -3924,7 +3969,7 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+ 			return false;
+ 		}
+ 
+-		if (accurate && cmp_rdata(to_write, rdata))
++		if (accurate && same_data)
+ 		{
+ #ifdef RPCS3_IOS
+ 			// CELL565_NOOP_PUTLLC: the write-back stores nothing, so it is complete once the
+@@ -3960,7 +4005,11 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
+ 		static const auto cast_as_const = [](const void* ptr, usz pos){ return reinterpret_cast<const u128*>(ptr) + pos; };
+ 
+ 		const bool relaxed_spurs = !accurate && addr - spurs_addr <= 0x80;
++#if defined(ARCH_ARM64) && defined(RPCS3_IOS)
++		const usz diff16_pos = relaxed_spurs ? usz{umax} : precomputed_diff16;
++#else
+ 		const usz diff16_pos = relaxed_spurs ? usz{umax} : scan16_rdata(to_write, rdata);
++#endif
+ 
+ #ifdef RPCS3_IOS
+ 		// Resolve RSX readback before owning the line; fetch_op below revalidates rtime.
