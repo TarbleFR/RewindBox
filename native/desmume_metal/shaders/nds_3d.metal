@@ -61,6 +61,7 @@ struct Nds3DFrameUniforms {
     float4 toonTable[32];
     float4 edgeColor[8];
     float  fogDensity[32];
+    float4 jitterNdc;        // xy = clip-space subpixel Halton jitter (2*jx/renderW, -2*jy/renderH) for MetalFX Temporal
 };
 
 struct Nds3DVOut {
@@ -92,12 +93,18 @@ struct Nds3DFragOut1Mrt {
 };
 
 vertex Nds3DVOut nds3d_geometry_vertex(uint vid [[vertex_id]],
-                                       const device Nds3DVertex* verts [[buffer(0)]]) {
+                                       const device Nds3DVertex* verts [[buffer(0)]],
+                                       constant Nds3DFrameUniforms& u [[buffer(3)]]) {
     const Nds3DVertex v = verts[vid];
     Nds3DVOut o;
     // Map OpenGL-style clip Z [-w, +w] directly to Metal clip Z [0, +w] while
     // keeping +Y upward (Metal renders +Y to top row y=0, matching DeSmuME top-down memory!).
-    o.position = float4(v.position.x, v.position.y, 0.5f * (v.position.z + v.position.w), v.position.w);
+    float4 pos = float4(v.position.x, v.position.y, 0.5f * (v.position.z + v.position.w), v.position.w);
+    if (u.jitterNdc.x != 0.0f || u.jitterNdc.y != 0.0f) {
+        pos.x += u.jitterNdc.x * pos.w;
+        pos.y += u.jitterNdc.y * pos.w;
+    }
+    o.position = pos;
     o.texCoord = v.texCoord;
     o.color = half4(float4(v.color) * (1.0f / 255.0f));
     o.clipW = v.position.w;
@@ -1836,6 +1843,24 @@ kernel void nds3d_post_enhance(
 
     const half4 cM = inColor.sample(sNear, uv);
     if (cM.a < 0.05h) {
+        if ((p.pad0 & 2u) != 0u) {
+            // Dilate 1-px opaque RGB into transparent border (keeping a=0) so MetalFX
+            // upscaling never bleeds dark clear-color halos into bright 3D silhouettes over 2D skyboxes.
+            const half4 n0 = inColor.sample(sNear, uv + float2(0.0f, -invFb.y));
+            const half4 n1 = inColor.sample(sNear, uv + float2(0.0f,  invFb.y));
+            const half4 n2 = inColor.sample(sNear, uv + float2(-invFb.x, 0.0f));
+            const half4 n3 = inColor.sample(sNear, uv + float2( invFb.x, 0.0f));
+            half3 acc = half3(0.0h);
+            half w = 0.0h;
+            if (n0.a >= 0.5h) { acc += n0.rgb; w += 1.0h; }
+            if (n1.a >= 0.5h) { acc += n1.rgb; w += 1.0h; }
+            if (n2.a >= 0.5h) { acc += n2.rgb; w += 1.0h; }
+            if (n3.a >= 0.5h) { acc += n3.rgb; w += 1.0h; }
+            if (w > 0.0h) {
+                outColor.write(half4(acc / w, 0.0h), gid);
+                return;
+            }
+        }
         outColor.write(cM, gid);
         return;
     }
@@ -2066,6 +2091,21 @@ fragment half4 nds3d_post_enhance_fragment(
 
     const half4 cM = inColor.sample(sNear, uv);
     if (cM.a < 0.05h) {
+        if ((p.pad0 & 2u) != 0u) {
+            const half4 n0 = inColor.sample(sNear, uv + float2(0.0f, -invFb.y));
+            const half4 n1 = inColor.sample(sNear, uv + float2(0.0f,  invFb.y));
+            const half4 n2 = inColor.sample(sNear, uv + float2(-invFb.x, 0.0f));
+            const half4 n3 = inColor.sample(sNear, uv + float2( invFb.x, 0.0f));
+            half3 acc = half3(0.0h);
+            half w = 0.0h;
+            if (n0.a >= 0.5h) { acc += n0.rgb; w += 1.0h; }
+            if (n1.a >= 0.5h) { acc += n1.rgb; w += 1.0h; }
+            if (n2.a >= 0.5h) { acc += n2.rgb; w += 1.0h; }
+            if (n3.a >= 0.5h) { acc += n3.rgb; w += 1.0h; }
+            if (w > 0.0h) {
+                return half4(acc / w, 0.0h);
+            }
+        }
         return cM;
     }
 
@@ -2433,7 +2473,8 @@ struct Nds3DShadowCatcherVOut {
 vertex Nds3DShadowCatcherVOut nds3d_shadow_catcher_vertex(
     uint vid [[vertex_id]],
     const device Nds3DVertex* verts [[buffer(0)]],
-    constant Nds3DEnhanceUniforms& enh [[buffer(2)]]) {
+    constant Nds3DEnhanceUniforms& enh [[buffer(2)]],
+    constant Nds3DFrameUniforms& u [[buffer(3)]]) {
     const Nds3DVertex v = verts[vid];
     Nds3DShadowCatcherVOut o;
     const float rawZ = 0.5f * (v.position.z + v.position.w);
@@ -2442,7 +2483,12 @@ vertex Nds3DShadowCatcherVOut nds3d_shadow_catcher_vertex(
         const float footDepth = as_type<float>(v.polyFlags);
         posZ = min(rawZ, footDepth * v.position.w);
     }
-    o.position = float4(v.position.x, v.position.y, posZ, v.position.w);
+    float4 pos = float4(v.position.x, v.position.y, posZ, v.position.w);
+    if (u.jitterNdc.x != 0.0f || u.jitterNdc.y != 0.0f) {
+        pos.x += u.jitterNdc.x * pos.w;
+        pos.y += u.jitterNdc.y * pos.w;
+    }
+    o.position = pos;
     const float3 eyePos = nds3d_eye_pos(v.position, enh);
     const float3 Esh = eyePos + enh.groundUp.xyz * (enh.params.w * 0.65f) + enh.sunDir.xyz * (enh.params.w * 0.45f);
     const float3 sp = (enh.sunVP * float4(Esh, 1.0f)).xyz;
@@ -2605,10 +2651,16 @@ struct Nds3DVOutEnh {
 vertex Nds3DVOutEnh nds3d_geometry_vertex_enh(uint vid [[vertex_id]],
                                               const device Nds3DVertex* verts [[buffer(0)]],
                                               const device char4* smoothNormals [[buffer(1)]],
-                                              constant Nds3DEnhanceUniforms& enh [[buffer(2)]]) {
+                                              constant Nds3DEnhanceUniforms& enh [[buffer(2)]],
+                                              constant Nds3DFrameUniforms& u [[buffer(3)]]) {
     const Nds3DVertex v = verts[vid];
     Nds3DVOutEnh o;
-    o.position = float4(v.position.x, v.position.y, 0.5f * (v.position.z + v.position.w), v.position.w);
+    float4 pos = float4(v.position.x, v.position.y, 0.5f * (v.position.z + v.position.w), v.position.w);
+    if (u.jitterNdc.x != 0.0f || u.jitterNdc.y != 0.0f) {
+        pos.x += u.jitterNdc.x * pos.w;
+        pos.y += u.jitterNdc.y * pos.w;
+    }
+    o.position = pos;
     o.texCoord = v.texCoord;
     float3 vc = float3(v.color.rgb) * (1.0f / 255.0f);
     if ((enh.flags & 32u) != 0u) {
@@ -2917,4 +2969,104 @@ fragment half4 nds3d_geometry_fragment_zbuf_opaque_1mrt_enh(
     const Nds3DVOut base = to_base_vout(in);
     const half4 outCol = shade_nds3d_opaque_color(base, tex, u);
     return apply_nds3d_enhanced_lighting(outCol, in, sunShadowMap, enh);
+}
+
+// ============================================================================
+// MetalFX 3D Super-Resolution Helpers (Temporal Optical Flow + Alpha Reconstruct)
+// ============================================================================
+
+// Single-pass 1/4 and 1/16 luminance pyramid for 3D optical-flow motion estimation.
+// Zeroes transparent skybox pixels (a < 0.05) so empty sky blocks skip motion search cleanly.
+kernel void nds3d_mfx_luma_pyramid(
+    texture2d<half, access::sample> src   [[texture(0)]],
+    texture2d<half, access::write>  dst4  [[texture(1)]],
+    texture2d<half, access::write>  dst16 [[texture(2)]],
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]]) {
+    threadgroup half sh[16][16];
+    constexpr sampler lin(coord::pixel, address::clamp_to_edge, filter::linear);
+    const uint qw = dst4.get_width();
+    const uint qh = dst4.get_height();
+    const uint2 cg = min(gid, uint2(max(qw, 1u) - 1u, max(qh, 1u) - 1u));
+    const float2 base = float2(cg * 4u);
+    const half4 s00 = src.sample(lin, base + float2(1.0f, 1.0f));
+    const half4 s10 = src.sample(lin, base + float2(3.0f, 1.0f));
+    const half4 s01 = src.sample(lin, base + float2(1.0f, 3.0f));
+    const half4 s11 = src.sample(lin, base + float2(3.0f, 3.0f));
+    const half3 rgb00 = (s00.a >= 0.05h) ? s00.rgb : half3(0.0h);
+    const half3 rgb10 = (s10.a >= 0.05h) ? s10.rgb : half3(0.0h);
+    const half3 rgb01 = (s01.a >= 0.05h) ? s01.rgb : half3(0.0h);
+    const half3 rgb11 = (s11.a >= 0.05h) ? s11.rgb : half3(0.0h);
+    const half3 sum = rgb00 + rgb10 + rgb01 + rgb11;
+    const half y = dot(sum, half3(0.07475h, 0.14675h, 0.0285h));
+    if (gid.x < qw && gid.y < qh) {
+        dst4.write(half4(y, 0.0h, 0.0h, 0.0h), gid);
+    }
+    sh[tid.y][tid.x] = y;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if ((tid.x & 3u) == 0u && (tid.y & 3u) == 0u) {
+        const uint2 g16 = gid >> 2u;
+        if (g16.x < dst16.get_width() && g16.y < dst16.get_height()) {
+            const half4 acc =
+                half4(sh[tid.y][tid.x], sh[tid.y][tid.x + 1], sh[tid.y][tid.x + 2], sh[tid.y][tid.x + 3]) +
+                half4(sh[tid.y + 1][tid.x], sh[tid.y + 1][tid.x + 1], sh[tid.y + 1][tid.x + 2], sh[tid.y + 1][tid.x + 3]) +
+                half4(sh[tid.y + 2][tid.x], sh[tid.y + 2][tid.x + 1], sh[tid.y + 2][tid.x + 2], sh[tid.y + 2][tid.x + 3]) +
+                half4(sh[tid.y + 3][tid.x], sh[tid.y + 3][tid.x + 1], sh[tid.y + 3][tid.x + 2], sh[tid.y + 3][tid.x + 3]);
+            const half y16 = (acc.x + acc.y + acc.z + acc.w) * 0.0625h;
+            dst16.write(half4(y16, 0.0h, 0.0h, 0.0h), g16);
+        }
+    }
+}
+
+// Bilinearly upsamples 1/4-res 8x8 fine block MVs directly into full input-res RG16Float motionTexture
+// for MTL4FXTemporalScaler (motionVectorScale = 4.0 maps quarter-res pixel offsets to input pixels).
+kernel void nds3d_mfx_upsample_mv(
+    device const float2*           fine_mv    [[buffer(0)]],
+    device const uint*             cut_blocks [[buffer(1)]],
+    device uint*                   scene_cut  [[buffer(2)]],
+    constant uint4&                dims       [[buffer(3)]], // x=renderW, y=renderH, z=fineBx, w=fineBy
+    texture2d<half, access::write> mv_tex     [[texture(0)]],
+    texture2d<half, access::read>  cur_luma4  [[texture(1)]],
+    texture2d<half, access::read>  prev_luma4 [[texture(2)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    const uint rw = dims.x, rh = dims.y, bx = dims.z, by = dims.w;
+    if (gid.x == 0u && gid.y == 0u) {
+        const uint total = max(bx * by, 1u);
+        scene_cut[0] = (cut_blocks[0] * 100u >= total * 45u) ? 1u : 0u;
+    }
+    if (gid.x >= rw || gid.y >= rh) return;
+    const uint2 qMax = uint2(max(cur_luma4.get_width(), 1u) - 1u, max(cur_luma4.get_height(), 1u) - 1u);
+    const uint2 qPos = min(gid >> 2u, qMax);
+    if (abs(cur_luma4.read(qPos).r - prev_luma4.read(qPos).r) < 0.006h) {
+        mv_tex.write(half4(0.0h), gid);
+        return;
+    }
+    const float2 fpos = (float2(gid) + 0.5f) * (1.0f / 32.0f) - 0.5f;
+    const int2 p0 = clamp(int2(floor(fpos)), int2(0), int2(int(bx) - 1, int(by) - 1));
+    const int2 p1 = min(p0 + 1, int2(int(bx) - 1, int(by) - 1));
+    const float2 frac = clamp(fpos - float2(p0), 0.0f, 1.0f);
+    const float2 v00 = fine_mv[p0.y * int(bx) + p0.x];
+    const float2 v10 = fine_mv[p0.y * int(bx) + p1.x];
+    const float2 v01 = fine_mv[p1.y * int(bx) + p0.x];
+    const float2 v11 = fine_mv[p1.y * int(bx) + p1.x];
+    const float2 mv = clamp(mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y), float2(-64.0f), float2(64.0f));
+    mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
+}
+
+// Reconstructs exact DS 3D alpha channel (skybox transparency + translucent catchers/glass)
+// onto the MetalFX Temporal/Spatial super-resolved RGB output into compressed postColorTex_.
+fragment half4 nds3d_mfx_alpha_merge_fragment(
+    Nds3DFullOut in [[stage_in]],
+    texture2d<half, access::sample> inMfxRgb  [[texture(0)]],
+    texture2d<half, access::sample> inSrcRgba [[texture(1)]]) {
+    constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+    constexpr sampler sLin(coord::normalized, address::clamp_to_edge, filter::linear);
+    const half srcALin = inSrcRgba.sample(sLin, in.uv).a;
+    if (srcALin < 0.004h) {
+        return half4(0.0h);
+    }
+    const half3 rgb = clamp(inMfxRgb.sample(sLin, in.uv).rgb, half3(0.0h), half3(1.0h));
+    const half srcANear = inSrcRgba.sample(sNear, in.uv).a;
+    const half alpha = (srcANear >= 0.996h && srcALin >= 0.5h) ? 1.0h : srcALin;
+    return half4(rgb, alpha);
 }

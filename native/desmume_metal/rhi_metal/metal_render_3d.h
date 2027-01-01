@@ -73,6 +73,9 @@ struct Metal3DDiagSnapshot {
     uint32_t lastFusedEnhance = 0;
     uint32_t lastShadowCatcherDiag = 0;
     uint32_t lastShadowCatcherDiag2 = 0;
+    uint32_t lastSuperResMode = 0; // 0=Off, 1=MetalFX Spatial, 2=MetalFX Temporal
+    uint32_t lastRenderW = 0;
+    uint32_t lastRenderH = 0;
 };
 Metal3DDiagSnapshot GetMetal3DDiagSnapshot();
 
@@ -92,6 +95,7 @@ struct Metal3DDirectOutput {
     int32_t slot = -1;
     uint64_t readyEventVal = 0;
     bool fusedEnhance = false;
+    bool superResActive = false;
 };
 Metal3DDirectOutput GetMetal3DDirectOutput();
 

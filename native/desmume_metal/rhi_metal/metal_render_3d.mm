@@ -64,8 +64,21 @@ struct alignas(16) Nds3DFrameUniforms {
     float toonTable[32][4];
     float edgeColor[8][4];
     float fogDensity[32];
+    float jitterNdc[4];
 };
-static_assert(sizeof(Nds3DFrameUniforms) == 848, "Nds3DFrameUniforms must match MSL layout");
+static_assert(sizeof(Nds3DFrameUniforms) == 864, "Nds3DFrameUniforms must match MSL layout");
+
+struct alignas(16) Nds3DFlowMatchParams {
+    uint32_t cur_w = 0;
+    uint32_t cur_h = 0;
+    uint32_t bx = 0;
+    uint32_t by = 0;
+    uint32_t pred_bx = 0;
+    uint32_t pred_by = 0;
+    uint32_t pred_stride = 1;
+    uint32_t pad0 = 0;
+};
+static_assert(sizeof(Nds3DFlowMatchParams) == 32, "Nds3DFlowMatchParams must match MSL NdsFGMatchParams");
 
 struct DrawBatch {
     uint32_t firstVertex = 0;
@@ -277,6 +290,9 @@ struct Metal3DDiagAtomics {
     std::atomic<uint32_t> lastFusedEnhance{0};
     std::atomic<uint32_t> lastShadowCatcherDiag{0};
     std::atomic<uint32_t> lastShadowCatcherDiag2{0};
+    std::atomic<uint32_t> lastSuperResMode{0};
+    std::atomic<uint32_t> lastRenderW{0};
+    std::atomic<uint32_t> lastRenderH{0};
 };
 static Metal3DDiagAtomics gDiag{};
 
@@ -346,6 +362,7 @@ public:
         out.height = uint32_t(targetH_);
         out.slot = int32_t(s);
         out.readyEventVal = slotReadyEventVal_[s];
+        out.superResActive = slotSuperResActive_[s];
         if (slotFusedEnhance_[s] && !slotUsedPostTex_[s]) {
             const bool hasSh = (slotFusedShadowMode_[s] > 0u);
             id<MTLTexture> dTex = (depthTex_[1] != nil) ? depthTex_[s] : depthTex_[0];
@@ -644,6 +661,7 @@ public:
             slotHasCpuCopy_[i] = false;
             slotUsedPostTex_[i] = false;
             slotFusedEnhance_[i] = false;
+            slotSuperResActive_[i] = false;
             slotFusedShadowMode_[i] = 0u;
             slotFusedAaPreset_[i] = 0u;
             slotFusedUseWBuffer_[i] = 0u;
@@ -702,6 +720,7 @@ public:
             slotHasCpuCopy_[i] = false;
             slotUsedPostTex_[i] = false;
             slotFusedEnhance_[i] = false;
+            slotSuperResActive_[i] = false;
             slotFusedShadowMode_[i] = 0u;
             slotFusedAaPreset_[i] = 0u;
             slotFusedUseWBuffer_[i] = 0u;
@@ -716,6 +735,7 @@ public:
         ReleaseShadowTargets();
         ReleaseSunShadowTargets();
         ReleasePostScratchTex();
+        ReleaseSuperResResources();
         DemotePolyInfoToMemoryless();
         DemoteDepthToMemoryless();
         pendingFinish_ = false;
@@ -840,6 +860,8 @@ public:
             activeSunShadows_ = wantLegacy;
             activeRimLight_ = wantLegacy;
         }
+        wantSuperRes3D_ = (activeSmaaPreset_ > 0u || activeAoMode_ > 0u || activeSunShadows_) &&
+                          (activeMsaaSamples_ <= 1u) && (activeVisualTheme_ != 5u);
         CommonSettings.GFX3D_Renderer_TextureScalingFactor = 1;
         return Render3D::ApplyRenderingSettings(renderState);
     }
@@ -938,9 +960,13 @@ public:
         uniforms_.clearPolyID = _clearAttributes.opaquePolyID;
         uniforms_.alphaTestRef = float(engine.renderState.alphaTestRef) / 31.0f;
         uniforms_.clearDepth = float(_clearAttributes.depth & 0xFFFFFFu) / 16777215.0f;
-        uniforms_.fbWidth = uint32_t(_framebufferWidth);
-        uniforms_.fbHeight = uint32_t(_framebufferHeight);
+        uniforms_.fbWidth = uint32_t(renderW_ > 0u ? renderW_ : _framebufferWidth);
+        uniforms_.fbHeight = uint32_t(renderH_ > 0u ? renderH_ : _framebufferHeight);
         uniforms_.texSmoothing = _enableTextureSmoothing ? 1u : 0u;
+        uniforms_.jitterNdc[0] = 0.0f;
+        uniforms_.jitterNdc[1] = 0.0f;
+        uniforms_.jitterNdc[2] = 0.0f;
+        uniforms_.jitterNdc[3] = 0.0f;
 
         useClearImage_ = false;
         clearImageHasFloorDepth_ = false;
@@ -1608,6 +1634,9 @@ public:
                 cpuReadbackCooldown_--;
             }
 
+            const bool isSubResSuperRes =
+                (renderW_ > 0u && renderH_ > 0u && renderW_ < targetW_ && renderH_ < targetH_) &&
+                (postEnhanceRenderPso_ != nil) && (mfxAlphaMergePso_ != nil);
             const bool needPostAux = (uniforms_.enableEdgeMark != 0u) || (uniforms_.enableFog != 0u) ||
                                      (wantCpuCopy && !postCopyFastPso_);
             const bool hasPostEnhance = (postEnhanceRenderPso_ != nil) || (postEnhancePso_ != nil);
@@ -1639,6 +1668,10 @@ public:
                 }
             }
 
+            if (isSubResSuperRes && depthMemoryless_) {
+                UpgradeDepthToPrivate();
+            }
+
             if (needShadows) {
                 shadowIdleFrames_ = 0u;
                 if (depthMemoryless_) {
@@ -1662,8 +1695,8 @@ public:
                 }
             }
 
-            bool needEnhance = needShadows || needAa;
-            if (!needPostAux && !needShadows && postAuxIdleFrames_ > 180u && shadowIdleFrames_ > 180u) {
+            bool needEnhance = needShadows || needAa || isSubResSuperRes;
+            if (!needPostAux && !needShadows && !isSubResSuperRes && postAuxIdleFrames_ > 180u && shadowIdleFrames_ > 180u) {
                 if (!depthMemoryless_) {
                     DemoteDepthToMemoryless();
                 }
@@ -1714,6 +1747,7 @@ public:
                 if (runTexPostChain) {
                     wantRenderEnhance = needEnhance && (postEnhanceRenderPso_ != nil);
                     const bool wantFused = wantRenderEnhance && !wantCpuCopy && !needEdgeOrFog &&
+                                           !isSubResSuperRes &&
                                            (activeMsaaSamples_ <= 1u) &&
                                            gAllowFusedPostEnhance.load(std::memory_order_acquire) &&
                                            (gRbMetalDirect2D3D.captureActive == 0u) &&
@@ -1810,11 +1844,101 @@ public:
             id<MTLTexture> cDep = clearDepthTex_[slot];
             id<MTLTexture> cFog = clearFogTex_[slot];
 
+            const bool sceneEligibleForTemporal =
+                isSubResSuperRes &&
+                (activeVisualTheme_ != 5u) &&
+                (backdropTileBatchesThisFrame_ < 4u) &&
+                !(activeVisualTheme_ == 4u && !has3DGroundFloor_) &&
+                !useClearImage_ &&
+                !batches_.empty() &&
+                !depthMemoryless_ && (activeDepthTex != nil);
+            if (isSubResSuperRes) {
+                EnsureSuperResResources(sceneEligibleForTemporal);
+            } else if (mfxInTex_ || mfxUpOutTex_ || mfxTemporalScaler_ || mfxSpatialScaler_) {
+                if ((slotSeq_[0] == 0 || gRuntime->Is3DComplete(slotSeq_[0])) &&
+                    (slotSeq_[1] == 0 || gRuntime->Is3DComplete(slotSeq_[1]))) {
+                    ReleaseSuperResResources();
+                }
+            }
+            const bool useTemporalThisFrame =
+                sceneEligibleForTemporal && (mfxTemporalScaler_ != nil) &&
+                (mfxInTex_ != nil) && (mfxUpOutTex_ != nil) && (mfxMotionTex_ != nil) &&
+                (mfxLuma4Tex_[0] != nil) && (mfxLuma4Tex_[1] != nil) &&
+                (mfxLuma16Tex_[0] != nil) && (mfxLuma16Tex_[1] != nil) &&
+                (mfxCoarseMvBuf_ != nil) && (mfxFineMvBuf_ != nil) &&
+                (mfxCutCounterBuf_ != nil) && (mfxCutFlagBuf_[slot] != nil) &&
+                (mfxLumaPso_ != nil) && (mfxCoarsePso_ != nil) &&
+                (mfxFinePso_ != nil) && (mfxUpsampleMvPso_ != nil);
+            const bool useSpatialThisFrame =
+                isSubResSuperRes && !useTemporalThisFrame &&
+                (mfxSpatialScaler_ != nil) && (mfxInTex_ != nil) && (mfxUpOutTex_ != nil);
+            const bool runSuperResThisFrame =
+                isSubResSuperRes && (mfxInTex_ != nil) && (postTex != nil) && useRenderEnhance;
+
+            float mfxJitterX = 0.0f;
+            float mfxJitterY = 0.0f;
+            bool mfxTemporalReset = false;
+            uint32_t mfxCurrLuma = mfxLumaPhase_ & 1u;
+            uint32_t mfxPrevLuma = 1u - mfxCurrLuma;
+            if (useTemporalThisFrame) {
+                static constexpr float kHalton8[8][2] = {
+                    { 0.000000f, -0.166667f},
+                    {-0.250000f,  0.166667f},
+                    { 0.250000f, -0.388889f},
+                    {-0.375000f, -0.055556f},
+                    { 0.125000f,  0.277778f},
+                    {-0.125000f, -0.277778f},
+                    { 0.375000f,  0.055556f},
+                    {-0.437500f,  0.388889f},
+                };
+                const uint32_t prevSlot = 1u - slot;
+                bool gpuCut = false;
+                if (mfxCutFlagBuf_[prevSlot] &&
+                    (slotSeq_[prevSlot] == 0 || gRuntime->Is3DComplete(slotSeq_[prevSlot]))) {
+                    gpuCut = (static_cast<const uint32_t*>(mfxCutFlagBuf_[prevSlot].contents)[0] != 0u);
+                }
+                const uint32_t curVtx = uint32_t(batches_.empty() ? 0u : (batches_.back().firstVertex + batches_.back().vertexCount));
+                const bool cpuCut = !mfxPrevTemporalValid_ || mfxTemporalForceReset_ ||
+                                    (hasPrev3DGroundFloor_ && (has3DGroundFloor_ != prevHas3DGroundFloor_)) ||
+                                    (mfxPrevVtxCount_ > 0u &&
+                                     (curVtx == 0u || (std::abs(int(curVtx) - int(mfxPrevVtxCount_)) > std::max<int>(1200, int(mfxPrevVtxCount_) * 2 / 3))));
+                mfxTemporalReset = cpuCut || gpuCut;
+                mfxTemporalForceReset_ = false;
+                static_cast<uint32_t*>(mfxCutFlagBuf_[slot].contents)[0] = 0u;
+                mfxPrevVtxCount_ = curVtx;
+                mfxCurrLuma = mfxTemporalReset ? 0u : ((mfxLumaPhase_ + 1u) & 1u);
+                mfxPrevLuma = 1u - mfxCurrLuma;
+                mfxLumaPhase_ = mfxCurrLuma;
+                const uint32_t jIdx = mfxTemporalReset ? 0u : ((mfxJitterIdx_ + 1u) & 7u);
+                mfxJitterIdx_ = jIdx;
+                mfxJitterX = kHalton8[jIdx][0];
+                mfxJitterY = kHalton8[jIdx][1];
+                uniforms_.jitterNdc[0] = (2.0f * mfxJitterX) / float(renderW_);
+                uniforms_.jitterNdc[1] = (-2.0f * mfxJitterY) / float(renderH_);
+                mfxPrevTemporalValid_ = true;
+            } else {
+                uniforms_.jitterNdc[0] = 0.0f;
+                uniforms_.jitterNdc[1] = 0.0f;
+                mfxPrevTemporalValid_ = false;
+            }
+            uniforms_.fbWidth = uint32_t(renderW_ > 0u ? renderW_ : _framebufferWidth);
+            uniforms_.fbHeight = uint32_t(renderH_ > 0u ? renderH_ : _framebufferHeight);
+
             Frame3DPacket pkt = gRuntime->Begin3DFrame(slot, @"DesmumeMetal.3D");
 
             UniformSlice uSlice = gRuntime->Alloc3DUniform(slot, sizeof(uniforms_));
             if (uSlice.cpuPtr) {
                 std::memcpy(uSlice.cpuPtr, &uniforms_, sizeof(uniforms_));
+            }
+            Nds3DFrameUniforms copyUniforms = uniforms_;
+            copyUniforms.fbWidth = uint32_t(targetW_ > 0u ? targetW_ : _framebufferWidth);
+            copyUniforms.fbHeight = uint32_t(targetH_ > 0u ? targetH_ : _framebufferHeight);
+            UniformSlice copyUSlice = uSlice;
+            if (wantCpuCopy && (copyUniforms.fbWidth != uniforms_.fbWidth || copyUniforms.fbHeight != uniforms_.fbHeight)) {
+                copyUSlice = gRuntime->Alloc3DUniform(slot, sizeof(copyUniforms));
+                if (copyUSlice.cpuPtr) {
+                    std::memcpy(copyUSlice.cpuPtr, &copyUniforms, sizeof(copyUniforms));
+                }
             }
             Nds3DShadowParams shParams{};
             UniformSlice shSlice{};
@@ -1835,8 +1959,8 @@ public:
                            : activeSmaaPreset_)
                     : 0u;
             if (needEnhance) {
-                shParams.fbWidth = uint32_t(_framebufferWidth);
-                shParams.fbHeight = uint32_t(_framebufferHeight);
+                shParams.fbWidth = uint32_t(renderW_ > 0u ? renderW_ : _framebufferWidth);
+                shParams.fbHeight = uint32_t(renderH_ > 0u ? renderH_ : _framebufferHeight);
                 shParams.shWidth = (needShadows && activeShadowTexA) ? uint32_t(activeShadowTexA.width) : 1u;
                 shParams.shHeight = (needShadows && activeShadowTexA) ? uint32_t(activeShadowTexA.height) : 1u;
                 shParams.useWBuffer = uniforms_.useWBuffer;
@@ -1846,7 +1970,7 @@ public:
                 shParams.clearDepth = uniforms_.clearDepth;
                 shParams.aoDistance = activeAoDistance_;
                 shParams.aoMode = needShadows ? activeAoMode_ : 0u;
-                shParams.pad0 = useActorAoMask ? 1u : 0u;
+                shParams.pad0 = (useActorAoMask ? 1u : 0u) | (runSuperResThisFrame ? 2u : 0u);
                 shSlice = gRuntime->Alloc3DUniform(slot, sizeof(shParams));
                 if (shSlice.cpuPtr) {
                     std::memcpy(shSlice.cpuPtr, &shParams, sizeof(shParams));
@@ -1899,6 +2023,11 @@ public:
             gDiag.lastShadowMode.store(needShadows ? activeShadowMode_ : 0u, std::memory_order_relaxed);
             gDiag.lastAaPreset.store(effAaPreset, std::memory_order_relaxed);
             gDiag.lastFusedEnhance.store(fusedEnhanceThisFrame ? 1u : 0u, std::memory_order_relaxed);
+            gDiag.lastSuperResMode.store(
+                runSuperResThisFrame ? (useTemporalThisFrame ? 2u : (useSpatialThisFrame ? 1u : 0u)) : 0u,
+                std::memory_order_relaxed);
+            gDiag.lastRenderW.store(uint32_t(renderW_ > 0u ? renderW_ : _framebufferWidth), std::memory_order_relaxed);
+            gDiag.lastRenderH.store(uint32_t(renderH_ > 0u ? renderH_ : _framebufferHeight), std::memory_order_relaxed);
             const bool useZBufFast = (uniforms_.useWBuffer == 0u) &&
                                      (useMsaa
                                           ? (msaaOpaqueZBuf1MrtPso_[msaaIdx] && msaaBlendZBuf1MrtPso_[msaaIdx] && msaaShadowZBuf1MrtPso_[msaaIdx])
@@ -1991,22 +2120,24 @@ public:
                 gDiag.lastShadowCatcherDiag2.store(diagSc2, std::memory_order_relaxed);
             }
 
+            const size_t curRenderW = (renderW_ > 0u) ? renderW_ : _framebufferWidth;
+            const size_t curRenderH = (renderH_ > 0u) ? renderH_ : _framebufferHeight;
             auto makeViewport = [&](uint32_t vpVal) -> MTLViewport {
                 VIEWPORT vp{};
                 vp.decode(vpVal);
-                const double sx = double(_framebufferWidth) / double(GPU_FRAMEBUFFER_NATIVE_WIDTH);
-                const double sy = double(_framebufferHeight) / double(GPU_FRAMEBUFFER_NATIVE_HEIGHT);
+                const double sx = double(curRenderW) / double(GPU_FRAMEBUFFER_NATIVE_WIDTH);
+                const double sy = double(curRenderH) / double(GPU_FRAMEBUFFER_NATIVE_HEIGHT);
                 const double w = std::max(1.0, double(vp.width) * sx);
                 const double h = std::max(1.0, double(vp.height) * sy);
                 const double x = double(vp.x) * sx;
                 // DS viewport y=0 is bottom of 192-line display; convert to Metal top-down originY
                 const double topDs = double(GPU_FRAMEBUFFER_NATIVE_HEIGHT) - double(vp.y + vp.height);
-                const double y = std::clamp(topDs * sy, 0.0, double(_framebufferHeight) - 1.0);
+                const double y = std::clamp(topDs * sy, 0.0, double(curRenderH) - 1.0);
                 MTLViewport mv{};
-                mv.originX = std::clamp(x, 0.0, double(_framebufferWidth) - 1.0);
+                mv.originX = std::clamp(x, 0.0, double(curRenderW) - 1.0);
                 mv.originY = y;
-                mv.width = std::min(w, double(_framebufferWidth) - mv.originX);
-                mv.height = std::min(h, double(_framebufferHeight) - mv.originY);
+                mv.width = std::min(w, double(curRenderW) - mv.originX);
+                mv.height = std::min(h, double(curRenderH) - mv.originY);
                 mv.znear = 0.0;
                 mv.zfar = 1.0;
                 return mv;
@@ -2205,7 +2336,7 @@ public:
                         rp.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterSample0;
                     } else {
                         rp.depthAttachment.storeAction =
-                            (!useMsaa && (needPostAux || needShadows)) ? MTLStoreActionStore : MTLStoreActionDontCare;
+                            (!useMsaa && (needPostAux || needShadows || useTemporalThisFrame)) ? MTLStoreActionStore : MTLStoreActionDontCare;
                     }
                     rp.depthAttachment.clearDepth = clearDepth_;
 
@@ -2246,6 +2377,7 @@ public:
 
                         if (!batches_.empty() && vBuf) {
                             [tv setAddress:vBuf.gpuAddress atIndex:0];
+                            [tv setAddress:uSlice.gpuAddress atIndex:3];
                             [tf setAddress:uSlice.gpuAddress atIndex:0];
                             if (useEnhLighting && smoothNormalBuf_[slot] && activeSunTex && enhSlice.cpuPtr) {
                                 [tv setAddress:smoothNormalBuf_[slot].gpuAddress atIndex:1];
@@ -2317,7 +2449,7 @@ public:
                                 if (canEmitClearCatcher) {
                                     bindPso(activeClearShadowCatcherPso);
                                     bindDss(dssClearShadowCatcher_);
-                                    [enc setViewport:MTLViewport{0.0, 0.0, double(_framebufferWidth), double(_framebufferHeight), 0.0, 1.0}];
+                                    [enc setViewport:MTLViewport{0.0, 0.0, double(curRenderW), double(curRenderH), 0.0, 1.0}];
                                     [tf setTexture:cClr.gpuResourceID atIndex:0];
                                     [tf setTexture:cDep.gpuResourceID atIndex:2];
                                     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -2469,6 +2601,7 @@ public:
                             [aenc setArgumentTable:tv atStages:MTLRenderStageVertex];
                             [aenc setArgumentTable:tf atStages:MTLRenderStageFragment];
                             [tv setAddress:vBuf.gpuAddress atIndex:0];
+                            [tv setAddress:uSlice.gpuAddress atIndex:3];
                             [tf setAddress:uSlice.gpuAddress atIndex:0];
                             id<MTLRenderPipelineState> lastAoPso = nil;
                             id<MTLTexture> lastAoTex = nil;
@@ -2514,11 +2647,12 @@ public:
                     //     PostEnhance render pass (NO ShaderWrite!) -> optional CPU copy.
                     bool usedPostTexThisFrame = false;
                     bool didIndoorProbe = false;
+                    bool didSuperResThisFrame = false;
                     if (runTexPostChain && (postTex || fusedEnhanceThisFrame) && gpuPostStages > 0u && useRenderEnhance && shSlice.cpuPtr) {
                         id<MTLTexture> curTex = cTex;
                         bool didCompute = false;
-                        const MTLSize fullGroups = MTLSizeMake((_framebufferWidth + 15u) / 16u,
-                                                               (_framebufferHeight + 15u) / 16u, 1);
+                        const MTLSize fullGroups = MTLSizeMake((curRenderW + 15u) / 16u,
+                                                               (curRenderH + 15u) / 16u, 1);
                         const MTLSize tg16 = MTLSizeMake(16, 16, 1);
                         const bool needEdgeCompute = needEdgeOrFog && (activePostTexPso != nil);
                         const bool needShadowCompute = needShadows && (activeShadowTexA != nil) && (shadowTexB_ != nil);
@@ -2610,9 +2744,10 @@ public:
                         }
 
                         if (!fusedEnhanceThisFrame) {
+                            id<MTLTexture> enhanceDst = runSuperResThisFrame ? mfxInTex_ : postTex;
                             const int tsTok = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::PostEnhance);
                             MTL4RenderPassDescriptor* prp = [MTL4RenderPassDescriptor new];
-                            prp.colorAttachments[0].texture = postTex;
+                            prp.colorAttachments[0].texture = enhanceDst;
                             prp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
                             prp.colorAttachments[0].storeAction = MTLStoreActionStore;
                             id<MTL4RenderCommandEncoder> penc = [cb4 renderCommandEncoderWithDescriptor:prp];
@@ -2631,11 +2766,164 @@ public:
                                 [tf setTexture:shBind.gpuResourceID atIndex:2];
                                 [tf setAddress:shSlice.gpuAddress atIndex:0];
                                 [penc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                                if (runSuperResThisFrame && useSpatialThisFrame) {
+                                    [penc barrierAfterStages:MTLStageFragment
+                                           beforeQueueStages:MTLStageAll
+                                           visibilityOptions:MTL4VisibilityOptionDevice];
+                                }
                                 [penc endEncoding];
-                                curTex = postTex;
-                                usedPostTexThisFrame = true;
+                                curTex = enhanceDst;
+                                if (!runSuperResThisFrame) {
+                                    usedPostTexThisFrame = true;
+                                }
                             }
                             gRuntime->End3DGpuPass(pkt, tsTok);
+
+                            if (runSuperResThisFrame) {
+                                const int srTok = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::SuperRes);
+                                id<MTLTexture> mfxRgbOut = mfxInTex_;
+#if DM_HAS_METALFX_SDK
+                                if (useTemporalThisFrame) {
+                                    // 1. Luma pyramid + optical-flow motion vectors (reusing Battle-Tested FG block matchers)
+                                    id<MTL4ComputeCommandEncoder> fenc = [cb4 computeCommandEncoder];
+                                    if (fenc) {
+                                        fenc.label = @"DesmumeMetal.3D.MfxFlow4";
+                                        const bool doMotion = !mfxTemporalReset;
+                                        if (doMotion) {
+                                            [fenc fillBuffer:mfxCutCounterBuf_ range:NSMakeRange(0, 16) value:0];
+                                        }
+                                        [fenc barrierAfterQueueStages:MTLStageFragment
+                                                         beforeStages:MTLStageDispatch
+                                                    visibilityOptions:MTL4VisibilityOptionDevice];
+                                        id<MTL4ArgumentTable> tc = pkt.m4ArgTableC;
+                                        [fenc setArgumentTable:tc];
+
+                                        const uint32_t qw = uint32_t(mfxLuma4Tex_[mfxCurrLuma].width);
+                                        const uint32_t qh = uint32_t(mfxLuma4Tex_[mfxCurrLuma].height);
+                                        [fenc setComputePipelineState:mfxLumaPso_];
+                                        [tc setTexture:mfxInTex_.gpuResourceID atIndex:0];
+                                        [tc setTexture:mfxLuma4Tex_[mfxCurrLuma].gpuResourceID atIndex:1];
+                                        [tc setTexture:mfxLuma16Tex_[mfxCurrLuma].gpuResourceID atIndex:2];
+                                        [fenc dispatchThreadgroups:MTLSizeMake((qw + 15u) / 16u, (qh + 15u) / 16u, 1)
+                                             threadsPerThreadgroup:tg16];
+
+                                        if (doMotion) {
+                                            UniformSlice flSlice = gRuntime->Alloc3DUniform(slot, 256u);
+                                            if (flSlice.cpuPtr) {
+                                                uint8_t* pbase = static_cast<uint8_t*>(flSlice.cpuPtr);
+                                                const uint32_t cW = uint32_t(mfxLuma16Tex_[mfxCurrLuma].width);
+                                                const uint32_t cH = uint32_t(mfxLuma16Tex_[mfxCurrLuma].height);
+                                                const uint32_t cBx = std::max(1u, (cW + 7u) / 8u);
+                                                const uint32_t cBy = std::max(1u, (cH + 7u) / 8u);
+                                                const uint32_t fBx = std::max(1u, (qw + 7u) / 8u);
+                                                const uint32_t fBy = std::max(1u, (qh + 7u) / 8u);
+                                                Nds3DFlowMatchParams coarseP{cW, cH, cBx, cBy, 0u, 0u, 1u, 0u};
+                                                Nds3DFlowMatchParams fineP{qw, qh, fBx, fBy, cBx, cBy, 4u, 0u};
+                                                uint32_t dims[4] = {uint32_t(curRenderW), uint32_t(curRenderH), fBx, fBy};
+                                                std::memcpy(pbase + 0, &coarseP, sizeof(coarseP));
+                                                std::memcpy(pbase + 64, &fineP, sizeof(fineP));
+                                                std::memcpy(pbase + 128, dims, sizeof(dims));
+
+                                                [fenc barrierAfterEncoderStages:MTLStageDispatch
+                                                            beforeEncoderStages:MTLStageDispatch
+                                                              visibilityOptions:MTL4VisibilityOptionDevice];
+                                                [fenc setComputePipelineState:mfxCoarsePso_];
+                                                [tc setTexture:mfxLuma16Tex_[mfxCurrLuma].gpuResourceID atIndex:0];
+                                                [tc setTexture:mfxLuma16Tex_[mfxPrevLuma].gpuResourceID atIndex:1];
+                                                [tc setAddress:(flSlice.gpuAddress + 0) atIndex:0];
+                                                [tc setAddress:mfxCoarseMvBuf_.gpuAddress atIndex:1];
+                                                [fenc dispatchThreadgroups:MTLSizeMake(cBx, cBy, 1)
+                                                     threadsPerThreadgroup:tg16];
+
+                                                [fenc barrierAfterEncoderStages:(MTLStageDispatch | MTLStageBlit)
+                                                            beforeEncoderStages:MTLStageDispatch
+                                                              visibilityOptions:MTL4VisibilityOptionDevice];
+                                                [fenc setComputePipelineState:mfxFinePso_];
+                                                [tc setTexture:mfxLuma4Tex_[mfxCurrLuma].gpuResourceID atIndex:0];
+                                                [tc setTexture:mfxLuma4Tex_[mfxPrevLuma].gpuResourceID atIndex:1];
+                                                [tc setAddress:(flSlice.gpuAddress + 64) atIndex:0];
+                                                [tc setAddress:mfxCoarseMvBuf_.gpuAddress atIndex:1];
+                                                [tc setAddress:mfxFineMvBuf_.gpuAddress atIndex:2];
+                                                [tc setAddress:mfxCutCounterBuf_.gpuAddress atIndex:3];
+                                                [fenc dispatchThreadgroups:MTLSizeMake(fBx, fBy, 1)
+                                                     threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+
+                                                [fenc barrierAfterEncoderStages:MTLStageDispatch
+                                                            beforeEncoderStages:MTLStageDispatch
+                                                              visibilityOptions:MTL4VisibilityOptionDevice];
+                                                [fenc setComputePipelineState:mfxUpsampleMvPso_];
+                                                [tc setAddress:mfxFineMvBuf_.gpuAddress atIndex:0];
+                                                [tc setAddress:mfxCutCounterBuf_.gpuAddress atIndex:1];
+                                                [tc setAddress:mfxCutFlagBuf_[slot].gpuAddress atIndex:2];
+                                                [tc setAddress:(flSlice.gpuAddress + 128) atIndex:3];
+                                                [tc setTexture:mfxMotionTex_.gpuResourceID atIndex:0];
+                                                [tc setTexture:mfxLuma4Tex_[mfxCurrLuma].gpuResourceID atIndex:1];
+                                                [tc setTexture:mfxLuma4Tex_[mfxPrevLuma].gpuResourceID atIndex:2];
+                                                [fenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
+                                            }
+                                        }
+                                        [fenc barrierAfterStages:MTLStageDispatch
+                                               beforeQueueStages:MTLStageAll
+                                               visibilityOptions:MTL4VisibilityOptionDevice];
+                                        [fenc endEncoding];
+                                    }
+
+                                    // 2. Encode Metal 4 MetalFX Temporal Super-Resolution Scaler
+                                    if (mfxTemporalIsM4_) {
+                                        id<MTL4FXTemporalScaler> t4 = mfxTemporalScaler_;
+                                        t4.colorTexture = mfxInTex_;
+                                        t4.depthTexture = activeDepthTex;
+                                        t4.motionTexture = mfxMotionTex_;
+                                        t4.outputTexture = mfxUpOutTex_;
+                                        t4.jitterOffsetX = mfxJitterX;
+                                        t4.jitterOffsetY = mfxJitterY;
+                                        t4.motionVectorScaleX = 4.0f;
+                                        t4.motionVectorScaleY = 4.0f;
+                                        t4.depthReversed = NO;
+                                        t4.reset = mfxTemporalReset ? YES : NO;
+                                        [t4 encodeToCommandBuffer:cb4];
+                                        t4.colorTexture = nil;
+                                        t4.depthTexture = nil;
+                                        t4.motionTexture = nil;
+                                        t4.outputTexture = nil;
+                                        mfxRgbOut = mfxUpOutTex_;
+                                        didSuperResThisFrame = true;
+                                    }
+                                } else if (useSpatialThisFrame && mfxSpatialIsM4_) {
+                                    // Encode Metal 4 MetalFX Spatial Scaler (2D-in-3D / ClearImage / fallback)
+                                    id<MTL4FXSpatialScaler> s4 = mfxSpatialScaler_;
+                                    s4.colorTexture = mfxInTex_;
+                                    s4.outputTexture = mfxUpOutTex_;
+                                    [s4 encodeToCommandBuffer:cb4];
+                                    s4.colorTexture = nil;
+                                    s4.outputTexture = nil;
+                                    mfxRgbOut = mfxUpOutTex_;
+                                    didSuperResThisFrame = true;
+                                }
+#endif
+                                // 3. Reconstruct exact DS alpha channel into compressed full-res postTex
+                                MTL4RenderPassDescriptor* mrp = [MTL4RenderPassDescriptor new];
+                                mrp.colorAttachments[0].texture = postTex;
+                                mrp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                                mrp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                                id<MTL4RenderCommandEncoder> menc = [cb4 renderCommandEncoderWithDescriptor:mrp];
+                                if (menc) {
+                                    menc.label = @"DesmumeMetal.3D.MfxAlphaMerge4";
+                                    [menc barrierAfterQueueStages:MTLStageAll
+                                                     beforeStages:MTLStageFragment
+                                                visibilityOptions:MTL4VisibilityOptionDevice];
+                                    id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
+                                    [menc setRenderPipelineState:mfxAlphaMergePso_];
+                                    [menc setArgumentTable:tf atStages:MTLRenderStageFragment];
+                                    [tf setTexture:mfxRgbOut.gpuResourceID atIndex:0];
+                                    [tf setTexture:mfxInTex_.gpuResourceID atIndex:1];
+                                    [menc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                                    [menc endEncoding];
+                                    curTex = postTex;
+                                    usedPostTexThisFrame = true;
+                                }
+                                gRuntime->End3DGpuPass(pkt, srTok);
+                            }
                         }
 
                         if (wantCpuCopy && outBuf && postCopyFastPso_) {
@@ -2651,7 +2939,7 @@ public:
                                 [tc setTexture:curTex.gpuResourceID atIndex:0];
                                 [tc setAddress:outBuf.gpuAddress atIndex:0];
                                 [tc setAddress:out16Buf.gpuAddress atIndex:1];
-                                [tc setAddress:uSlice.gpuAddress atIndex:2];
+                                [tc setAddress:copyUSlice.gpuAddress atIndex:2];
                                 const size_t xGroups = ((_framebufferWidth + 3u) / 4u + 15u) / 16u;
                                 [ccenc dispatchThreadgroups:MTLSizeMake(xGroups, (_framebufferHeight + 15u) / 16u, 1)
                                       threadsPerThreadgroup:tg16];
@@ -2839,6 +3127,7 @@ public:
                     slotSeq_[slot] = pkt.seq;
                     slotUsedPostTex_[slot] = usedPostTexThisFrame;
                     slotFusedEnhance_[slot] = fusedEnhanceThisFrame;
+                    slotSuperResActive_[slot] = didSuperResThisFrame;
                     if (fusedEnhanceThisFrame) {
                         slotFusedShadowMode_[slot] = shParams.shadowMode;
                         slotFusedAaPreset_[slot] = shParams.aaPreset;
@@ -2987,7 +3276,7 @@ public:
                     rp.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterSample0;
                 } else {
                     rp.depthAttachment.storeAction =
-                        (!useMsaa && (needPostAux || needShadows)) ? MTLStoreActionStore : MTLStoreActionDontCare;
+                        (!useMsaa && (needPostAux || needShadows || useTemporalThisFrame)) ? MTLStoreActionStore : MTLStoreActionDontCare;
                 }
                 rp.depthAttachment.clearDepth = clearDepth_;
 
@@ -3018,6 +3307,7 @@ public:
 
                     if (!batches_.empty() && vBuf) {
                         [enc setVertexBuffer:vBuf offset:0 atIndex:0];
+                        [enc setVertexBytes:&uniforms_ length:sizeof(uniforms_) atIndex:3];
                         [enc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
                         if (useEnhLighting && smoothNormalBuf_[slot] && activeSunTex) {
                             [enc setVertexBuffer:smoothNormalBuf_[slot] offset:0 atIndex:1];
@@ -3089,7 +3379,7 @@ public:
                             if (canEmitClearCatcher) {
                                 bindPso(activeClearShadowCatcherPso);
                                 bindDss(dssClearShadowCatcher_);
-                                [enc setViewport:MTLViewport{0.0, 0.0, double(_framebufferWidth), double(_framebufferHeight), 0.0, 1.0}];
+                                [enc setViewport:MTLViewport{0.0, 0.0, double(curRenderW), double(curRenderH), 0.0, 1.0}];
                                 [enc setFragmentTexture:cClr atIndex:0];
                                 [enc setFragmentTexture:cDep atIndex:2];
                                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -3230,6 +3520,7 @@ public:
                         [aenc setFrontFacingWinding:MTLWindingCounterClockwise];
                         [aenc setDepthStencilState:dssAoMask_];
                         [aenc setVertexBuffer:vBuf offset:0 atIndex:0];
+                        [aenc setVertexBytes:&uniforms_ length:sizeof(uniforms_) atIndex:3];
                         [aenc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
                         id<MTLRenderPipelineState> lastAoPso = nil;
                         id<MTLTexture> lastAoTex = nil;
@@ -3270,10 +3561,11 @@ public:
 
                 bool usedPostTexThisFrame = false;
                 bool didIndoorProbe = false;
+                bool didSuperResThisFrame = false;
                 if (runTexPostChain && (postTex || fusedEnhanceThisFrame) && gpuPostStages > 0u && useRenderEnhance) {
                     id<MTLTexture> curTex = cTex;
-                    const MTLSize fullGroups = MTLSizeMake((_framebufferWidth + 15u) / 16u,
-                                                           (_framebufferHeight + 15u) / 16u, 1);
+                    const MTLSize fullGroups = MTLSizeMake((curRenderW + 15u) / 16u,
+                                                           (curRenderH + 15u) / 16u, 1);
                     const MTLSize tg16 = MTLSizeMake(16, 16, 1);
                     const bool needEdgeCompute = needEdgeOrFog && (activePostTexPso != nil);
                     const bool needShadowCompute = needShadows && (activeShadowTexA != nil) && (shadowTexB_ != nil);
@@ -3340,8 +3632,9 @@ public:
                     }
 
                     if (!fusedEnhanceThisFrame) {
+                        id<MTLTexture> enhanceDst = runSuperResThisFrame ? mfxInTex_ : postTex;
                         MTLRenderPassDescriptor* prp = [MTLRenderPassDescriptor renderPassDescriptor];
-                        prp.colorAttachments[0].texture = postTex;
+                        prp.colorAttachments[0].texture = enhanceDst;
                         prp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
                         prp.colorAttachments[0].storeAction = MTLStoreActionStore;
                         id<MTLRenderCommandEncoder> penc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:prp];
@@ -3356,8 +3649,127 @@ public:
                             [penc setFragmentBytes:&shParams length:sizeof(shParams) atIndex:0];
                             [penc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                             [penc endEncoding];
-                            curTex = postTex;
-                            usedPostTexThisFrame = true;
+                            curTex = enhanceDst;
+                            if (!runSuperResThisFrame) {
+                                usedPostTexThisFrame = true;
+                            }
+                        }
+
+                        if (runSuperResThisFrame) {
+                            id<MTLTexture> mfxRgbOut = mfxInTex_;
+#if DM_HAS_METALFX_SDK
+                            if (useTemporalThisFrame) {
+                                const bool doMotion = !mfxTemporalReset;
+                                const uint32_t qw = uint32_t(mfxLuma4Tex_[mfxCurrLuma].width);
+                                const uint32_t qh = uint32_t(mfxLuma4Tex_[mfxCurrLuma].height);
+                                {
+                                    id<MTLComputeCommandEncoder> fenc = [pkt.m3CmdBuf computeCommandEncoder];
+                                    if (fenc) {
+                                        fenc.label = @"DesmumeMetal.3D.MfxLuma3";
+                                        [fenc setComputePipelineState:mfxLumaPso_];
+                                        [fenc setTexture:mfxInTex_ atIndex:0];
+                                        [fenc setTexture:mfxLuma4Tex_[mfxCurrLuma] atIndex:1];
+                                        [fenc setTexture:mfxLuma16Tex_[mfxCurrLuma] atIndex:2];
+                                        [fenc dispatchThreadgroups:MTLSizeMake((qw + 15u) / 16u, (qh + 15u) / 16u, 1)
+                                             threadsPerThreadgroup:tg16];
+                                        [fenc endEncoding];
+                                    }
+                                }
+                                if (doMotion) {
+                                    id<MTLBlitCommandEncoder> blit = [pkt.m3CmdBuf blitCommandEncoder];
+                                    if (blit) {
+                                        [blit fillBuffer:mfxCutCounterBuf_ range:NSMakeRange(0, 16) value:0];
+                                        [blit endEncoding];
+                                    }
+                                    id<MTLComputeCommandEncoder> fenc = [pkt.m3CmdBuf computeCommandEncoder];
+                                    if (fenc) {
+                                        fenc.label = @"DesmumeMetal.3D.MfxFlow3";
+                                        const uint32_t cW = uint32_t(mfxLuma16Tex_[mfxCurrLuma].width);
+                                        const uint32_t cH = uint32_t(mfxLuma16Tex_[mfxCurrLuma].height);
+                                        const uint32_t cBx = std::max(1u, (cW + 7u) / 8u);
+                                        const uint32_t cBy = std::max(1u, (cH + 7u) / 8u);
+                                        const uint32_t fBx = std::max(1u, (qw + 7u) / 8u);
+                                        const uint32_t fBy = std::max(1u, (qh + 7u) / 8u);
+                                        Nds3DFlowMatchParams coarseP{cW, cH, cBx, cBy, 0u, 0u, 1u, 0u};
+                                        Nds3DFlowMatchParams fineP{qw, qh, fBx, fBy, cBx, cBy, 4u, 0u};
+                                        uint32_t dims[4] = {uint32_t(curRenderW), uint32_t(curRenderH), fBx, fBy};
+
+                                        [fenc setComputePipelineState:mfxCoarsePso_];
+                                        [fenc setTexture:mfxLuma16Tex_[mfxCurrLuma] atIndex:0];
+                                        [fenc setTexture:mfxLuma16Tex_[mfxPrevLuma] atIndex:1];
+                                        [fenc setBytes:&coarseP length:sizeof(coarseP) atIndex:0];
+                                        [fenc setBuffer:mfxCoarseMvBuf_ offset:0 atIndex:1];
+                                        [fenc dispatchThreadgroups:MTLSizeMake(cBx, cBy, 1)
+                                             threadsPerThreadgroup:tg16];
+
+                                        [fenc setComputePipelineState:mfxFinePso_];
+                                        [fenc setTexture:mfxLuma4Tex_[mfxCurrLuma] atIndex:0];
+                                        [fenc setTexture:mfxLuma4Tex_[mfxPrevLuma] atIndex:1];
+                                        [fenc setBytes:&fineP length:sizeof(fineP) atIndex:0];
+                                        [fenc setBuffer:mfxCoarseMvBuf_ offset:0 atIndex:1];
+                                        [fenc setBuffer:mfxFineMvBuf_ offset:0 atIndex:2];
+                                        [fenc setBuffer:mfxCutCounterBuf_ offset:0 atIndex:3];
+                                        [fenc dispatchThreadgroups:MTLSizeMake(fBx, fBy, 1)
+                                             threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+
+                                        [fenc setComputePipelineState:mfxUpsampleMvPso_];
+                                        [fenc setBuffer:mfxFineMvBuf_ offset:0 atIndex:0];
+                                        [fenc setBuffer:mfxCutCounterBuf_ offset:0 atIndex:1];
+                                        [fenc setBuffer:mfxCutFlagBuf_[slot] offset:0 atIndex:2];
+                                        [fenc setBytes:dims length:sizeof(dims) atIndex:3];
+                                        [fenc setTexture:mfxMotionTex_ atIndex:0];
+                                        [fenc setTexture:mfxLuma4Tex_[mfxCurrLuma] atIndex:1];
+                                        [fenc setTexture:mfxLuma4Tex_[mfxPrevLuma] atIndex:2];
+                                        [fenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
+                                        [fenc endEncoding];
+                                    }
+                                }
+                                if (!mfxTemporalIsM4_) {
+                                    id<MTLFXTemporalScaler> t3 = mfxTemporalScaler_;
+                                    t3.colorTexture = mfxInTex_;
+                                    t3.depthTexture = activeDepthTex;
+                                    t3.motionTexture = mfxMotionTex_;
+                                    t3.outputTexture = mfxUpOutTex_;
+                                    t3.jitterOffsetX = mfxJitterX;
+                                    t3.jitterOffsetY = mfxJitterY;
+                                    t3.motionVectorScaleX = 4.0f;
+                                    t3.motionVectorScaleY = 4.0f;
+                                    t3.depthReversed = NO;
+                                    t3.reset = mfxTemporalReset ? YES : NO;
+                                    [t3 encodeToCommandBuffer:pkt.m3CmdBuf];
+                                    t3.colorTexture = nil;
+                                    t3.depthTexture = nil;
+                                    t3.motionTexture = nil;
+                                    t3.outputTexture = nil;
+                                    mfxRgbOut = mfxUpOutTex_;
+                                    didSuperResThisFrame = true;
+                                }
+                            } else if (useSpatialThisFrame && !mfxSpatialIsM4_) {
+                                id<MTLFXSpatialScaler> s3 = mfxSpatialScaler_;
+                                s3.colorTexture = mfxInTex_;
+                                s3.outputTexture = mfxUpOutTex_;
+                                [s3 encodeToCommandBuffer:pkt.m3CmdBuf];
+                                s3.colorTexture = nil;
+                                s3.outputTexture = nil;
+                                mfxRgbOut = mfxUpOutTex_;
+                                didSuperResThisFrame = true;
+                            }
+#endif
+                            MTLRenderPassDescriptor* mrp = [MTLRenderPassDescriptor renderPassDescriptor];
+                            mrp.colorAttachments[0].texture = postTex;
+                            mrp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                            mrp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                            id<MTLRenderCommandEncoder> menc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:mrp];
+                            if (menc) {
+                                menc.label = @"DesmumeMetal.3D.MfxAlphaMerge3";
+                                [menc setRenderPipelineState:mfxAlphaMergePso_];
+                                [menc setFragmentTexture:mfxRgbOut atIndex:0];
+                                [menc setFragmentTexture:mfxInTex_ atIndex:1];
+                                [menc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                                [menc endEncoding];
+                                curTex = postTex;
+                                usedPostTexThisFrame = true;
+                            }
                         }
                     }
 
@@ -3369,7 +3781,7 @@ public:
                             [ccenc setTexture:curTex atIndex:0];
                             [ccenc setBuffer:outBuf offset:0 atIndex:0];
                             [ccenc setBuffer:out16Buf offset:0 atIndex:1];
-                            [ccenc setBytes:&uniforms_ length:sizeof(uniforms_) atIndex:2];
+                            [ccenc setBytes:&copyUniforms length:sizeof(copyUniforms) atIndex:2];
                             const size_t xGroups = ((_framebufferWidth + 3u) / 4u + 15u) / 16u;
                             [ccenc dispatchThreadgroups:MTLSizeMake(xGroups, (_framebufferHeight + 15u) / 16u, 1)
                                   threadsPerThreadgroup:tg16];
@@ -3513,6 +3925,7 @@ public:
                 slotSeq_[slot] = pkt.seq;
                 slotUsedPostTex_[slot] = usedPostTexThisFrame;
                 slotFusedEnhance_[slot] = fusedEnhanceThisFrame;
+                slotSuperResActive_[slot] = didSuperResThisFrame;
                 if (fusedEnhanceThisFrame) {
                     slotFusedShadowMode_[slot] = shParams.shadowMode;
                     slotFusedAaPreset_[slot] = shParams.aaPreset;
@@ -3641,6 +4054,11 @@ private:
         id<MTLFunction> cShadowBlurV = [gLibrary newFunctionWithName:@"nds3d_shadow_blur_v"];
         id<MTLFunction> fAoMaskOpq = [gLibrary newFunctionWithName:@"nds3d_ao_mask_opaque_fragment"];
         id<MTLFunction> fAoMaskAlp = [gLibrary newFunctionWithName:@"nds3d_ao_mask_alpha_fragment"];
+        id<MTLFunction> cMfxLuma = [gLibrary newFunctionWithName:@"nds3d_mfx_luma_pyramid"];
+        id<MTLFunction> cMfxCoarse = [gLibrary newFunctionWithName:@"nds_fg_block_match_coarse"];
+        id<MTLFunction> cMfxFine = [gLibrary newFunctionWithName:@"nds_fg_block_match_fine"];
+        id<MTLFunction> cMfxUpMv = [gLibrary newFunctionWithName:@"nds3d_mfx_upsample_mv"];
+        id<MTLFunction> fMfxMerge = [gLibrary newFunctionWithName:@"nds3d_mfx_alpha_merge_fragment"];
         id<MTLFunction> cPostEnhance = [gLibrary newFunctionWithName:@"nds3d_post_enhance"];
         id<MTLFunction> fPostEnhance = [gLibrary newFunctionWithName:@"nds3d_post_enhance_fragment"];
         if (!vGeom || !fGeom || !fShdw || !vFull || !fClr || !cPost) return false;
@@ -3777,6 +4195,17 @@ private:
             amDd.depthCompareFunction = MTLCompareFunctionLessEqual;
             amDd.depthWriteEnabled = YES;
             dssAoMask_ = [dev newDepthStencilStateWithDescriptor:amDd];
+        }
+        mfxLumaPso_ = cMfxLuma ? gRuntime->NewComputePSO(cMfxLuma, gArchive, &err) : nil;
+        mfxCoarsePso_ = cMfxCoarse ? gRuntime->NewComputePSO(cMfxCoarse, gArchive, &err) : nil;
+        mfxFinePso_ = cMfxFine ? gRuntime->NewComputePSO(cMfxFine, gArchive, &err) : nil;
+        mfxUpsampleMvPso_ = cMfxUpMv ? gRuntime->NewComputePSO(cMfxUpMv, gArchive, &err) : nil;
+        if (fMfxMerge) {
+            MTLRenderPipelineDescriptor* mmDesc = [MTLRenderPipelineDescriptor new];
+            mmDesc.vertexFunction = vFull;
+            mmDesc.fragmentFunction = fMfxMerge;
+            mmDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            mfxAlphaMergePso_ = gRuntime->NewRenderPSO(mmDesc, gArchive, &err);
         }
 
         auto makeDss = [&](MTLCompareFunction depthCmp, bool depthWrite,
@@ -3996,16 +4425,37 @@ private:
         if (!gRuntime || !gRuntime->Device()) return;
         w = std::clamp<size_t>(w, GPU_FRAMEBUFFER_NATIVE_WIDTH, 2560);
         h = std::clamp<size_t>(h, GPU_FRAMEBUFFER_NATIVE_HEIGHT, 1920);
-        if (colorTex_[0] && colorTex_[1] && targetW_ == w && targetH_ == h) return;
+        id<MTLDevice> dev = gRuntime->Device();
+        const bool canSuperResDevice =
+            wantSuperRes3D_ && (w >= 1024u) && (h >= 768u) &&
+            (postEnhanceRenderPso_ != nil) && (mfxAlphaMergePso_ != nil) &&
+            (MetalRuntime::DeviceSupportsMetalFXTemporal(dev) ||
+             MetalRuntime::DeviceSupportsMetalFXSpatial(dev));
+        size_t rw = w;
+        size_t rh = h;
+        if (canSuperResDevice) {
+            // Quality mode (~67%): 4:3 exact, 64x48 aligned (e.g. 2560x1920 -> 1728x1296).
+            const size_t qBlocks = std::max<size_t>(4u, size_t(std::lround((double(w) * 0.67) / 64.0)));
+            const size_t candW = qBlocks * 64u;
+            const size_t candH = qBlocks * 48u;
+            if (candW < w && candH < h) {
+                rw = candW;
+                rh = candH;
+            }
+        }
+        if (colorTex_[0] && colorTex_[1] &&
+            targetW_ == w && targetH_ == h &&
+            renderW_ == rw && renderH_ == rh) {
+            return;
+        }
 
         ReleaseTargets();
-        id<MTLDevice> dev = gRuntime->Device();
 
         auto makeTex = [&](MTLPixelFormat fmt, MTLTextureUsage usage, NSString* lbl) -> id<MTLTexture> {
             MTLTextureDescriptor* td =
                 [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
-                                                                   width:w
-                                                                  height:h
+                                                                   width:rw
+                                                                  height:rh
                                                                mipmapped:NO];
             td.storageMode = MTLStorageModePrivate;
             td.usage = usage;
@@ -4020,8 +4470,8 @@ private:
         auto makeMemorylessTex = [&](MTLPixelFormat fmt, NSString* lbl) -> id<MTLTexture> {
             MTLTextureDescriptor* td =
                 [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
-                                                                   width:w
-                                                                  height:h
+                                                                   width:rw
+                                                                  height:rh
                                                                mipmapped:NO];
             td.storageMode = MTLStorageModeMemoryless;
             td.usage = MTLTextureUsageRenderTarget;
@@ -4062,6 +4512,7 @@ private:
             slotHasCpuCopy_[i] = false;
             slotUsedPostTex_[i] = false;
             slotFusedEnhance_[i] = false;
+            slotSuperResActive_[i] = false;
             slotFusedShadowMode_[i] = 0u;
             slotFusedAaPreset_[i] = 0u;
             slotFusedUseWBuffer_[i] = 0u;
@@ -4094,6 +4545,8 @@ private:
         gRbMetalDirect2D3D.rendererReady = 0;
         targetW_ = w;
         targetH_ = h;
+        renderW_ = rw;
+        renderH_ = rh;
     }
 
     void EnsureOut8888Buffer(uint32_t slot) {
@@ -4138,11 +4591,13 @@ private:
     }
 
     void EnsurePostScratchTex() {
-        if (postScratchTex_ || !gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
+        const size_t rw = (renderW_ > 0u) ? renderW_ : targetW_;
+        const size_t rh = (renderH_ > 0u) ? renderH_ : targetH_;
+        if (postScratchTex_ || !gRuntime || !gRuntime->Device() || rw == 0 || rh == 0) return;
         MTLTextureDescriptor* td =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                               width:targetW_
-                                                              height:targetH_
+                                                               width:rw
+                                                              height:rh
                                                            mipmapped:NO];
         td.storageMode = MTLStorageModePrivate;
         td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
@@ -4169,12 +4624,14 @@ private:
     }
 
     bool EnsureShadowTargets(bool needDualSlot) {
-        if (!gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return false;
-        // Quarter-res (640x480 at 10x) when fbWidth >= 1024, half-res otherwise:
-        // 2.5x sharper than native DS while staying completely inside Apple Silicon L2 cache (~1.8 MiB).
-        const size_t div = (targetW_ >= 1024u) ? 4u : 2u;
-        const size_t shW = std::max<size_t>(1u, (targetW_ + div - 1u) / div);
-        const size_t shH = std::max<size_t>(1u, (targetH_ + div - 1u) / div);
+        const size_t rw = (renderW_ > 0u) ? renderW_ : targetW_;
+        const size_t rh = (renderH_ > 0u) ? renderH_ : targetH_;
+        if (!gRuntime || !gRuntime->Device() || rw == 0 || rh == 0) return false;
+        // Quarter-res (640x480 at 10x, 432x324 in Quality mode) when rw >= 1024, half-res otherwise:
+        // stays completely inside Apple Silicon L2 cache.
+        const size_t div = (rw >= 1024u) ? 4u : 2u;
+        const size_t shW = std::max<size_t>(1u, (rw + div - 1u) / div);
+        const size_t shH = std::max<size_t>(1u, (rh + div - 1u) / div);
         auto makeSh = [&](MTLPixelFormat fmt, NSString* lbl) -> id<MTLTexture> {
             MTLTextureDescriptor* td =
                 [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
@@ -4245,17 +4702,19 @@ private:
     }
 
     bool EnsureDualDepthTarget() {
+        const size_t rw = (renderW_ > 0u) ? renderW_ : targetW_;
+        const size_t rh = (renderH_ > 0u) ? renderH_ : targetH_;
         if (depthMemoryless_ || !depthTex_[0] || !gRuntime || !gRuntime->Device() ||
-            targetW_ == 0 || targetH_ == 0) {
+            rw == 0 || rh == 0) {
             return false;
         }
-        if (depthTex_[1] && depthTex_[1].width == targetW_ && depthTex_[1].height == targetH_) {
+        if (depthTex_[1] && depthTex_[1].width == rw && depthTex_[1].height == rh) {
             return true;
         }
         MTLTextureDescriptor* td =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
-                                                               width:targetW_
-                                                              height:targetH_
+                                                               width:rw
+                                                              height:rh
                                                            mipmapped:NO];
         td.storageMode = MTLStorageModePrivate;
         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
@@ -4318,6 +4777,237 @@ private:
             (slotSeq_[1] == 0 || gRuntime->Is3DComplete(slotSeq_[1]))) {
             ReleaseShadowTargets();
         }
+    }
+
+    void ReleaseSuperResResources() {
+        if (gRuntime) {
+            if (mfxInTex_) gRuntime->UntrackAndDeferRelease(mfxInTex_);
+            if (mfxUpOutTex_) gRuntime->UntrackAndDeferRelease(mfxUpOutTex_);
+            if (mfxMotionTex_) gRuntime->UntrackAndDeferRelease(mfxMotionTex_);
+            for (int i = 0; i < 2; ++i) {
+                if (mfxLuma4Tex_[i]) gRuntime->UntrackAndDeferRelease(mfxLuma4Tex_[i]);
+                if (mfxLuma16Tex_[i]) gRuntime->UntrackAndDeferRelease(mfxLuma16Tex_[i]);
+                if (mfxCutFlagBuf_[i]) gRuntime->UntrackAndDeferRelease(mfxCutFlagBuf_[i]);
+            }
+            if (mfxCoarseMvBuf_) gRuntime->UntrackAndDeferRelease(mfxCoarseMvBuf_);
+            if (mfxFineMvBuf_) gRuntime->UntrackAndDeferRelease(mfxFineMvBuf_);
+            if (mfxCutCounterBuf_) gRuntime->UntrackAndDeferRelease(mfxCutCounterBuf_);
+        }
+        mfxInTex_ = nil;
+        mfxUpOutTex_ = nil;
+        mfxMotionTex_ = nil;
+        for (int i = 0; i < 2; ++i) {
+            mfxLuma4Tex_[i] = nil;
+            mfxLuma16Tex_[i] = nil;
+            mfxCutFlagBuf_[i] = nil;
+        }
+        mfxCoarseMvBuf_ = nil;
+        mfxFineMvBuf_ = nil;
+        mfxCutCounterBuf_ = nil;
+        mfxSpatialScaler_ = nil;
+        mfxSpatialFence_ = nil;
+        mfxTemporalScaler_ = nil;
+        mfxTemporalFence_ = nil;
+        mfxSpatialIsM4_ = false;
+        mfxTemporalIsM4_ = false;
+        mfxInW_ = mfxInH_ = mfxOutW_ = mfxOutH_ = 0u;
+        mfxPrevTemporalValid_ = false;
+        mfxTemporalForceReset_ = true;
+        mfxJitterIdx_ = 0u;
+        mfxLumaPhase_ = 0u;
+        mfxPrevVtxCount_ = 0u;
+    }
+
+    void EnsureSuperResResources(bool needTemporal) {
+        if (!gRuntime || !gRuntime->Device() || renderW_ < 64u || renderH_ < 64u ||
+            targetW_ <= renderW_ || targetH_ <= renderH_) {
+            return;
+        }
+        id<MTLDevice> dev = gRuntime->Device();
+        const bool wantM4 = gRuntime->IsMetal4Active();
+        const bool dimsMatch =
+            (mfxInW_ == renderW_ && mfxInH_ == renderH_ &&
+             mfxOutW_ == targetW_ && mfxOutH_ == targetH_ &&
+             mfxInTex_ != nil && mfxUpOutTex_ != nil);
+        if (dimsMatch &&
+            (!needTemporal || (mfxTemporalScaler_ != nil && mfxMotionTex_ != nil && mfxLuma4Tex_[0] != nil)) &&
+            (mfxSpatialScaler_ != nil || mfxTemporalScaler_ != nil)) {
+            return;
+        }
+        if (!dimsMatch) {
+            ReleaseSuperResResources();
+        }
+
+        MetalRuntime::EnsureMetalFXLoaded();
+        MTLTextureUsage inColorUsage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        MTLTextureUsage upOutUsage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite;
+        MTLTextureUsage motionUsage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+
+#if DM_HAS_METALFX_SDK
+        // 1. Spatial Scaler (always kept ready for 2D-in-3D / ClearImage / fallback)
+        if (!mfxSpatialScaler_) {
+            Class spCls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
+            if (spCls && [spCls supportsDevice:dev]) {
+                MTLFXSpatialScalerDescriptor* sd = [MTLFXSpatialScalerDescriptor new];
+                sd.inputWidth = renderW_;
+                sd.inputHeight = renderH_;
+                sd.outputWidth = targetW_;
+                sd.outputHeight = targetH_;
+                sd.colorTextureFormat = MTLPixelFormatRGBA8Unorm;
+                sd.outputTextureFormat = MTLPixelFormatRGBA8Unorm;
+                sd.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+#if DM_HAS_METAL4_SDK
+                if (wantM4) {
+                    if (@available(iOS 26.0, *)) {
+                        id<MTL4Compiler> comp4 = gRuntime->Compiler4();
+                        if (comp4 &&
+                            [spCls respondsToSelector:@selector(supportsMetal4FX:)] &&
+                            [spCls supportsMetal4FX:dev] &&
+                            [sd respondsToSelector:@selector(newSpatialScalerWithDevice:compiler:)]) {
+                            id<MTL4FXSpatialScaler> s4 = [sd newSpatialScalerWithDevice:dev compiler:comp4];
+                            if (s4) {
+                                mfxSpatialFence_ = [dev newFence];
+                                if (mfxSpatialFence_) s4.fence = mfxSpatialFence_;
+                                inColorUsage |= s4.colorTextureUsage;
+                                upOutUsage |= s4.outputTextureUsage;
+                                mfxSpatialScaler_ = s4;
+                                mfxSpatialIsM4_ = true;
+                            }
+                        }
+                    }
+                }
+#endif
+                if (!mfxSpatialScaler_) {
+                    id<MTLFXSpatialScaler> s3 = [sd newSpatialScalerWithDevice:dev];
+                    if (s3) {
+                        inColorUsage |= s3.colorTextureUsage;
+                        upOutUsage |= s3.outputTextureUsage;
+                        mfxSpatialScaler_ = s3;
+                        mfxSpatialIsM4_ = false;
+                    }
+                }
+            }
+        }
+
+        // 2. Temporal Scaler (Apple Metal 4 DLSS counterpart for pure 3D scenes)
+        if (needTemporal && !mfxTemporalScaler_) {
+            Class tpCls = NSClassFromString(@"MTLFXTemporalScalerDescriptor");
+            if (tpCls && [tpCls supportsDevice:dev]) {
+                MTLFXTemporalScalerDescriptor* td = [MTLFXTemporalScalerDescriptor new];
+                td.inputWidth = renderW_;
+                td.inputHeight = renderH_;
+                td.outputWidth = targetW_;
+                td.outputHeight = targetH_;
+                td.colorTextureFormat = MTLPixelFormatRGBA8Unorm;
+                td.depthTextureFormat = MTLPixelFormatDepth32Float;
+                td.motionTextureFormat = MTLPixelFormatRG16Float;
+                td.outputTextureFormat = MTLPixelFormatRGBA8Unorm;
+                td.autoExposureEnabled = NO;
+#if DM_HAS_METAL4_SDK
+                if (wantM4) {
+                    if (@available(iOS 26.0, *)) {
+                        id<MTL4Compiler> comp4 = gRuntime->Compiler4();
+                        if (comp4 &&
+                            [tpCls respondsToSelector:@selector(supportsMetal4FX:)] &&
+                            [tpCls supportsMetal4FX:dev] &&
+                            [td respondsToSelector:@selector(newTemporalScalerWithDevice:compiler:)]) {
+                            id<MTL4FXTemporalScaler> t4 = [td newTemporalScalerWithDevice:dev compiler:comp4];
+                            if (t4) {
+                                mfxTemporalFence_ = [dev newFence];
+                                if (mfxTemporalFence_) t4.fence = mfxTemporalFence_;
+                                inColorUsage |= t4.colorTextureUsage;
+                                upOutUsage |= t4.outputTextureUsage;
+                                motionUsage |= t4.motionTextureUsage;
+                                mfxTemporalScaler_ = t4;
+                                mfxTemporalIsM4_ = true;
+                            }
+                        }
+                    }
+                }
+#endif
+                if (!mfxTemporalScaler_) {
+                    id<MTLFXTemporalScaler> t3 = [td newTemporalScalerWithDevice:dev];
+                    if (t3) {
+                        inColorUsage |= t3.colorTextureUsage;
+                        upOutUsage |= t3.outputTextureUsage;
+                        motionUsage |= t3.motionTextureUsage;
+                        mfxTemporalScaler_ = t3;
+                        mfxTemporalIsM4_ = false;
+                    }
+                }
+            }
+        }
+#endif
+
+        auto mkPrivTex = [&](MTLPixelFormat fmt, size_t tw, size_t th, MTLTextureUsage u, NSString* lbl) -> id<MTLTexture> {
+            MTLTextureDescriptor* d =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt width:tw height:th mipmapped:NO];
+            d.storageMode = MTLStorageModePrivate;
+            d.usage = u;
+            id<MTLTexture> t = [dev newTextureWithDescriptor:d];
+            if (t) {
+                t.label = lbl;
+                gRuntime->TrackResource(t);
+            }
+            return t;
+        };
+
+        if (!mfxInTex_ || (mfxInTex_.usage & inColorUsage) != inColorUsage) {
+            if (mfxInTex_) gRuntime->UntrackAndDeferRelease(mfxInTex_);
+            mfxInTex_ = mkPrivTex(MTLPixelFormatRGBA8Unorm, renderW_, renderH_, inColorUsage, @"DesmumeMetal.3D.MfxIn");
+        }
+        if (!mfxUpOutTex_ || (mfxUpOutTex_.usage & upOutUsage) != upOutUsage) {
+            if (mfxUpOutTex_) gRuntime->UntrackAndDeferRelease(mfxUpOutTex_);
+            mfxUpOutTex_ = mkPrivTex(MTLPixelFormatRGBA8Unorm, targetW_, targetH_, upOutUsage, @"DesmumeMetal.3D.MfxOut");
+        }
+        if (mfxTemporalScaler_ && !mfxMotionTex_) {
+            const size_t qW = std::max<size_t>(16u, renderW_ / 4u);
+            const size_t qH = std::max<size_t>(16u, renderH_ / 4u);
+            const size_t cW = std::max<size_t>(8u, qW / 4u);
+            const size_t cH = std::max<size_t>(8u, qH / 4u);
+            const size_t cBx = std::max<size_t>(1u, (cW + 7u) / 8u);
+            const size_t cBy = std::max<size_t>(1u, (cH + 7u) / 8u);
+            const size_t fBx = std::max<size_t>(1u, (qW + 7u) / 8u);
+            const size_t fBy = std::max<size_t>(1u, (qH + 7u) / 8u);
+            const MTLTextureUsage rwU = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+
+            mfxMotionTex_ = mkPrivTex(MTLPixelFormatRG16Float, renderW_, renderH_, motionUsage, @"DesmumeMetal.3D.MfxMotion");
+            mfxLuma4Tex_[0] = mkPrivTex(MTLPixelFormatR16Float, qW, qH, rwU, @"DesmumeMetal.3D.MfxLuma4.0");
+            mfxLuma4Tex_[1] = mkPrivTex(MTLPixelFormatR16Float, qW, qH, rwU, @"DesmumeMetal.3D.MfxLuma4.1");
+            mfxLuma16Tex_[0] = mkPrivTex(MTLPixelFormatR16Float, cW, cH, rwU, @"DesmumeMetal.3D.MfxLuma16.0");
+            mfxLuma16Tex_[1] = mkPrivTex(MTLPixelFormatR16Float, cW, cH, rwU, @"DesmumeMetal.3D.MfxLuma16.1");
+
+            mfxCoarseMvBuf_ = [dev newBufferWithLength:std::max<size_t>(256u, cBx * cBy * 8u)
+                                               options:MTLResourceStorageModePrivate];
+            mfxFineMvBuf_ = [dev newBufferWithLength:std::max<size_t>(256u, fBx * fBy * 8u)
+                                             options:MTLResourceStorageModePrivate];
+            mfxCutCounterBuf_ = [dev newBufferWithLength:16u options:MTLResourceStorageModePrivate];
+            for (int i = 0; i < 2; ++i) {
+                mfxCutFlagBuf_[i] = [dev newBufferWithLength:16u options:MTLResourceStorageModeShared];
+                if (mfxCutFlagBuf_[i]) {
+                    std::memset(mfxCutFlagBuf_[i].contents, 0, 16u);
+                    mfxCutFlagBuf_[i].label = (i == 0) ? @"DesmumeMetal.3D.MfxCut.0" : @"DesmumeMetal.3D.MfxCut.1";
+                    gRuntime->TrackResource(mfxCutFlagBuf_[i]);
+                }
+            }
+            if (mfxCoarseMvBuf_) {
+                mfxCoarseMvBuf_.label = @"DesmumeMetal.3D.MfxCoarseMv";
+                gRuntime->TrackResource(mfxCoarseMvBuf_);
+            }
+            if (mfxFineMvBuf_) {
+                mfxFineMvBuf_.label = @"DesmumeMetal.3D.MfxFineMv";
+                gRuntime->TrackResource(mfxFineMvBuf_);
+            }
+            if (mfxCutCounterBuf_) {
+                mfxCutCounterBuf_.label = @"DesmumeMetal.3D.MfxCutCnt";
+                gRuntime->TrackResource(mfxCutCounterBuf_);
+            }
+            mfxTemporalForceReset_ = true;
+        }
+        mfxInW_ = renderW_;
+        mfxInH_ = renderH_;
+        mfxOutW_ = targetW_;
+        mfxOutH_ = targetH_;
     }
 
     bool EnsureEnhancedPipelines() {
@@ -7515,11 +8205,13 @@ private:
     }
 
     void UpgradePolyInfoToPrivate() {
-        if (!polyInfoMemoryless_ || !gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
+        const size_t rw = (renderW_ > 0u) ? renderW_ : targetW_;
+        const size_t rh = (renderH_ > 0u) ? renderH_ : targetH_;
+        if (!polyInfoMemoryless_ || !gRuntime || !gRuntime->Device() || rw == 0 || rh == 0) return;
         MTLTextureDescriptor* td =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                               width:targetW_
-                                                              height:targetH_
+                                                               width:rw
+                                                              height:rh
                                                            mipmapped:NO];
         td.storageMode = MTLStorageModePrivate;
         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
@@ -7532,11 +8224,13 @@ private:
     }
 
     void UpgradeDepthToPrivate() {
-        if (!depthMemoryless_ || !gRuntime || !gRuntime->Device() || targetW_ == 0 || targetH_ == 0) return;
+        const size_t rw = (renderW_ > 0u) ? renderW_ : targetW_;
+        const size_t rh = (renderH_ > 0u) ? renderH_ : targetH_;
+        if (!depthMemoryless_ || !gRuntime || !gRuntime->Device() || rw == 0 || rh == 0) return;
         MTLTextureDescriptor* td =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
-                                                               width:targetW_
-                                                              height:targetH_
+                                                               width:rw
+                                                              height:rh
                                                            mipmapped:NO];
         td.storageMode = MTLStorageModePrivate;
         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
@@ -7550,8 +8244,10 @@ private:
     }
 
     void DemotePolyInfoToMemoryless() {
+        const size_t rw = (renderW_ > 0u) ? renderW_ : targetW_;
+        const size_t rh = (renderH_ > 0u) ? renderH_ : targetH_;
         if (polyInfoMemoryless_ || !postCopyFastPso_ || !gRuntime || !gRuntime->Device() ||
-            targetW_ == 0 || targetH_ == 0) {
+            rw == 0 || rh == 0) {
             return;
         }
         if ((slotSeq_[0] != 0 && !gRuntime->Is3DComplete(slotSeq_[0])) ||
@@ -7560,8 +8256,8 @@ private:
         }
         MTLTextureDescriptor* td =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                               width:targetW_
-                                                              height:targetH_
+                                                               width:rw
+                                                              height:rh
                                                            mipmapped:NO];
         td.storageMode = MTLStorageModeMemoryless;
         td.usage = MTLTextureUsageRenderTarget;
@@ -7574,8 +8270,10 @@ private:
     }
 
     void DemoteDepthToMemoryless() {
+        const size_t rw = (renderW_ > 0u) ? renderW_ : targetW_;
+        const size_t rh = (renderH_ > 0u) ? renderH_ : targetH_;
         if (depthMemoryless_ || !postCopyFastPso_ || !gRuntime || !gRuntime->Device() ||
-            targetW_ == 0 || targetH_ == 0) {
+            rw == 0 || rh == 0) {
             return;
         }
         if ((slotSeq_[0] != 0 && !gRuntime->Is3DComplete(slotSeq_[0])) ||
@@ -7584,8 +8282,8 @@ private:
         }
         MTLTextureDescriptor* td =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
-                                                               width:targetW_
-                                                              height:targetH_
+                                                               width:rw
+                                                              height:rh
                                                            mipmapped:NO];
         td.storageMode = MTLStorageModeMemoryless;
         td.usage = MTLTextureUsageRenderTarget;
@@ -7667,6 +8365,7 @@ private:
             slotHasCpuCopy_[i] = false;
             slotUsedPostTex_[i] = false;
             slotFusedEnhance_[i] = false;
+            slotSuperResActive_[i] = false;
             slotFusedShadowMode_[i] = 0u;
             slotFusedAaPreset_[i] = 0u;
             slotFusedUseWBuffer_[i] = 0u;
@@ -7686,6 +8385,7 @@ private:
         ReleaseShadowTargets();
         ReleaseSunShadowTargets();
         ReleasePostScratchTex();
+        ReleaseSuperResResources();
         ReleaseMsaaTargets();
         ReleaseInFlightTexScratch(0);
         ReleaseInFlightTexScratch(1);
@@ -7727,6 +8427,7 @@ private:
         rawVertList_ = nullptr;
         rawVertCount_ = 0u;
         targetW_ = targetH_ = 0;
+        renderW_ = renderH_ = 0;
     }
 
     void EnsureClearImageTextures(uint32_t slot) {
@@ -8238,6 +8939,11 @@ private:
     id<MTLRenderPipelineState> aoMaskOpaquePso_ = nil;
     id<MTLRenderPipelineState> aoMaskAlphaPso_ = nil;
     id<MTLDepthStencilState> dssAoMask_ = nil;
+    id<MTLComputePipelineState> mfxLumaPso_ = nil;
+    id<MTLComputePipelineState> mfxCoarsePso_ = nil;
+    id<MTLComputePipelineState> mfxFinePso_ = nil;
+    id<MTLComputePipelineState> mfxUpsampleMvPso_ = nil;
+    id<MTLRenderPipelineState> mfxAlphaMergePso_ = nil;
     id<MTLComputePipelineState> postEnhancePso_ = nil;
     id<MTLRenderPipelineState> postEnhanceRenderPso_ = nil;
     bool enhPipelinesAttempted_ = false;
@@ -8283,6 +8989,32 @@ private:
     id<MTLTexture> shadowTexB_ = nil;
     id<MTLTexture> aoMaskTex_ = nil;
     id<MTLTexture> aoMaskDepthTex_ = nil;
+    id<MTLTexture> mfxInTex_ = nil;
+    id<MTLTexture> mfxUpOutTex_ = nil;
+    id<MTLTexture> mfxMotionTex_ = nil;
+    id<MTLTexture> mfxLuma4Tex_[2] = {nil, nil};
+    id<MTLTexture> mfxLuma16Tex_[2] = {nil, nil};
+    id<MTLBuffer> mfxCoarseMvBuf_ = nil;
+    id<MTLBuffer> mfxFineMvBuf_ = nil;
+    id<MTLBuffer> mfxCutCounterBuf_ = nil;
+    id<MTLBuffer> mfxCutFlagBuf_[2] = {nil, nil};
+    id mfxSpatialScaler_ = nil;
+    id<MTLFence> mfxSpatialFence_ = nil;
+    id mfxTemporalScaler_ = nil;
+    id<MTLFence> mfxTemporalFence_ = nil;
+    bool mfxSpatialIsM4_ = false;
+    bool mfxTemporalIsM4_ = false;
+    size_t mfxInW_ = 0;
+    size_t mfxInH_ = 0;
+    size_t mfxOutW_ = 0;
+    size_t mfxOutH_ = 0;
+    bool wantSuperRes3D_ = false;
+    bool mfxPrevTemporalValid_ = false;
+    bool mfxTemporalForceReset_ = true;
+    uint32_t mfxJitterIdx_ = 0;
+    uint32_t mfxLumaPhase_ = 0;
+    uint32_t mfxPrevVtxCount_ = 0;
+    bool slotSuperResActive_[2] = {false, false};
     id<MTLTexture> sunShadowTex_ = nil;
     uint32_t sunShadowTexSize_ = 0u;
     id<MTLTexture> polyInfoTex_ = nil;
@@ -8340,6 +9072,8 @@ private:
     uint64_t lastCaptureFrame_ = 0;
     size_t targetW_ = 0;
     size_t targetH_ = 0;
+    size_t renderW_ = 0;
+    size_t renderH_ = 0;
 
     id<MTLTexture> clearColorTex_[2] = {nil, nil};
     id<MTLTexture> clearDepthTex_[2] = {nil, nil};
@@ -8492,6 +9226,9 @@ Metal3DDiagSnapshot GetMetal3DDiagSnapshot() {
     s.lastFusedEnhance = gDiag.lastFusedEnhance.load(std::memory_order_relaxed);
     s.lastShadowCatcherDiag = gDiag.lastShadowCatcherDiag.load(std::memory_order_relaxed);
     s.lastShadowCatcherDiag2 = gDiag.lastShadowCatcherDiag2.load(std::memory_order_relaxed);
+    s.lastSuperResMode = gDiag.lastSuperResMode.load(std::memory_order_relaxed);
+    s.lastRenderW = gDiag.lastRenderW.load(std::memory_order_relaxed);
+    s.lastRenderH = gDiag.lastRenderH.load(std::memory_order_relaxed);
     return s;
 }
 

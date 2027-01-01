@@ -2675,11 +2675,13 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         // Bypass MetalFX Spatial on native/low-res pure-2D screens (<= 512px) when vector 2D / smooth-text
         // post-filtering is active, so 2D text & sprites go straight through our anti-pixel shader to Retina.
         const bool bypassSpatialFor2D = (cfg.postFilter >= NEO_NDS_POST_2D_XBRZ);
-        const bool willSpatialTop = cfg.metalfxSpatial && topRect.visible &&
+        const bool superResTop = frame.direct3D[0].active && frame.direct3D[0].superResActive;
+        const bool superResBot = frame.direct3D[1].active && frame.direct3D[1].superResActive;
+        const bool willSpatialTop = cfg.metalfxSpatial && topRect.visible && !superResTop &&
                                     frame.topWidth >= 32 && frame.topHeight >= 32 &&
                                     (!bypassSpatialFor2D || frame.topWidth > 512u) &&
                                     topOutW > frame.topWidth && topOutH > frame.topHeight;
-        const bool willSpatialBot = cfg.metalfxSpatial && botRect.visible &&
+        const bool willSpatialBot = cfg.metalfxSpatial && botRect.visible && !superResBot &&
                                     frame.bottomWidth >= 32 && frame.bottomHeight >= 32 &&
                                     (!bypassSpatialFor2D || frame.bottomWidth > 512u) &&
                                     botOutW > frame.bottomWidth && botOutH > frame.bottomHeight;
@@ -3564,7 +3566,7 @@ void MetalPresenter::Present(const DualScreenFrame& frame, PresentMetrics& outMe
         }
 
         outMetrics.metal4Active = rt_->IsMetal4Active();
-        outMetrics.metalfxSpatialActive = (spatialActiveTop || spatialActiveBot);
+        outMetrics.metalfxSpatialActive = (spatialActiveTop || spatialActiveBot || superResTop || superResBot);
         outMetrics.fiActive = fiReady;
         outMetrics.outputWidth = surfW;
         outMetrics.outputHeight = surfH;

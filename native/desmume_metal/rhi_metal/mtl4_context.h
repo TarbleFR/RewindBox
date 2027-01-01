@@ -74,7 +74,8 @@ enum class Gpu3DPassStage : uint8_t {
     EdgeFog = 3,
     ShadowMxao = 4,
     PostEnhance = 5,
-    Count = 6,
+    SuperRes = 6,
+    Count = 7,
 };
 
 enum class GpuPresPassStage : uint8_t {
@@ -180,6 +181,17 @@ public:
         if (!dev) return false;
         EnsureMetalFXLoaded();
         Class cls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
+        if (!cls) return false;
+        if ([cls respondsToSelector:@selector(supportsDevice:)]) {
+            return [cls supportsDevice:dev] != NO;
+        }
+        return false;
+    }
+
+    static bool DeviceSupportsMetalFXTemporal(id<MTLDevice> dev) {
+        if (!dev) return false;
+        EnsureMetalFXLoaded();
+        Class cls = NSClassFromString(@"MTLFXTemporalScalerDescriptor");
         if (!cls) return false;
         if ([cls respondsToSelector:@selector(supportsDevice:)]) {
             return [cls supportsDevice:dev] != NO;

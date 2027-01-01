@@ -52,6 +52,7 @@ struct Direct3DScreenInfo {
     uint32_t aaPreset = 0;
     float clearDepth = 1.0f;
     bool fusedEnhance = false;
+    bool superResActive = false;
     int32_t slot3D = -1;                // 0 or 1 (for gpu3dConsumedEvent_ signaling; -1 when reading VRAM bank)
     uint64_t readyEventVal3D = 0;       // Value on gpu3dReadyEvent_ to wait for on GPU
     const uint32_t* underRgba = nullptr; // 256x192 RGBA8 (alpha packs dstBlend/win masks)

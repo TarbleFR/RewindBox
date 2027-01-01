@@ -1717,6 +1717,7 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                     dst.aaPreset = d3d.aaPreset;
                     dst.clearDepth = d3d.clearDepth;
                     dst.fusedEnhance = d3d.fusedEnhance;
+                    dst.superResActive = d3d.superResActive;
                     dst.slot3D = d3d.slot;
                     dst.readyEventVal3D = d3d.readyEventVal;
                     dst.underRgba = &pl.underRgba[0][0];
@@ -1952,12 +1953,15 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                     diagPresStart = diagPresEnd;
                     const uint32_t scd = diag3DEnd.lastShadowCatcherDiag;
                     const uint32_t scd2 = diag3DEnd.lastShadowCatcherDiag2;
+                    const char upChar = (diag3DEnd.lastSuperResMode == 2u) ? 'T'
+                                      : ((diag3DEnd.lastSuperResMode == 1u) ? 'S' : '0');
                     WriteSessionLog(inst,
-                                    "[diag] ghz=%.2f@c%u(ec=%zu) th=%d | vtx=%u ndv=%u bat=%u enh=%u mrt=%u fus=%u sh=%u aa=%u pf=%u txs=%u texf=%u txr=%llu xb=%llu kw=%llu a4=%llu mip=%llu ev=%llu txmb=%.1f | g3d=%.2f(max=%.2f x=%.2f s=%.2f g=%.2f f=%.2f m=%.2f p=%.2f) q4=%.2f(max=%.2f sp=%.2f vp=%.2f[%u] c=%.2f fl=%.2f fi=%.2f) ovl=%.2f ts=%llu/%llu fibox=%ux%u sc=ci%u/fl%u/cc%u/pc%u/sb%u/sv%u/wb%u/pf%u/bt%u/bc%u/tr%u/wr%u",
+                                    "[diag] ghz=%.2f@c%u(ec=%zu) th=%d | vtx=%u ndv=%u bat=%u enh=%u mrt=%u fus=%u sh=%u aa=%u up=%c(%ux%u) pf=%u txs=%u texf=%u txr=%llu xb=%llu kw=%llu a4=%llu mip=%llu ev=%llu txmb=%.1f | g3d=%.2f(max=%.2f x=%.2f s=%.2f g=%.2f f=%.2f m=%.2f p=%.2f u=%.2f) q4=%.2f(max=%.2f sp=%.2f vp=%.2f[%u] c=%.2f fl=%.2f fi=%.2f) ovl=%.2f ts=%llu/%llu fibox=%ux%u sc=ci%u/fl%u/cc%u/pc%u/sb%u/sv%u/wb%u/pf%u/bt%u/bc%u/tr%u/wr%u",
                                     ghz, coreId, eCoreCount, th,
                                     avgVtx, avgNdVtx, avgBat, diag3DEnd.lastUseEnh, diag3DEnd.lastUse1Mrt,
                                     diag3DEnd.lastFusedEnhance,
                                     diag3DEnd.lastShadowMode, diag3DEnd.lastAaPreset,
+                                    upChar, diag3DEnd.lastRenderW, diag3DEnd.lastRenderH,
                                     diagPresEnd.postFilter, diag3DEnd.lastTexScale, diag3DEnd.lastTexFilter,
                                     static_cast<unsigned long long>(dTxr),
                                     static_cast<unsigned long long>(dXbrz),
@@ -1966,7 +1970,7 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                                     static_cast<unsigned long long>(dMip),
                                     static_cast<unsigned long long>(dEv),
                                     txMb,
-                                    g3dAvg, g3dMax, s3[0], s3[1], s3[2], s3[3], s3[4], s3[5],
+                                    g3dAvg, g3dMax, s3[0], s3[1], s3[2], s3[3], s3[4], s3[5], s3[6],
                                     q4Avg, q4Max, sp[0], sp[1], dVecJobs, sp[2], sp[3], sp[4],
                                     ovlMs,
                                     static_cast<unsigned long long>(dTs3D),
