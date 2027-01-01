@@ -1,0 +1,121 @@
+From 8ffe72066cb9fecffc0083694f3564b8ec1081ec Mon Sep 17 00:00:00 2001
+From: RewindBox <dev@rewindbox.local>
+Date: Sat, 2 Jan 2027 00:10:26 +0100
+Subject: [PATCH] 0610: restore cold-boot 6-worker prewarm and gate mid-session
+ door cap on heavy 3D
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m       | 40 +++++++++++++++++++---------
+ graphics/nvn/gfx/nvn/nvn_session.inc |  1 +
+ 2 files changed, 28 insertions(+), 13 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index c43ebeb..33c131b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -9036,6 +9036,7 @@ int nvn_rb_bulk_busy(void) {
+ // never cleared active3d before F3580 stalled 3318 ms (1616 ms submit_msl + 1194 ms
+ // shared_wait on fallback .metal files already on disk). Opt-out: S2A_RB_FAST_LOADING_WARM=0.
+ static _Atomic int g_rb_fast_loading_warm_opt;
++static _Atomic int g_rb_seen_heavy_3d;
+ static uint64_t g_rb_fast_idle_frame;
+ static int rb_fast_loading_warm_on(void) {
+     return rb_pacing_setting(&g_rb_fast_loading_warm_opt, "S2A_RB_FAST_LOADING_WARM");
+@@ -9045,6 +9046,7 @@ static void rb_bulk_sample(uint64_t frame) {
+     if (frame < RB_HEAT_SAMPLES + 8) {
+         g_rb_bulk_votes = 0;
+         g_rb_fast_idle_frame = 0;
++        atomic_store_explicit(&g_rb_seen_heavy_3d, 0, memory_order_relaxed);
+         atomic_store_explicit(&g_rb_gpu_active, 0, memory_order_relaxed);
+         atomic_store_explicit(&g_rb_30hz_menu_idle, 0, memory_order_relaxed);
+         if (atomic_exchange_explicit(&g_rb_bulk_busy, 0, memory_order_relaxed)) {
+@@ -9092,6 +9094,7 @@ static void rb_bulk_sample(uint64_t frame) {
+             }
+             if (hot == 3) {
+                 g_rb_fast_idle_frame = 0;
++                if (frame >= 300) atomic_store_explicit(&g_rb_seen_heavy_3d, 1, memory_order_relaxed);
+                 atomic_store_explicit(&g_rb_gpu_active, 1, memory_order_relaxed);
+                 atomic_store_explicit(&g_rb_30hz_menu_idle, 0, memory_order_relaxed);
+                 rb_spec_invalidate_and_wake();
+@@ -9155,6 +9158,7 @@ static void rb_bulk_sample(uint64_t frame) {
+         }
+     }
+     if (gvalid >= RB_HEAT_SAMPLES * 3 / 4 && gvotes * 4 >= gvalid * 3) {
++        if (!gactive && frame >= 300) atomic_store_explicit(&g_rb_seen_heavy_3d, 1, memory_order_relaxed);
+         atomic_store_explicit(&g_rb_gpu_active, !gactive, memory_order_relaxed);
+         rb_spec_invalidate_and_wake();
+         if (gactive) {
+@@ -9180,7 +9184,10 @@ static void rb_bulk_sample(uint64_t frame) {
+         g_rb_bulk_votes = 0;
+     } else if (++g_rb_bulk_votes >= 2) {
+         g_rb_bulk_votes = 0;
+-        if (!busy) atomic_store_explicit(&g_rb_30hz_menu_idle, 0, memory_order_relaxed);
++        if (!busy) {
++            if (frame >= 300) atomic_store_explicit(&g_rb_seen_heavy_3d, 1, memory_order_relaxed);
++            atomic_store_explicit(&g_rb_30hz_menu_idle, 0, memory_order_relaxed);
++        }
+         atomic_store_explicit(&g_rb_bulk_busy,!busy,memory_order_relaxed);
+         rb_spec_invalidate_and_wake();
+         if (busy) {
+@@ -23317,14 +23324,19 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             i = g_wu_q.firstObject.longValue;
+             [g_wu_q removeObjectAtIndex:0];
+         }
+-        // RewindBox (patch 0607): during fast loading-door idleFast, yield blind manifest rows
+-        // (i < 0) to live observed/registration/urgent-burst/submit shader work so new zone shaders
+-        // (Seg 118 F2476-F2490 Saramis door: 3,256.6 ms stall) are never starved by old manifest scans.
++        // RewindBox (patch 0607 / 0610): distinguish cold boot (!g_rb_seen_heavy_3d) from
++        // mid-session loading doors (g_rb_seen_heavy_3d). During cold boot, honor 0482/0483 and
++        // never park blind manifest workers on speculative g_rb_registration_count (Seg 119
++        // dropped cold-boot prewarm by 51% and stalled 9,018.7 ms). During mid-session doors,
++        // yield blind rows to registered/observed/urgent zone shaders and reserve w>=2 for g_wu_q.
++        BOOL doorMode = rb_fast_loading_warm_on() &&
++            atomic_load_explicit(&g_rb_seen_heavy_3d, memory_order_relaxed) != 0;
+         BOOL idleDoorBusy = rb_disk_observed_busy() ||
+-            atomic_load_explicit(&g_rb_registration_count, memory_order_relaxed) > 0 ||
+             atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0 ||
+-            atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) > 0 ||
+-            atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0;
++            atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0 ||
++            (doorMode && (atomic_load_explicit(&g_rb_registration_count, memory_order_relaxed) > 0 ||
++                          atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) > 0 ||
++                          w >= 2));
+         BOOL yieldToRegistration = specYield && i < 0 &&
+             (((w != 0 && !idleFast) && g_wu_q.count) ||
+              (idleFast ? idleDoorBusy : observedBusy));
+@@ -24598,12 +24610,14 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+                 if (!canStepUp) idleLevel = 0;
+                 qos_class_t sqos = idleLevel >= 2 ? QOS_CLASS_USER_INITIATED : idleLevel == 1 ? QOS_CLASS_DEFAULT : QOS_CLASS_UTILITY;
+                 int stepWorkers = idleLevel >= 2 ? rb_warm_idle_workers_for(rb_cached_thermal()) : 2;
+-                // RewindBox (patch 0607): keep full cold-boot parallelism (step==0), but cap
+-                // mid-session loading-door idle step-ups (step>0) to 2 USER_INITIATED workers so
+-                // brief doors (<1 s) do not flood MTLCompilerService with 6 un-cancellable blind
+-                // manifest compiles right as 3D gameplay resumes (Seg 118 F2490: 3,256.6 ms).
+-                if (step > 0 && idleLevel >= 2 && rb_fast_loading_warm_on() && stepWorkers > 2)
+-                    stepWorkers = 2;
++                // RewindBox (patch 0607 / 0610): preserve full cold-boot parallelism (6 workers)
++                // across title-screen -> cold-load handoffs while !g_rb_seen_heavy_3d (Seg 119
++                // saw step==1 during cold load and lost 51% of boot prewarm). Once real 3D play
++                // has started (g_rb_seen_heavy_3d), cap mid-session loading doors to 3 workers
++                // (2 blind + 1 dedicated to g_wu_q registered zone shaders).
++                if (atomic_load_explicit(&g_rb_seen_heavy_3d, memory_order_relaxed) &&
++                    idleLevel >= 2 && rb_fast_loading_warm_on() && stepWorkers > 3)
++                    stepWorkers = 3;
+                 const char *modeName = idleLevel >= 2 ? "userInitiated_idle" : idleLevel == 1 ? "default_idle" : "utility";
+                 atomic_store_explicit(&g_rb_warm_idle_since, 0, memory_order_relaxed);
+                 if (!step) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index e5ae95f..ca8bc72 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -499,6 +499,7 @@ int nvn_be_shutdown_session(void) {
+     rb_interval_heat = (rb_thermal_interval){0};
+     g_rb_bulk_votes = 0; g_rb_bulk_fps = 0;
+     g_rb_fast_idle_frame = 0;
++    atomic_store_explicit(&g_rb_seen_heavy_3d, 0, memory_order_relaxed);
+     atomic_store(&g_rb_fast_loading_warm_opt, 0);
+     atomic_store(&g_rb_bulk_busy,0);
+     atomic_store(&g_rb_gpu_active,0);
+-- 
+2.55.0.windows.5
+
