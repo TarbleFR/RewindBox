@@ -1,0 +1,83 @@
+From f4f2a5de9d697dded6c6b4f6f2541c5c0c5d0aec Mon Sep 17 00:00:00 2001
+From: RewindBox <dev@rewindbox.local>
+Date: Sat, 2 Jan 2027 00:10:01 +0100
+Subject: [PATCH] 0609: fix placement-heap MRT clear batching and private DS
+ sibling drop
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 32 ++++++++++++++++++++++++--------
+ 1 file changed, 24 insertions(+), 8 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index a8a31b5..c43ebeb 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -817,6 +817,18 @@ static id<MTLTexture> rh_texture(const tex_t *t, MTLTextureDescriptor *d) {
+         return nil;
+     return rh_place(d);
+ }
++// RewindBox (patch 0609): rh_place() allocates each private Metal 4 render target at
++// offset 0 of its own dedicated 1-texture MTLHeapTypePlacement heap and binds an
++// NvRecycledHeap owner via g_rh_owner_key (recycled only after dealloc + GPU finish).
++// Apple Metal reports [native isAliasable] == YES unconditionally on every placement-heap
++// resource, which made patch 0605 reject 4,969/4,969 clear-batch plans in layout_sub[1]
++// on Seg 119. Check exclusive rh_place() ownership directly instead of [native isAliasable].
++static int rb_is_exclusive_rh_heap(id<MTLTexture> mt) {
++    if (!mt) return 0;
++    id<MTLHeap> heap = mt.heap;
++    if (!heap) return 1;
++    return heap.type == MTLHeapTypePlacement && objc_getAssociatedObject(mt, &g_rh_owner_key) != nil;
++}
+ static void rh_trim(void) {
+     if (!g_rh_n) return;
+     uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+@@ -13573,11 +13585,16 @@ static void rb_shadow_finish(void) {
+         MLOG("【红】[rscale] shadow resolve encoder failed");
+     }
+ }
+-static int rb_clear_private_texture(const tex_t *t, id<MTLTexture> mt) {
+-    return t && mt && !xv_present(t->serial) && !mt.isSparse && !mt.heap && !mt.buffer &&
++static int rb_clear_batch_relax_on(void);
++static int rb_clear_private_texture_ex(const tex_t *t, id<MTLTexture> mt, int allow_rh) {
++    return t && mt && !xv_present(t->serial) && !mt.isSparse &&
++           (allow_rh ? rb_is_exclusive_rh_heap(mt) : !mt.heap) && !mt.buffer &&
+            !mt.parentTexture && !mt.iosurface && !mt.framebufferOnly && mt.storageMode == MTLStorageModePrivate &&
+            mt.sampleCount == 1 && mt.textureType == MTLTextureType2D && !t->has_layout && rb_live_class(t) == RB_LIVE_UNEXPOSED;
+ }
++static int rb_clear_private_texture(const tex_t *t, id<MTLTexture> mt) {
++    return rb_clear_private_texture_ex(t, mt, 0);
++}
+ static int rb_private_clear_pass(MTL4RenderPassDescriptor *pd) {
+     if (g_rlane || g_rp_layered || pd.visibilityResultBuffer || g_game_barrier ||
+         !atomic_load_explicit(&g_sp_heap_n, memory_order_relaxed)) return 0;
+@@ -13785,7 +13802,7 @@ static id rp_begin_ex_(int clear_only) {
+         (rb_live_on() || rb_tile_enabled(RB_TILE_CLEAR_SIBLING))) {
+         id<MTLTexture> ds = rb_da.texture;
+         if (ds && ds == rb_sa.texture && ds.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 &&
+-            rb_clear_private_texture(R.rt.depth, ds)) {
++            rb_clear_private_texture_ex(R.rt.depth, ds, rb_clear_batch_relax_on())) {
+             uint64_t bytes = att_bytes(ds, rb_da.level) / 5;
+             if (R.clear_d) { rb_sa.texture = nil; rb_kept_depth_only = 1; }
+             else rb_da.texture = nil;
+@@ -34370,14 +34387,13 @@ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots
+             native.parentTexture || native.buffer ||
+             native.iosurface || native.framebufferOnly || native.isSparse ||
+             native.storageMode!=MTLStorageModePrivate || !(native.usage & MTLTextureUsageRenderTarget)) return rb_clear_layout_fail(plan, 0);
+-        // RewindBox (patch 0605): rh_place() allocates each private Metal 4 render target on its
+-        // own non-aliasable MTLHeapTypePlacement heap (Seg 118: layout=6,611/7,045 = 93.8% of MRT
+-        // clear-batch rejections). Allow placement-heap targets when non-aliasable and no two
+-        // planes in the combined pass share the same MTLHeap.
++        // RewindBox (patch 0605 / 0609): rh_place() allocates each private Metal 4 render target
++        // on its own dedicated 1-texture MTLHeapTypePlacement heap (g_rh_owner_key). Allow
++        // exclusive rh_place() targets when no two planes in the combined pass share the same MTLHeap.
+         id<MTLHeap> heap = native.heap;
+         uintptr_t heap_ptr = 0;
+         if (heap) {
+-            if (!relax_shape || heap.type != MTLHeapTypePlacement || [native isAliasable])
++            if (!relax_shape || !rb_is_exclusive_rh_heap(native))
+                 return rb_clear_layout_fail(plan, 1);
+             heap_ptr = (uintptr_t)(__bridge void *)heap;
+             for (unsigned k = 0; k < plan->planes.count; k++)
+-- 
+2.55.0.windows.5
+
