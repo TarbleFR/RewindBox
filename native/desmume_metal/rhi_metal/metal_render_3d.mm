@@ -6454,21 +6454,23 @@ private:
         if (isDqmJoker || isZeldaDs) {
             // Harmonized full-3D lighting for DQM Joker & Zelda DS (Phantom Hourglass / Spirit Tracks):
             // crisp 2048px shadows and sculpted actor shading while world lighting stays strictly static.
-            ts.shadowStrength = 0.72f;
-            ts.shadowTint[0] = 0.42f;
-            ts.shadowTint[1] = 0.46f;
-            ts.shadowTint[2] = 0.56f;
+            ts.shadowStrength = isZeldaDs ? 0.78f : 0.72f;
+            ts.shadowTint[0] = isZeldaDs ? 0.35f : 0.42f;
+            ts.shadowTint[1] = isZeldaDs ? 0.40f : 0.46f;
+            ts.shadowTint[2] = isZeldaDs ? 0.52f : 0.56f;
             ts.backFloor = 0.84f;
             ts.sunLift = 0.05f;
             ts.rimStrength = 0.24f;
             ts.smoothNormalStrength = 0.28f;
-            ts.normalBiasScale = isZeldaDs ? 1.25f : 1.15f;
+            ts.normalBiasScale = 1.15f;
             if (isZeldaDs) {
-                // Static island sun in true ground frame (W_right, W_up, W_fwd): ~49 deg elevation
-                // so palm trees, pine trees, houses, Link, NPCs, and monsters share coherent shadows.
-                ts.sunR = -0.56f;
-                ts.sunU =  0.76f;
-                ts.sunF =  0.34f;
+                // Static island sun in true ground frame (W_right, W_up, W_fwd): ~35.5 deg elevation
+                // calibrated for Zelda's steep telephoto top-down camera (wr ~1.10-1.30) so Link,
+                // NPCs, monsters, palm trees, and pine trees cast crisp unobstructed shadows toward
+                // the lower-right across bright green grass, dirt paths, and yellow beach sand.
+                ts.sunR = -0.55f;
+                ts.sunU =  0.58f;
+                ts.sunF =  0.60f;
             }
         }
         std::memset(&enhUniforms_, 0, sizeof(enhUniforms_));

@@ -2848,23 +2848,30 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
         return half4(rgb, baseCol.a);
     }
 
-    // Preserve self-lit emissive warm pixels (nighttime glowing windows / lamps)
-    const half warmMax = max(rgb.r, rgb.g);
-    const half emissiveKeep = smoothstep(0.76h, 0.96h, warmMax) *
-                              smoothstep(0.22h, 0.46h, warmMax - rgb.b);
-    const half shadeScale = (1.0h - emissiveKeep * 0.85h) * distFade;
     const bool isRacing = (enh.flags & 8u) != 0u;
     const half upDot = in.litTintUp.w;
-
-    // A. True 3D Sun Shadow Map (1536x1536 / 2048x2048 Depth16Unorm, VS-hoisted UV/bias, simd_min/max PCF)
     const bool hasSunMap = ((enh.flags & 1u) != 0u) && !noCastShadowRecv;
     const bool hasKeyShade = (hasSunMap || ((enh.flags & 256u) != 0u)) && !noCastShadowRecv;
     const bool highPrecShadow = (enh.flags & 512u) != 0u;
     const bool isActorFrag = ((in.polyFlags >> 24u) & 1u) != 0u;
-    // When staticEnvLighting (bit 10) is enabled (DQM Joker & Theme 3), keep all world/architecture
-    // lighting and shadows strictly static while still receiving dynamic cast shadows of characters/NPCs
-    // onto horizontal floors and steps; actors retain full dynamic smooth lighting and rim shading.
+    // When staticEnvLighting (bit 10) is enabled (DQM Joker & Theme 3 / Zelda DS), keep all world/architecture
+    // lighting and shadows strictly static while still receiving dynamic cast shadows of characters/NPCs/trees
+    // onto horizontal floors, grass, paths, sand, and steps; actors retain full dynamic smooth lighting and rim shading.
     const bool staticEnv = ((enh.flags & 1024u) != 0u) && !isActorFrag;
+
+    // Preserve self-lit emissive warm pixels (nighttime glowing windows / lamps).
+    // For high-precision daylight profiles (Zelda DS / DQM Joker), bright sunlit green grass/foliage (g > r),
+    // horizontal walkable ground (yellow sand/paths/grass), and actors (yellow hair/tunics) are diffuse receivers,
+    // never glowing lamps, so never attenuate or skip sunShadowMap on them (while keeping vertical wall lamps lit).
+    const half warmMax = highPrecShadow ? rgb.r : max(rgb.r, rgb.g);
+    const half emissiveMask = staticEnv ? (1.0h - smoothstep(0.50h, 0.76h, upDot))
+                                        : (highPrecShadow ? 0.0h : 1.0h);
+    const half emissiveKeep = smoothstep(0.76h, 0.96h, warmMax) *
+                              smoothstep(0.22h, 0.46h, warmMax - rgb.b) *
+                              emissiveMask;
+    const half shadeScale = (1.0h - emissiveKeep * 0.85h) * distFade;
+
+    // A. True 3D Sun Shadow Map (1536x1536 / 2048x2048 Depth16Unorm, VS-hoisted UV/bias, simd_min/max PCF)
     const half floorRecv = staticEnv
         ? smoothstep(0.62h, 0.84h, upDot)
         : (highPrecShadow ? smoothstep(0.32h, 0.62h, upDot) : 1.0h);
