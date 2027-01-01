@@ -166,13 +166,14 @@ TESTS = r'''
 - (void)testRootMenuRemovesRASettingsAndRetainsGameActions {
  UINavigationController* nav=nil;[self menu:&nav];
  Armsx2SessionMenu* root=(id)nav.viewControllers.firstObject;
- XCTAssertEqual([root tableView:root.tableView numberOfRowsInSection:0],8);
- for(NSInteger row=0;row<8;row++)
+ XCTAssertEqual([root tableView:root.tableView numberOfRowsInSection:0],9);
+ for(NSInteger row=0;row<9;row++)
   XCTAssertNotEqualObjects([self title:root row:row section:0],@"RetroAchievements");
- XCTAssertEqualObjects([self title:root row:4 section:0],@"Sauvegarder un état");
- XCTAssertEqualObjects([self title:root row:5 section:0],@"Charger un état");
- XCTAssertEqualObjects([self title:root row:6 section:0],@"Reprendre le jeu");
- XCTAssertEqualObjects([self title:root row:7 section:0],@"Quitter le jeu");
+ XCTAssertEqualObjects([self title:root row:4 section:0],@"Enregistrement vidéo");
+ XCTAssertEqualObjects([self title:root row:5 section:0],@"Sauvegarder un état");
+ XCTAssertEqualObjects([self title:root row:6 section:0],@"Charger un état");
+ XCTAssertEqualObjects([self title:root row:7 section:0],@"Reprendre le jeu");
+ XCTAssertEqualObjects([self title:root row:8 section:0],@"Quitter le jeu");
 }
 - (void)testRequestedHardcoreBlocksLoadingButKeepsSavingBeforeClientActivation {
  self.snapshot[@"hardcoreActive"]=@NO;
@@ -181,17 +182,17 @@ TESTS = r'''
  UINavigationController* nav=nil;[self menu:&nav];
  Armsx2SessionMenu* root=(id)nav.viewControllers.firstObject;
  [nav popToRootViewControllerAnimated:NO];
- UITableViewCell* load=[self cell:root row:5 section:0];
+ UITableViewCell* load=[self cell:root row:6 section:0];
  XCTAssertFalse(load.userInteractionEnabled);
  XCTAssertEqualObjects(load.detailTextLabel.text,@"Indisponible en mode Hardcore");
- XCTAssertTrue([self cell:root row:4 section:0].userInteractionEnabled);
- [root tableView:root.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:5 inSection:0]];
+ XCTAssertTrue([self cell:root row:5 section:0].userInteractionEnabled);
+ [root tableView:root.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:6 inSection:0]];
  XCTAssertEqual(nav.topViewController,root);
  __block NSString* command=nil;
  root.performCommand=^(NSString* name,id value,void (^done)(BOOL,NSString*)) {
   command=name;done(YES,@"");
  };
- [root tableView:root.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:4 inSection:0]];
+ [root tableView:root.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:5 inSection:0]];
  Armsx2SessionMenu* save=(id)nav.topViewController;[save loadViewIfNeeded];[save viewWillAppear:NO];
  XCTAssertNotEqual(save,root);
  XCTAssertTrue([self cell:save row:1 section:0].userInteractionEnabled);
