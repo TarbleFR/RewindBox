@@ -1,0 +1,616 @@
+{
+  "schema": 1,
+  "build": 1010,
+  "status": "draft",
+  "note": "Private IPA 1010 (from verified IPA 1009 / b0096e1ec): 9 updated verified pinned engines and RewindBox improvements \u2014 RPCS3 Core 1013 (run 53153483900, Seg 55 Metal 4 Relaxed+Fast + NaN/Inf sanitize + barrier coalescing + SPU LLVM/ARM64 lot), MeloNXCore 4b13ab1d41f3 (Seg 109 pipelined large 2D frame clears + non-strict WaitForIdle Compute+StorageWrite sync coalescing), DolphinCore 8fcfd3e2c (run 53147408387, Seg 101 precomputed metal_rcp_texdims + algebraic 16-bit TEV folding + dead tex/zCoord pruning v9 + per-slot mid-pass DeviceVis barrier promotion), ARMSX2Core iOSv2.7.0 (2ec10939f, run 53158709858, ABI 11 upstream 962e9eb242 + GSSplitChoice/MetalFXQuality settings & UI), XeniaCore 2.4.12-12763 (c043fe607, run 53150504432, updated legal notices), S2ArmEngine 0602-0604 (b62b6465, adaptive display-link grace + relaxed clear-only MRT batch + fast loading-door prewarm, NS2Pro retained), AzaharMetalCore rc107 (run 53146327119, retire mk7clr probe + 4D-clipped exact convex fullscreen coverage up to 512 verts), DesmumeMetalCore f97f2e60e (run 53144641929, prevent scenery props leaking into actor lighting/shadows in DQM Joker), HinokiCore 6e17ac7c6 (run 53145845455, PS Vita zRIF/TSV/work.bin/ZIP license and PKG import + Flutter UI/bridge). Unchanged from 1009: BeetleMetalCore, MupenMetalCore, NS2Pro, Libretro (35 cores), MeloNX dependencies, StikJIT, donor 527.",
+  "base": {
+    "build": 1009,
+    "source": "b0096e1ecc482286b2398a5cc9a6db0604b37c24",
+    "tree": "59847bdc3f608eeb4c2c1f54e86e5b2bcef3fd0c",
+    "run": 53138458926,
+    "attempt": 1,
+    "workflow": ".github/workflows/standard-delivery.yml",
+    "jobs": {
+      "preflight": {
+        "name": "preflight",
+        "id": 164550585168
+      },
+      "application": {
+        "name": "application",
+        "id": 164551255928
+      }
+    },
+    "ipa": {
+      "name": "RewindBox-1009.ipa",
+      "producerName": "RewindBox-Build1009-b0096e1ecc482286b2398a5cc9a6db0604b37c24-cold.ipa",
+      "bytes": 397570753,
+      "sha256": "aed43636523b15badf4c8582216eaac5663ad481f4304ebeff16def42add9a5a"
+    },
+    "receipt": {
+      "path": "docs/evidence/rewind1009/delivery.json",
+      "sha256": "746bbe9311899764ba60debfd4a795d508ae6e4f39424c258aef0b06bd4b6946",
+      "proofFiles": 12
+    },
+    "identity": {
+      "path": "docs/evidence/rewind1009/signed-payload-identity.json",
+      "sha256": "3989d5cd1a150a5dd6d6c74a83a7a73c66d1ff3130e558007819640c23665bec",
+      "images": 109
+    }
+  },
+  "components": {
+    "rpcs3": {
+      "mode": "replace",
+      "verifier": ".github/diagnostics/rpcs3_core_component.py",
+      "pin": "build-utils/rpcs3/core-pin.json",
+      "image": "Frameworks/libRPCS3Core.dylib",
+      "producerRoute": "RPCS3 Core route (.github/workflows/rpcs3-core610.yml driven by build-utils/rpcs3/core-build.json, build 1013)"
+    },
+    "melonx": {
+      "mode": "replace",
+      "verifier": ".github/diagnostics/melonx_dma_core_component.py",
+      "pin": "build-utils/melonx/dma-core-pin.json",
+      "packaging": "build-utils/melonx/package_runtime.py",
+      "image": "Frameworks/MeloNXCore.framework/MeloNXCore",
+      "producerRoute": ".github/workflows/melonx-core.yml"
+    },
+    "dolphin": {
+      "mode": "replace",
+      "image": "Frameworks/DolphinCore.framework/DolphinCore",
+      "inputs": [
+        "build-utils/patch_dolphin_internal_core_v2.py",
+        "packages/dolphin_internal_bridge/core/"
+      ],
+      "legalFolder": "Dolphin",
+      "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
+      "payloadFingerprint": "7eb51cbf4466e0107780e580f7e71f4e69e04d01f5fa29830d8521a544a666ce",
+      "origin": {
+        "run": 53147408387,
+        "attempt": 1,
+        "artifact": 18404657803,
+        "name": "DolphinCore-AchievementTranslation-8fcfd3e2c7c93bfa4512e3867fb18bee46a4255c",
+        "bytes": 10383959,
+        "sha256": "40340e7964539d5ded0bd4d9ceed12afcbf85f930860c02b3c140029bc1ea31c",
+        "expiresAt": "2027-01-15T13:56:28Z",
+        "workflow": ".github/workflows/achievement-translation-dolphin.yml",
+        "job": 164578688416,
+        "jobName": "Build Dolphin Core arm64",
+        "source": "8fcfd3e2c7c93bfa4512e3867fb18bee46a4255c",
+        "tree": "e13c84b65c2d6479a652e79d9448db8ca7b104fb"
+      }
+    },
+    "armsx2": {
+      "mode": "replace",
+      "image": "Frameworks/ARMSX2Core.framework/ARMSX2Core",
+      "inputs": [
+        ".github/workflows/armsx2-core.yml",
+        ".github/diagnostics/armsx2_core_component.py",
+        "build-utils/armsx2/",
+        "packages/armsx2_internal_bridge/core/",
+        "packages/armsx2_internal_bridge/ios/Classes/ARMSX2CoreABI.h",
+        "packages/armsx2_internal_bridge/ios/Classes/ARMSX2GraphicsHacks.h",
+        "packages/armsx2_internal_bridge/ios/Classes/ARMSX2MetalSettings.h",
+        "test/armsx2_core_build_test.py"
+      ],
+      "legalFolder": "ARMSX2",
+      "upstreamRevision": "962e9eb242d2135ebd21faa61737987c9fe76dcb",
+      "origin": {
+        "workflow": ".github/workflows/armsx2-core.yml",
+        "source": "2ec10939ff2abeec689117cfb619650851866ed3",
+        "tree": "7d85504172f9923f1f84ffb001482ac2a7a79aa4",
+        "run": 53158709858,
+        "attempt": 1,
+        "job": 164614118945,
+        "artifact": 18411295291,
+        "name": "ARMSX2Core-2ec10939ff2abeec689117cfb619650851866ed3",
+        "bytes": 19779452,
+        "sha256": "ca67ae2876948caa373753606d8acf93feeb793938095288b5267dadf6bc239e",
+        "expiresAt": "2027-01-15T15:54:20Z"
+      },
+      "payloadFingerprint": "10d98cdb903b533963cdc7561c3f016aa549a28e378833b31f62188143b8ca3d"
+    },
+    "libretro": {
+      "mode": "retain-archive",
+      "destination": "dist/libretro",
+      "inputs": [
+        "build-utils/libretro/",
+        "build-utils/libretro_source_cores.py",
+        "native/azahar/source.json",
+        "native/azahar/rewindbox-jit.patch",
+        "native/desmume/source.json",
+        "native/desmume/arm64-jit-abi.patch"
+      ],
+      "origin": {
+        "workflow": ".github/workflows/libretro-cores.yml",
+        "branch": "Claude",
+        "source": "7d7f7f7ea6290557afdfb14fdac3b0e6ff568e62",
+        "run": 51588286264,
+        "attempt": 1,
+        "runConclusion": "success",
+        "artifact": 17770056658,
+        "name": "LibretroCores-7d7f7f7ea6290557afdfb14fdac3b0e6ff568e62",
+        "bytes": 56763833,
+        "sha256": "34fd437e05806cf20eaa8139ebb49141c7e46382b0727e5e3a4e568218991797",
+        "expiresAt": "2027-01-07T13:06:28Z"
+      },
+      "jitHelper": true
+    },
+    "melonx-dependencies": {
+      "mode": "retain-archive",
+      "destination": "dist/melonx-native",
+      "inputs": [
+        "build-utils/melonx/native-dependencies.json"
+      ],
+      "origin": {
+        "workflow": ".github/workflows/melonx-native-dependencies.yml",
+        "branch": "work/melonx-embedded-20261022",
+        "source": "66737aa9c959eb5915264bf178f179bda8643314",
+        "run": 39854858591,
+        "attempt": 1,
+        "runConclusion": "success",
+        "artifact": 12458409441,
+        "name": "MeloNX-native-dependencies-66737aa9c959eb5915264bf178f179bda8643314",
+        "bytes": 49178074,
+        "sha256": "12a1e4c7bf1c970c218ebddead965a51c3aa57af4d0e1fb5c0523ca8b1340261",
+        "expiresAt": "2026-11-05T21:09:37Z"
+      },
+      "republished": {
+        "build": 1007,
+        "source": "722e8fe66923d9c3fbf75653006927ec4c11f1a3",
+        "run": 53111327233,
+        "attempt": 1,
+        "job": 164466278992,
+        "artifact": 18389819652,
+        "name": "RewindBox-Build1007-722e8fe66923d9c3fbf75653006927ec4c11f1a3-attempt1-component-melonx-dependencies",
+        "bytes": 49179303,
+        "sha256": "fc3ec12dd1d95c51abbec331421efd119a1330c7a35e4c17a396c2953f3a5b8e"
+      }
+    },
+    "melonx-upstream": {
+      "mode": "pinned-source",
+      "inputs": [
+        "build-utils/melonx/source.json",
+        "build-utils/melonx/vendor_controller.py"
+      ],
+      "tree": "82a29e6f593f6244869481e9a489b8d5154175fe",
+      "controller": "c049ce88a5635bddcd88e1965c42aa8fc92fe961"
+    },
+    "stikjit": {
+      "mode": "pinned-source",
+      "inputs": [
+        "build-utils/stikjit/",
+        "build-utils/patch_stikjit_rpcs3.py",
+        "build-utils/patch_stikjit_compat.py",
+        "build-utils/install_patched_stikjit.py",
+        "build-utils/build_patched_stikjit.py"
+      ],
+      "cacheKeySuffix": "37844950677"
+    },
+    "donor": {
+      "mode": "pinned-release",
+      "build": 527,
+      "release": "0.0.9",
+      "asset": "RewindBox-Build527.ipa",
+      "assetId": 673430199,
+      "url": "https://github.com/TarbleFR/RewindBox/releases/download/0.0.9/RewindBox-Build527.ipa",
+      "bytes": 186673707,
+      "sha256": "884a44dea6e627fc9cd774d296dc2abf1ef683ca01572651d5c0e3425bd9756e",
+      "preparer": "build-utils/prepare_release527_native_runtime.py"
+    },
+    "xenia": {
+      "mode": "pinned-engine",
+      "pin": "build-utils/xenia/core-pin.json",
+      "verifier": "build-utils/xenia/core_pin.py",
+      "identityFile": "Xenia-native-identity.json",
+      "frameworks": [
+        "Frameworks/XeniaCore.framework"
+      ],
+      "image": "Frameworks/XeniaCore.framework/XeniaCore",
+      "sideImages": [],
+      "extensions": [
+        "XeniaJITHelper.appex"
+      ],
+      "legalFolders": [
+        "Legal/XeniOS"
+      ],
+      "checks": [
+        "build-utils/xenia/check_app_shader_converter.py"
+      ],
+      "producers": {
+        "engine": {
+          "workflow": ".github/workflows/xenia-core.yml",
+          "branch": "Claude"
+        }
+      }
+    },
+    "s2arm": {
+      "mode": "pinned-engine",
+      "pin": "build-utils/s2arm/engine-pin.json",
+      "verifier": "build-utils/s2arm/engine_pin.py",
+      "identityFile": "S2Arm-native-identity.json",
+      "frameworks": [
+        "Frameworks/S2ArmEngine.framework",
+        "Frameworks/NS2Pro.framework"
+      ],
+      "image": "Frameworks/S2ArmEngine.framework/S2ArmEngine",
+      "sideImages": [],
+      "extensions": [
+        "S2ArmJITHelper.appex"
+      ],
+      "legalFolders": [
+        "Legal/S2Arm"
+      ],
+      "checks": [
+        "build-utils/s2arm/check_app.py"
+      ],
+      "producers": {
+        "engine": {
+          "workflow": ".github/workflows/s2arm-engine.yml",
+          "branch": "Claude"
+        },
+        "prepare": {
+          "workflow": ".github/workflows/s2arm-core.yml",
+          "branch": "Claude",
+          "subdir": "prepare"
+        },
+        "sysdata": {
+          "workflow": ".github/workflows/s2arm-prepare.yml",
+          "branch": "Claude",
+          "subdir": "sysdata"
+        }
+      },
+      "podLibraries": [
+        "s2arm_engine_bridge"
+      ],
+      "appResources": [
+        {
+          "path": "S2ArmSystemData/SHA256SUMS",
+          "binary": "sysdata/SHA256SUMS"
+        }
+      ]
+    },
+    "azahar_metal": {
+      "mode": "pinned-engine",
+      "pin": "build-utils/azahar_metal/core-pin.json",
+      "verifier": "build-utils/azahar_metal/core_pin.py",
+      "identityFile": "AzaharMetal-native-identity.json",
+      "frameworks": [
+        "Frameworks/AzaharMetalCore.framework"
+      ],
+      "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
+      "sideImages": [],
+      "extensions": [],
+      "legalFolders": [
+        "Legal/AzaharMetal"
+      ],
+      "checks": [
+        "build-utils/azahar_metal/check_app.py"
+      ],
+      "producers": {
+        "engine": {
+          "workflow": ".github/workflows/azahar-metal-core.yml",
+          "branch": "Claude"
+        }
+      }
+    },
+    "beetle_metal": {
+      "mode": "pinned-engine",
+      "pin": "build-utils/beetle_metal/core-pin.json",
+      "verifier": "build-utils/beetle_metal/core_pin.py",
+      "identityFile": "BeetleMetal-native-identity.json",
+      "frameworks": [
+        "Frameworks/BeetleMetalCore.framework"
+      ],
+      "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
+      "sideImages": [],
+      "extensions": [],
+      "legalFolders": [
+        "Legal/BeetleMetal"
+      ],
+      "checks": [
+        "build-utils/beetle_metal/check_app.py"
+      ],
+      "producers": {
+        "engine": {
+          "workflow": ".github/workflows/beetle-metal-core.yml",
+          "branch": "Claude"
+        }
+      },
+      "unchangedFromBase": true
+    },
+    "desmume_metal": {
+      "mode": "pinned-engine",
+      "pin": "build-utils/desmume_metal/core-pin.json",
+      "verifier": "build-utils/desmume_metal/core_pin.py",
+      "identityFile": "DesmumeMetal-native-identity.json",
+      "frameworks": [
+        "Frameworks/DesmumeMetalCore.framework"
+      ],
+      "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
+      "sideImages": [],
+      "extensions": [],
+      "legalFolders": [
+        "Legal/DesmumeMetal"
+      ],
+      "checks": [
+        "build-utils/desmume_metal/check_app.py"
+      ],
+      "producers": {
+        "engine": {
+          "workflow": ".github/workflows/desmume-metal-core.yml",
+          "branch": "Claude"
+        }
+      }
+    },
+    "hinoki": {
+      "mode": "pinned-engine",
+      "pin": "build-utils/hinoki/core-pin.json",
+      "verifier": "build-utils/hinoki/core_pin.py",
+      "identityFile": "Hinoki-native-identity.json",
+      "frameworks": [
+        "Frameworks/HinokiCore.framework"
+      ],
+      "image": "Frameworks/HinokiCore.framework/HinokiCore",
+      "sideImages": [],
+      "extensions": [
+        "HinokiJITHelper.appex"
+      ],
+      "legalFolders": [
+        "Legal/Hinoki"
+      ],
+      "checks": [
+        "build-utils/hinoki/check_app.py"
+      ],
+      "producers": {
+        "engine": {
+          "workflow": ".github/workflows/hinoki-core.yml",
+          "branch": "Claude"
+        }
+      }
+    },
+    "mupen_metal": {
+      "mode": "pinned-engine",
+      "pin": "build-utils/mupen_metal/core-pin.json",
+      "verifier": "build-utils/mupen_metal/core_pin.py",
+      "identityFile": "MupenMetal-native-identity.json",
+      "frameworks": [
+        "Frameworks/MupenMetalCore.framework"
+      ],
+      "image": "Frameworks/MupenMetalCore.framework/MupenMetalCore",
+      "sideImages": [],
+      "extensions": [],
+      "legalFolders": [
+        "Legal/MupenMetal"
+      ],
+      "checks": [
+        "build-utils/mupen_metal/check_app.py"
+      ],
+      "producers": {
+        "engine": {
+          "workflow": ".github/workflows/mupen-metal-core.yml",
+          "branch": "Claude"
+        }
+      },
+      "unchangedFromBase": true
+    }
+  },
+  "product": {
+    "promotedCommits": [],
+    "sourceOnly": [],
+    "reviewedCommits": [
+      {
+        "commit": "f97f2e60e9d40b6805afba0dd03be0c45694790e",
+        "reason": "fix(desmume-metal): prevent scenery props from leaking into actor lighting and cast shadows in DQM Joker [desmume-metal-core]"
+      },
+      {
+        "commit": "cf4c7e78f460cca890cefdae5885fd7223792501",
+        "reason": "fix(melonx-metal): recognize consecutive pipelined frame clears on large 2D offscreen targets (Seg 109 cd8/1) [skip ci]"
+      },
+      {
+        "commit": "473affe6b8a9989928399881561e4acb94682e60",
+        "reason": "perf(melonx-metal): coalesce non-strict WaitForIdle Compute+StorageWrite syncs until BeginRenderPassInternal (Seg 109 m4c/f) [skip ci]"
+      },
+      {
+        "commit": "4b13ab1d41f330ed10a8c216248bde694600ab2d",
+        "reason": "chore(melonx): sync dma-core-contract.json for Seg 109 pipelined clears & WaitForIdle compute sync coalescing [melonx-dma-core]"
+      },
+      {
+        "commit": "7d523979d23a97cf18a85a8d4679f6edd21897f9",
+        "reason": "chore(desmume-metal): pin verified DesmumeMetalCore f97f2e60e (run 53144641929) [desmume-metal-checks]"
+      },
+      {
+        "commit": "8671fc7d73182855fa81418d3716ad96a68cd5e4",
+        "reason": "s2arm(0602): adapt display-link grace to recent GPU slack and trim dead dlss_coal [skip ci]"
+      },
+      {
+        "commit": "f2e92834e98804275ee7928158e961bfa2d6eda6",
+        "reason": "s2arm(0603): relax clear-only MRT batch shape checks and carry eligible lazy clears selectively [skip ci]"
+      },
+      {
+        "commit": "49262149fbd817e44841eb6de2c6ba301642ccca",
+        "reason": "s2arm(0604): fast loading-door prewarm wakeup and 250 ms idle step-up [s2arm-engine]"
+      },
+      {
+        "commit": "6e17ac7c6ebd52652e6855670b92020cd8bfebf3",
+        "reason": "feat(hinoki): support PS Vita zRIF/TSV/work.bin/ZIP license and PKG import [hinoki-core] [hinoki-checks]"
+      },
+      {
+        "commit": "e8ddb227d2d41264767b40562d8cde06add9b77b",
+        "reason": "revert(azahar-metal): retire temporary [rb-metal-mk7clr] probe (cb4f23699 + 4c550ca6e)"
+      },
+      {
+        "commit": "1c30a7a000e4cf665bc592abcdc736345b54d588",
+        "reason": "perf(azahar-metal): 4D-clipped exact convex fullscreen coverage up to 512 verts to unlock MK7 288-vert Pass-0 discard, memless depth, and Tier-2 blit [azahar-metal-core]"
+      },
+      {
+        "commit": "9a7da9d545f91f16042d2545da308873c8112fb9",
+        "reason": "perf(dolphin-metal): precomputed metal_rcp_texdims, algebraic 16-bit TEV folding, and dead tex/zCoord pruning (v9)"
+      },
+      {
+        "commit": "e969be76349ad1146b11005a77c8b078db1c10ef",
+        "reason": "chore(melonx): pin verified core 4b13ab1d41f3 and record Segment 109 audit [skip ci]"
+      },
+      {
+        "commit": "96ff87a80f47c22e1e0a54b8331b2cc6a06ad6de",
+        "reason": "s2arm: pin verified 0602-0604 engine (b62b6465) and log seg 117 audit [skip ci]"
+      },
+      {
+        "commit": "8fcfd3e2c7c93bfa4512e3867fb18bee46a4255c",
+        "reason": "perf(dolphin-metal): promote recurring mid-pass DeviceVis barriers to render-pass start per EFB slot"
+      },
+      {
+        "commit": "ad03a1bc6da0529e76820712b572e0d7073e9ee2",
+        "reason": "chore(azahar-metal): pin verified rc107 core (run 53146327119 / fp 32acc03a1264) and record Seg 107 IPA 1009 findings [skip ci]"
+      },
+      {
+        "commit": "39fd0437812034d5de723dc5b89a3d071ffeaef9",
+        "reason": "chore(dolphin): pin verified core 8fcfd3e2c (run 53147408387) and log Seg 101 audit [skip ci]"
+      },
+      {
+        "commit": "ae805160437647ce14b2153e9a471dfffef9606e",
+        "reason": "chore(hinoki): pin verified HinokiCore 6e17ac7c6 (run 53145845455, artifact 18405416187) [skip ci]"
+      },
+      {
+        "commit": "c043fe607b1869c858b8cbf9c76cea0319eca850",
+        "reason": "Update XeniOS Core source pin and facade to 2.4.12-12763 [xenia-core]"
+      },
+      {
+        "commit": "052f9bd6fd628bead847ac8fa08f0ae7ec16c3b7",
+        "reason": "ARMSX2: upgrade pinned upstream to iOSv2.7.0 (962e9eb242) [skip ci]"
+      },
+      {
+        "commit": "2d45f8e498e3c103ca9d118be7dce4de9614279f",
+        "reason": "perf(rpcs3): build Core 1013 (Seg 55 double-wall Metal 4 GPU + SPU LLVM/ARM64 structural lot) [rpcs3-core-build]"
+      },
+      {
+        "commit": "3bffcc907f76f9d9452e1cdbee7a641e0e9d520f",
+        "reason": "fix(rpcs3): Core 1013 req 2 (LLVM 22 SmallPtrSet<=32 + barrier_tracker disjoint test) [rpcs3-core-build]"
+      },
+      {
+        "commit": "ddc4009efa8d2ce32121d26704ec304dd514440b",
+        "reason": "ARMSX2 2.7.0: use ReloadPack, guard M3uPlaylist, stub recording menu in UI test [skip ci]"
+      },
+      {
+        "commit": "d796a4c898042c847ccea7a8c3d727f6ef704d2b",
+        "reason": "chore(rpcs3): pin verified Core 1013 (run 53153483900, art 18407012846, fp e1ee29b2) and record Seg 55 audit [skip ci]"
+      },
+      {
+        "commit": "1f092eef5df314e46fa1472e02f706638f388fdc",
+        "reason": "Pin XeniaCore 2.4.12-12763 and update delivery review, notices and docs [skip ci]"
+      },
+      {
+        "commit": "2ec10939ff2abeec689117cfb619650851866ed3",
+        "reason": "ARMSX2 2.7.0: align root menu row indices in UIKit graphics test [skip ci]"
+      },
+      {
+        "commit": "6c07d531844a0a47f0c3e2e0a8a7d82b8f9e5f91",
+        "reason": "docs(armsx2): record ARMSX2 iOSv2.7.0 CI build and verification [skip ci]"
+      }
+    ]
+  },
+  "images": {
+    "replaced": {
+      "rpcs3": "Frameworks/libRPCS3Core.dylib",
+      "melonx": "Frameworks/MeloNXCore.framework/MeloNXCore",
+      "dolphin": "Frameworks/DolphinCore.framework/DolphinCore",
+      "armsx2": "Frameworks/ARMSX2Core.framework/ARMSX2Core"
+    },
+    "mustChange": [
+      "Frameworks/ARMSX2Core.framework/ARMSX2Core",
+      "Frameworks/App.framework/App",
+      "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
+      "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
+      "Frameworks/DolphinCore.framework/DolphinCore",
+      "Frameworks/HinokiCore.framework/HinokiCore",
+      "Frameworks/MeloNXCore.framework/MeloNXCore",
+      "Frameworks/S2ArmEngine.framework/S2ArmEngine",
+      "Frameworks/XeniaCore.framework/XeniaCore",
+      "Frameworks/armsx2_internal_bridge.framework/armsx2_internal_bridge",
+      "Frameworks/hinoki_internal_bridge.framework/hinoki_internal_bridge",
+      "Frameworks/libRPCS3Core.dylib",
+      "Runner"
+    ],
+    "retained": {
+      "libretro": [
+        "Frameworks/a5200_libretro.framework/a5200_libretro",
+        "Frameworks/ardens_libretro.framework/ardens_libretro",
+        "Frameworks/azahar_libretro.framework/azahar_libretro",
+        "Frameworks/desmume_libretro.framework/desmume_libretro",
+        "Frameworks/fbneo_libretro.framework/fbneo_libretro",
+        "Frameworks/freechaf_libretro.framework/freechaf_libretro",
+        "Frameworks/freeintv_libretro.framework/freeintv_libretro",
+        "Frameworks/gambatte_libretro.framework/gambatte_libretro",
+        "Frameworks/gearcoleco_libretro.framework/gearcoleco_libretro",
+        "Frameworks/genesis_plus_gx_libretro.framework/genesis_plus_gx_libretro",
+        "Frameworks/genesis_plus_gx_wide_libretro.framework/genesis_plus_gx_wide_libretro",
+        "Frameworks/gw_libretro.framework/gw_libretro",
+        "Frameworks/handy_libretro.framework/handy_libretro",
+        "Frameworks/mednafen_ngp_libretro.framework/mednafen_ngp_libretro",
+        "Frameworks/mednafen_pce_fast_libretro.framework/mednafen_pce_fast_libretro",
+        "Frameworks/mednafen_pcfx_libretro.framework/mednafen_pcfx_libretro",
+        "Frameworks/mednafen_psx_hw_libretro.framework/mednafen_psx_hw_libretro",
+        "Frameworks/mednafen_psx_libretro.framework/mednafen_psx_libretro",
+        "Frameworks/mednafen_vb_libretro.framework/mednafen_vb_libretro",
+        "Frameworks/mednafen_wswan_libretro.framework/mednafen_wswan_libretro",
+        "Frameworks/mesen_libretro.framework/mesen_libretro",
+        "Frameworks/mgba_libretro.framework/mgba_libretro",
+        "Frameworks/mupen64plus_next_libretro.framework/mupen64plus_next_libretro",
+        "Frameworks/nestopia_libretro.framework/nestopia_libretro",
+        "Frameworks/o2em_libretro.framework/o2em_libretro",
+        "Frameworks/picodrive_libretro.framework/picodrive_libretro",
+        "Frameworks/pokemini_libretro.framework/pokemini_libretro",
+        "Frameworks/potator_libretro.framework/potator_libretro",
+        "Frameworks/ppsspp_libretro.framework/ppsspp_libretro",
+        "Frameworks/prosystem_libretro.framework/prosystem_libretro",
+        "Frameworks/sameduck_libretro.framework/sameduck_libretro",
+        "Frameworks/snes9x_libretro.framework/snes9x_libretro",
+        "Frameworks/stella_libretro.framework/stella_libretro",
+        "Frameworks/uzem_libretro.framework/uzem_libretro",
+        "Frameworks/wasm4_libretro.framework/wasm4_libretro"
+      ],
+      "melonx-dependencies": [
+        "Frameworks/MeloNXAvCodec.framework/MeloNXAvCodec",
+        "Frameworks/MeloNXAvUtil.framework/MeloNXAvUtil",
+        "Frameworks/MeloNXJitSupport.framework/MeloNXJitSupport",
+        "Frameworks/MeloNXMoltenVK.framework/MeloNXMoltenVK",
+        "Frameworks/MeloNXSDL3.framework/MeloNXSDL3",
+        "Frameworks/MeloNXMoltenVKStandalone.framework/MeloNXMoltenVKStandalone"
+      ],
+      "s2arm": [
+        "Frameworks/NS2Pro.framework/NS2Pro"
+      ],
+      "beetle_metal": [
+        "Frameworks/BeetleMetalCore.framework/BeetleMetalCore"
+      ],
+      "mupen_metal": [
+        "Frameworks/MupenMetalCore.framework/MupenMetalCore"
+      ]
+    },
+    "added": [],
+    "removed": []
+  },
+  "tests": {
+    "flutter": {
+      "mode": "not-run",
+      "commands": [],
+      "reason": "Private build-only delivery; mandatory delivery checks and component producer verification remain active."
+    },
+    "native": {
+      "mode": "not-run",
+      "commands": [],
+      "reason": "Private build-only delivery; mandatory delivery checks and component producer verification remain active."
+    },
+    "awaitMinutes": 75
+  },
+  "recipient": {
+    "path": "build-utils/delivery-rewindbox-recipient.pem",
+    "sha256": "e69038be1c51d6c2e89283996fd0b185635b8ed5924a824f82dc00e8fd09cff2"
+  },
+  "republish": [
+    "rpcs3-core",
+    "melonx-core",
+    "dolphin",
+    "armsx2",
+    "libretro",
+    "melonx-dependencies"
+  ]
+}
