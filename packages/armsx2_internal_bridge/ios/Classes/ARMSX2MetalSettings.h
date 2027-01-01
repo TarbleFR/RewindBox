@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Typed whitelist of all ARMSX2 Metal / Vulkan / GS graphics parameters
 // persisted in [EmuCore/GS] of PCSX2.ini (and per-game INIs). Every key is
-// verified against pinned ARMSX2 iOSv2.6.1 (pcsx2/Pcsx2Config.cpp).
+// verified against pinned ARMSX2 iOSv2.7.0 (pcsx2/Pcsx2Config.cpp).
 #pragma once
 #ifdef __cplusplus
 #include <array>
@@ -32,10 +32,10 @@ inline constexpr int kNeoARMSX2RendererSoftware = 13;
 inline constexpr int kNeoARMSX2RendererVulkan = 14;
 inline constexpr int kNeoARMSX2RendererMetal = 17;
 
-inline constexpr std::array<NeoARMSX2MetalSettingSpec, 59> kNeoARMSX2MetalSettings = {{
+inline constexpr std::array<NeoARMSX2MetalSettingSpec, 60> kNeoARMSX2MetalSettings = {{
   // Renderer & Frame Pacing
   {"Renderer", NeoARMSX2SettingType::Int, true, 13, 17, kNeoARMSX2RendererMetal, 0.0f, nullptr},
-  {"GSBackThreadMode", NeoARMSX2SettingType::Int, true, 0, 1, 0, 0.0f, nullptr},
+  {"GSSplitChoice", NeoARMSX2SettingType::Int, true, 0, 2, 0, 0.0f, nullptr},
   {"SynchronousMTGS", NeoARMSX2SettingType::Bool, true, 0, 1, 0, 0.0f, nullptr},
   {"VsyncEnable", NeoARMSX2SettingType::Bool, true, 0, 1, 0, 0.0f, nullptr},
   {"DisableMailboxPresentation", NeoARMSX2SettingType::Bool, true, 0, 1, 0, 0.0f, nullptr},
@@ -47,6 +47,7 @@ inline constexpr std::array<NeoARMSX2MetalSettingSpec, 59> kNeoARMSX2MetalSettin
   {"upscale_multiplier", NeoARMSX2SettingType::Float, false, 0.25, 8.0, 0, 1.0f, nullptr},
   {"ExtendedUpscalingMultipliers", NeoARMSX2SettingType::Bool, false, 0, 1, 0, 0.0f, nullptr},
   {"Upscaler", NeoARMSX2SettingType::Int, false, 0, 4, 0, 0.0f, nullptr},
+  {"MetalFXQuality", NeoARMSX2SettingType::Int, false, 0, 2, 1, 0.0f, nullptr},
   {"TextureUpscale", NeoARMSX2SettingType::Int, false, 0, 2, 0, 0.0f, nullptr},
   {"IntegerScaling", NeoARMSX2SettingType::Bool, false, 0, 1, 0, 0.0f, nullptr},
   {"TrimUpscaledEdges", NeoARMSX2SettingType::Bool, false, 0, 1, 0, 0.0f, nullptr},

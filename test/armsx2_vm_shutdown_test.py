@@ -20,20 +20,19 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-REVISION = '8bf12a1a42e5181a04e7e653ac94a95a47008e16'
+REVISION = '962e9eb242d2135ebd21faa61737987c9fe76dcb'
 STATE_ENUM = '''enum class VMState
 {
     Shutdown,
     Initializing,
     Running,
     Paused,
-    Resetting,
     Stopping,
 };'''
 HAS_VALID_VM = '''bool VMManager::HasValidVM()
 {
     const VMState state = s_state.load(std::memory_order_acquire);
-    return (state >= VMState::Running && state <= VMState::Resetting);
+    return (state == VMState::Running || state == VMState::Paused);
 }'''
 INIT_GUARD = '''if (s_state.load(std::memory_order_acquire) != VMState::Shutdown)
 {
@@ -162,7 +161,7 @@ int main() {
     production_cleanup();
     require(closes==0, "Shutdown without a boot is not allowed");
     // Each source state is completed, including a stop already raised by the core.
-    for (VMState state : {VMState::Running, VMState::Paused, VMState::Resetting, VMState::Stopping}) {
+    for (VMState state : {VMState::Running, VMState::Paused, VMState::Stopping}) {
       require(VMManager::Initialize(&error)==VMBootResult::StartupSuccess, "Boot rejected");
       VMManager::SetState(state);
       const int before=closes;
@@ -189,8 +188,8 @@ int main() {
     require(closes==before, "Initializing VM was incorrectly destroyed");
     s_state=VMState::Shutdown;
     production_cleanup();
-    require(closes==104 && cpu_releases==104 && early_releases==0, "Cleanup order/count violated");
-    std::cout << "PASS: 100 consecutive boots; running/paused/resetting/stopping exits; "
+    require(closes==103 && cpu_releases==103 && early_releases==0, "Cleanup order/count violated");
+    std::cout << "PASS: 100 consecutive boots; running/paused/stopping exits; "
                  "idle/initializing guards; duplicate stop; VM-before-CPU teardown\n";
 ''') + r'''
     return 0;

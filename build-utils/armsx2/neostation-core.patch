@@ -1,8 +1,8 @@
 diff --git a/common/Darwin/DarwinMisc.cpp b/common/Darwin/DarwinMisc.cpp
-index 0854b80..d05fae7 100644
+index 69f8033..8735615 100644
 --- a/common/Darwin/DarwinMisc.cpp
 +++ b/common/Darwin/DarwinMisc.cpp
-@@ -1017,22 +1017,32 @@ DarwinMisc::JitMode DarwinMisc::GetJitMode()
+@@ -1018,22 +1018,32 @@ DarwinMisc::JitMode DarwinMisc::GetJitMode()
  }
  
  #if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
@@ -48,7 +48,7 @@ index 0854b80..d05fae7 100644
  }
  #endif
  
-@@ -1167,132 +1177,34 @@ void* DarwinMisc::MmapCodeDualMap(size_t size)
+@@ -1168,133 +1178,34 @@ void* DarwinMisc::MmapCodeDualMap(size_t size)
  		rx_ptr, size, JitModeName(mode));
  	std::fflush(stderr);
  
@@ -95,13 +95,14 @@ index 0854b80..d05fae7 100644
 -			// Run TXM prepare on a worker thread with an 8-second timeout.
 -			// The brk #0xf00d instruction can hang on large code regions; if it
 -			// doesn't complete in 8 seconds, fall back to the Legacy brk #0x69 path.
--			std::atomic<bool> universal_done{false};
--			std::atomic<bool> universal_ok{false};
+-			// Shared, because a hung worker can still finish after this function has returned.
+-			const auto universal_done = std::make_shared<std::atomic<bool>>(false);
+-			const auto universal_ok = std::make_shared<std::atomic<bool>>(false);
 -
 -			std::fprintf(stderr, "@@JIT_ALLOC@@ txm_register_universal_begin rx=%p size=0x%zx\n", rx_ptr, size);
 -			std::fflush(stderr);
 -
--			std::thread txm_worker([&]() {
+-			std::thread txm_worker([=]() {
 -				if (sigsetjmp(s_alloc_brk_jmp, 1) == 0)
 -				{
 -					JIT26PrepareRegion(rx_ptr, size);
@@ -113,7 +114,7 @@ index 0854b80..d05fae7 100644
 -					if (sigsetjmp(s_alloc_brk_jmp, 1) == 0)
 -					{
 -						JIT26Detach();
--						universal_ok.store(true);
+-						universal_ok->store(true);
 -						std::fprintf(stderr, "@@JIT_ALLOC@@ txm_detach_ok\n");
 -						std::fflush(stderr);
 -					}
@@ -128,23 +129,23 @@ index 0854b80..d05fae7 100644
 -					std::fprintf(stderr, "@@JIT_ALLOC@@ txm_register_universal_sigtrap\n");
 -					std::fflush(stderr);
 -				}
--				universal_done.store(true);
+-				universal_done->store(true);
 -			});
 -			txm_worker.detach();
 -
 -			// Wait up to 8 seconds
 -			for (int i = 0; i < 80; i++)
 -			{
--				if (universal_done.load(std::memory_order_relaxed))
+-				if (universal_done->load(std::memory_order_relaxed))
 -					break;
 -				std::this_thread::sleep_for(std::chrono::milliseconds(100));
 -			}
 -
--			if (universal_done.load() && universal_ok.load())
+-			if (universal_done->load() && universal_ok->load())
 -			{
 -				brk_ok = true;
 -			}
--			else if (!universal_done.load())
+-			else if (!universal_done->load())
 -			{
 -				// Worker hung — try Legacy fallback
 -				std::fprintf(stderr, "@@JIT_ALLOC@@ txm_universal_timeout — falling back to legacy brk #0x69\n");
@@ -209,7 +210,7 @@ index 0854b80..d05fae7 100644
  
  	vm_address_t rw_region = 0;
  	vm_address_t target = reinterpret_cast<vm_address_t>(rx_ptr);
-@@ -1305,8 +1217,6 @@ void* DarwinMisc::MmapCodeDualMap(size_t size)
+@@ -1307,8 +1218,6 @@ void* DarwinMisc::MmapCodeDualMap(size_t size)
  		std::fprintf(stderr, "@@JIT_ALLOC@@ dualmap_remap_fail kr=%d\n", kr);
  		std::fflush(stderr);
  		munmap(rx_ptr, size);
@@ -218,7 +219,7 @@ index 0854b80..d05fae7 100644
  		return nullptr;
  	}
  
-@@ -1317,8 +1227,6 @@ void* DarwinMisc::MmapCodeDualMap(size_t size)
+@@ -1319,8 +1228,6 @@ void* DarwinMisc::MmapCodeDualMap(size_t size)
  		std::fflush(stderr);
  		vm_deallocate(mach_task_self(), rw_region, static_cast<vm_size_t>(size));
  		munmap(rx_ptr, size);
@@ -227,7 +228,7 @@ index 0854b80..d05fae7 100644
  		return nullptr;
  	}
  
-@@ -1331,8 +1239,6 @@ void* DarwinMisc::MmapCodeDualMap(size_t size)
+@@ -1333,8 +1240,6 @@ void* DarwinMisc::MmapCodeDualMap(size_t size)
  	std::fprintf(stderr, "@@JIT_ALLOC@@ dualmap_ok rx=%p rw=%p offset=%td size=0x%zx mode=%s\n",
  		rx_ptr, rw_ptr, g_code_rw_offset, size, JitModeName(mode));
  	std::fflush(stderr);
@@ -237,10 +238,10 @@ index 0854b80..d05fae7 100644
  #endif
  }
 diff --git a/pcsx2/CDVD/CDVD.cpp b/pcsx2/CDVD/CDVD.cpp
-index 18d4ba5..7290789 100644
+index 2f7cc12..c12e7ea 100644
 --- a/pcsx2/CDVD/CDVD.cpp
 +++ b/pcsx2/CDVD/CDVD.cpp
-@@ -176,7 +176,7 @@ static void cdvdCreateNewNVM()
+@@ -206,7 +206,7 @@ static void cdvdCreateNewNVM()
  
  static std::string cdvdGetNVRAMPath()
  {
@@ -249,7 +250,7 @@ index 18d4ba5..7290789 100644
  }
  
  void cdvdLoadNVRAM()
-@@ -205,7 +205,7 @@ void cdvdLoadNVRAM()
+@@ -235,7 +235,7 @@ void cdvdLoadNVRAM()
  	}
  
  	// Also load the mechacon version while we're here.
@@ -259,10 +260,46 @@ index 18d4ba5..7290789 100644
  	if (!fp || std::fread(&s_mecha_version, sizeof(s_mecha_version), 1, fp.get()) != 1)
  	{
 diff --git a/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp b/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp
-index c74d3f7..faad322 100644
+index 79f06ee..da7b05b 100644
 --- a/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp
 +++ b/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp
-@@ -1295,6 +1295,19 @@ u32 GSTextureReplacements::GetLoadedTextureCount()
+@@ -230,6 +230,7 @@ namespace GSTextureReplacements
+ 	static std::unordered_map<TextureName, CachedTexture> s_replacement_texture_cache;
+ 	static ReuseList s_pack, s_generated;
+ 	static size_t s_replacement_texture_cache_budget = 0;
++	static bool s_replacement_cache_budget_hit = false;
+ 	static constexpr size_t MiB = 1024 * 1024;
+ 	static size_t s_upload_bytes = 0;
+ 	static std::deque<Upload> s_async_loaded_textures;
+@@ -380,12 +381,19 @@ namespace GSTextureReplacements
+ 		const size_t bytes = ReplacementTextureBytes(entry.pixels);
+ 		if (bytes > limit)
+ 		{
++			s_replacement_cache_budget_hit = true;
+ 			s_replacement_texture_cache.erase(owner);
+ 			return;
+ 		}
++		if (reuse.bytes > limit - bytes)
++			s_replacement_cache_budget_hit = true;
+ 		TrimLocked(reuse, limit - bytes);
+ 		if (!entry.pixels.generated)
++		{
++			if (s_generated.bytes > budget - bytes - reuse.bytes)
++				s_replacement_cache_budget_hit = true;
+ 			TrimLocked(s_generated, budget - bytes - reuse.bytes);
++		}
+ 		reuse.bytes += bytes;
+ 		reuse.names.push_back(owner);
+ 		entry.position = std::prev(reuse.names.end());
+@@ -520,6 +528,7 @@ void GSTextureReplacements::ResetReplacementCacheLocked()
+ 	s_pack = {};
+ 	s_generated = {};
+ 	s_upload_bytes = 0;
++	s_replacement_cache_budget_hit = false;
+ 	s_async_loaded_textures.clear();
+ 	s_pending_async_load_textures.clear();
+ 	s_deferred_loads.clear();
+@@ -1491,6 +1500,19 @@ u32 GSTextureReplacements::GetLoadedTextureCount()
  	return static_cast<u32>(s_replacement_texture_cache.size());
  }
  
@@ -274,19 +311,19 @@ index c74d3f7..faad322 100644
 +void GSTextureReplacements::GetReplacementCacheUsage(u64* bytes, u64* budget, bool* budget_hit)
 +{
 +	std::unique_lock<std::mutex> lock(s_replacement_texture_cache_mutex);
-+	*bytes = s_replacement_texture_cache_bytes;
-+	*budget = s_replacement_texture_cache_budget;
++	*bytes = static_cast<u64>(s_pack.bytes + s_generated.bytes + s_upload_bytes);
++	*budget = static_cast<u64>(s_replacement_texture_cache_budget);
 +	*budget_hit = s_replacement_cache_budget_hit;
 +}
 +
- ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
- // Worker Thread
- ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+ void GSTextureReplacements::TrimReplacementCache()
+ {
+ 	std::vector<ReplacementTexture> retired;
 diff --git a/pcsx2/GS/Renderers/HW/GSTextureReplacements.h b/pcsx2/GS/Renderers/HW/GSTextureReplacements.h
-index 93d7066..d56be69 100644
+index 545f937..0229a5f 100644
 --- a/pcsx2/GS/Renderers/HW/GSTextureReplacements.h
 +++ b/pcsx2/GS/Renderers/HW/GSTextureReplacements.h
-@@ -119,6 +119,14 @@ namespace GSTextureReplacements
+@@ -161,6 +161,14 @@ namespace GSTextureReplacements
  	/// Get the number of replacement textures that have been loaded/cached.
  	u32 GetLoadedTextureCount();
  
@@ -298,11 +335,11 @@ index 93d7066..d56be69 100644
 +	/// insertion computes it; reading never computes it) and whether eviction began.
 +	void GetReplacementCacheUsage(u64* bytes, u64* budget, bool* budget_hit);
 +
- 	/// Loader will take a filename and interpret the format (e.g. DDS, PNG, etc).
- 	using ReplacementTextureLoader = bool (*)(const std::string& filename, GSTextureReplacements::ReplacementTexture* tex, bool only_base_image);
- 	ReplacementTextureLoader GetLoader(const std::string_view filename);
+ 	/// Drops every cached texture that is not waiting for its upload. What is on the GPU stays; a texture that
+ 	/// comes back later is loaded again. Any thread.
+ 	void TrimReplacementCache();
 diff --git a/pcsx2/GS/Renderers/Metal/GSMTLDeviceInfo.mm b/pcsx2/GS/Renderers/Metal/GSMTLDeviceInfo.mm
-index 6fd2f0a..0e576b1 100644
+index 29ee9c8..f5781eb 100644
 --- a/pcsx2/GS/Renderers/Metal/GSMTLDeviceInfo.mm
 +++ b/pcsx2/GS/Renderers/Metal/GSMTLDeviceInfo.mm
 @@ -11,14 +11,11 @@
@@ -335,11 +372,10 @@ index 6fd2f0a..0e576b1 100644
  
  static GSMTLDevice::MetalVersion detectLibraryVersion(id<MTLLibrary> lib)
 diff --git a/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp b/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
-index 0000000..1111111 100644
+index 6d54572..f7ac74e 100644
 --- a/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
 +++ b/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
-@@ -226,7 +226,14 @@ VkInstance GSDeviceVK::CreateVulkanInstance(const WindowInfo& wi, bool enable_de
- 	VkInstanceCreateInfo instance_create_info = {};
+@@ -208,6 +208,13 @@ VkInstance GSDeviceVK::CreateVulkanInstance(const WindowInfo& wi, OptionalExtens
  	instance_create_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
  	instance_create_info.pNext = nullptr;
  	instance_create_info.flags = 0;
@@ -353,7 +389,7 @@ index 0000000..1111111 100644
  	instance_create_info.pApplicationInfo = &app_info;
  	instance_create_info.enabledExtensionCount = static_cast<uint32_t>(enabled_extensions.size());
  	instance_create_info.ppEnabledExtensionNames = enabled_extensions.data();
-@@ -322,6 +329,9 @@ bool GSDeviceVK::SelectInstanceExtensions(std::vector<const char*>* extension_li
+@@ -303,6 +310,9 @@ bool GSDeviceVK::SelectInstanceExtensions(ExtensionList* extension_list, const W
  
  	// Needed for exclusive fullscreen control.
  	SupportsExtension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME, false);
@@ -363,20 +399,20 @@ index 0000000..1111111 100644
  
  	return true;
  }
-@@ -555,6 +565,8 @@ bool GSDeviceVK::SelectDeviceExtensions(std::vector<const char*>* extension_list
- 		if (!SupportsExtension(extension_name, true))
+@@ -498,6 +508,8 @@ bool GSDeviceVK::SelectDeviceExtensions(ExtensionList* extension_list)
+ 		if (!SupportsExtension(name, true))
  			return false;
  	}
 +	// MoltenVK requires VK_KHR_portability_subset whenever advertised.
 +	SupportsExtension("VK_KHR_portability_subset", false);
  
- 	// Optional now (was required). Enabled when present; CreateDevice decides
- 	// whether to actually use it (never on Mali — driver bug) or fall back.
+ 	// Optional: some Mali drivers (Mali-G52's) do not have it. ProcessDeviceExtensions decides whether to
+ 	// use it (m_use_push_descriptors) or to bind textures through descriptor sets.
 diff --git a/pcsx2/GS/Renderers/Vulkan/VKSwapChain.cpp b/pcsx2/GS/Renderers/Vulkan/VKSwapChain.cpp
-index 0000000..1111111 100644
+index 637774b..2d8d2ba 100644
 --- a/pcsx2/GS/Renderers/Vulkan/VKSwapChain.cpp
 +++ b/pcsx2/GS/Renderers/Vulkan/VKSwapChain.cpp
-@@ -8,7 +8,12 @@
+@@ -11,7 +11,12 @@
  #include "VMManager.h"
  
  #include "common/Assertions.h"
@@ -403,7 +439,7 @@ index 0000000..1111111 100644
  
  		VkMetalSurfaceCreateInfoEXT surface_create_info = {VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT, nullptr, 0,
  			static_cast<const CAMetalLayer*>(wi->surface_handle)};
-@@ -333,7 +343,7 @@ void VKSwapChain::DestroyVulkanSurface(VkSurfaceKHR surface, WindowInfo* wi)
+@@ -333,7 +343,7 @@ void VKSwapChain::DestroyVulkanSurface(VkInstance instance, WindowInfo* wi, VkSu
  {
  	vkDestroySurfaceKHR(GSDeviceVK::GetInstance()->GetVulkanInstance(), surface, nullptr);
  
@@ -412,29 +448,8 @@ index 0000000..1111111 100644
  	if (wi->type == WindowInfo::Type::MacOS && wi->surface_handle)
  		CocoaTools::DestroyMetalLayer(wi);
  #endif
-diff --git a/pcsx2/Host.cpp b/pcsx2/Host.cpp
-index a804bee..bc4c810 100644
---- a/pcsx2/Host.cpp
-+++ b/pcsx2/Host.cpp
-@@ -427,14 +427,14 @@ SettingsInterface* Host::Internal::GetAutoTuneSettingsLayer()
- 
- void Host::Internal::SetBaseSettingsLayer(SettingsInterface* sif)
- {
--	pxAssertRel(s_layered_settings_interface.GetLayer(LayeredSettingsInterface::LAYER_BASE) == nullptr,
-+	pxAssertRel(sif == nullptr || s_layered_settings_interface.GetLayer(LayeredSettingsInterface::LAYER_BASE) == nullptr,
- 		"Base layer has already been set");
- 	s_layered_settings_interface.SetLayer(LayeredSettingsInterface::LAYER_BASE, sif);
- }
- 
- void Host::Internal::SetSecretsSettingsLayer(SettingsInterface* sif)
- {
--	pxAssertRel(s_layered_settings_interface.GetLayer(LayeredSettingsInterface::LAYER_SECRETS) == nullptr,
-+	pxAssertRel(sif == nullptr || s_layered_settings_interface.GetLayer(LayeredSettingsInterface::LAYER_SECRETS) == nullptr,
- 		"Secrets layer has already been set");
- 	s_layered_settings_interface.SetLayer(LayeredSettingsInterface::LAYER_SECRETS, sif);
- }
 diff --git a/platforms/ios/3rdparty/librashader/CMakeLists.txt b/platforms/ios/3rdparty/librashader/CMakeLists.txt
-index d20299f..62d389b 100644
+index d20299f..c87d52b 100644
 --- a/platforms/ios/3rdparty/librashader/CMakeLists.txt
 +++ b/platforms/ios/3rdparty/librashader/CMakeLists.txt
 @@ -104,16 +104,27 @@ set(_lrs_lib "${_lrs_out_dir}/${_lrs_rust_target}/release/liblibrashader_capi.a"
@@ -469,7 +484,7 @@ index d20299f..62d389b 100644
  	COMMENT "librashader: cargo build (${_lrs_rust_target}, metal)"
  	VERBATIM
 diff --git a/platforms/ios/Bridge/ARMSX2Bridge+Input.mm b/platforms/ios/Bridge/ARMSX2Bridge+Input.mm
-index 5e2d324..e2ecbe4 100644
+index 6d94ad5..9fcb6c8 100644
 --- a/platforms/ios/Bridge/ARMSX2Bridge+Input.mm
 +++ b/platforms/ios/Bridge/ARMSX2Bridge+Input.mm
 @@ -5,8 +5,9 @@
@@ -483,7 +498,7 @@ index 5e2d324..e2ecbe4 100644
  
  #include <SDL3/SDL.h>
  
-@@ -99,7 +100,9 @@
+@@ -306,7 +307,9 @@ void ARMSX2ApplyKeyboard(PadBase* pad)
  
      // GameEventHaptics is @MainActor-isolated; dispatch to the main queue.
      dispatch_async(dispatch_get_main_queue(), ^{
@@ -493,11 +508,25 @@ index 5e2d324..e2ecbe4 100644
      });
  }
  
+diff --git a/platforms/ios/Bridge/ARMSX2BridgeInternal.mm b/platforms/ios/Bridge/ARMSX2BridgeInternal.mm
+index 79c9c44..1fd1ab0 100644
+--- a/platforms/ios/Bridge/ARMSX2BridgeInternal.mm
++++ b/platforms/ios/Bridge/ARMSX2BridgeInternal.mm
+@@ -4,7 +4,9 @@
+ #import "ARMSX2BridgeInternal.h"
+ #import <GameController/GameController.h>
+ #import <MetalKit/MetalKit.h>
++#ifndef NEO_ARMSX2_SOURCE_REVISION
+ #import "ARMSX2iOS-Swift.h"
++#endif
+ 
+ #include "Config.h"
+ #include "CDVD/IsoFileFormats.h"
 diff --git a/platforms/ios/CMakeLists.txt b/platforms/ios/CMakeLists.txt
-index 49a0ad2..cce7d80 100644
+index 4ed98ee..faa4bf7 100644
 --- a/platforms/ios/CMakeLists.txt
 +++ b/platforms/ios/CMakeLists.txt
-@@ -64,7 +64,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+@@ -65,7 +65,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
  endif()
  
  # Project Name
@@ -517,7 +546,7 @@ index 49a0ad2..cce7d80 100644
  
  add_compile_definitions(ARMSX2_VERSION_STR="${ARMSX2_VERSION}")
  
-@@ -129,5 +141,9 @@ if(ARMSX2_CORE_ONLY)
+@@ -130,6 +142,10 @@ if(ARMSX2_CORE_ONLY)
  	# make common
  	add_subdirectory(${ARMSX2_ROOT}/common ${CMAKE_BINARY_DIR}/common)
  
@@ -527,7 +556,8 @@ index 49a0ad2..cce7d80 100644
 +
  	# make pcsx2
  	add_subdirectory(${ARMSX2_ROOT}/pcsx2 ${CMAKE_BINARY_DIR}/pcsx2)
-@@ -172,6 +188,11 @@ if(ARMSX2_CORE_ONLY)
+ 	# Fetched and cargo-built, never vendored. Must follow pcsx2 so PCSX2_FLAGS exists by the
+@@ -173,6 +189,11 @@ if(ARMSX2_CORE_ONLY)
  		add_dependencies(armsx2_core_libs librashader_cargo)
  	endif()
  
@@ -540,18 +570,18 @@ index 49a0ad2..cce7d80 100644
  		set(armsx2_found "")
  		get_property(armsx2_targets DIRECTORY "${directory}" PROPERTY BUILDSYSTEM_TARGETS)
 diff --git a/platforms/ios/Runtime/HostImpls.mm b/platforms/ios/Runtime/HostImpls.mm
-index 15bc47a..93025bb 100644
+index 3ff96c4..fd8193a 100644
 --- a/platforms/ios/Runtime/HostImpls.mm
 +++ b/platforms/ios/Runtime/HostImpls.mm
-@@ -40,6 +40,7 @@
- #import <UIKit/UIKit.h>
- 
+@@ -42,6 +42,7 @@
+ #include "IconsFontAwesome.h"
  #include "IOSRuntime.h"
+ #include "PadMacroPlayer.h"
 +#import "ARMSX2GameView.h"
  
  #pragma mark - namespace Host
  namespace Host
-@@ -112,58 +113,25 @@ namespace Host
+@@ -114,58 +115,25 @@ namespace Host
      void RequestResetSettings(bool) {}
      const char* GetTranslatedStringImpl(const char* key) { return key; }
      u32 GetDisplayRefreshRate() { return 60; }
@@ -626,7 +656,7 @@ index 15bc47a..93025bb 100644
          return wi;
      }
      void ReleaseRenderWindow() {}
-@@ -212,6 +180,7 @@ namespace Host
+@@ -214,6 +182,7 @@ namespace Host
              std::lock_guard<std::mutex> lock(s_cpuTaskMutex);
              s_cpuTasks.push_back(task);
          }
@@ -635,7 +665,7 @@ index 15bc47a..93025bb 100644
          if (!block)
              return;
 diff --git a/platforms/ios/Runtime/IOSRuntime.mm b/platforms/ios/Runtime/IOSRuntime.mm
-index 1bd2e22..13b5c88 100644
+index 0582f8e..da1efff 100644
 --- a/platforms/ios/Runtime/IOSRuntime.mm
 +++ b/platforms/ios/Runtime/IOSRuntime.mm
 @@ -10,10 +10,7 @@
@@ -650,12 +680,10 @@ index 1bd2e22..13b5c88 100644
  // ... other includes ...
  #include <unistd.h>
 diff --git a/platforms/ios/cmake/SearchForStuff.cmake b/platforms/ios/cmake/SearchForStuff.cmake
-index 0000000..1111111 100644
+index 783a732..ef4a8ed 100644
 --- a/platforms/ios/cmake/SearchForStuff.cmake
 +++ b/platforms/ios/cmake/SearchForStuff.cmake
-@@ -156,8 +156,12 @@ add_subdirectory("${ARMSX2_ROOT}/3rdparty/rcheevos" "${CMAKE_BINARY_DIR}/3rdpart
- add_subdirectory("${ARMSX2_ROOT}/3rdparty/discord-rpc" "${CMAKE_BINARY_DIR}/3rdparty/discord-rpc" EXCLUDE_FROM_ALL)
- add_subdirectory("${ARMSX2_ROOT}/3rdparty/freesurround" "${CMAKE_BINARY_DIR}/3rdparty/freesurround" EXCLUDE_FROM_ALL)
+@@ -158,6 +158,10 @@ add_subdirectory("${ARMSX2_ROOT}/3rdparty/freesurround" "${CMAKE_BINARY_DIR}/3rd
  
  # iOS is Metal-only: OpenGL and Vulkan are force-OFF by the top-level iOS
  # CMakeLists.txt, so glad/vulkan/shaderc are NOT built here (unlike Android).

@@ -120,14 +120,21 @@ void main() {
     expect(reloadedVulkan.halfPixelOffset, 4);
     expect(reloadedVulkan.tcOffsetX, -250);
 
-    // Switch back to Metal (17) with MetalFX Spatial (1).
+    // Switch back to Metal (17) with MetalFX Spatial (1) and quality Coolest (2).
     await Armsx2SettingsService.save(
-      reloadedVulkan.copyWith(renderer: Armsx2Renderer.metal, upscaler: 1),
+      reloadedVulkan.copyWith(
+        renderer: Armsx2Renderer.metal,
+        gsSplitChoice: 1,
+        upscaler: 1,
+        metalFXQuality: 2,
+      ),
       rootOverride: temp,
     );
     final backToMetal = await Armsx2SettingsService.load(rootOverride: temp);
     expect(backToMetal.renderer, Armsx2Renderer.metal);
+    expect(backToMetal.gsSplitChoice, 1);
     expect(backToMetal.upscaler, 1);
+    expect(backToMetal.metalFXQuality, 2);
 
     // Reset restores Metal default and stock defaults without losing unrelated sections.
     final reset = await Armsx2SettingsService.resetToDefaults(rootOverride: temp);

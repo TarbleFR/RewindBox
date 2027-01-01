@@ -425,17 +425,18 @@ class _Armsx2MetalSettingsScreenState extends State<Armsx2MetalSettingsScreen> {
                 ),
                 _card([
                   _dropdownRow<int>(
-                    title: _tr('Thread GS en arrière-plan', 'GS Background Thread'),
+                    title: _tr('Thread GS séparé', 'GS Split Thread'),
                     subtitle: _tr(
-                      'Soumission GPU asynchrone (au prochain lancement)',
-                      'Asynchronous GPU submission (applies on next launch)',
+                      'Sépare l’analyse GIF et le dessin GPU (au prochain lancement)',
+                      'Splits GIF parsing and GPU drawing threads (applies on next launch)',
                     ),
-                    value: _s.gsBackThreadMode,
+                    value: _s.gsSplitChoice,
                     items: [
-                      (0, _tr('Désactivé', 'Off')),
+                      (0, _tr('Automatique', 'Auto')),
                       (1, _tr('Activé', 'On')),
+                      (2, _tr('Désactivé', 'Off')),
                     ],
-                    onChanged: (v) => unawaited(_update(_s.copyWith(gsBackThreadMode: v))),
+                    onChanged: (v) => unawaited(_update(_s.copyWith(gsSplitChoice: v))),
                   ),
                   _switchRow(
                     title: _tr('MTGS synchrone', 'Synchronous MTGS'),
@@ -554,6 +555,22 @@ class _Armsx2MetalSettingsScreenState extends State<Armsx2MetalSettingsScreen> {
                     ],
                     onChanged: (v) => unawaited(_update(_s.copyWith(upscaler: v))),
                   ),
+                  if (isMetal || _s.upscaler == 1)
+                    _dropdownRow<int>(
+                      title: _tr('Qualité MetalFX', 'MetalFX Quality'),
+                      subtitle: _tr(
+                        'Échelle cible MetalFX Spatial (ARMSX2 2.7)',
+                        'MetalFX Spatial target scale (ARMSX2 2.7)',
+                      ),
+                      value: _s.metalFXQuality,
+                      items: [
+                        (0, _tr('Maximal (100 %)', 'Sharpest (100%)')),
+                        (1, _tr('Équilibré (85 %, Défaut)', 'Balanced (85%, Default)')),
+                        (2, _tr('Économie (70 %)', 'Coolest (70%)')),
+                      ],
+                      onChanged: (v) =>
+                          unawaited(_update(_s.copyWith(metalFXQuality: v))),
+                    ),
                   _dropdownRow<int>(
                     title: _tr('Upscaling textures RAISR', 'RAISR Texture Upscaling'),
                     value: _s.textureUpscale,

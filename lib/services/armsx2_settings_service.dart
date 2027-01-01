@@ -71,12 +71,12 @@ class Armsx2GraphicsAvailability {
 
 /// Complete typed representation of ARMSX2's `[EmuCore/GS]` Metal, Vulkan and
 /// hardware/software graphics settings. Every key and default matches pinned
-/// ARMSX2 iOSv2.6.1 (`pcsx2/Pcsx2Config.cpp` & `pcsx2/Config.h`).
+/// ARMSX2 iOSv2.7.0 (`pcsx2/Pcsx2Config.cpp` & `pcsx2/Config.h`).
 class Armsx2GraphicsSettings {
   const Armsx2GraphicsSettings({
     // Renderer & Frame Pacing
     this.renderer = Armsx2Renderer.metal,
-    this.gsBackThreadMode = 0,
+    this.gsSplitChoice = 0,
     this.synchronousMtgs = false,
     this.vsyncEnable = false,
     this.disableMailboxPresentation = false,
@@ -88,6 +88,7 @@ class Armsx2GraphicsSettings {
     this.upscaleMultiplier = 1.0,
     this.extendedUpscalingMultipliers = false,
     this.upscaler = 0,
+    this.metalFXQuality = 1,
     this.textureUpscale = 0,
     this.integerScaling = false,
     this.trimUpscaledEdges = false,
@@ -167,7 +168,7 @@ class Armsx2GraphicsSettings {
 
   // Renderer & Frame Pacing
   final Armsx2Renderer renderer;
-  final int gsBackThreadMode;
+  final int gsSplitChoice;
   final bool synchronousMtgs;
   final bool vsyncEnable;
   final bool disableMailboxPresentation;
@@ -179,6 +180,7 @@ class Armsx2GraphicsSettings {
   final double upscaleMultiplier;
   final bool extendedUpscalingMultipliers;
   final int upscaler;
+  final int metalFXQuality;
   final int textureUpscale;
   final bool integerScaling;
   final bool trimUpscaledEdges;
@@ -255,7 +257,7 @@ class Armsx2GraphicsSettings {
 
   Armsx2GraphicsSettings copyWith({
     Armsx2Renderer? renderer,
-    int? gsBackThreadMode,
+    int? gsSplitChoice,
     bool? synchronousMtgs,
     bool? vsyncEnable,
     bool? disableMailboxPresentation,
@@ -265,6 +267,7 @@ class Armsx2GraphicsSettings {
     double? upscaleMultiplier,
     bool? extendedUpscalingMultipliers,
     int? upscaler,
+    int? metalFXQuality,
     int? textureUpscale,
     bool? integerScaling,
     bool? trimUpscaledEdges,
@@ -331,7 +334,7 @@ class Armsx2GraphicsSettings {
   }) {
     return Armsx2GraphicsSettings(
       renderer: renderer ?? this.renderer,
-      gsBackThreadMode: gsBackThreadMode ?? this.gsBackThreadMode,
+      gsSplitChoice: gsSplitChoice ?? this.gsSplitChoice,
       synchronousMtgs: synchronousMtgs ?? this.synchronousMtgs,
       vsyncEnable: vsyncEnable ?? this.vsyncEnable,
       disableMailboxPresentation:
@@ -344,6 +347,7 @@ class Armsx2GraphicsSettings {
       extendedUpscalingMultipliers:
           extendedUpscalingMultipliers ?? this.extendedUpscalingMultipliers,
       upscaler: upscaler ?? this.upscaler,
+      metalFXQuality: metalFXQuality ?? this.metalFXQuality,
       textureUpscale: textureUpscale ?? this.textureUpscale,
       integerScaling: integerScaling ?? this.integerScaling,
       trimUpscaledEdges: trimUpscaledEdges ?? this.trimUpscaledEdges,
@@ -480,11 +484,15 @@ class Armsx2GraphicsSettings {
   factory Armsx2GraphicsSettings.fromIniMap(Map<String, String> m) {
     final rawAniso = int.tryParse(m['MaxAnisotropy']?.trim() ?? '') ?? 0;
     final aniso = const {0, 2, 4, 8, 16}.contains(rawAniso) ? rawAniso : 0;
+    // ARMSX2 iOSv2.7.0 replaced GSBackThreadMode (0/1) with GSSplitChoice (0=Auto, 1=On, 2=Off).
+    final int splitChoice = m.containsKey('GSSplitChoice')
+        ? _int(m, 'GSSplitChoice', 0, 0, 2)
+        : (_int(m, 'GSBackThreadMode', 0, 0, 1) == 1 ? 1 : 0);
     return Armsx2GraphicsSettings(
       renderer: Armsx2Renderer.fromIniValue(
         int.tryParse(m['Renderer']?.trim() ?? ''),
       ),
-      gsBackThreadMode: _int(m, 'GSBackThreadMode', 0, 0, 1),
+      gsSplitChoice: splitChoice,
       synchronousMtgs: _bool(m, 'SynchronousMTGS', false),
       vsyncEnable: _bool(m, 'VsyncEnable', false),
       disableMailboxPresentation: _bool(m, 'DisableMailboxPresentation', false),
@@ -495,6 +503,7 @@ class Armsx2GraphicsSettings {
       extendedUpscalingMultipliers:
           _bool(m, 'ExtendedUpscalingMultipliers', false),
       upscaler: _int(m, 'Upscaler', 0, 0, 4),
+      metalFXQuality: _int(m, 'MetalFXQuality', 1, 0, 2),
       textureUpscale: _int(m, 'TextureUpscale', 0, 0, 2),
       integerScaling: _bool(m, 'IntegerScaling', false),
       trimUpscaledEdges: _bool(m, 'TrimUpscaledEdges', false),
@@ -574,7 +583,7 @@ class Armsx2GraphicsSettings {
   Map<String, String> toIniMap() {
     return <String, String>{
       'Renderer': renderer.iniValue.toString(),
-      'GSBackThreadMode': gsBackThreadMode.toString(),
+      'GSSplitChoice': gsSplitChoice.toString(),
       'SynchronousMTGS': synchronousMtgs ? 'true' : 'false',
       'VsyncEnable': vsyncEnable ? 'true' : 'false',
       'DisableMailboxPresentation':
@@ -586,6 +595,7 @@ class Armsx2GraphicsSettings {
       'ExtendedUpscalingMultipliers':
           extendedUpscalingMultipliers ? 'true' : 'false',
       'Upscaler': upscaler.toString(),
+      'MetalFXQuality': metalFXQuality.toString(),
       'TextureUpscale': textureUpscale.toString(),
       'IntegerScaling': integerScaling ? 'true' : 'false',
       'TrimUpscaledEdges': trimUpscaledEdges ? 'true' : 'false',

@@ -46,18 +46,18 @@ static auto GetLock() { return std::unique_lock<std::mutex>(mutex); }
 static bool IsHardcoreModeActive() { return hardcore; }
 }
 static NSInteger calls=0, lastSlot=0;
-static void (^lateCallback)(BOOL, NSString*)=nil;
-static void respond(void (^callback)(BOOL, NSString*)) {
+static void (^lateCallback)(BOOL, NSString*, NSString*)=nil;
+static void respond(void (^callback)(BOOL, NSString*, NSString*)) {
   ++calls;
   if(deferred) { lateCallback=[callback copy]; return; }
   BOOL outcome=result;
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT,0), ^{ callback(outcome,@"upstream-token"); });
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT,0), ^{ callback(outcome,@"upstream-token",nil); });
 }
 @implementation ARMSX2Bridge
-+ (void)saveStateToSlot:(NSInteger)slot completion:(void (^)(BOOL, NSString*))completion {
++ (void)saveStateToSlot:(NSInteger)slot completion:(void (^)(BOOL, NSString*, NSString*))completion {
   lastSlot=slot;respond(completion);
 }
-+ (void)loadStateFromSlot:(NSInteger)slot expectedModified:(NSDate*)modified keepingUndo:(BOOL)undo completion:(void (^)(BOOL, NSString*))completion {
++ (void)loadStateFromSlot:(NSInteger)slot expectedModified:(NSDate*)modified keepingUndo:(BOOL)undo completion:(void (^)(BOOL, NSString*, NSString*))completion {
   assert(modified==nil && undo==NO);
   lastSlot=slot;respond(completion);
 }
@@ -97,10 +97,10 @@ int main() { @autoreleasepool {
   assert(load_state(1,1000,error,sizeof(error))==0);
   assert(strstr(error,"timed out"));
   // The completion owns its semaphore and result storage after the wait expires.
-  assert(lateCallback);lateCallback(YES,nil);lateCallback=nil;
+  assert(lateCallback);lateCallback(YES,nil,nil);lateCallback=nil;
   deferred=NO;result=YES;
   assert(load_state(2,1000,error,sizeof(error))==1 && lastSlot==2);
-  puts("PASS: pinned 2.6 callbacks; save/load outcomes; slot/VM guards; timeout, late completion and recovery");
+  puts("PASS: pinned 2.7 callbacks; save/load outcomes; slot/VM guards; timeout, late completion and recovery");
 } }
 '''
 with tempfile.TemporaryDirectory(prefix='armsx2-save-state-') as directory:

@@ -33,7 +33,7 @@ def main():
     assert 'int get_graphics_settings_json(' in metal_inc and 'int set_graphics_setting(' in metal_inc
     metal_header=(headers/'ARMSX2MetalSettings.h').read_text()
     metal_keys=re.findall(r'^  \{"([^"]+)", NeoARMSX2SettingType::',metal_header,re.M)
-    assert len(metal_keys)==len(set(metal_keys))==74, len(metal_keys)
+    assert len(metal_keys)==len(set(metal_keys))==75, len(metal_keys)
     assert 'get_blending_accuracy_json' in abi and 'set_blending_accuracy' in abi
     assert 'int get_blending_accuracy_json(' in core and 'int set_blending_accuracy(' in core
     assert 'get_available_patches_json' in abi and 'set_patch_state' in abi
@@ -144,8 +144,12 @@ int main() {
   const auto* aspect_spec = NeoARMSX2FindMetalSetting("AspectRatio");
   require(aspect_spec && NeoARMSX2ValidateMetalSettingValue(*aspect_spec, "16:9", nullptr, nullptr, nullptr, &parsed_str) && parsed_str == "16:9", "AspectRatio rejected");
   require(!NeoARMSX2ValidateMetalSettingValue(*aspect_spec, "InvalidRatio", nullptr, nullptr, nullptr, &parsed_str), "Invalid AspectRatio accepted");
+  const auto* split_spec = NeoARMSX2FindMetalSetting("GSSplitChoice");
+  require(split_spec && split_spec->boot_only && NeoARMSX2ValidateMetalSettingValue(*split_spec, "2", &parsed_int, nullptr, nullptr, nullptr) && parsed_int == 2, "GSSplitChoice rejected");
+  const auto* mfx_spec = NeoARMSX2FindMetalSetting("MetalFXQuality");
+  require(mfx_spec && !mfx_spec->boot_only && mfx_spec->default_int == 1 && NeoARMSX2ValidateMetalSettingValue(*mfx_spec, "0", &parsed_int, nullptr, nullptr, nullptr) && parsed_int == 0, "MetalFXQuality rejected");
   require(!NeoARMSX2FindMetalSetting("NotAGSSetting"), "Unknown setting accepted");
-  std::cout<<"PASS: BIOS/disc/ELF parameters; path rejection; 13-key whitelist; inherit/on/off validation; five iPhone blending levels; 74-key Metal/Vulkan ABI 10 whitelist\n";
+  std::cout<<"PASS: BIOS/disc/ELF parameters; path rejection; 13-key whitelist; inherit/on/off validation; five iPhone blending levels; 75-key Metal/Vulkan ABI 11 whitelist\n";
 }
 '''
     with tempfile.TemporaryDirectory(prefix='armsx2-bios-hacks-') as directory:

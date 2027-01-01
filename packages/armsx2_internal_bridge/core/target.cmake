@@ -3,8 +3,14 @@ if(NOT NEO_ARMSX2_ADAPTER_DIR OR NOT NEO_ARMSX2_SOURCE_REVISION)
   message(FATAL_ERROR "NeoStation adapter and pinned source revision are required")
 endif()
 if(NOT ARMSX2_HAVE_LIBRASHADER OR NOT TARGET librashader)
-  message(FATAL_ERROR "ARMSX2 2.6 requires librashader: install Rust and aarch64-apple-ios")
+  message(FATAL_ERROR "ARMSX2 2.7 requires librashader: install Rust and aarch64-apple-ios")
 endif()
+# Bridge/ARMSX2Bridge+GSCapture.mm includes armsx2_git_hash.h, which upstream only
+# generates in the standalone app target (not ARMSX2_CORE_ONLY). Emit it cleanly
+# from the pinned revision so no git invocation or runner path leaks into Core.
+string(SUBSTRING "${NEO_ARMSX2_SOURCE_REVISION}" 0 9 NEO_ARMSX2_GIT_HASH_SHORT)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/armsx2_git_hash.h"
+  "#pragma once\n#define ARMSX2_GIT_HASH \"${NEO_ARMSX2_GIT_HASH_SHORT}\"\n")
 file(GLOB BRIDGE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Bridge/*.mm")
 set(RUNTIME_SOURCES
   Runtime/ARMSX2GameView.mm

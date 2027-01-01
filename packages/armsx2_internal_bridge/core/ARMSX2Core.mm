@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// NeoStation host adapter for ARMSX2 iOS 2.6.1 (8bf12a1a42). No application/scene delegate,
+// NeoStation host adapter for ARMSX2 iOS 2.7.0 (962e9eb242). No application/scene delegate,
 // URL, shortcut, VPN, interpreter fallback or detached VM worker is used.
 #define SDL_MAIN_HANDLED
 #include "ARMSX2CoreABI.h"
@@ -208,7 +208,7 @@ void initialize_settings() {
   si.SetBoolValue("PINE","Enabled",false);
   si.SetBoolValue("UI","EnableDiscordPresence",false);
   si.SetStringValue("ARMSX2iOS/JIT","ScriptProtocol","universal");
-  ARMSX2EnsureIOSSpeedhackDefaults(&si,"neostation");
+  ARMSX2EnsureIOSSpeedhackDefaults(&si);
   ARMSX2RepairIOSARM64JITSettings(&si,"neostation");
   ARMSX2ApplyIOSMultitapConfig("neostation");
   ARMSX2SanitizeFrameLimiterConfig("neostation");
@@ -626,7 +626,7 @@ int state_operation(bool load,uint32_t slot,uint32_t timeout,char* error,size_t 
   }
   __block BOOL success=NO;
   dispatch_semaphore_t done=dispatch_semaphore_create(0);
-  void (^completion)(BOOL, NSString* _Nullable)=^(BOOL ok, NSString* _Nullable){
+  void (^completion)(BOOL, NSString* _Nullable, NSString* _Nullable)=^(BOOL ok, NSString* _Nullable, NSString* _Nullable){
     success=ok;
     dispatch_semaphore_signal(done);
   };

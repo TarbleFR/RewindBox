@@ -520,7 +520,7 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
       @"en": @"Graphics Renderer & Frame Pacing",
       @"fr": @"Moteur graphique & Synchronisation",
       @"keys": @[
-        @"Renderer", @"GSBackThreadMode", @"SynchronousMTGS", @"VsyncEnable",
+        @"Renderer", @"GSSplitChoice", @"SynchronousMTGS", @"VsyncEnable",
         @"DisableMailboxPresentation", @"VsyncQueueSize", @"SkipDuplicateFrames",
         @"SyncToHostRefreshRate",
       ],
@@ -530,7 +530,7 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
       @"fr": @"Résolution & Upscaling Metal",
       @"keys": @[
         @"upscale_multiplier", @"ExtendedUpscalingMultipliers", @"Upscaler",
-        @"TextureUpscale", @"IntegerScaling", @"TrimUpscaledEdges",
+        @"MetalFXQuality", @"TextureUpscale", @"IntegerScaling", @"TrimUpscaledEdges",
       ],
     },
     @{
@@ -589,7 +589,7 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
 - (NSString*)metalSettingTitle:(NSString*)key {
   NSDictionary<NSString*, NSArray<NSString*>*>* labels = @{
     @"Renderer": @[@"Graphics Renderer", @"Moteur graphique"],
-    @"GSBackThreadMode": @[@"GS Background Thread", @"Thread GS en arrière-plan"],
+    @"GSSplitChoice": @[@"GS Split Thread", @"Thread GS séparé"],
     @"SynchronousMTGS": @[@"Synchronous MTGS", @"MTGS synchrone"],
     @"VsyncEnable": @[@"VSync", @"VSync"],
     @"DisableMailboxPresentation": @[@"Disable Mailbox Presentation", @"Désactiver présentation Mailbox"],
@@ -599,6 +599,7 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
     @"upscale_multiplier": @[@"Internal Resolution", @"Résolution interne"],
     @"ExtendedUpscalingMultipliers": @[@"Extended Multipliers", @"Multiplicateurs étendus"],
     @"Upscaler": @[@"Upscaler (MetalFX / FSR / SGSR)", @"Upscaler (MetalFX / FSR / SGSR)"],
+    @"MetalFXQuality": @[@"MetalFX Quality", @"Qualité MetalFX"],
     @"TextureUpscale": @[@"RAISR Texture Upscaling", @"Upscaling textures RAISR"],
     @"IntegerScaling": @[@"Integer Scaling", @"Mise à l’échelle entière"],
     @"TrimUpscaledEdges": @[@"Trim Upscaled Edges", @"Rogner les bords upscalés"],
@@ -679,10 +680,11 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
     [list addObject:@{@"value": @"13", @"title": ARMSX2MenuText(@"Software", @"Logiciel")}];
     return list;
   }
-  if ([key isEqualToString:@"GSBackThreadMode"]) {
+  if ([key isEqualToString:@"GSSplitChoice"]) {
     return @[
-      @{@"value": @"0", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
-      @{@"value": @"1", @"title": ARMSX2MenuText(@"On (Background Thread)", @"Activé (Thread dédié)")},
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Auto", @"Automatique")},
+      @{@"value": @"1", @"title": ARMSX2MenuText(@"On (Split Thread)", @"Activé (Thread séparé)")},
+      @{@"value": @"2", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
     ];
   }
   if ([key isEqualToString:@"VsyncQueueSize"]) {
@@ -713,6 +715,13 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
       @{@"value": @"2", @"title": @"AMD FSR 1 (Vulkan)"},
       @{@"value": @"3", @"title": @"Snapdragon SGSR (Vulkan)"},
       @{@"value": @"4", @"title": @"Snapdragon SGSR Edge (Vulkan)"},
+    ];
+  }
+  if ([key isEqualToString:@"MetalFXQuality"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Sharpest (100%)", @"Maximal (100 %)")},
+      @{@"value": @"1", @"title": ARMSX2MenuText(@"Balanced (85%, Default)", @"Équilibré (85 %, Défaut)")},
+      @{@"value": @"2", @"title": ARMSX2MenuText(@"Coolest (70%)", @"Économie (70 %)")},
     ];
   }
   if ([key isEqualToString:@"TextureUpscale"]) {

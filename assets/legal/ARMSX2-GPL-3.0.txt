@@ -1,5 +1,5 @@
 Upstream source: https://github.com/ARMSX2/ARMSX2
-Pinned revision/tag: 8bf12a1a42e5181a04e7e653ac94a95a47008e16
+Pinned revision/tag: 962e9eb242d2135ebd21faa61737987c9fe76dcb
 Original path: COPYING.GPLv3
 
                     GNU GENERAL PUBLIC LICENSE
