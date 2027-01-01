@@ -727,15 +727,19 @@ public:
             return;
         }
         BlitDetachSlot& slot = blit_detach_slots[last_blit_detach_slot];
+        if (!slot.awaiting_first_write) {
+            return;
+        }
         slot.awaiting_first_write = false;
         slot.clean_clear_streak = 0u;
     }
     void NotePartialDetach() noexcept {
-        NotePartialWrite();
         if (last_blit_detach_slot >= kMaxBlitDetachSlots) {
             return;
         }
         BlitDetachSlot& slot = blit_detach_slots[last_blit_detach_slot];
+        slot.awaiting_first_write = false;
+        slot.clean_clear_streak = 0u;
         if (slot.partial_detach_streak < 16u) {
             ++slot.partial_detach_streak;
         }
