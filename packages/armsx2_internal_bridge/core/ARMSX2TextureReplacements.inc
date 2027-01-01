@@ -171,9 +171,7 @@ int reload_texture_replacements(char* error, size_t capacity) {
   Host::RunOnCPUThread([&] {
     if (!VMManager::HasValidVM() || !MTGS::IsOpen()) return;
     MTGS::RunOnGSThread([] {
-      if (!g_gs_renderer) return;
-      GSTextureReplacements::ReloadReplacementMap();
-      g_gs_renderer->PurgeTextureCache(true, false, true);
+      GSTextureReplacements::ReloadPack();
     });
     MTGS::WaitGS(false);
     reloaded = YES;

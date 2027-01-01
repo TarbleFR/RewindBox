@@ -509,7 +509,7 @@ index 6d94ad5..9fcb6c8 100644
  }
  
 diff --git a/platforms/ios/Bridge/ARMSX2BridgeInternal.mm b/platforms/ios/Bridge/ARMSX2BridgeInternal.mm
-index 79c9c44..1fd1ab0 100644
+index 79c9c44..e7b59a1 100644
 --- a/platforms/ios/Bridge/ARMSX2BridgeInternal.mm
 +++ b/platforms/ios/Bridge/ARMSX2BridgeInternal.mm
 @@ -4,7 +4,9 @@
@@ -522,6 +522,18 @@ index 79c9c44..1fd1ab0 100644
  
  #include "Config.h"
  #include "CDVD/IsoFileFormats.h"
+@@ -372,7 +374,11 @@ NSArray<NSString*>* ARMSX2DiscsAtPath(NSString* path)
+ {
+     if (path.length == 0)
+         return @[];
++#ifndef NEO_ARMSX2_SOURCE_REVISION
+     return [path.pathExtension.lowercaseString isEqualToString:@"m3u"] ? [M3uPlaylist discsAtPath:path] : @[path];
++#else
++    return @[path];
++#endif
+ }
+ 
+ // The running VM and every metadata scan share one InputIsoFile, so scanning the disc a
 diff --git a/platforms/ios/CMakeLists.txt b/platforms/ios/CMakeLists.txt
 index 4ed98ee..faa4bf7 100644
 --- a/platforms/ios/CMakeLists.txt

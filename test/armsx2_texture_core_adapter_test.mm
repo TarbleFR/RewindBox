@@ -92,7 +92,7 @@ namespace GSTextureReplacements {
 u32 GetIndexedReplacementCount() { assert(onGS); return 42; }
 u32 GetLoadedTextureCount() { assert(onGS); return 7; }
 void GetReplacementCacheUsage(u64* bytes, u64* budget, bool* hit) { assert(onGS); *bytes = 1024; *budget = 4096; *hit = false; }
-void ReloadReplacementMap() { assert(onGS); ++mapReloads; }
+void ReloadPack() { assert(onGS); ++mapReloads; if (g_gs_renderer) g_gs_renderer->PurgeTextureCache(true, false, true); }
 }
 namespace FileSystem {
 struct Closer { void operator()(std::FILE* f) const { if (f) std::fclose(f); } };

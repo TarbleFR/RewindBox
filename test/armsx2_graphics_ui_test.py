@@ -25,9 +25,24 @@ RA_STRINGS = ROOT / 'packages/retro_achievements_session/ios/Classes/RBRALocaliz
 
 APP = r'''
 #import <UIKit/UIKit.h>
-NSString* RBTranslationMenuTitle(NSString* locale) {
+#import <rewind_translation/RewindTranslation.h>
+NSString* RBTranslationMenuTitle(NSString* _Nullable locale) {
   return [locale hasPrefix:@"fr"] ? @"Traduction" : @"Translation";
 }
+NSString* RBRecordingMenuTitle(NSString* _Nullable locale) {
+  return [locale hasPrefix:@"fr"] ? @"Enregistrement vidéo" : @"Video recording";
+}
+NSString* RBRecordingMenuSummary(NSString* _Nullable locale) {
+  return [locale hasPrefix:@"fr"] ? @"60 i/s" : @"60 fps";
+}
+@implementation RBRecordingMenuViewController
++ (instancetype)controllerForEngine:(NSString*)engineFolder
+                             locale:(nullable NSString*)locale
+                   onCloseAndResume:(nullable dispatch_block_t)onCloseAndResume {
+  (void)engineFolder; (void)locale; (void)onCloseAndResume;
+  return [[RBRecordingMenuViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+}
+@end
 @interface ARMSX2GraphicsTestDelegate : UIResponder <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow* window;
 @end
