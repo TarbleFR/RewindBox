@@ -213,8 +213,8 @@ static inline half4 shade_nds3d_opaque_color(Nds3DVOut in,
                                  wrap_coord(in.texCoord.y, wrapT));
         if (u.texSmoothing != 0u) {
             constexpr sampler sLinMip(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
-            const float2 ddx = dfdx(in.texCoord) * 0.5f;
-            const float2 ddy = dfdy(in.texCoord) * 0.5f;
+            const float2 ddx = dfdx(in.texCoord) * 0.72f;
+            const float2 ddy = dfdy(in.texCoord) * 0.72f;
             texColor = tex.sample(sLinMip, uv, gradient2d(ddx, ddy));
         } else {
             constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
@@ -3065,7 +3065,7 @@ fragment half4 nds3d_mfx_alpha_merge_fragment(
     if (srcALin < 0.004h) {
         return half4(0.0h);
     }
-    const half3 rgb = clamp(inMfxRgb.sample(sLin, in.uv).rgb, half3(0.0h), half3(1.0h));
+    const half3 rgb = clamp(inMfxRgb.sample(sNear, in.uv).rgb, half3(0.0h), half3(1.0h));
     const half srcANear = inSrcRgba.sample(sNear, in.uv).a;
     const half alpha = (srcANear >= 0.996h && srcALin >= 0.5h) ? 1.0h : srcALin;
     return half4(rgb, alpha);

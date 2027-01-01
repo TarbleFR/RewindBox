@@ -1668,10 +1668,6 @@ public:
                 }
             }
 
-            if (isSubResSuperRes && depthMemoryless_) {
-                UpgradeDepthToPrivate();
-            }
-
             if (needShadows) {
                 shadowIdleFrames_ = 0u;
                 if (depthMemoryless_) {
@@ -1844,14 +1840,11 @@ public:
             id<MTLTexture> cDep = clearDepthTex_[slot];
             id<MTLTexture> cFog = clearFogTex_[slot];
 
-            const bool sceneEligibleForTemporal =
-                isSubResSuperRes &&
-                (activeVisualTheme_ != 5u) &&
-                (backdropTileBatchesThisFrame_ < 4u) &&
-                !(activeVisualTheme_ == 4u && !has3DGroundFloor_) &&
-                !useClearImage_ &&
-                !batches_.empty() &&
-                !depthMemoryless_ && (activeDepthTex != nil);
+            // Segment 60 iPhone proof (IPA 1007, DQM Joker): without native per-vertex DS motion vectors,
+            // optical-flow MTL4FXTemporalScaler + Halton vertex jitter costs u=9..28 ms (+680 MiB RAM),
+            // drops native cadence to 32..50 FPS, and causes intro texture trembling & hair/railing ghosting.
+            // Route 3D Mode Qualite (~67%) cleanly through jitter-free MetalFX Spatial Scaler (up=S).
+            const bool sceneEligibleForTemporal = false;
             if (isSubResSuperRes) {
                 EnsureSuperResResources(sceneEligibleForTemporal);
             } else if (mfxInTex_ || mfxUpOutTex_ || mfxTemporalScaler_ || mfxSpatialScaler_) {
@@ -4840,7 +4833,7 @@ private:
 
         MetalRuntime::EnsureMetalFXLoaded();
         MTLTextureUsage inColorUsage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        MTLTextureUsage upOutUsage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite;
+        MTLTextureUsage upOutUsage = MTLTextureUsageShaderRead;
         MTLTextureUsage motionUsage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
 
 #if DM_HAS_METALFX_SDK
@@ -4938,6 +4931,9 @@ private:
             }
         }
 #endif
+        if (upOutUsage == MTLTextureUsageShaderRead) {
+            upOutUsage |= MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite;
+        }
 
         auto mkPrivTex = [&](MTLPixelFormat fmt, size_t tw, size_t th, MTLTextureUsage u, NSString* lbl) -> id<MTLTexture> {
             MTLTextureDescriptor* d =
