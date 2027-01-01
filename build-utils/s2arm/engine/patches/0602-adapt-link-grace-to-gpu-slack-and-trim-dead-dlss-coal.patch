@@ -1,0 +1,268 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 7ea9c73..4afccf1 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -38478,9 +38478,7 @@ static BOOL sub_cut_dlss(void) {
+     NSArray<NSString *> *qsus = quar_take();
+     uint64_t sf = arena_cut();
+     if (seg_ts()) { if (!g_sclk) { g_sclk = calloc(1, sizeof *g_sclk); atomic_store(&g_sclk->refs, 1); } sc = g_sclk; atomic_fetch_add(&sc->refs, 1); }
+-    int rb_coal = !g_m3 && rec_on() && g_rb_started && rb_m4_batch_commit_on() &&
+-                  rb_m4_batch_wake_on() && [g_cb isKindOfClass:[DmRecCB class]] && g_gp_state == 0;
+-    id o = rb_coal ? [NSMutableArray arrayWithCapacity:2] : fb_new();
++    id o = fb_new();
+     rb_fx_commit_feedback(o, f, k, "dlss-m3");
+     atomic_fetch_add(&g_seg_inflight, 1);
+     fb_add(o, ^(id<MTL4CommitFeedback> cb) {
+@@ -38494,8 +38492,7 @@ static BOOL sub_cut_dlss(void) {
+     res_commit();
+     main_barrier_reset();
+     [g_cb endCommandBuffer];
+-    if (rb_coal) rec_commit_batch_flush(o);
+-    else rec_commit(g_cb, o);
++    rec_commit(g_cb, o);
+     g_cb = rb_new_main_cb();
+     [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];
+     g_cut_draw0 = g_stat_draw;
+@@ -40600,6 +40597,49 @@ static int rb_link_lead_on(void) {
+     return v;
+ }
+ static rb_lead_gpu g_rb_lead_gpu[3];   // RewindBox (lean 0327): by present slot (alloc_i), the last link present's GPU end against its target; g_pq_mu
++// RewindBox (patch 0602): adapt 0601's empty-queue display-link grace window to recent GPU
++// blit slack (lead_target - gpu_end, ms) under g_pq_mu. Seg 117 proved 0601 saved 977 frames
++// when GPU < 30 ms (F3300 28.98 FPS record, 0 missed deadlines), but waiting 3-7 ms when GPU
++// exceeded 31 ms (Saramis 54 ms, slack -20 ms) caused blit_after_target=174 and dragged
++// callback_hz down to 33.39 Hz. Clamp grace to max(0, lower_median_slack - 2 ms) so heavy GPU
++// scenes skip grace cleanly while headroom scenes keep full 7 ms grace. Opt-out: S2A_RB_LINK_GRACE_ADAPT=0.
++static int rb_link_grace_adapt_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_LINK_GRACE_ADAPT");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static double g_rb_link_slack_ms[4];
++static unsigned g_rb_link_slack_n, g_rb_link_slack_pos;
++static void rb_link_slack_reset_locked(void) {
++    g_rb_link_slack_n = g_rb_link_slack_pos = 0;
++}
++static void rb_link_slack_push_locked(double slack_ms) {
++    if (!isfinite(slack_ms)) return;
++    g_rb_link_slack_ms[g_rb_link_slack_pos & 3u] = slack_ms;
++    g_rb_link_slack_pos++;
++    if (g_rb_link_slack_n < 4) g_rb_link_slack_n++;
++}
++static double rb_link_effective_grace_ms_locked(int cfg_ms) {
++    if (cfg_ms <= 0) return 0.0;
++    if (!rb_link_grace_adapt_on() || g_rb_link_slack_n < 2) return (double)cfg_ms;
++    double a[4];
++    unsigned k = g_rb_link_slack_n;
++    for (unsigned i = 0; i < k; i++) a[i] = g_rb_link_slack_ms[i];
++    for (unsigned i = 1; i < k; i++) {
++        double v = a[i]; unsigned j = i;
++        while (j > 0 && a[j - 1] > v) { a[j] = a[j - 1]; j--; }
++        a[j] = v;
++    }
++    double recent = a[k >= 3 ? 1 : 0];
++    double allowed = recent - 2.0;
++    if (allowed <= 0.5) return 0.0;
++    return allowed < (double)cfg_ms ? allowed : (double)cfg_ms;
++}
+ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t ticket, const int crop[4], id<CAMetalDrawable> supplied, double target_ts) {
+     if (mtl_gpu_halted()) { atomic_fetch_add_explicit(&g_gpu_refused, 1, memory_order_relaxed); return 0; }   // GPU 安全停：不取画布、不交上屏（调用方按「没交」把票记完成）
+     if (g_present_stall_ns) { struct timespec ts = {0, (long)g_present_stall_ns}; nanosleep(&ts, NULL); }
+@@ -40802,7 +40842,11 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
+         if (f.error) { if (!mtl_gpu_cb_error(f.error, "present", ticket)) MLOG("【红】 display command buffer error: %s", f.error.description.UTF8String); } else rb_gpu_commit_ok();
+         const double gpu_end = lead_target > 0 && !f.error ? f.GPUEndTime : 0;   // RewindBox (lean 0327): CACurrentMediaTime base, as the target
+         pthread_mutex_lock(&g_pq_mu); g_present_slot_done[alloc_i] = ticket; if (aa) aa->busy = NO; if (fxs) fxs->busy = NO; rb_present_complete(ticket); g_pq_inflight--;
+-        if (lead_target > 0) g_rb_lead_gpu[alloc_i] = (rb_lead_gpu){ticket, gpu_end > 0 ? (lead_target - gpu_end) * 1e3 : NAN};   // RewindBox (lean 0327): in the section already locked
++        if (lead_target > 0) {
++            const double rb_slack_ms = gpu_end > 0 ? (lead_target - gpu_end) * 1e3 : NAN;
++            g_rb_lead_gpu[alloc_i] = (rb_lead_gpu){ticket, rb_slack_ms};   // RewindBox (lean 0327): in the section already locked
++            if (gpu_end > 0) rb_link_slack_push_locked(rb_slack_ms);
++        }
+         pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);
+     });
+     pthread_mutex_lock(&g_pq_mu); if (aa) aa->busy = YES; if (fxs) fxs->busy = YES; g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
+@@ -40916,7 +40960,7 @@ typedef struct {
+     int _windowHz;
+     rb_link_lead _lead;              // RewindBox (lean 0327): the window's lead trace, outside rb_link_window (copied for the line only when the trace is on)
+     rb_link_lead_state _leadState;   // RewindBox (lean 0327): kept from window to window, reset with _phase
+-    unsigned _graceWaits, _graceHits;
++    unsigned _graceWaits, _graceHits, _graceSkips;
+     double _graceHitMs;
+ }
+ @end
+@@ -40983,7 +41027,10 @@ static void rb_release_link_rt(uint64_t now) {
+         _phase = (rb_display_phase){0};
+         _window = (rb_link_window){0};
+         _windowHz = exact_hz;
+-        _graceWaits = _graceHits = 0; _graceHitMs = 0;
++        _graceWaits = _graceHits = _graceSkips = 0; _graceHitMs = 0;
++        pthread_mutex_lock(&g_pq_mu);
++        rb_link_slack_reset_locked();
++        pthread_mutex_unlock(&g_pq_mu);
+         if (exact_hz && rb_link_lead_on()) _leadState = (rb_link_lead_state){0};   // RewindBox (lean 0327)
+     }
+     if (!active) exact_hz = 0;
+@@ -40993,14 +41040,14 @@ static void rb_release_link_rt(uint64_t now) {
+         // or percentile sorting between commit, signalDrawable and present.
+         if (_window.raw == 300) {
+             const rb_link_window w = _window;
+-            const unsigned gw = _graceWaits, gh = _graceHits;
++            const unsigned gw = _graceWaits, gh = _graceHits, gsk = _graceSkips;
+             const double gms = _graceHitMs;
+             const int gcfg = rb_link_empty_grace_ms();
+             double hz = arrival > w.first_arrival ? w.raw * 1e9 / (arrival - w.first_arrival) : 0;
+             if (!lead) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                 MLOG("[rb-link] requested_hz=%d callback_hz=%.2f callbacks=%u filtered=%u held=%u empty_queue=%u gpu_slot_busy=%u no_drawable=%u submitted=%u failed=%u merged=%u missed_submit_deadline=%u max_queue_ms=%.2f",
+                      exact_hz, hz, w.raw, w.filtered, w.held, w.empty, w.busy, w.missing_drawable, w.submitted, w.failed, w.merged, w.late, w.queue_max_ms);
+-                if (gw) MLOG("[rb-link-grace] waits=%u hits=%u avg_hit_ms=%.2f grace_ms=%d", gw, gh, gh ? gms / gh : 0.0, gcfg);
++                if (gw || gsk) MLOG("[rb-link-grace] waits=%u hits=%u skips=%u avg_hit_ms=%.2f grace_ms=%d", gw, gh, gsk, gh ? gms / gh : 0.0, gcfg);
+             });
+             else {   // RewindBox (lean 0327): the same line with the lead trace's fields at its end; their percentiles are read on the utility queue (rb_link_lead_format)
+                 const rb_link_lead l = _lead;
+@@ -41009,11 +41056,11 @@ static void rb_release_link_rt(uint64_t now) {
+                     rb_link_lead_format(more, sizeof more, &l);
+                     MLOG("[rb-link] requested_hz=%d callback_hz=%.2f callbacks=%u filtered=%u held=%u empty_queue=%u gpu_slot_busy=%u no_drawable=%u submitted=%u failed=%u merged=%u missed_submit_deadline=%u max_queue_ms=%.2f%s",
+                          exact_hz, hz, w.raw, w.filtered, w.held, w.empty, w.busy, w.missing_drawable, w.submitted, w.failed, w.merged, w.late, w.queue_max_ms, more);
+-                    if (gw) MLOG("[rb-link-grace] waits=%u hits=%u avg_hit_ms=%.2f grace_ms=%d", gw, gh, gh ? gms / gh : 0.0, gcfg);
++                    if (gw || gsk) MLOG("[rb-link-grace] waits=%u hits=%u skips=%u avg_hit_ms=%.2f grace_ms=%d", gw, gh, gsk, gh ? gms / gh : 0.0, gcfg);
+                 });
+             }
+             _window = (rb_link_window){0};
+-            _graceWaits = _graceHits = 0; _graceHitMs = 0;
++            _graceWaits = _graceHits = _graceSkips = 0; _graceHitMs = 0;
+         }
+         if (!_window.raw++) { _window.first_arrival = arrival; if (lead) rb_link_lead_reset(&_lead); }   // RewindBox (lean 0327): the lead trace starts with the window
+         if (!rb_display_tick(&_phase, exact_hz, update.targetPresentationTimestamp)) {
+@@ -41048,28 +41095,33 @@ static void rb_release_link_rt(uint64_t now) {
+         !atomic_load_explicit(&g_present_discard, memory_order_relaxed)) {
+         int grace_ms = rb_link_empty_grace_ms();
+         if (grace_ms > 0) {
+-            double period_s = exact_hz > 0 ? (1.0 / exact_hz) : (atomic_load_explicit(&g_link_mode, memory_order_relaxed) == 2 ? (1.0 / 120.0) : (1.0 / 60.0));
+-            double max_wait_s = fmin(grace_ms * 1e-3, period_s * 0.45);
+-            double now_s = CACurrentMediaTime();
+-            double avail_s = (update.targetTimestamp - now_s) - 0.005;
+-            double wait_s = fmin(max_wait_s, avail_s);
+-            if (wait_s > 0.0005) {
+-                double deadline_s = now_s + wait_s;
+-                g_link_empty_waiting = 1;
+-                if (exact_hz) _graceWaits++;
+-                while (g_dm_present_link && g_pq_read == g_pq_in && !g_link_stop_queued &&
+-                       !atomic_load_explicit(&g_link_stop, memory_order_relaxed) &&
+-                       !atomic_load_explicit(&g_present_discard, memory_order_relaxed)) {
+-                    double rem_s = deadline_s - CACurrentMediaTime();
+-                    if (rem_s <= 0.0001) break;
+-                    struct timespec ts = { 0, (long)(rem_s * 1e9) };
+-                    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec = ts.tv_nsec / 1000000000L; ts.tv_nsec %= 1000000000L; }
+-                    if (pthread_cond_timedwait_relative_np(&g_link_empty_cv, &g_pq_mu, &ts) == ETIMEDOUT) break;
+-                }
+-                g_link_empty_waiting = 0;
+-                if (exact_hz && g_dm_present_link && g_pq_read < g_pq_in) {
+-                    _graceHits++;
+-                    _graceHitMs += (CACurrentMediaTime() - now_s) * 1e3;
++            double eff_grace_ms = exact_hz ? rb_link_effective_grace_ms_locked(grace_ms) : (double)grace_ms;
++            if (eff_grace_ms <= 0.0) {
++                if (exact_hz) _graceSkips++;
++            } else {
++                double period_s = exact_hz > 0 ? (1.0 / exact_hz) : (atomic_load_explicit(&g_link_mode, memory_order_relaxed) == 2 ? (1.0 / 120.0) : (1.0 / 60.0));
++                double max_wait_s = fmin(eff_grace_ms * 1e-3, period_s * 0.45);
++                double now_s = CACurrentMediaTime();
++                double avail_s = (update.targetTimestamp - now_s) - 0.005;
++                double wait_s = fmin(max_wait_s, avail_s);
++                if (wait_s > 0.0005) {
++                    double deadline_s = now_s + wait_s;
++                    g_link_empty_waiting = 1;
++                    if (exact_hz) _graceWaits++;
++                    while (g_dm_present_link && g_pq_read == g_pq_in && !g_link_stop_queued &&
++                           !atomic_load_explicit(&g_link_stop, memory_order_relaxed) &&
++                           !atomic_load_explicit(&g_present_discard, memory_order_relaxed)) {
++                        double rem_s = deadline_s - CACurrentMediaTime();
++                        if (rem_s <= 0.0001) break;
++                        struct timespec ts = { 0, (long)(rem_s * 1e9) };
++                        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec = ts.tv_nsec / 1000000000L; ts.tv_nsec %= 1000000000L; }
++                        if (pthread_cond_timedwait_relative_np(&g_link_empty_cv, &g_pq_mu, &ts) == ETIMEDOUT) break;
++                    }
++                    g_link_empty_waiting = 0;
++                    if (exact_hz && g_dm_present_link && g_pq_read < g_pq_in) {
++                        _graceHits++;
++                        _graceHitMs += (CACurrentMediaTime() - now_s) * 1e3;
++                    }
+                 }
+             }
+         }
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index 69f1a89..65ac813 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -302,7 +302,7 @@ static _Atomic int g_rb_m4_batch_pending;
+ static _Atomic uint64_t g_rb_m4_committed_fence;
+ static _Atomic uint64_t g_rb_m4_flush_req_fence;
+ static uint64_t g_rb_m4_batches, g_rb_m4_batched_cbs, g_rb_m4_next_log = 3000;
+-static uint64_t g_rb_m4_idle_wakes, g_rb_m4_dlss_coalesced;
++static uint64_t g_rb_m4_idle_wakes;
+ static uint64_t g_rb_m4_flush_why[6];   // 0=drain 1=order 2=cap 3=wait 4=idle 5=timeout
+ static inline int rb_m4_gpu_idle_now(void) {
+     if (!rb_m4_batch_wake_on())
+@@ -372,13 +372,13 @@ static void rec_m4_batch_flush(int why) {
+     if (why >= 0 && why < 6) g_rb_m4_flush_why[why]++;
+     if (g_rb_m4_batched_cbs >= g_rb_m4_next_log) {
+         g_rb_m4_next_log = g_rb_m4_batched_cbs + 3000;
+-        MLOG("[rb-m4-batch] batches=%llu cbs=%llu avg=%.2f why(drain=%llu order=%llu cap=%llu wait=%llu idle=%llu timeout=%llu) idle_wake=%llu dlss_coal=%llu",
++        MLOG("[rb-m4-batch] batches=%llu cbs=%llu avg=%.2f why(drain=%llu order=%llu cap=%llu wait=%llu idle=%llu timeout=%llu) idle_wake=%llu",
+              (unsigned long long)g_rb_m4_batches, (unsigned long long)g_rb_m4_batched_cbs,
+              g_rb_m4_batches ? (double)g_rb_m4_batched_cbs / (double)g_rb_m4_batches : 0.0,
+              (unsigned long long)g_rb_m4_flush_why[0], (unsigned long long)g_rb_m4_flush_why[1],
+              (unsigned long long)g_rb_m4_flush_why[2], (unsigned long long)g_rb_m4_flush_why[3],
+              (unsigned long long)g_rb_m4_flush_why[4], (unsigned long long)g_rb_m4_flush_why[5],
+-             (unsigned long long)g_rb_m4_idle_wakes, (unsigned long long)g_rb_m4_dlss_coalesced);
++             (unsigned long long)g_rb_m4_idle_wakes);
+     }
+ }
+ static void dlss_fx_run(id cb, const uint64_t *a);   // nvn_dlss.inc: a[0] scaler, a[1..4] color / depth / motion / output (retained by the record), the rest its parameters
+@@ -423,10 +423,8 @@ static void rec_exec(const rec_t *r) {
+             int ready = g_m4_batch_draws >= RB_M4_BATCH_IDLE_DRAWS;
+             if (ready) atomic_store_explicit(&g_rb_m4_batch_ready, 1, memory_order_seq_cst);
+             uint64_t req = atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire);
+-            if (mtl_gpu_halted() || a[4]) {
+-                if (a[4] && g_m4_batch_n > 1) g_rb_m4_dlss_coalesced++;
+-                rec_m4_batch_flush(1);
+-            } else if (req >= g_m4_batch_fence && g_m4_batch_fence) rec_m4_batch_flush(3);
++            if (mtl_gpu_halted()) rec_m4_batch_flush(1);
++            else if (req >= g_m4_batch_fence && g_m4_batch_fence) rec_m4_batch_flush(3);
+             else if (g_m4_batch_n >= RB_M4_BATCH_MAX) rec_m4_batch_flush(2);
+             else if (ready && rb_m4_gpu_idle_now()) rec_m4_batch_flush(4);
+         } else {
+@@ -1070,17 +1068,5 @@ static void rec_commit_batch(NSMutableArray *fb_list, uint64_t fence, uint64_t d
+     r->a[1] = fence;
+     r->a[2] = ubc_head();
+     r->a[3] = draws;
+-    r->a[4] = 0;
+-}
+-static void rec_commit_batch_flush(NSMutableArray *fb_list) {
+-    geo_run_flush();
+-    ubq_flush();
+-    atomic_fetch_add_explicit(&g_rb_m4_batch_pending, 1, memory_order_release);
+-    rec_t *r = rec_put(RO_COMMIT_BATCH, 1);
+-    r->a[0] = rec_obj(fb_list);
+-    r->a[1] = 0;
+-    r->a[2] = ubc_head();
+-    r->a[3] = 0;
+-    r->a[4] = 1;
+ }
+ static void rec_signal(id ev, uint64_t v) { geo_run_flush(); if (rec_on() && g_rb_started) { rec_t *r = rec_put(RO_SIGNAL, 1); r->a[0] = rec_obj(ev); r->a[1] = v; } else if (!mtl_gpu_halted()) { [g_q4 signalEvent:ev value:v]; if (ev == (id)g_ev) { atomic_store_explicit(&g_rb_ev_submitted, v, memory_order_release); rb_m4_note_committed_fence(v); } } }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 2202ca1..67b8eab 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -38,6 +38,7 @@ int nvn_be_present_shutdown(void) {
+     g_pq_done = g_pq_in;
+     memset(g_rb_present_completed, 0, sizeof g_rb_present_completed);
+     memset(g_fi_finished_read, 0, sizeof g_fi_finished_read);
++    rb_link_slack_reset_locked();
+     pthread_mutex_unlock(&g_pq_mu);
+     link_join();
+     g_prefetched_drawable = nil;
