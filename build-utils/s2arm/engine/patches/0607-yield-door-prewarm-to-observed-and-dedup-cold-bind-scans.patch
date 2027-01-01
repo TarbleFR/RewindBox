@@ -1,0 +1,103 @@
+0607: yield loading-door blind prewarm to observed shaders and dedup cold zero-kick bind scans
+
+Seg 118 (IPA 1010, Fire Emblem 04007EF01F8AE000): (1) At F2476 (Saramis loading door), patch 0604 handed off to 6 USER_INITIATED workers (done=1911->1953/14842) whose warm_pick_row() idleFast path only checked rb_disk_observed_busy() and ignored g_rb_registration_count, g_rb_live_obs_shaders, g_rb_burst_urgent_live, and g_fu_waiting, flooding MTLCompilerService with 6 un-cancellable blind manifest compiles while 20+ new Saramis fallback shaders loaded and stalling F2490 for 3,256.6 ms (submit_msl=1,361.8 ms, shared_wait=1,425.8 ms). Yield idleFast blind manifest rows (i < 0) to all live observed/registration/burst/submit shader work and cap mid-session door step-ups (step > 0, keeping cold-boot step == 0 at full width) to 2 USER_INITIATED workers. (2) During cold-boot shader backlog (F900-F1500: 308/510/344 bind scans, 0.89-1.59 ms/f CPU on submit, 179 refused), rb_look_idle_bind() rescanned every submission even when g_pp_kicked==k0 and neither g_rb_lib_done, g_rb_prog_gen nor rb_look_idle_misses() changed; throttle zero-kick bind scans for up to 8 frames while that signature is unchanged under S2A_RB_LOOK_IDLE_FIX (default 1, opt-out =0).
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 7f4bf8e..76da439 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -23298,9 +23298,17 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             i = g_wu_q.firstObject.longValue;
+             [g_wu_q removeObjectAtIndex:0];
+         }
++        // RewindBox (patch 0607): during fast loading-door idleFast, yield blind manifest rows
++        // (i < 0) to live observed/registration/urgent-burst/submit shader work so new zone shaders
++        // (Seg 118 F2476-F2490 Saramis door: 3,256.6 ms stall) are never starved by old manifest scans.
++        BOOL idleDoorBusy = rb_disk_observed_busy() ||
++            atomic_load_explicit(&g_rb_registration_count, memory_order_relaxed) > 0 ||
++            atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0 ||
++            atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) > 0 ||
++            atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0;
+         BOOL yieldToRegistration = specYield && i < 0 &&
+             (((w != 0 && !idleFast) && g_wu_q.count) ||
+-             (idleFast ? rb_disk_observed_busy() : observedBusy));
++             (idleFast ? idleDoorBusy : observedBusy));
+         // Preserve the cursor and the priority queue. Already registered pairs still drain,
+         // while blind manifest scanning and speculative route hints pause during active 3D
+         // gameplay (including sustained >= 12 ms 30 Hz GPU play) unless S2A_RB_ECORE_WARM_IN_3D=1.
+@@ -24571,6 +24579,12 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+                 if (!canStepUp) idleLevel = 0;
+                 qos_class_t sqos = idleLevel >= 2 ? QOS_CLASS_USER_INITIATED : idleLevel == 1 ? QOS_CLASS_DEFAULT : QOS_CLASS_UTILITY;
+                 int stepWorkers = idleLevel >= 2 ? rb_warm_idle_workers_for(rb_cached_thermal()) : 2;
++                // RewindBox (patch 0607): keep full cold-boot parallelism (step==0), but cap
++                // mid-session loading-door idle step-ups (step>0) to 2 USER_INITIATED workers so
++                // brief doors (<1 s) do not flood MTLCompilerService with 6 un-cancellable blind
++                // manifest compiles right as 3D gameplay resumes (Seg 118 F2490: 3,256.6 ms).
++                if (step > 0 && idleLevel >= 2 && rb_fast_loading_warm_on() && stepWorkers > 2)
++                    stepWorkers = 2;
+                 const char *modeName = idleLevel >= 2 ? "userInitiated_idle" : idleLevel == 1 ? "default_idle" : "utility";
+                 atomic_store_explicit(&g_rb_warm_idle_since, 0, memory_order_relaxed);
+                 if (!step) {
+@@ -28879,6 +28893,7 @@ static uint64_t g_look_idle_open;   // rb_look_queue: draws whose pipeline the p
+ static uint64_t g_look_idle_sig, g_look_idle_skip_sub, g_look_idle_miss0;   // the signature at the last look / the last submission skipped (0: none, serials start at 1) / misses at the first skip
+ static unsigned g_look_idle_run, g_look_idle_closed;   // idle bind scans in a row / a bind scan was skipped since the last re-arm
+ static int g_look_idle_had_missing;   // RewindBox (patch 0522): 1 when recent bind scans saw pending/missing shaders/pipelines
++static uint64_t g_look_idle_zero_sig, g_look_idle_zero_frame;   // RewindBox (patch 0607): throttle zero-kick bind scans while no library/program/miss moved
+ static uint64_t g_look_idle_skips, g_look_idle_reopen, g_look_idle_miss, g_look_bind_scans, g_look_bind_ns;   // [rb-look-window], [rb-look-budget] (submit thread)
+ static int rb_look_idle_on(void) {
+     int v = atomic_load_explicit(&g_look_idle_option, memory_order_relaxed);
+@@ -30655,6 +30670,7 @@ static void rb_look_at_miss(const pso_key *current) {   // pso_get_vs, at a pipe
+ //   skipped submission re-arms its next bind; a skipped submission is counted once
+ static void rb_look_idle_bind(void) {
+     const uint64_t sig = rb_look_idle_sig();
++    const int fix = rb_look_idle_fix_on();
+     if (sig != g_look_idle_sig) {
+         if (g_look_idle_closed) { g_look_idle_reopen++; g_look_idle_miss += rb_look_idle_misses() - g_look_idle_miss0; g_look_idle_closed = 0; }
+         g_look_idle_sig = sig; g_look_idle_run = 0;
+@@ -30663,15 +30679,35 @@ static void rb_look_idle_bind(void) {
+         if (g_look_idle_skip_sub != g_sub_serial) { g_look_idle_skip_sub = g_sub_serial; g_look_idle_skips++; }
+         return;
+     }
+-    const uint64_t n0 = g_look_scans_n, t0 = g_look_total_ns, o0 = g_look_idle_open, m0 = g_look_memo_hits;
++    const uint64_t cur_frame = fix ? atomic_load_explicit(&g_cur_frame, memory_order_relaxed) : 0;
++    if (fix && g_look_idle_zero_frame) {
++        const uint64_t zsig = rb_look_idle_misses() + g_pp_kicked +
++            atomic_load_explicit(&g_rb_lib_done, memory_order_relaxed) +
++            atomic_load_explicit(&g_rb_prog_gen, memory_order_relaxed);
++        if (g_look_idle_zero_sig == zsig && cur_frame >= g_look_idle_zero_frame &&
++            cur_frame - g_look_idle_zero_frame < 8) {
++            if (g_look_idle_skip_sub != g_sub_serial) { g_look_idle_skip_sub = g_sub_serial; g_look_idle_skips++; }
++            return;
++        }
++    }
++    const uint64_t n0 = g_look_scans_n, t0 = g_look_total_ns, o0 = g_look_idle_open, m0 = g_look_memo_hits, k0 = g_pp_kicked;
+     const int rc = g_rc_skip;   // rb_look_scan returns at once inside a false render-enable block
+     if (rb_pass_why_on()) g_rb_look_from = 3;   // RewindBox (lean 0329): [rb-submit-phases], a bind
+     g_exec_next=g_exec_cur; pso_predict_rest(NULL); g_exec_next=NULL;   // as before
+     if (g_look_scans_n == n0) return;   // refused by the budget: the run neither grows nor ends
+     const uint64_t sig1 = rb_look_idle_sig();
+     g_look_bind_scans++; g_look_bind_ns += g_look_total_ns - t0;
+-    const int fix = rb_look_idle_fix_on();
+     if (g_look_idle_open != o0 || g_look_memo_hits != m0) g_look_idle_had_missing = 1;
++    if (fix) {
++        if (g_pp_kicked == k0) {
++            g_look_idle_zero_sig = rb_look_idle_misses() + g_pp_kicked +
++                atomic_load_explicit(&g_rb_lib_done, memory_order_relaxed) +
++                atomic_load_explicit(&g_rb_prog_gen, memory_order_relaxed);
++            g_look_idle_zero_frame = cur_frame ? cur_frame : 1;
++        } else {
++            g_look_idle_zero_frame = 0;
++        }
++    }
+     // Idle: not cut by the budget's deadline (spent stays under it, unless patch 0522 ignores slow E-core budget saturation),
+     // no draw to start, pump or refuse, nothing moved during the scan.
+     const int budget_ok = fix || g_look_budget.spent < RB_LOOK_BUDGET_NS - RB_LOOK_RETURN_NS;
+@@ -37202,7 +37238,7 @@ static int rb_compute_drain(const struct timespec *deadline) {
+         (unsigned long long)g_look_memo_hits,(unsigned long long)g_look_scans_n,g_look_total_ns/1e6,   // RewindBox (patch 0315): scans and their time, per frame over the session
+         atomic_load(&g_cur_frame) ? g_look_total_ns/1e6/(double)atomic_load(&g_cur_frame) : 0., rb_idle);
+     atomic_store(&g_look_budget_option,0);
+-    atomic_store(&g_look_idle_option,0); atomic_store(&g_look_idle_fix_option,0); g_look_idle_sig=g_look_idle_skip_sub=0; g_look_idle_run=g_look_idle_closed=0; g_look_idle_had_missing=0; atomic_store(&g_look_idle_fresh,1);   // RewindBox (lean 0328 / patch 0522)
++    atomic_store(&g_look_idle_option,0); atomic_store(&g_look_idle_fix_option,0); g_look_idle_sig=g_look_idle_skip_sub=0; g_look_idle_run=g_look_idle_closed=0; g_look_idle_had_missing=0; g_look_idle_zero_sig=g_look_idle_zero_frame=0; atomic_store(&g_look_idle_fresh,1);   // RewindBox (lean 0328 / patch 0522 / patch 0607)
+     atomic_store(&g_rb_pass_why_option,0); atomic_store(&g_rb_submit_phases_option,0); atomic_store(&g_rb_ph_on,0); atomic_store(&g_rb_crop_xywh,0); atomic_store(&g_rb_why_fresh,1);   // RewindBox (lean 0329): S2A_RB_PASS_WHY and S2A_RB_SUBMIT_PHASES read again; no submission timed, no crop; the next report only takes the bases
+     memset(g_rb_ph_ticks,0,sizeof g_rb_ph_ticks); memset(g_rb_ph_marks,0,sizeof g_rb_ph_marks); g_rb_ph_ops=g_rb_ph_reads=g_rb_ph_wall=g_rb_ph_cpu_ns=g_rb_ph_subs=g_rb_ph_frames=g_rb_ph_frame=g_rb_ph_win=g_rb_ph_win_subs=0;   // RewindBox (lean 0329): no sampled phase sum carried into the next session (its first report may run inside a timed submission)
+     g_look_budget=(rb_look_budget){0};
