@@ -598,6 +598,134 @@ inline bool TwoTrisCoverSubRect(const std::array<Pt2f, 3>& t0, const std::array<
     return false;
 }
 
+struct Poly2D {
+    std::array<Pt2f, 16> pts{};
+    u8 count{0};
+};
+
+inline f32 PolySignedArea2(const Pt2f* pts, u32 n) noexcept {
+    if (n < 3u) {
+        return 0.0f;
+    }
+    f32 acc = 0.0f;
+    for (u32 i = 1u; i + 1u < n; ++i) {
+        acc += EdgeCross(pts[0], pts[i], pts[i + 1u]);
+    }
+    return acc;
+}
+
+template <typename EvalDist>
+inline u32 ClipPoly4D(const Vec4f* in_pts, u32 in_n, Vec4f* out_pts, u32 max_out,
+                      EvalDist&& dist_fn) noexcept {
+    if (in_n < 3u) {
+        return 0u;
+    }
+    u32 out_n = 0u;
+    auto push_v = [&](const Vec4f& v) noexcept {
+        if (out_n >= max_out) {
+            return;
+        }
+        if (out_n > 0u) {
+            const Vec4f& last = out_pts[out_n - 1u];
+            if (std::fabs(v[0] - last[0]) <= 1e-6f && std::fabs(v[1] - last[1]) <= 1e-6f &&
+                std::fabs(v[2] - last[2]) <= 1e-6f && std::fabs(v[3] - last[3]) <= 1e-6f) {
+                return;
+            }
+        }
+        out_pts[out_n++] = v;
+    };
+    Vec4f prev = in_pts[in_n - 1u];
+    f32 prev_d = dist_fn(prev);
+    for (u32 i = 0u; i < in_n; ++i) {
+        const Vec4f cur = in_pts[i];
+        const f32 cur_d = dist_fn(cur);
+        const bool prev_in = (prev_d >= 0.0f);
+        const bool cur_in = (cur_d >= 0.0f);
+        if (prev_in != cur_in) {
+            const f32 denom = prev_d - cur_d;
+            if (std::fabs(denom) > 1e-12f) {
+                const f32 t = std::clamp(prev_d / denom, 0.0f, 1.0f);
+                push_v(MakeVec4(prev[0] + t * (cur[0] - prev[0]),
+                                prev[1] + t * (cur[1] - prev[1]),
+                                prev[2] + t * (cur[2] - prev[2]),
+                                prev[3] + t * (cur[3] - prev[3])));
+            }
+        }
+        if (cur_in) {
+            push_v(cur);
+        }
+        prev = cur;
+        prev_d = cur_d;
+    }
+    if (out_n > 1u &&
+        std::fabs(out_pts[0][0] - out_pts[out_n - 1u][0]) <= 1e-6f &&
+        std::fabs(out_pts[0][1] - out_pts[out_n - 1u][1]) <= 1e-6f &&
+        std::fabs(out_pts[0][2] - out_pts[out_n - 1u][2]) <= 1e-6f &&
+        std::fabs(out_pts[0][3] - out_pts[out_n - 1u][3]) <= 1e-6f) {
+        --out_n;
+    }
+    return out_n;
+}
+
+inline Poly2D ClipPoly2D(const Poly2D& in, f32 nx, f32 ny, f32 c, bool& overflow) noexcept {
+    Poly2D out{};
+    if (in.count < 3u) {
+        return out;
+    }
+    auto push_pt = [&](const Pt2f& p) noexcept {
+        if (out.count > 0u) {
+            const Pt2f& last = out.pts[out.count - 1u];
+            if (std::fabs(p.x - last.x) <= 1e-4f && std::fabs(p.y - last.y) <= 1e-4f) {
+                return;
+            }
+        }
+        if (out.count >= out.pts.size()) {
+            overflow = true;
+            return;
+        }
+        out.pts[out.count++] = p;
+    };
+    Pt2f prev = in.pts[in.count - 1u];
+    f32 prev_d = nx * prev.x + ny * prev.y + c;
+    for (u32 i = 0u; i < in.count; ++i) {
+        const Pt2f cur = in.pts[i];
+        const f32 cur_d = nx * cur.x + ny * cur.y + c;
+        const bool prev_in = (prev_d >= 0.0f);
+        const bool cur_in = (cur_d >= 0.0f);
+        if (prev_in != cur_in) {
+            const f32 denom = prev_d - cur_d;
+            if (std::fabs(denom) > 1e-12f) {
+                const f32 t = std::clamp(prev_d / denom, 0.0f, 1.0f);
+                push_pt(Pt2f{prev.x + t * (cur.x - prev.x), prev.y + t * (cur.y - prev.y)});
+            }
+        }
+        if (cur_in) {
+            push_pt(cur);
+        }
+        prev = cur;
+        prev_d = cur_d;
+    }
+    if (out.count > 1u &&
+        std::fabs(out.pts[0].x - out.pts[out.count - 1u].x) <= 1e-4f &&
+        std::fabs(out.pts[0].y - out.pts[out.count - 1u].y) <= 1e-4f) {
+        --out.count;
+    }
+    return out;
+}
+
+inline Poly2D ClipPoly2DToRect(const Poly2D& in, f32 x0, f32 y0, f32 x1, f32 y1,
+                               bool& overflow) noexcept {
+    Poly2D p = ClipPoly2D(in, 1.0f, 0.0f, -x0, overflow);
+    if (p.count < 3u || overflow) return Poly2D{};
+    p = ClipPoly2D(p, -1.0f, 0.0f, x1, overflow);
+    if (p.count < 3u || overflow) return Poly2D{};
+    p = ClipPoly2D(p, 0.0f, 1.0f, -y0, overflow);
+    if (p.count < 3u || overflow) return Poly2D{};
+    p = ClipPoly2D(p, 0.0f, -1.0f, y1, overflow);
+    if (p.count < 3u || overflow) return Poly2D{};
+    return p;
+}
+
 bool BlendFactorReadsSourceAlpha(Pica::FramebufferRegs::BlendFactor f) noexcept {
     using BF = Pica::FramebufferRegs::BlendFactor;
     return f == BF::SourceAlpha || f == BF::OneMinusSourceAlpha || f == BF::SourceAlphaSaturate;
@@ -3490,14 +3618,40 @@ bool RasterizerMetal::ResolvePrimaryColorAlpha(bool accelerate, u8& out_lo, u8& 
 }
 
 template <typename VertexFn>
-bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
-                                             VertexFn&& on_vertex) noexcept {
-    if (num_vertices == 0u || num_vertices > kMaxSmallDrawVerts) {
+bool RasterizerMetal::ReadAndEvalDrawVS(bool is_indexed, u32 num_vertices, u32 max_vertices,
+                                        std::array<u16, kMaxCoverageVerts>& vert_to_unique,
+                                        u32& out_unique_count,
+                                        VertexFn&& on_unique_vertex) noexcept {
+    out_unique_count = 0u;
+    const u32 cap = std::min(max_vertices, kMaxCoverageVerts);
+    if (num_vertices == 0u || num_vertices > cap) {
         return false;
     }
     const auto& vtx_attrs = regs.pipeline.vertex_attributes;
     const PAddr base_address = vtx_attrs.GetPhysicalBaseAddress();
-    std::array<u32, kMaxSmallDrawVerts> v_indices{};
+
+    // Deduplicate vertex indices in O(N) so indexed meshes (e.g. MK7 288-vert / 96-tri skybox
+    // clears) evaluate EvalPicaVS once per unique vertex without large stack arrays.
+    constexpr u32 kHashSize = 1024u;
+    std::array<u32, kHashSize> h_key{};
+    std::array<u16, kHashSize> h_val{};
+    h_val.fill(0xFFFFu);
+    std::array<u32, kMaxCoverageVerts> unique_indices{};
+    u32 unique_count = 0u;
+
+    auto register_idx = [&](u32 k, u32 idx) noexcept {
+        u32 slot = (idx * 2654435761u) & (kHashSize - 1u);
+        while (h_val[slot] != 0xFFFFu && h_key[slot] != idx) {
+            slot = (slot + 1u) & (kHashSize - 1u);
+        }
+        if (h_val[slot] == 0xFFFFu) {
+            h_key[slot] = idx;
+            h_val[slot] = static_cast<u16>(unique_count);
+            unique_indices[unique_count++] = idx;
+        }
+        vert_to_unique[k] = h_val[slot];
+    };
+
     if (is_indexed) {
         const bool index_u8 = (regs.pipeline.index_array.format == 0);
         const PAddr idx_addr = base_address + regs.pipeline.index_array.offset;
@@ -3508,26 +3662,31 @@ bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
         for (u32 k = 0; k < num_vertices; ++k) {
             if (index_u8) {
                 if (static_cast<std::size_t>(k) >= raw_size) return false;
-                v_indices[k] = static_cast<u32>(raw_idx[k]);
+                register_idx(k, static_cast<u32>(raw_idx[k]));
             } else {
                 const std::size_t off = static_cast<std::size_t>(k) * sizeof(u16);
                 if (off + sizeof(u16) > raw_size) return false;
                 u16 rv = 0;
                 std::memcpy(&rv, raw_idx + off, sizeof(u16));
-                v_indices[k] = static_cast<u32>(rv);
+                register_idx(k, static_cast<u32>(rv));
             }
         }
     } else {
         for (u32 k = 0; k < num_vertices; ++k) {
-            v_indices[k] = vertex_info.vs_input_index_min + k;
+            register_idx(k, vertex_info.vs_input_index_min + k);
         }
     }
 
-    std::array<std::array<Vec4f, 16>, kMaxSmallDrawVerts> v_inputs{};
-    for (u32 k = 0; k < num_vertices; ++k) {
-        v_inputs[k].fill(MakeVec4(0.0f, 0.0f, 0.0f, 1.0f));
-    }
-
+    struct AttrSrc {
+        const u8* data{nullptr};
+        std::size_t span_size{0};
+        u32 byte_count{0};
+        u32 src_off{0};
+        u32 size{0};
+        u32 elem_bytes{0};
+        PipelineRegs::VertexAttributeFormat fmt{};
+    };
+    std::array<AttrSrc, 16> attr_srcs{};
     std::array<bool, 16> reg_loaded{};
     for (std::size_t li = 0; li < std::size(vtx_attrs.attribute_loaders); ++li) {
         const auto& loader = vtx_attrs.attribute_loaders[li];
@@ -3555,51 +3714,23 @@ bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
             const u32 reg = regs.vs.GetRegisterForAttribute(attr_idx);
             if (reg < 16u && size <= 4u) {
                 if (!raw_loader) return false;
-                const auto fmt = vtx_attrs.GetFormat(attr_idx);
-                for (u32 k = 0; k < num_vertices; ++k) {
-                    const std::size_t off =
-                        static_cast<std::size_t>(v_indices[k]) * loader.byte_count + src_off;
-                    if (off + static_cast<std::size_t>(size) * elem_bytes > raw_loader_size) {
-                        return false;
-                    }
-                    Vec4f val = MakeVec4(0.0f, 0.0f, 0.0f, 1.0f);
-                    for (u32 c = 0; c < size; ++c) {
-                        const u8* p = raw_loader + off + static_cast<std::size_t>(c) * elem_bytes;
-                        switch (fmt) {
-                        case PipelineRegs::VertexAttributeFormat::BYTE: {
-                            s8 sv = 0;
-                            std::memcpy(&sv, p, sizeof(sv));
-                            val[c] = static_cast<f32>(sv);
-                            break;
-                        }
-                        case PipelineRegs::VertexAttributeFormat::UBYTE:
-                            val[c] = static_cast<f32>(*p);
-                            break;
-                        case PipelineRegs::VertexAttributeFormat::SHORT: {
-                            s16 sv = 0;
-                            std::memcpy(&sv, p, sizeof(sv));
-                            val[c] = static_cast<f32>(sv);
-                            break;
-                        }
-                        case PipelineRegs::VertexAttributeFormat::FLOAT: {
-                            f32 fv = 0.0f;
-                            std::memcpy(&fv, p, sizeof(fv));
-                            val[c] = fv;
-                            break;
-                        }
-                        default:
-                            return false;
-                        }
-                    }
-                    if (!EvalFinite(val)) return false;
-                    v_inputs[k][reg] = val;
-                }
+                attr_srcs[reg] = AttrSrc{
+                    .data = raw_loader,
+                    .span_size = raw_loader_size,
+                    .byte_count = loader.byte_count,
+                    .src_off = src_off,
+                    .size = size,
+                    .elem_bytes = elem_bytes,
+                    .fmt = vtx_attrs.GetFormat(attr_idx),
+                };
                 reg_loaded[reg] = true;
             }
             src_off += attr_stride;
         }
     }
 
+    std::array<Vec4f, 16> base_v_in{};
+    base_v_in.fill(MakeVec4(0.0f, 0.0f, 0.0f, 1.0f));
     for (u32 i = 0; i < 16u; ++i) {
         if (vtx_attrs.IsDefaultAttribute(i)) {
             const u32 reg = regs.vs.GetRegisterForAttribute(i);
@@ -3608,9 +3739,7 @@ bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
                 const Vec4f val = MakeVec4(def.x.ToFloat32(), def.y.ToFloat32(),
                                            def.z.ToFloat32(), def.w.ToFloat32());
                 if (!EvalFinite(val)) return false;
-                for (u32 k = 0; k < num_vertices; ++k) {
-                    v_inputs[k][reg] = val;
-                }
+                base_v_in[reg] = val;
             }
         }
     }
@@ -3636,9 +3765,52 @@ bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
         return 1.0f;
     };
 
-    for (u32 k = 0; k < num_vertices; ++k) {
+    out_unique_count = unique_count;
+    for (u32 u = 0; u < unique_count; ++u) {
+        std::array<Vec4f, 16> v_in = base_v_in;
+        const std::size_t vidx = static_cast<std::size_t>(unique_indices[u]);
+        for (u32 reg = 0; reg < 16u; ++reg) {
+            if (!reg_loaded[reg]) continue;
+            const auto& src = attr_srcs[reg];
+            const std::size_t off = vidx * src.byte_count + src.src_off;
+            if (off + static_cast<std::size_t>(src.size) * src.elem_bytes > src.span_size) {
+                return false;
+            }
+            Vec4f val = MakeVec4(0.0f, 0.0f, 0.0f, 1.0f);
+            for (u32 c = 0; c < src.size; ++c) {
+                const u8* p = src.data + off + static_cast<std::size_t>(c) * src.elem_bytes;
+                switch (src.fmt) {
+                case PipelineRegs::VertexAttributeFormat::BYTE: {
+                    s8 sv = 0;
+                    std::memcpy(&sv, p, sizeof(sv));
+                    val[c] = static_cast<f32>(sv);
+                    break;
+                }
+                case PipelineRegs::VertexAttributeFormat::UBYTE:
+                    val[c] = static_cast<f32>(*p);
+                    break;
+                case PipelineRegs::VertexAttributeFormat::SHORT: {
+                    s16 sv = 0;
+                    std::memcpy(&sv, p, sizeof(sv));
+                    val[c] = static_cast<f32>(sv);
+                    break;
+                }
+                case PipelineRegs::VertexAttributeFormat::FLOAT: {
+                    f32 fv = 0.0f;
+                    std::memcpy(&fv, p, sizeof(fv));
+                    val[c] = fv;
+                    break;
+                }
+                default:
+                    return false;
+                }
+            }
+            if (!EvalFinite(val)) return false;
+            v_in[reg] = val;
+        }
+
         std::array<Vec4f, 16> vs_out{};
-        if (!EvalPicaVS(code, swizzles, vs_cfg.state.main_offset, raw_pica, v_inputs[k], vs_out)) {
+        if (!EvalPicaVS(code, swizzles, vs_cfg.state.main_offset, raw_pica, v_in, vs_out)) {
             return false;
         }
         std::array<Vec4f, 16> reg_out{};
@@ -3649,7 +3821,7 @@ bool RasterizerMetal::ReadAndEvalSmallDrawVS(bool is_indexed, u32 num_vertices,
                 reg_out[mapped] = vs_out[i];
             }
         }
-        if (!on_vertex(k, reg_out, read_sem, semantic_maps, active_out_count)) {
+        if (!on_unique_vertex(u, reg_out, read_sem, semantic_maps, active_out_count)) {
             return false;
         }
     }
@@ -3664,8 +3836,10 @@ bool RasterizerMetal::ResolveSmallDrawPrimaryColorAlpha(bool is_indexed, u8& out
     }
     u8 lo = 255u;
     u8 hi = 0u;
-    const bool ok = ReadAndEvalSmallDrawVS(
-        is_indexed, num_vertices,
+    std::array<u16, kMaxCoverageVerts> vert_to_unique{};
+    u32 unique_count = 0u;
+    const bool ok = ReadAndEvalDrawVS(
+        is_indexed, num_vertices, kMaxSmallDrawVerts, vert_to_unique, unique_count,
         [&](u32, const std::array<Vec4f, 16>& reg_out, auto&& read_sem, const auto&,
             u32) noexcept -> bool {
             using Sem = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
@@ -3712,13 +3886,15 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
     const bool is_list_like =
         (topo == TriangleTopology::List ||
          (topo == TriangleTopology::Shader && regs.pipeline.use_gs == PipelineRegs::UseGS::No));
+    const u32 max_verts = (out_tex0_id != nullptr) ? kMaxSmallDrawVerts : kMaxCoverageVerts;
+    const u32 max_strip_fan = (out_tex0_id != nullptr) ? 18u : 130u;
     const bool valid_list_or_shader =
-        is_list_like && num_vertices >= 3u && num_vertices <= kMaxSmallDrawVerts &&
+        is_list_like && num_vertices >= 3u && num_vertices <= max_verts &&
         (num_vertices % 3u) == 0u;
     const bool valid_strip =
-        (topo == TriangleTopology::Strip && num_vertices >= 4u && num_vertices <= 18u);
+        (topo == TriangleTopology::Strip && num_vertices >= 4u && num_vertices <= max_strip_fan);
     const bool valid_fan =
-        (topo == TriangleTopology::Fan && num_vertices >= 3u && num_vertices <= 18u);
+        (topo == TriangleTopology::Fan && num_vertices >= 3u && num_vertices <= max_strip_fan);
     if (!valid_list_or_shader && !valid_strip && !valid_fan) {
         return false;
     }
@@ -3737,17 +3913,24 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
     RawVSUniformData raw_vs{};
     std::memcpy(&raw_vs, &vs_data, sizeof(raw_vs));
 
-    std::array<Pt2f, kMaxSmallDrawVerts> pts{};
-    std::array<f32, kMaxSmallDrawVerts> z_vals{};
-    std::array<std::array<f32, 4>, kMaxSmallDrawVerts> c_vals{};
+    struct EvalVtx {
+        Vec4f clip_pos{};
+        Pt2f screen_pt{};
+        f32 z_clamped{1.0f};
+        std::array<f32, 4> color{1.0f, 1.0f, 1.0f, 1.0f};
+    };
+    std::array<EvalVtx, kMaxCoverageVerts> u_verts{};
+    std::array<u16, kMaxCoverageVerts> vert_to_unique{};
+    u32 unique_count = 0u;
+    bool all_simple_valid = true;
     bool id_ok = (out_tex0_id != nullptr && out_tex0_id->tex_w > 0.0f && out_tex0_id->tex_h > 0.0f);
     f32 w0 = 0.0f;
     bool color_mapped = true;
     bool color_checked = false;
 
-    const bool eval_ok = ReadAndEvalSmallDrawVS(
-        is_indexed, num_vertices,
-        [&](u32 k, const std::array<Vec4f, 16>& reg_out, auto&& read_sem,
+    const bool eval_ok = ReadAndEvalDrawVS(
+        is_indexed, num_vertices, max_verts, vert_to_unique, unique_count,
+        [&](u32 u, const std::array<Vec4f, 16>& reg_out, auto&& read_sem,
             const auto& semantic_maps, u32 active_out_count) noexcept -> bool {
             using Sem = Pica::RasterizerRegs::VSOutputAttributes::Semantic;
             if (out_clear && !color_checked) {
@@ -3765,45 +3948,63 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                                      read_sem(reg_out, Sem::POSITION_Y),
                                      read_sem(reg_out, Sem::POSITION_Z),
                                      read_sem(reg_out, Sem::POSITION_W));
-            if (!EvalFinite(vtx_pos) || vtx_pos[3] <= 1e-6f) {
+            if (!EvalFinite(vtx_pos)) {
                 return false;
             }
-            const f32 raw_ndc_z = vtx_pos[2] / vtx_pos[3];
-            if (raw_ndc_z > 0.0f && raw_ndc_z < 0.000001f) {
-                vtx_pos[2] = 0.0f;
+            if (std::fabs(vtx_pos[3]) > 1e-6f) {
+                const f32 raw_ndc_z = vtx_pos[2] / vtx_pos[3];
+                if (raw_ndc_z > 0.0f && raw_ndc_z < 0.000001f) {
+                    vtx_pos[2] = 0.0f;
+                }
+                if (raw_ndc_z < -1.0f && raw_ndc_z > -1.00001f) {
+                    vtx_pos[2] = -vtx_pos[3];
+                }
             }
-            if (raw_ndc_z < -1.0f && raw_ndc_z > -1.00001f) {
-                vtx_pos[2] = -vtx_pos[3];
+            EvalVtx& ev = u_verts[u];
+            ev.clip_pos = vtx_pos;
+
+            bool simple = (vtx_pos[3] > 1e-6f);
+            f32 ndc_z = 0.0f;
+            if (simple) {
+                const f32 clip0 = -vtx_pos[2];
+                const f32 clip1 =
+                    raw_vs.enable_clip1
+                        ? (raw_vs.clip_coef[0] * vtx_pos[0] + raw_vs.clip_coef[1] * vtx_pos[1] +
+                           raw_vs.clip_coef[2] * vtx_pos[2] + raw_vs.clip_coef[3] * vtx_pos[3])
+                        : 0.0f;
+                const f32 clip2 = raw_vs.depth_map ? (vtx_pos[2] + vtx_pos[3]) : 1.0f;
+                if (clip0 < -1e-5f || clip1 < -1e-5f || clip2 < -1e-5f) {
+                    simple = false;
+                }
             }
-            const f32 clip0 = -vtx_pos[2];
-            const f32 clip1 =
-                raw_vs.enable_clip1
-                    ? (raw_vs.clip_coef[0] * vtx_pos[0] + raw_vs.clip_coef[1] * vtx_pos[1] +
-                       raw_vs.clip_coef[2] * vtx_pos[2] + raw_vs.clip_coef[3] * vtx_pos[3])
-                    : 0.0f;
-            const f32 clip2 = raw_vs.depth_map ? (vtx_pos[2] + vtx_pos[3]) : 1.0f;
-            if (clip0 < -1e-5f || clip1 < -1e-5f || clip2 < -1e-5f) {
-                return false;
+            if (simple) {
+                const f32 out_y = raw_vs.flip_viewport ? vtx_pos[1] : -vtx_pos[1];
+                const f32 out_z =
+                    raw_vs.depth_map
+                        ? (vtx_pos[2] * raw_vs.depth_scale + vtx_pos[3] * raw_vs.depth_offset)
+                        : -vtx_pos[2];
+                const f32 inv_w = 1.0f / vtx_pos[3];
+                const f32 ndc_x = vtx_pos[0] * inv_w;
+                const f32 ndc_y = out_y * inv_w;
+                ndc_z = out_z * inv_w;
+                if (!std::isfinite(ndc_x) || !std::isfinite(ndc_y) || !std::isfinite(ndc_z)) {
+                    simple = false;
+                } else if (!depth_clamp && (ndc_z < -1e-4f || ndc_z > 1.0f + 1e-4f)) {
+                    simple = false;
+                } else {
+                    ev.screen_pt = Pt2f{vp_x + (ndc_x * 0.5f + 0.5f) * vp_w,
+                                        vp_y + (0.5f - ndc_y * 0.5f) * vp_h};
+                    ev.z_clamped = std::clamp(ndc_z, 0.0f, 1.0f);
+                }
             }
-            const f32 out_y = raw_vs.flip_viewport ? vtx_pos[1] : -vtx_pos[1];
-            const f32 out_z =
-                raw_vs.depth_map
-                    ? (vtx_pos[2] * raw_vs.depth_scale + vtx_pos[3] * raw_vs.depth_offset)
-                    : -vtx_pos[2];
-            const f32 inv_w = 1.0f / vtx_pos[3];
-            const f32 ndc_x = vtx_pos[0] * inv_w;
-            const f32 ndc_y = out_y * inv_w;
-            const f32 ndc_z = out_z * inv_w;
-            if (!std::isfinite(ndc_x) || !std::isfinite(ndc_y) || !std::isfinite(ndc_z)) {
-                return false;
+            if (!simple) {
+                all_simple_valid = false;
+                if (out_tex0_id != nullptr) {
+                    return false;
+                }
             }
-            if (!depth_clamp && (ndc_z < -1e-4f || ndc_z > 1.0f + 1e-4f)) {
-                return false;
-            }
-            pts[k] = Pt2f{vp_x + (ndc_x * 0.5f + 0.5f) * vp_w,
-                          vp_y + (0.5f - ndc_y * 0.5f) * vp_h};
             if (id_ok) {
-                if (k == 0u) {
+                if (u == 0u) {
                     w0 = vtx_pos[3];
                 } else if (std::fabs(vtx_pos[3] - w0) > 1e-4f * w0) {
                     id_ok = false;
@@ -3812,32 +4013,29 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
                 const f32 tv = read_sem(reg_out, Sem::TEXCOORD0_V);
                 if (!std::isfinite(tu) || !std::isfinite(tv) || tu < -1e-4f || tu > 1.0001f ||
                     tv < -1e-4f || tv > 1.0001f ||
-                    std::fabs(tu * out_tex0_id->tex_w - pts[k].x) > 1e-2f ||
-                    std::fabs(tv * out_tex0_id->tex_h - pts[k].y) > 1e-2f) {
+                    std::fabs(tu * out_tex0_id->tex_w - ev.screen_pt.x) > 1e-2f ||
+                    std::fabs(tv * out_tex0_id->tex_h - ev.screen_pt.y) > 1e-2f) {
                     id_ok = false;
                 }
             }
-            if (out_clear) {
-                z_vals[k] = std::clamp(ndc_z, 0.0f, 1.0f);
-                if (color_mapped) {
-                    const std::array<f32, 4> vc{
-                        read_sem(reg_out, Sem::COLOR_R),
-                        read_sem(reg_out, Sem::COLOR_G),
-                        read_sem(reg_out, Sem::COLOR_B),
-                        read_sem(reg_out, Sem::COLOR_A),
-                    };
-                    if (EvalFinite(vc)) {
-                        for (int c = 0; c < 4; ++c) {
-                            c_vals[k][c] = std::min(std::fabs(vc[c]), 1.0f);
-                        }
-                    } else {
-                        color_mapped = false;
+            if (out_clear && simple && color_mapped) {
+                const std::array<f32, 4> vc{
+                    read_sem(reg_out, Sem::COLOR_R),
+                    read_sem(reg_out, Sem::COLOR_G),
+                    read_sem(reg_out, Sem::COLOR_B),
+                    read_sem(reg_out, Sem::COLOR_A),
+                };
+                if (EvalFinite(vc)) {
+                    for (int c = 0; c < 4; ++c) {
+                        ev.color[c] = std::min(std::fabs(vc[c]), 1.0f);
                     }
+                } else {
+                    color_mapped = false;
                 }
             }
             return true;
         });
-    if (!eval_ok) {
+    if (!eval_ok || unique_count == 0u) {
         return false;
     }
 
@@ -3849,10 +4047,15 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
         if (!out_clear) {
             return;
         }
+        if (!all_simple_valid) {
+            out_clear->uniform_z = false;
+            out_clear->uniform_primary_color = false;
+            return;
+        }
         bool uz = true;
-        const f32 z0 = z_vals[0];
-        for (u32 k = 1u; k < num_vertices; ++k) {
-            if (std::fabs(z_vals[k] - z0) > 1e-6f) {
+        const f32 z0 = u_verts[0].z_clamped;
+        for (u32 u = 1u; u < unique_count; ++u) {
+            if (std::fabs(u_verts[u].z_clamped - z0) > 1e-6f) {
                 uz = false;
                 break;
             }
@@ -3862,9 +4065,9 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
 
         bool uc = color_mapped;
         if (uc) {
-            for (u32 k = 1u; k < num_vertices; ++k) {
+            for (u32 u = 1u; u < unique_count; ++u) {
                 for (int c = 0; c < 4; ++c) {
-                    if (std::fabs(c_vals[k][c] - c_vals[0][c]) > 1e-4f) {
+                    if (std::fabs(u_verts[u].color[c] - u_verts[0].color[c]) > 1e-4f) {
                         uc = false;
                         break;
                     }
@@ -3874,7 +4077,7 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
         }
         out_clear->uniform_primary_color = uc;
         if (uc) {
-            out_clear->primary_color = c_vals[0];
+            out_clear->primary_color = u_verts[0].color;
         }
     };
 
@@ -3884,44 +4087,28 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
     const MTLWinding front_face =
         PicaToMTL::FrontFace(pipeline_info.state.rasterization.cull_mode);
 
-    constexpr u32 kMaxTris = 16u;
-    std::array<std::array<Pt2f, 3>, kMaxTris> tris{};
-    u32 tri_count = 0u;
-    if (valid_list_or_shader) {
-        const u32 n = num_vertices / 3u;
-        for (u32 t = 0u; t < n && tri_count < kMaxTris; ++t) {
-            const auto& a = pts[t * 3u];
-            const auto& b = pts[t * 3u + 1u];
-            const auto& c = pts[t * 3u + 2u];
-            if (TriSurvivesCulling(a, b, c, cull_mode, front_face)) {
-                tris[tri_count++] = {a, b, c};
-            }
-        }
-    } else if (valid_strip) {
-        const u32 n = num_vertices - 2u;
-        for (u32 t = 0u; t < n && tri_count < kMaxTris; ++t) {
-            const auto& a = (t & 1u) ? pts[t + 1u] : pts[t];
-            const auto& b = (t & 1u) ? pts[t] : pts[t + 1u];
-            const auto& c = pts[t + 2u];
-            if (TriSurvivesCulling(a, b, c, cull_mode, front_face)) {
-                tris[tri_count++] = {a, b, c};
-            }
-        }
-    } else {
-        const u32 n = num_vertices - 2u;
-        for (u32 t = 0u; t < n && tri_count < kMaxTris; ++t) {
-            const auto& a = pts[0];
-            const auto& b = pts[t + 1u];
-            const auto& c = pts[t + 2u];
-            if (TriSurvivesCulling(a, b, c, cull_mode, front_face)) {
-                tris[tri_count++] = {a, b, c};
-            }
-        }
-    }
-
-    if (tri_count == 0u) {
+    const u32 raw_tri_count =
+        valid_list_or_shader ? (num_vertices / 3u) : (num_vertices - 2u);
+    constexpr u32 kMaxCoverageTris = 176u;
+    if (raw_tri_count == 0u || raw_tri_count > kMaxCoverageTris) {
         return false;
     }
+
+    auto get_tri_u = [&](u32 t, u32& ua, u32& ub, u32& uc) noexcept {
+        if (valid_list_or_shader) {
+            ua = vert_to_unique[t * 3u];
+            ub = vert_to_unique[t * 3u + 1u];
+            uc = vert_to_unique[t * 3u + 2u];
+        } else if (valid_strip) {
+            ua = vert_to_unique[(t & 1u) ? (t + 1u) : t];
+            ub = vert_to_unique[(t & 1u) ? t : (t + 1u)];
+            uc = vert_to_unique[t + 2u];
+        } else {
+            ua = vert_to_unique[0];
+            ub = vert_to_unique[t + 1u];
+            uc = vert_to_unique[t + 2u];
+        }
+    };
 
     const f32 fw = static_cast<f32>(req_w);
     const f32 fh = static_cast<f32>(req_h);
@@ -3934,19 +4121,35 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
     const f32 bx1 = fw - inset_x;
     const f32 by0 = inset_y;
     const f32 by1 = fh - inset_y;
-    if (tri_count == 1u) {
-        const std::array<Pt2f, 4> corners{Pt2f{bx0, by0}, Pt2f{bx1, by0}, Pt2f{bx1, by1},
-                                          Pt2f{bx0, by1}};
-        for (const auto& c : corners) {
-            if (!PointInConvexPoly(tris[0].data(), 3u, c, kCovEps)) {
-                return false;
+
+    // Fast path for standard 1- or 2-triangle fullscreen quads with all vertices inside frustum.
+    if (all_simple_valid && raw_tri_count <= 2u) {
+        std::array<std::array<Pt2f, 3>, 2> tris{};
+        u32 tri_count = 0u;
+        for (u32 t = 0u; t < raw_tri_count; ++t) {
+            u32 ua = 0u, ub = 0u, uc = 0u;
+            get_tri_u(t, ua, ub, uc);
+            const Pt2f& a = u_verts[ua].screen_pt;
+            const Pt2f& b = u_verts[ub].screen_pt;
+            const Pt2f& c = u_verts[uc].screen_pt;
+            if (TriSurvivesCulling(a, b, c, cull_mode, front_face)) {
+                tris[tri_count++] = {a, b, c};
             }
         }
-        fill_clear_info();
-        return true;
-    }
-
-    if (tri_count == 2u) {
+        if (tri_count == 0u) {
+            return false;
+        }
+        if (tri_count == 1u) {
+            const std::array<Pt2f, 4> corners{Pt2f{bx0, by0}, Pt2f{bx1, by0}, Pt2f{bx1, by1},
+                                              Pt2f{bx0, by1}};
+            for (const auto& c : corners) {
+                if (!PointInConvexPoly(tris[0].data(), 3u, c, kCovEps)) {
+                    return false;
+                }
+            }
+            fill_clear_info();
+            return true;
+        }
         if (!TwoTrisCoverSubRect(tris[0], tris[1], bx0, by0, bx1, by1, kCovEps)) {
             return false;
         }
@@ -3954,176 +4157,292 @@ bool RasterizerMetal::EvaluateFullscreenQuadCoverage(bool is_indexed, u32 req_w,
         return true;
     }
 
-    // General multi-triangle / multi-quad clear coverage (e.g., MK7 5-strip cache-aligned clear).
-    struct AARect {
-        f32 x0{0.0f};
-        f32 y0{0.0f};
-        f32 x1{0.0f};
-        f32 y1{0.0f};
+    // General multi-triangle / 3D skybox coverage (e.g., MK7 288-vert / 96-tri Pass-0 clear/skybox
+    // mesh): clip each triangle in homogeneous 4D PICA/Metal clip space, project, cull, clip to
+    // [bx0..bx1]x[by0..by1], and prove 100% coverage via exact convex polygon subtraction.
+    struct ClipPolyEntry {
+        Poly2D poly{};
+        f32 min_x{0.0f};
+        f32 max_x{0.0f};
+        f32 min_y{0.0f};
+        f32 max_y{0.0f};
     };
-    std::array<bool, kMaxTris> paired{};
-    std::array<AARect, kMaxTris> rects{};
-    u32 rect_count = 0u;
-    std::array<u32, kMaxTris> unpaired{};
-    u32 unpaired_count = 0u;
+    std::array<ClipPolyEntry, kMaxCoverageTris> polys{};
+    u32 poly_count = 0u;
+    f64 total_poly_area = 0.0;
 
-    auto pair_to_aa_rect = [](const std::array<Pt2f, 3>& t0, const std::array<Pt2f, 3>& t1,
-                              AARect& out_r) noexcept -> bool {
-        for (int i0 = 0; i0 < 3; ++i0) {
-            for (int j0 = i0 + 1; j0 < 3; ++j0) {
-                const int k0 = 3 - i0 - j0;
-                for (int i1 = 0; i1 < 3; ++i1) {
-                    for (int j1 = 0; j1 < 3; ++j1) {
-                        if (i1 == j1) continue;
-                        const int k1 = 3 - i1 - j1;
-                        if (SamePt(t0[i0], t1[i1], kCovEps) && SamePt(t0[j0], t1[j1], kCovEps)) {
-                            const Pt2f& a = t0[i0];
-                            const Pt2f& b = t0[j0];
-                            const Pt2f& c = t0[k0];
-                            const Pt2f& d = t1[k1];
-                            if (EdgeCross(a, b, c) * EdgeCross(a, b, d) >= -1e-3f) {
-                                continue;
-                            }
-                            const f32 min_x = std::min({a.x, b.x, c.x, d.x});
-                            const f32 max_x = std::max({a.x, b.x, c.x, d.x});
-                            const f32 min_y = std::min({a.y, b.y, c.y, d.y});
-                            const f32 max_y = std::max({a.y, b.y, c.y, d.y});
-                            if (max_x <= min_x + kCovEps || max_y <= min_y + kCovEps) {
-                                continue;
-                            }
-                            const std::array<Pt2f, 4> quad{a, b, c, d};
-                            bool aa = true;
-                            for (const auto& p : quad) {
-                                const bool x_edge = (std::fabs(p.x - min_x) <= kCovEps) ||
-                                                    (std::fabs(p.x - max_x) <= kCovEps);
-                                const bool y_edge = (std::fabs(p.y - min_y) <= kCovEps) ||
-                                                    (std::fabs(p.y - max_y) <= kCovEps);
-                                if (!x_edge || !y_edge) {
-                                    aa = false;
-                                    break;
-                                }
-                            }
-                            if (aa) {
-                                out_r = AARect{min_x, min_y, max_x, max_y};
-                                return true;
-                            }
+    auto clip_and_add_tri = [&](u32 ua, u32 ub, u32 uc) noexcept -> bool {
+        Poly2D screen_poly{};
+        if (all_simple_valid) {
+            const Pt2f& a = u_verts[ua].screen_pt;
+            const Pt2f& b = u_verts[ub].screen_pt;
+            const Pt2f& c = u_verts[uc].screen_pt;
+            if (!TriSurvivesCulling(a, b, c, cull_mode, front_face)) {
+                return true;
+            }
+            const f32 area2 = EdgeCross(a, b, c);
+            if (area2 > 0.0f) {
+                screen_poly.pts[0] = a;
+                screen_poly.pts[1] = b;
+                screen_poly.pts[2] = c;
+            } else {
+                screen_poly.pts[0] = a;
+                screen_poly.pts[1] = c;
+                screen_poly.pts[2] = b;
+            }
+            screen_poly.count = 3u;
+        } else {
+            std::array<Vec4f, 16> buf_a{};
+            std::array<Vec4f, 16> buf_b{};
+            buf_a[0] = u_verts[ua].clip_pos;
+            buf_a[1] = u_verts[ub].clip_pos;
+            buf_a[2] = u_verts[uc].clip_pos;
+            u32 n = 3u;
+            n = ClipPoly4D(buf_a.data(), n, buf_b.data(), 16u,
+                           [](const Vec4f& v) noexcept { return v[3] - 1e-5f; });
+            if (n < 3u) return true;
+            n = ClipPoly4D(buf_b.data(), n, buf_a.data(), 16u,
+                           [](const Vec4f& v) noexcept { return -v[2] + 1e-5f * v[3]; });
+            if (n < 3u) return true;
+            if (raw_vs.enable_clip1) {
+                n = ClipPoly4D(buf_a.data(), n, buf_b.data(), 16u, [&](const Vec4f& v) noexcept {
+                    return raw_vs.clip_coef[0] * v[0] + raw_vs.clip_coef[1] * v[1] +
+                           raw_vs.clip_coef[2] * v[2] + raw_vs.clip_coef[3] * v[3] +
+                           1e-5f * v[3];
+                });
+                if (n < 3u) return true;
+                std::copy_n(buf_b.data(), n, buf_a.data());
+            }
+            if (raw_vs.depth_map) {
+                n = ClipPoly4D(buf_a.data(), n, buf_b.data(), 16u,
+                               [](const Vec4f& v) noexcept { return v[2] + v[3] + 1e-5f * v[3]; });
+                if (n < 3u) return true;
+                std::copy_n(buf_b.data(), n, buf_a.data());
+            }
+            n = ClipPoly4D(buf_a.data(), n, buf_b.data(), 16u,
+                           [](const Vec4f& v) noexcept { return v[0] + v[3]; });
+            if (n < 3u) return true;
+            n = ClipPoly4D(buf_b.data(), n, buf_a.data(), 16u,
+                           [](const Vec4f& v) noexcept { return v[3] - v[0]; });
+            if (n < 3u) return true;
+            const f32 y_sign = raw_vs.flip_viewport ? 1.0f : -1.0f;
+            n = ClipPoly4D(buf_a.data(), n, buf_b.data(), 16u,
+                           [y_sign](const Vec4f& v) noexcept { return y_sign * v[1] + v[3]; });
+            if (n < 3u) return true;
+            n = ClipPoly4D(buf_b.data(), n, buf_a.data(), 16u,
+                           [y_sign](const Vec4f& v) noexcept { return v[3] - y_sign * v[1]; });
+            if (n < 3u) return true;
+            if (!depth_clamp) {
+                if (raw_vs.depth_map) {
+                    n = ClipPoly4D(buf_a.data(), n, buf_b.data(), 16u,
+                                   [&](const Vec4f& v) noexcept {
+                                       return v[2] * raw_vs.depth_scale +
+                                              v[3] * (raw_vs.depth_offset + 1e-4f);
+                                   });
+                    if (n < 3u) return true;
+                    n = ClipPoly4D(buf_b.data(), n, buf_a.data(), 16u,
+                                   [&](const Vec4f& v) noexcept {
+                                       return v[3] * (1.0f + 1e-4f - raw_vs.depth_offset) -
+                                              v[2] * raw_vs.depth_scale;
+                                   });
+                    if (n < 3u) return true;
+                } else {
+                    n = ClipPoly4D(buf_a.data(), n, buf_b.data(), 16u,
+                                   [](const Vec4f& v) noexcept { return -v[2] + 1e-4f * v[3]; });
+                    if (n < 3u) return true;
+                    n = ClipPoly4D(buf_b.data(), n, buf_a.data(), 16u,
+                                   [](const Vec4f& v) noexcept {
+                                       return v[3] * (1.0f + 1e-4f) + v[2];
+                                   });
+                    if (n < 3u) return true;
+                }
+            }
+            if (n > screen_poly.pts.size()) {
+                return false;
+            }
+            for (u32 i = 0u; i < n; ++i) {
+                const Vec4f& p = buf_a[i];
+                if (p[3] <= 1e-6f) return false;
+                const f32 inv_w = 1.0f / p[3];
+                const f32 ndc_x = p[0] * inv_w;
+                const f32 ndc_y = (y_sign * p[1]) * inv_w;
+                if (!std::isfinite(ndc_x) || !std::isfinite(ndc_y)) return false;
+                screen_poly.pts[i] = Pt2f{vp_x + (ndc_x * 0.5f + 0.5f) * vp_w,
+                                          vp_y + (0.5f - ndc_y * 0.5f) * vp_h};
+            }
+            screen_poly.count = static_cast<u8>(n);
+            const f32 area2 = PolySignedArea2(screen_poly.pts.data(), screen_poly.count);
+            if (std::fabs(area2) <= 1e-3f) {
+                return true;
+            }
+            if (cull_mode != MTLCullModeNone) {
+                const bool is_front =
+                    (front_face == MTLWindingClockwise) ? (area2 > 0.0f) : (area2 < 0.0f);
+                const bool survives = (cull_mode == MTLCullModeBack) ? is_front : !is_front;
+                if (!survives) {
+                    return true;
+                }
+            }
+            if (area2 < 0.0f) {
+                std::reverse(screen_poly.pts.data(), screen_poly.pts.data() + screen_poly.count);
+            }
+        }
+
+        bool overflow = false;
+        Poly2D clipped = ClipPoly2DToRect(screen_poly, bx0, by0, bx1, by1, overflow);
+        if (overflow) {
+            return false;
+        }
+        if (clipped.count < 3u) {
+            return true;
+        }
+        const f32 clipped_area2 = PolySignedArea2(clipped.pts.data(), clipped.count);
+        if (clipped_area2 <= 0.5f) {
+            return true;
+        }
+        if (poly_count >= kMaxCoverageTris) {
+            return false;
+        }
+        ClipPolyEntry& e = polys[poly_count++];
+        e.poly = clipped;
+        e.min_x = e.max_x = clipped.pts[0].x;
+        e.min_y = e.max_y = clipped.pts[0].y;
+        for (u32 i = 1u; i < clipped.count; ++i) {
+            e.min_x = std::min(e.min_x, clipped.pts[i].x);
+            e.max_x = std::max(e.max_x, clipped.pts[i].x);
+            e.min_y = std::min(e.min_y, clipped.pts[i].y);
+            e.max_y = std::max(e.max_y, clipped.pts[i].y);
+        }
+        total_poly_area += 0.5 * static_cast<f64>(clipped_area2);
+        return true;
+    };
+
+    for (u32 t = 0u; t < raw_tri_count; ++t) {
+        u32 ua = 0u, ub = 0u, uc = 0u;
+        get_tri_u(t, ua, ub, uc);
+        if (!clip_and_add_tri(ua, ub, uc)) {
+            return false;
+        }
+    }
+
+    if (poly_count == 0u) {
+        return false;
+    }
+    const f64 target_area = static_cast<f64>(bx1 - bx0) * static_cast<f64>(by1 - by0);
+    if (total_poly_area < target_area * 0.999) {
+        return false;
+    }
+
+    // Partition [bx0..bx1]x[by0..by1] into cells and subtract every overlapping convex polygon.
+    // Every cell's uncovered polygon list must become strictly empty to return true.
+    constexpr f32 kEdgeGapEps = 0.08f; // < 0.1 px: absorbs f24 shared-edge ULP, catches >= 1 px holes
+    constexpr u32 kMaxUncovered = 48u;
+    const u32 grid_x = (poly_count > 16u) ? 4u : 2u;
+    const u32 grid_y = (poly_count > 16u) ? 8u : 2u;
+    const f32 cell_w = (bx1 - bx0) / static_cast<f32>(grid_x);
+    const f32 cell_h = (by1 - by0) / static_cast<f32>(grid_y);
+
+    std::array<Poly2D, kMaxUncovered> uncov_a{};
+    std::array<Poly2D, kMaxUncovered> uncov_b{};
+    std::array<u16, kMaxCoverageTris> cell_polys{};
+
+    for (u32 gx = 0u; gx < grid_x; ++gx) {
+        const f32 cx0 = bx0 + static_cast<f32>(gx) * cell_w;
+        const f32 cx1 = (gx + 1u == grid_x) ? bx1 : (bx0 + static_cast<f32>(gx + 1u) * cell_w);
+        for (u32 gy = 0u; gy < grid_y; ++gy) {
+            const f32 cy0 = by0 + static_cast<f32>(gy) * cell_h;
+            const f32 cy1 = (gy + 1u == grid_y) ? by1 : (by0 + static_cast<f32>(gy + 1u) * cell_h);
+
+            u32 cp_count = 0u;
+            bool cell_covered = false;
+            const std::array<Pt2f, 4> corners{Pt2f{cx0, cy0}, Pt2f{cx1, cy0}, Pt2f{cx1, cy1},
+                                              Pt2f{cx0, cy1}};
+            for (u32 pi = 0u; pi < poly_count; ++pi) {
+                const auto& pe = polys[pi];
+                if (pe.max_x < cx0 - kCovEps || pe.min_x > cx1 + kCovEps ||
+                    pe.max_y < cy0 - kCovEps || pe.min_y > cy1 + kCovEps) {
+                    continue;
+                }
+                if (pe.min_x <= cx0 + kCovEps && pe.max_x >= cx1 - kCovEps &&
+                    pe.min_y <= cy0 + kCovEps && pe.max_y >= cy1 - kCovEps) {
+                    bool all4 = true;
+                    for (const auto& c : corners) {
+                        if (!PointInConvexPoly(pe.poly.pts.data(), pe.poly.count, c, kCovEps)) {
+                            all4 = false;
+                            break;
                         }
                     }
-                }
-            }
-        }
-        return false;
-    };
-
-    for (u32 i = 0u; i < tri_count; ++i) {
-        if (paired[i]) continue;
-        bool matched = false;
-        for (u32 j = i + 1u; j < tri_count; ++j) {
-            if (paired[j]) continue;
-            AARect r{};
-            if (pair_to_aa_rect(tris[i], tris[j], r)) {
-                paired[i] = true;
-                paired[j] = true;
-                matched = true;
-                r.x0 = std::clamp(r.x0, bx0, bx1);
-                r.x1 = std::clamp(r.x1, bx0, bx1);
-                r.y0 = std::clamp(r.y0, by0, by1);
-                r.y1 = std::clamp(r.y1, by0, by1);
-                if (r.x1 > r.x0 + kCovEps && r.y1 > r.y0 + kCovEps && rect_count < kMaxTris) {
-                    rects[rect_count++] = r;
-                }
-                break;
-            }
-        }
-        if (!matched) {
-            unpaired[unpaired_count++] = i;
-        }
-    }
-
-    constexpr u32 kMaxCoords = 64u;
-    std::array<f32, kMaxCoords> xs{};
-    std::array<f32, kMaxCoords> ys{};
-    u32 nx = 0u;
-    u32 ny = 0u;
-    xs[nx++] = bx0;
-    xs[nx++] = bx1;
-    ys[ny++] = by0;
-    ys[ny++] = by1;
-    for (u32 r = 0u; r < rect_count; ++r) {
-        if (nx + 2u <= kMaxCoords) {
-            xs[nx++] = rects[r].x0;
-            xs[nx++] = rects[r].x1;
-        }
-        if (ny + 2u <= kMaxCoords) {
-            ys[ny++] = rects[r].y0;
-            ys[ny++] = rects[r].y1;
-        }
-    }
-    for (u32 u = 0u; u < unpaired_count; ++u) {
-        for (const auto& p : tris[unpaired[u]]) {
-            if (nx < kMaxCoords) {
-                xs[nx++] = std::clamp(p.x, bx0, bx1);
-            }
-            if (ny < kMaxCoords) {
-                ys[ny++] = std::clamp(p.y, by0, by1);
-            }
-        }
-    }
-    auto sort_dedup = [](f32* arr, u32& count) noexcept {
-        std::sort(arr, arr + count);
-        u32 out = 0u;
-        for (u32 i = 0u; i < count; ++i) {
-            if (out == 0u || arr[i] - arr[out - 1u] > kCovEps) {
-                arr[out++] = arr[i];
-            }
-        }
-        count = out;
-    };
-    sort_dedup(xs.data(), nx);
-    sort_dedup(ys.data(), ny);
-
-    for (u32 ix = 0u; ix + 1u < nx; ++ix) {
-        const f32 x0 = xs[ix];
-        const f32 x1 = xs[ix + 1u];
-        if (x1 <= x0 + kCovEps) continue;
-        for (u32 iy = 0u; iy + 1u < ny; ++iy) {
-            const f32 y0 = ys[iy];
-            const f32 y1 = ys[iy + 1u];
-            if (y1 <= y0 + kCovEps) continue;
-            bool covered = false;
-            for (u32 r = 0u; r < rect_count; ++r) {
-                if (rects[r].x0 <= x0 + kCovEps && rects[r].x1 >= x1 - kCovEps &&
-                    rects[r].y0 <= y0 + kCovEps && rects[r].y1 >= y1 - kCovEps) {
-                    covered = true;
-                    break;
-                }
-            }
-            if (!covered) {
-                const std::array<Pt2f, 4> corners{Pt2f{x0, y0}, Pt2f{x1, y0}, Pt2f{x1, y1},
-                                                  Pt2f{x0, y1}};
-                for (u32 u = 0u; u < unpaired_count; ++u) {
-                    const auto& tri = tris[unpaired[u]];
-                    if (PointInConvexPoly(tri.data(), 3u, corners[0], kCovEps) &&
-                        PointInConvexPoly(tri.data(), 3u, corners[1], kCovEps) &&
-                        PointInConvexPoly(tri.data(), 3u, corners[2], kCovEps) &&
-                        PointInConvexPoly(tri.data(), 3u, corners[3], kCovEps)) {
-                        covered = true;
+                    if (all4) {
+                        cell_covered = true;
                         break;
                     }
                 }
+                cell_polys[cp_count++] = static_cast<u16>(pi);
             }
-            if (!covered) {
-                for (u32 u1 = 0u; u1 < unpaired_count && !covered; ++u1) {
-                    for (u32 u2 = u1 + 1u; u2 < unpaired_count; ++u2) {
-                        if (TwoTrisCoverSubRect(tris[unpaired[u1]], tris[unpaired[u2]],
-                                                x0, y0, x1, y1, kCovEps)) {
-                            covered = true;
+            if (cell_covered) {
+                continue;
+            }
+            if (cp_count == 0u) {
+                return false;
+            }
+
+            Poly2D* cur_list = uncov_a.data();
+            Poly2D* next_list = uncov_b.data();
+            u32 cur_count = 1u;
+            cur_list[0].count = 4u;
+            cur_list[0].pts[0] = corners[0];
+            cur_list[0].pts[1] = corners[1];
+            cur_list[0].pts[2] = corners[2];
+            cur_list[0].pts[3] = corners[3];
+
+            for (u32 ci = 0u; ci < cp_count && cur_count > 0u; ++ci) {
+                const Poly2D& clip_p = polys[cell_polys[ci]].poly;
+                u32 next_count = 0u;
+                for (u32 ui = 0u; ui < cur_count; ++ui) {
+                    Poly2D rem = cur_list[ui];
+                    for (u32 ei = 0u; ei < clip_p.count && rem.count >= 3u; ++ei) {
+                        const Pt2f& e0 = clip_p.pts[ei];
+                        const Pt2f& e1 = clip_p.pts[(ei + 1u) % clip_p.count];
+                        const f32 dx = e1.x - e0.x;
+                        const f32 dy = e1.y - e0.y;
+                        const f32 len = std::hypot(dx, dy);
+                        if (len <= 1e-4f) {
+                            continue;
+                        }
+                        const f32 inv_len = 1.0f / len;
+                        const f32 nx = -dy * inv_len;
+                        const f32 ny = dx * inv_len;
+                        const f32 c_in = -(nx * e0.x + ny * e0.y);
+
+                        bool ov_out = false;
+                        const Poly2D outside =
+                            ClipPoly2D(rem, -nx, -ny, -c_in - kEdgeGapEps, ov_out);
+                        if (ov_out) {
+                            return false;
+                        }
+                        if (outside.count >= 3u &&
+                            PolySignedArea2(outside.pts.data(), outside.count) > 0.5f) {
+                            if (next_count >= kMaxUncovered) {
+                                return false;
+                            }
+                            next_list[next_count++] = outside;
+                        }
+
+                        bool ov_in = false;
+                        rem = ClipPoly2D(rem, nx, ny, c_in + kEdgeGapEps, ov_in);
+                        if (ov_in) {
+                            return false;
+                        }
+                        if (rem.count < 3u || PolySignedArea2(rem.pts.data(), rem.count) <= 0.5f) {
+                            rem.count = 0u;
                             break;
                         }
                     }
                 }
+                std::swap(cur_list, next_list);
+                cur_count = next_count;
             }
-            if (!covered) {
+            if (cur_count > 0u) {
                 return false;
             }
         }
