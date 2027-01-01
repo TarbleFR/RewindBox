@@ -2745,7 +2745,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     NSMutableArray<RBDesmumeMetalMenuRow*>* gfxRows = [NSMutableArray array];
     const BOOL presetOn = [self isRewindBoxPresetEnabled];
     [gfxRows addObject:[RBDesmumeMetalMenuRow
-        rowWithTitle:DMMLoc(self.localeTag, @"RewindBox Préréglages", @"RewindBox Presets")
+        rowWithTitle:DMMLoc(self.localeTag, @"RewindBox Préréglages (expérimental)", @"RewindBox Presets (experimental)")
               detail:(presetOn ? DMMLoc(self.localeTag, @"Activé", @"On")
                                : DMMLoc(self.localeTag, @"Désactivé", @"Off"))
          destructive:NO handler:^{
