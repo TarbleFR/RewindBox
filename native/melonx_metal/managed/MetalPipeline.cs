@@ -775,7 +775,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     internal void ResetFrameCompileBudget()
     {
-        _frameCriticalHoldBudgetMs = _renderer.HasEnteredGameplay ? 16.0 : 80.0;
+        // Keep a generous 80 ms per-frame hold budget during boot/title setup, but cap gameplay
+        // bounded holds to 4 ms (<= 24% of a 60 FPS frame vs 16 ms = 96%) so warm/in-flight
+        // compiles still land without blowing frame pacing on cold 25-80 ms MTLCompilerService misses.
+        _frameCriticalHoldBudgetMs = _renderer.HasEnteredGameplay ? 4.0 : 80.0;
         _frameAsyncGraceBudgetMs = 2.0;
     }
 
@@ -2572,6 +2575,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
                     RecordAsyncHeld(heldReason, count);
+                    if (remMs >= 2)
+                    {
+                        FlushPendingGpuWorkBeforeBlockingCompile();
+                    }
                     long ht0 = Stopwatch.GetTimestamp();
                     bool ok = _program.TryWaitNativeReady(remMs);
                     double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
@@ -2619,6 +2626,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 int remMs = _frameCriticalHoldBudgetMs > 0.5
                     ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
                     : 0;
+                if (remMs >= 2)
+                {
+                    FlushPendingGpuWorkBeforeBlockingCompile();
+                }
                 long vst0 = Stopwatch.GetTimestamp();
                 vsHandle = _program.GetVertexShaderForState(
                     _topology,
@@ -2734,7 +2745,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         }
                         else if (useBoundedHold && _program.IsAsyncCompileEnabled)
                         {
-                            if (_program.AreDemandWorkersSaturated && !psoRunning)
+                            if (_program.TryGetArchivedGraphicsPipelineFast(in desc, in psoKey, out pso))
+                            {
+                            }
+                            else if (_program.AreDemandWorkersSaturated && !psoRunning)
                             {
                                 pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, 0);
                                 if (pso == 0)
@@ -2748,6 +2762,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                                     ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
                                     : 0;
                                 RecordAsyncHeld(heldReason, count);
+                                bool wasRenderPassActive = _renderPassActive;
+                                bool flushedBeforePso = remMs >= 2 && attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
                                 long pt0 = Stopwatch.GetTimestamp();
                                 pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, remMs);
                                 double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
@@ -2758,6 +2774,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                                 else if (pElapsedMs > 0.1)
                                 {
                                     _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
+                                }
+                                if (flushedBeforePso && wasRenderPassActive && pso != 0)
+                                {
+                                    exactKeyOverride = psoKey;
+                                    exactPsoOverride = pso;
+                                    continue;
                                 }
                             }
                         }
@@ -3131,6 +3153,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
                     RecordAsyncHeld(heldReason);
+                    if (remMs >= 2)
+                    {
+                        FlushPendingGpuWorkBeforeBlockingCompile();
+                    }
                     long ht0 = Stopwatch.GetTimestamp();
                     bool ok = _program.TryWaitNativeReady(remMs);
                     double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
@@ -3178,6 +3204,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 int remMs = _frameCriticalHoldBudgetMs > 0.5
                     ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
                     : 0;
+                if (remMs >= 2)
+                {
+                    FlushPendingGpuWorkBeforeBlockingCompile();
+                }
                 long vst0 = Stopwatch.GetTimestamp();
                 vsHandle = _program.GetVertexShaderForState(
                     _topology,
@@ -3278,7 +3308,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         }
                         else if (useBoundedHold && _program.IsAsyncCompileEnabled)
                         {
-                            if (_program.AreDemandWorkersSaturated && !psoRunning)
+                            if (_program.TryGetArchivedGraphicsPipelineFast(in desc, in key, out pso))
+                            {
+                            }
+                            else if (_program.AreDemandWorkersSaturated && !psoRunning)
                             {
                                 pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, 0);
                                 if (pso == 0)
@@ -3292,6 +3325,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                                     ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
                                     : 0;
                                 RecordAsyncHeld(heldReason);
+                                bool wasRenderPassActive = _renderPassActive;
+                                bool flushedBeforePso = remMs >= 2 && attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
                                 long pt0 = Stopwatch.GetTimestamp();
                                 pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, remMs);
                                 double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
@@ -3302,6 +3337,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                                 else if (pElapsedMs > 0.1)
                                 {
                                     _frameCriticalHoldBudgetMs = Math.Max(0.0, _frameCriticalHoldBudgetMs - pElapsedMs);
+                                }
+                                if (flushedBeforePso && wasRenderPassActive && pso != 0)
+                                {
+                                    exactKeyOverride = key;
+                                    exactPsoOverride = pso;
+                                    continue;
                                 }
                             }
                         }
