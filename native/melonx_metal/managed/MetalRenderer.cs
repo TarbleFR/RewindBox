@@ -669,6 +669,7 @@ internal sealed class MetalRenderer : IRenderer
         bool hasAgedUnflushedQueries = _counterPool.HasAgedUnflushedQueries(Stopwatch.Frequency / 125L);
         bool flushNow = strict;
         byte flushMode = flushNow ? (byte)1 : (byte)0;
+        bool deferComputeWriteSync = false;
         if (strict && _pipeline.IsRenderPassActive && !_pipeline.HasPendingReadbackCopy && !hasAgedUnflushedQueries)
         {
             long lastCommit = _pipeline.LastCommitTicks;
@@ -700,15 +701,20 @@ internal sealed class MetalRenderer : IRenderer
         }
         else if (!strict && !_pipeline.IsRenderPassActive)
         {
-            // Commit true DMA texture-to-buffer readback copies and runtime-writable
-            // Compute+StorageWrite immediately before the next 3D pass queues behind them
-            // (eliminating 5-15 ms guest CPU waits on SSBU skinning/collision SSBOs when
-            // back-to-back WaitForIdle syncs fall inside 0.5 ms); keep decoupled non-strict
-            // CopyBuffer pacing at 2 ms using its own timestamp.
-            if (_pipeline.HasPendingReadbackCopy || _pipeline.HasPendingComputeWrite)
+            // Commit true DMA texture-to-buffer readback copies immediately. Coalesce non-strict
+            // WaitForIdle syncs after Compute+StorageWrite until either a guest thread waits
+            // (rbx_metal_sync_wait commits immediately when !hasRenderEnc) or the next 3D render
+            // pass begins (BeginRenderPassInternal flushes once before 3D draws queue behind
+            // compute output), cutting redundant 6+ m4c/f mid-compute commits while keeping the
+            // Metal 4 compute encoder open for in-pass buffer shadowing.
+            if (_pipeline.HasPendingReadbackCopy)
             {
                 flushNow = true;
                 flushMode = 1;
+            }
+            else if (_pipeline.HasPendingComputeWrite)
+            {
+                deferComputeWriteSync = true;
             }
             else if (_pipeline.HasPendingBufferCopy)
             {
@@ -740,6 +746,10 @@ internal sealed class MetalRenderer : IRenderer
         else
         {
             _pipeline.MarkPendingUnsignaledSync();
+            if (deferComputeWriteSync)
+            {
+                _pipeline.MarkPendingComputeWriteSync();
+            }
         }
         if (_counterPool.HasPending)
         {

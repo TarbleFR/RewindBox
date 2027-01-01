@@ -32,6 +32,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool _renderPassActive;
     private bool _hasPendingReadbackCopy;
     private bool _hasPendingComputeWrite;
+    private bool _hasPendingComputeWriteSync;
     private bool _hasPendingUnsignaledSync;
     private int _urgentFlushOnPassEnd;
     private bool _hasPendingBufferCopy;
@@ -856,6 +857,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     internal bool IsRenderPassActive => Volatile.Read(ref _renderPassActive);
     internal bool HasPendingReadbackCopy => Volatile.Read(ref _hasPendingReadbackCopy);
     internal bool HasPendingComputeWrite => Volatile.Read(ref _hasPendingComputeWrite);
+    internal void MarkPendingComputeWriteSync() => Volatile.Write(ref _hasPendingComputeWriteSync, true);
     internal void MarkPendingUnsignaledSync() => Volatile.Write(ref _hasPendingUnsignaledSync, true);
     internal void MarkUrgentFlushOnPassEnd() => Volatile.Write(ref _urgentFlushOnPassEnd, 1);
     internal bool HasPendingBufferCopy => Volatile.Read(ref _hasPendingBufferCopy);
@@ -884,6 +886,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         Volatile.Write(ref _renderPassActive, false);
         Volatile.Write(ref _hasPendingReadbackCopy, false);
         Volatile.Write(ref _hasPendingComputeWrite, false);
+        Volatile.Write(ref _hasPendingComputeWriteSync, false);
         Volatile.Write(ref _hasPendingUnsignaledSync, false);
         Volatile.Write(ref _urgentFlushOnPassEnd, 0);
         Volatile.Write(ref _hasPendingBufferCopy, false);
@@ -984,6 +987,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool FlushPendingGpuWorkBeforeBlockingCompile()
     {
         if (!_hasPendingComputeWrite &&
+            !_hasPendingComputeWriteSync &&
             !_hasPendingReadbackCopy &&
             !_hasPendingBufferCopy &&
             !_hasPendingUnsignaledSync &&
@@ -1487,6 +1491,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         pass.RenderWidth = maxW;
         pass.RenderHeight = maxH;
+
+        if (!_renderPassActive && Volatile.Read(ref _hasPendingComputeWriteSync))
+        {
+            // Flush coalesced non-strict Compute+StorageWrite syncs once right before the next 3D
+            // render pass opens so 3D draws never queue behind GPU compute skinning/collision output
+            // while avoiding redundant mid-compute Metal 4 commits on back-to-back WaitForIdle calls.
+            MetalRhiNative.CmdFlush(_device, waitCompleted: 0);
+            NotifyCommandBufferCommitted();
+        }
 
         if (MetalRhiNative.CmdBeginRenderPass(_device, ref pass) == (int)RbxMetalStatus.Ok)
         {
