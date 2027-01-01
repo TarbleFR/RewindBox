@@ -164,11 +164,11 @@ NSString* SystemButtonTitle(NSString* key) {
                                                                        table:nil];
 }
 
-// The guest's prompts (message boxes, keyboard) are presented on the window
-// that shows the render view, i.e. on top of the bridge's session; never on
-// the host controller, which is in no window (XeniaPresentGuestPrompt answers
-// a prompt it cannot show as cancelled: the title-screen sign-in of the first
-// booted run). Main thread.
+// The guest's prompts (message boxes via IOSWindowedAppContext::PromptMessageBoxUI,
+// and keyboard via PromptKeyboard) are presented on the window that shows the
+// render view, i.e. on top of the bridge's session; never on the unpresented
+// fallback controller (XeniaPresentGuestPrompt answers a prompt it cannot show
+// as cancelled). Main thread.
 UIViewController* PromptRoot() {
   UIWindow* window = g_view.window;
   if (!window) {
@@ -184,64 +184,6 @@ UIViewController* PromptRoot() {
     }
   }
   return window.rootViewController;
-}
-
-// IOSWindowedAppContext::PromptMessageBoxUI (windowed_app_context_ios.mm)
-// on PromptRoot(): the first Cancel/No/Back of several buttons gets the
-// cancel style, the guest's default is the preferred action, and an alert
-// that cannot be shown or is dismissed (B on a controller) is cancelled.
-bool PromptMessageBox(const std::string& title, const std::string& text,
-                      const std::vector<std::string>& buttons, uint32_t default_button,
-                      uint32_t* selected_out) {
-  NSMutableArray<NSString*>* names = [NSMutableArray array];
-  for (const auto& button : buttons) [names addObject:button.empty() ? @"OK" : ToNS(button)];
-  if (!names.count) [names addObject:@"OK"];
-  const uint32_t preferred = std::min<uint32_t>(default_button, uint32_t(names.count - 1));
-  if (selected_out) *selected_out = preferred;
-  // The answer cannot be waited for on main; the guest asks from a worker.
-  if ([NSThread isMainThread]) return false;
-  NSString* titleNS = ToNS(title);
-  NSString* textNS = ToNS(text);
-  dispatch_semaphore_t done = dispatch_semaphore_create(0);
-  __block uint32_t picked = preferred;
-  __block BOOL answered = NO;
-  dispatch_async(dispatch_get_main_queue(), ^{
-    UIAlertController* alert =
-        [UIAlertController alertControllerWithTitle:titleNS.length ? titleNS : nil
-                                            message:textNS.length ? textNS : nil
-                                     preferredStyle:UIAlertControllerStyleAlert];
-    BOOL hasCancel = NO;
-    for (NSUInteger index = 0; index < names.count; ++index) {
-      UIAlertActionStyle style = UIAlertActionStyleDefault;
-      if (!hasCancel && names.count > 1) {
-        for (NSString* cancel in @[ @"Cancel", @"No", @"Back" ]) {
-          if ([names[index] caseInsensitiveCompare:cancel] == NSOrderedSame) {
-            style = UIAlertActionStyleCancel;
-            hasCancel = YES;
-            break;
-          }
-        }
-      }
-      UIAlertAction* action = [UIAlertAction actionWithTitle:names[index]
-                                                       style:style
-                                                     handler:^(UIAlertAction*) {
-                                                       picked = uint32_t(index);
-                                                       answered = YES;
-                                                       dispatch_semaphore_signal(done);
-                                                     }];
-      [alert addAction:action];
-      if (index == preferred) alert.preferredAction = action;
-    }
-    XeniaAlertSetCancelHandler(alert, ^{
-      dispatch_semaphore_signal(done);
-    });
-    XeniaPresentGuestPrompt(PromptRoot(), alert, ^{
-      dispatch_semaphore_signal(done);
-    });
-  });
-  dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-  if (selected_out) *selected_out = picked;
-  return answered;
 }
 
 // The guest keyboard (XamShowKeyboardUI), as XeniOS's
@@ -541,7 +483,11 @@ bool InitializeOnMain(std::string* failure) {
     if (!g_host_controller) g_host_controller = [[UIViewController alloc] init];
     g_context = new xe::ui::IOSWindowedAppContext();
     g_context->set_metal_view(g_view);
-    g_context->set_view_controller(g_host_controller);
+    // IOSWindowedAppContext::PromptMessageBoxUI presents on view_controller_:
+    // use the app window's persistent root controller (PromptRoot()) so guest
+    // message boxes show over the session instead of failing on an unpresented
+    // fallback controller.
+    g_context->set_view_controller(PromptRoot() ?: g_host_controller);
     g_context->set_game_exited_callback([]() {
       SetTitleState(TitleState::kIdle);
       Emit("stopped", "");
@@ -554,7 +500,6 @@ bool InitializeOnMain(std::string* failure) {
     // The app-layer prompts of XeniaAppDelegate that a title can wait on.
     g_context->set_signin_ui_prompt_callback(
         [](uint32_t user_index, uint32_t /*users_needed*/) { return SignInProfile(user_index); });
-    g_context->set_message_box_prompt_callback(PromptMessageBox);
     g_context->set_keyboard_prompt_callback(PromptKeyboard);
     g_vibration_sink = ForwardVibration;
     InstallLifecycleObservers();
@@ -668,7 +613,7 @@ uint32_t JitState(void) {
   if (IOSJitMemory::NeedsAttachedTool()) state |= NEO_XENIA_JIT_NEEDS_TOOL;
   if (IOSJitMemory::ToolAttached()) state |= NEO_XENIA_JIT_TOOL_ATTACHED;
   if (xe_is_cs_debugged()) state |= NEO_XENIA_JIT_CS_DEBUGGED;
-  if (IOSJitMemory::PacksCode()) state |= NEO_XENIA_JIT_BROKER_PATH;
+  if (IOSJitMemory::NeedsToolPreparation()) state |= NEO_XENIA_JIT_BROKER_PATH;
   if (g_code_region_held.load(std::memory_order_acquire)) state |= NEO_XENIA_JIT_CODE_REGION_HELD;
   return state;
 }
@@ -693,7 +638,7 @@ int ValidateJit(char* error, size_t capacity) {
   }
   if (xe_check_jit_available()) return 1;
   Copy(error, capacity,
-       xe_ios_requires_debugger_broker()
+       (state & NEO_XENIA_JIT_BROKER_PATH)
            ? "JIT unavailable: no attached debugger broker (iOS 26 TXM)"
            : "JIT unavailable: the process is not CS_DEBUGGED");
   return 0;
@@ -725,6 +670,9 @@ int Boot(const char* absolute_path, uint32_t kind, uint32_t timeout_ms, char* er
   g_guest_frames.store(0, std::memory_order_relaxed);
   const std::string path(absolute_path);
   dispatch_async(dispatch_get_main_queue(), ^{
+    if (UIViewController* root = PromptRoot()) {
+      g_context->set_view_controller(root);
+    }
     g_context->LaunchGame(path);
   });
   std::unique_lock<std::mutex> lock(g_state_mutex);

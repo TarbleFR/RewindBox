@@ -34,8 +34,7 @@ PODSPEC = ROOT / 'packages/xenia_internal_bridge/ios/xenia_internal_bridge.podsp
 FACADE_SETS = {
     'set_metal_view', 'set_view_controller', 'set_game_exited_callback',
     'set_game_launch_failed_callback', 'set_game_stop_stuck_callback',
-    'set_signin_ui_prompt_callback', 'set_message_box_prompt_callback',
-    'set_keyboard_prompt_callback',
+    'set_signin_ui_prompt_callback', 'set_keyboard_prompt_callback',
 }
 # App-layer callbacks left unset, and why (an unset one answers its prompt as
 # cancelled at once, which is what the title gets from a declined dialog).
@@ -59,8 +58,8 @@ class FacadeTests(unittest.TestCase):
 
     def test_every_title_prompt_has_an_answer(self):
         for line in (
+            'g_context->set_view_controller(PromptRoot() ?: g_host_controller);',
             'g_context->set_signin_ui_prompt_callback(',
-            'g_context->set_message_box_prompt_callback(PromptMessageBox);',
             'g_context->set_keyboard_prompt_callback(PromptKeyboard);',
             'g_vibration_sink = ForwardVibration;',
             'InstallLifecycleObservers();',
@@ -83,12 +82,17 @@ class FacadeTests(unittest.TestCase):
         self.assertLess(launched.index('SignInProfileOnMain(0);'), launched.index('SetTitleState(TitleState::kRunning);'))
 
     def test_guest_prompts_are_shown_on_a_window(self):
-        for name in ('bool PromptMessageBox(', 'bool PromptKeyboard('):
-            body = self.core[self.core.index(name):]
-            body = body[:body.index('\n}\n')]
-            self.assertIn('XeniaPresentGuestPrompt(PromptRoot(), alert,', body)
-            self.assertNotIn('g_host_controller', body)
-            self.assertIn('dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);', body)
+        body = self.core[self.core.index('bool PromptKeyboard('):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('XeniaPresentGuestPrompt(PromptRoot(), alert,', body)
+        self.assertNotIn('g_host_controller', body)
+        self.assertIn('dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);', body)
+        # Upstream IOSWindowedAppContext::PromptMessageBoxUI presents on view_controller_:
+        # both initialization and boot bind it to PromptRoot() (the window's root VC).
+        self.assertIn('g_context->set_view_controller(PromptRoot() ?: g_host_controller);', self.init)
+        boot = self.core[self.core.index('int Boot('):]
+        boot = boot[:boot.index('\n}\n')]
+        self.assertIn('if (UIViewController* root = PromptRoot()) {\n      g_context->set_view_controller(root);\n    }', boot)
         root = self.core[self.core.index('UIViewController* PromptRoot() {'):]
         self.assertIn('g_view.window', root[:root.index('\n}\n')])
         stop = self.core[self.core.index('void RequestStop(void) {'):]

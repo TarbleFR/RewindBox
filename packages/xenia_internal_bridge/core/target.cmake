@@ -14,6 +14,7 @@ add_library(XeniaCore SHARED
   ${CMAKE_CURRENT_SOURCE_DIR}/game_title_db.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/game_identity.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/game_title.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/title_update_check.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/copy_patch_check.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/copy_patch_store.cc
   ${PROJECT_SOURCE_DIR}/src/xenia/ui/ios/gpu_lab/gpu_lab_ios.mm

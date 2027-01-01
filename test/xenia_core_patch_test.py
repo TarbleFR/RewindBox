@@ -226,11 +226,13 @@ def check_patch() -> None:
     roots = main_hunks.index('+  NeoXeniaApplyHostRoots();')
     if not setup < roots < main_hunks.index('std::filesystem::path content_root = cvars::content_root;'):
         fail('NeoXeniaApplyHostRoots must follow config::SetupConfig and precede the content root')
-    # Player 1 is signed in once the kernel exists and before the title runs.
+    # Player 1 is signed in once subsystems and profile services are ready and
+    # before the title runs (since XeniOS 2.4.12 SetProfileServicesReady(true)
+    # happens after SetupSubsystems for game launches).
     kernel = main_hunks.index('+    NeoXeniaNotifyKernelReady();')
-    if not main_hunks.index('XELOGI("iOS: Emulator setup complete");') < kernel < \
+    if not main_hunks.index('subsystems_ready_ = true;') < kernel < \
             main_hunks.index('+    NeoXeniaNotifyTitleLaunched();'):
-        fail('NeoXeniaNotifyKernelReady must follow the emulator setup and precede the title launch')
+        fail('NeoXeniaNotifyKernelReady must follow subsystems setup and precede the title launch')
     if 'include("${NEO_XENIA_ADAPTER_DIR}/core/target.cmake")' not in patch:
         fail('App.cmake does not include the RewindBox target')
     hooks = (CORE / 'neo_xenia_core_hooks.h').read_text()

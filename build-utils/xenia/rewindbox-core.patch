@@ -1,8 +1,8 @@
 diff --git a/cmake/ios/App.cmake b/cmake/ios/App.cmake
-index 6b558c0..65c419a 100644
+index 5a661f3..3252bd2 100644
 --- a/cmake/ios/App.cmake
 +++ b/cmake/ios/App.cmake
-@@ -335,3 +335,9 @@ else()
+@@ -329,3 +329,9 @@ else()
      VERBATIM)
  endif()
  xe_target_defaults(xenia-app)
@@ -13,13 +13,13 @@ index 6b558c0..65c419a 100644
 +  include("${NEO_XENIA_ADAPTER_DIR}/core/target.cmake")
 +endif()
 diff --git a/src/xenia/app/xenia_main_ios.mm b/src/xenia/app/xenia_main_ios.mm
-index fffee11..08591c8 100644
+index 60ab2e6..9ebcec2 100644
 --- a/src/xenia/app/xenia_main_ios.mm
 +++ b/src/xenia/app/xenia_main_ios.mm
-@@ -84,6 +84,11 @@
- #include "xenia/ui/presenter.h"
+@@ -85,6 +85,11 @@
  #include "xenia/ui/window.h"
  #include "xenia/ui/windowed_app.h"
+ #include "xenia/vfs/devices/xcontent_container_device.h"
 +#if XE_NEO_EMBEDDED_CORE
 +// RewindBox embedded Core: launch overrides, host input and app factory
 +// (packages/xenia_internal_bridge/core).
@@ -27,8 +27,8 @@ index fffee11..08591c8 100644
 +#endif
  
  // Graphics system.
- #include "xenia/gpu/metal/metal_compile_activity.h"
-@@ -920,6 +925,11 @@ bool EmulatorAppIOS::OnInitialize() {
+ #include "xenia/gpu/metal/metal_command_processor.h"
+@@ -927,6 +932,11 @@ bool EmulatorAppIOS::OnInitialize() {
    config::game_config_suffix = ".xenios.config.toml";
  #endif
    config::SetupConfig(storage_root);
@@ -40,7 +40,7 @@ index fffee11..08591c8 100644
  #if XE_ARCH_ARM64
    // The profile worker temporarily selects the null CPU. Remember the
    // configured interpreter independently of that worker's setup.
-@@ -938,9 +948,13 @@ bool EmulatorAppIOS::OnInitialize() {
+@@ -945,9 +955,13 @@ bool EmulatorAppIOS::OnInitialize() {
      [[NSUserDefaults standardUserDefaults] setBool:YES forKey:relay_key];
    }
  #endif
@@ -54,7 +54,7 @@ index fffee11..08591c8 100644
  
    std::filesystem::path content_root = cvars::content_root;
    if (content_root.empty()) {
-@@ -988,6 +1002,8 @@ bool EmulatorAppIOS::OnInitialize() {
+@@ -995,6 +1009,8 @@ bool EmulatorAppIOS::OnInitialize() {
        }
      }
      xe_ios_session_note_patches(bundled);
@@ -63,7 +63,7 @@ index fffee11..08591c8 100644
      std::map<std::pair<uint32_t, uint64_t>, std::vector<std::string>> unavailable;
      for (const auto& state : states) {
        if (state.status == patcher::PatchStatus::kNeedsUpdate && state.wanted &&
-@@ -1035,9 +1051,13 @@ bool EmulatorAppIOS::OnInitialize() {
+@@ -1042,9 +1058,13 @@ bool EmulatorAppIOS::OnInitialize() {
          [controller showStatusToast:message style:XeniaIOSStatusToastStyleInfo];
        });
      }
@@ -77,7 +77,7 @@ index fffee11..08591c8 100644
    // The crashed thread is halted for good, and with nothing on screen the game just looks stuck.
    emulator_->on_guest_crash.AddListener([this](const std::string_view crash) {
      @autoreleasepool {
-@@ -1049,6 +1069,7 @@ bool EmulatorAppIOS::OnInitialize() {
+@@ -1056,6 +1076,7 @@ bool EmulatorAppIOS::OnInitialize() {
        });
      }
    });
@@ -85,7 +85,7 @@ index fffee11..08591c8 100644
    emulator_->on_fill_aspect_changed.AddListener([this](double) {
      // The view's frame follows the ratio the title draws at.
      static_cast<ui::IOSWindowedAppContext&>(app_context()).NotifyGuestDisplayAspectRatioChanged();
-@@ -1196,6 +1217,7 @@ bool EmulatorAppIOS::OnInitialize() {
+@@ -1203,6 +1224,7 @@ bool EmulatorAppIOS::OnInitialize() {
      app_context().CallInUIThread([this]() {
        ApplyGuestDisplayRefreshCapToWindowFromUIThread(IsGuestDisplayRefreshCapped());
      });
@@ -93,7 +93,7 @@ index fffee11..08591c8 100644
      uint64_t jit_base = 0;
      uint64_t jit_size = 0;
      cpu::Processor* processor = emulator_->processor();
-@@ -1211,6 +1233,9 @@ bool EmulatorAppIOS::OnInitialize() {
+@@ -1218,6 +1240,9 @@ bool EmulatorAppIOS::OnInitialize() {
          [[[NSString alloc] initWithBytes:version.data()
                                    length:version.size()
                                  encoding:NSUTF8StringEncoding] autorelease]);
@@ -103,7 +103,7 @@ index fffee11..08591c8 100644
    });
  
    // Create the display window from the Metal view in the app context.
-@@ -1978,7 +2003,11 @@ bool EmulatorAppIOS::OnInitialize() {
+@@ -1971,7 +1996,11 @@ bool EmulatorAppIOS::OnInitialize() {
        profiles->Login(xuid, 0, true);
        return profiles->GetProfile(xuid) ? xuid : 0;
      };
@@ -115,7 +115,7 @@ index fffee11..08591c8 100644
    }
  
    // Profile files (.xeniosprofile) for the account screens: export, and import of one
-@@ -2921,6 +2950,11 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
+@@ -2916,6 +2945,11 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
      XELOGI("iOS: Loading game config for: {}", xe::strip_pii(xe::path_to_utf8(game_path)));
      config::LoadGameConfigForFile(game_path);
      ApplyDashboardSystemVersion(game_path);
@@ -127,18 +127,18 @@ index fffee11..08591c8 100644
      app_context().CallInUIThread([this]() {
        ApplyGuestDisplayRefreshCapToWindowFromUIThread(cvars::guest_display_refresh_cap);
      });
-@@ -3038,6 +3072,10 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
-     emulator_cpu_initialized_.store(require_cpu_backend, std::memory_order_release);
-     static_cast<ui::IOSWindowedAppContext&>(app_context()).SetProfileServicesReady(true);
-     XELOGI("iOS: Emulator setup complete");
+@@ -3080,6 +3114,10 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
+     }
+ 
+     subsystems_ready_ = true;
 +#if XE_NEO_EMBEDDED_CORE
 +    // RewindBox has no profile screen: player 1 is signed in before any title runs.
 +    NeoXeniaNotifyKernelReady();
 +#endif
+   }
  
-     if (!launched_with_game) {
-       app_context().CallInUIThread([this]() {
-@@ -3201,6 +3239,9 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
+   if (!game_path.empty()) {
+@@ -3190,6 +3228,9 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
      }
  
      XELOGI("iOS: Game launched successfully");
@@ -148,7 +148,7 @@ index fffee11..08591c8 100644
      // A shader wait that began before the GPU existed.
      ApplyCompileThreadBoost();
      if (g_graphics_is_metal.load(std::memory_order_acquire)) {
-@@ -3241,9 +3282,11 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
+@@ -3230,9 +3271,11 @@ void EmulatorAppIOS::EmulatorThread(const std::filesystem::path& game_path,
  }
  
  std::unique_ptr<apu::AudioSystem> EmulatorAppIOS::CreateAudioSystem(cpu::Processor* processor) {
@@ -160,7 +160,7 @@ index fffee11..08591c8 100644
    const std::string apu_name = cvars::apu;
    if (apu_name == "phase") {
      XELOGI("Audio backend: PHASE (spatial) selected via --apu/apu cvar");
-@@ -3280,6 +3323,11 @@ std::vector<std::unique_ptr<hid::InputDriver>> EmulatorAppIOS::CreateInputDriver
+@@ -3269,6 +3312,11 @@ std::vector<std::unique_ptr<hid::InputDriver>> EmulatorAppIOS::CreateInputDriver
      ui::Window* window) {
    std::vector<std::unique_ptr<hid::InputDriver>> drivers;
  
@@ -172,7 +172,7 @@ index fffee11..08591c8 100644
    auto touch_driver = xe::hid::touch::Create(window, kZOrderHidInput);
    if (touch_driver && XSUCCEEDED(touch_driver->Setup())) {
      drivers.emplace_back(std::move(touch_driver));
-@@ -3298,10 +3346,19 @@ std::vector<std::unique_ptr<hid::InputDriver>> EmulatorAppIOS::CreateInputDriver
+@@ -3287,10 +3335,19 @@ std::vector<std::unique_ptr<hid::InputDriver>> EmulatorAppIOS::CreateInputDriver
    if (drivers.empty()) {
      drivers.emplace_back(xe::hid::nop::Create(window, kZOrderHidInput));
    }
@@ -193,10 +193,10 @@ index fffee11..08591c8 100644
  XE_DEFINE_WINDOWED_APP(xenia, xe::app::EmulatorAppIOS::Create);
 +#endif
 diff --git a/src/xenia/ui/ios/CMakeLists.txt b/src/xenia/ui/ios/CMakeLists.txt
-index d74070d..3af6a01 100644
+index 6b5088b..d3b8fd5 100644
 --- a/src/xenia/ui/ios/CMakeLists.txt
 +++ b/src/xenia/ui/ios/CMakeLists.txt
-@@ -289,9 +289,15 @@ if(XE_IOS_CATALYST)
+@@ -275,9 +275,15 @@ if(XE_IOS_CATALYST)
  endif()
  
  # StateReporting (ios_state_reporting.mm) is new in iOS 27; the app runs on 26.
@@ -263,10 +263,10 @@ index 7c4ee63..d15d0bf 100644
 +#endif
  }
 diff --git a/src/xenia/ui/ios/shared/ios_alert_actions.mm b/src/xenia/ui/ios/shared/ios_alert_actions.mm
-index f3bccef..3e36f54 100644
+index 13851d7..a2b5a40 100644
 --- a/src/xenia/ui/ios/shared/ios_alert_actions.mm
 +++ b/src/xenia/ui/ios/shared/ios_alert_actions.mm
-@@ -236,6 +236,17 @@ void XeniaPresentMenuAsAlert(UIMenu* menu, NSString* title, UIViewController* pr
+@@ -235,6 +235,17 @@ void XeniaPresentMenuAsAlert(UIMenu* menu, NSString* title, UIViewController* pr
      if (current && action.enabled && !alert.preferredAction) {
        alert.preferredAction = action;
      }
@@ -284,7 +284,7 @@ index f3bccef..3e36f54 100644
      if (leaf.subtitle.length) {
        [details addObject:[NSString stringWithFormat:NSLocalizedString(
                                                          @"%@: %@",
-@@ -243,6 +254,7 @@ void XeniaPresentMenuAsAlert(UIMenu* menu, NSString* title, UIViewController* pr
+@@ -242,6 +253,7 @@ void XeniaPresentMenuAsAlert(UIMenu* menu, NSString* title, UIViewController* pr
                                                          @"alert's message"),
                                                      leaf.title, leaf.subtitle]];
      }
@@ -293,10 +293,10 @@ index f3bccef..3e36f54 100644
    if (details.count) {
      [lines addObject:[details componentsJoinedByString:@"\n"]];
 diff --git a/src/xenia/gpu/metal/metal_command_processor.cc b/src/xenia/gpu/metal/metal_command_processor.cc
-index bb46dcb..bb60e0b 100644
+index 1145c54..ae91599 100644
 --- a/src/xenia/gpu/metal/metal_command_processor.cc
 +++ b/src/xenia/gpu/metal/metal_command_processor.cc
-@@ -2071,10 +2071,15 @@ void MetalCommandProcessor::ShutdownContext() {
+@@ -1361,10 +1361,15 @@ void MetalCommandProcessor::ShutdownContext() {
    CommandProcessor::ShutdownContext();
  }
  
@@ -311,9 +311,9 @@ index bb46dcb..bb60e0b 100644
 +  if (NeoXeniaNotifyGuestSwap) NeoXeniaNotifyGuestSwap();
    EndZPDFrame();
    ProcessCompletedSubmissions();
-   LogFrameGpuWaits();
+ 
 diff --git a/src/xenia/cpu/backend/jit_memory_ios.cc b/src/xenia/cpu/backend/jit_memory_ios.cc
-index 0a405e3..0940b96 100644
+index 1d24048..fb7f9be 100644
 --- a/src/xenia/cpu/backend/jit_memory_ios.cc
 +++ b/src/xenia/cpu/backend/jit_memory_ios.cc
 @@ -40,6 +40,18 @@ namespace {
@@ -332,10 +332,10 @@ index 0a405e3..0940b96 100644
 +                                    : kExecuteRegionLimit;
 +}
 +#define kExecuteRegionLimit NeoExecuteRegionLimit()
- // The code region's size on iOS: CodeCacheBase::kGeneratedCodeSize, page
- // rounded (code_cache_base.h asserts that it fits).
+ // Holds the code region, or the interpreter's table, which is larger.
  constexpr size_t kExecuteRegionReserveSize =
-@@ -85,6 +97,23 @@ constexpr char kJitTurnedOffMessage[] =
+     IOSJitMemory::kExecuteRegionReserveSize;
+@@ -87,6 +99,23 @@ constexpr char kJitTurnedOffMessage[] =
  
  }  // namespace
  
