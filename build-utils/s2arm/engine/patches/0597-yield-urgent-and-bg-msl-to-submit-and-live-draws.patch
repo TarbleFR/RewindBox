@@ -1,0 +1,264 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index d499b10..3a0c3fa 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14866,6 +14866,26 @@ static int g_msl_bg_active;
+ static _Atomic unsigned g_msl_bg_waiters;
+ static _Thread_local int t_rb_msl_urgent;
+ static _Thread_local int t_rb_scene_msl_claimed;
++static _Thread_local int t_rb_msl_speculative;
++static _Thread_local int t_rb_live_obs_thread;
++static _Atomic int g_rb_urgent_msl_busy;
++static _Atomic unsigned g_rb_live_obs_shaders;
++static int rb_live_obs_priority_on(void);
++// RewindBox (patch 0597): prevent off-submit urgent_q and background rb_msl_bg_enter
++// compiles from competing with submit_q during g_fu_waiting > 0 (Seg 114 F676 2248 ms /
++// 9 compiles 11760 ms, F487 1200 ms / 71 compiles) and prevent speculative warm_task rows
++// from queuing ahead of live skipped draws (F980 1417 ms, F1503 1700 ms).
++// Opt-out: S2A_RB_URGENT_YIELD_SUBMIT=0.
++static int rb_urgent_yield_submit_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_URGENT_YIELD_SUBMIT");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ // RewindBox (patch 0431): align ShaderFlight/rb_flight_is_urgent strictly with
+ // whether the flight compiles with a USER_INTERACTIVE XPC voucher (submit thread,
+ // t_rb_msl_urgent=1, or USER_INTERACTIVE QoS), preventing non-hedged
+@@ -15037,9 +15057,14 @@ static int rb_msl_bg_enter(void) {
+         }
+         int front = atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_FRONT;
+         uint64_t now = bp_now();
+-        int yield = !front && fu_yield_on() &&
+-                    rb_fu_burst_active() &&
+-                    now < yield_deadline;
++        int active3d = atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30 &&
++            (rb_bulk_busy() ||
++             (rb_msl_active_cap_on() && atomic_load_explicit(&g_rb_gpu_active, memory_order_relaxed)));
++        int obs_yield = !front && active3d && !t_rb_live_obs_thread && rb_urgent_yield_submit_on() &&
++            ((rb_live_obs_priority_on() && atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0) ||
++             atomic_load_explicit(&g_rb_urgent_msl_busy, memory_order_relaxed) > 0);
++        int yield = !front && now < yield_deadline &&
++                    ((fu_yield_on() && rb_fu_burst_active()) || obs_yield);
+         int lim = rb_msl_bg_limit();
+         if (!yield && g_msl_bg_active < lim) {
+             g_msl_bg_active++;
+@@ -15823,6 +15848,45 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+     dispatch_block_t work = dispatch_block_create_with_qos_class(
+         DISPATCH_BLOCK_ENFORCE_QOS_CLASS, targetQos, 0, ^{
+             int rb_gtag = rb_gcd_tag_enter(effSubmit ? "sub.msl" : "urg.msl");
++            if (!effSubmit && rb_urgent_yield_submit_on() && rb_urgent_hol_bypass_on() && rb_flight_hedge_on()) {
++                if (cacheId) {
++                    os_unfair_lock_lock(&g_shader_lock);
++                    id<MTLLibrary> prehit = g_rb_msl_cache[cacheId];
++                    if (prehit) {
++                        if (outerF) __atomic_store_n(&outerF->queued, 0, __ATOMIC_RELEASE);
++                        if (libF) __atomic_store_n(&libF->queued, 0, __ATOMIC_RELEASE);
++                        os_unfair_lock_unlock(&g_shader_lock);
++#if !__has_feature(objc_arc)
++                        out = [prehit retain];
++#else
++                        out = prehit;
++#endif
++                        rb_gcd_tag_leave(rb_gtag);
++                        dispatch_semaphore_signal(done);
++                        return;
++                    }
++                    os_unfair_lock_unlock(&g_shader_lock);
++                }
++                if (atomic_load_explicit(&g_fu_waiting, memory_order_acquire) > 0 &&
++                    !(outerF && __atomic_load_n(&outerF->submit_waiters, __ATOMIC_ACQUIRE) > 0) &&
++                    !(libF && __atomic_load_n(&libF->submit_waiters, __ATOMIC_ACQUIRE) > 0)) {
++                    const uint64_t y_deadline = bp_now() + FU_YIELD_MAX_MS * 1000000ull;
++                    pthread_mutex_lock(&g_fu_mu);
++                    atomic_fetch_add_explicit(&g_fu_waiters, 1u, memory_order_relaxed);
++                    while (!dm_gfx_session_stopping() && !nvn_be_stopping() &&
++                           atomic_load_explicit(&g_fu_waiting, memory_order_acquire) > 0 &&
++                           !(outerF && __atomic_load_n(&outerF->submit_waiters, __ATOMIC_ACQUIRE) > 0) &&
++                           !(libF && __atomic_load_n(&libF->submit_waiters, __ATOMIC_ACQUIRE) > 0)) {
++                        uint64_t now = bp_now();
++                        if (now >= y_deadline) break;
++                        uint64_t wns = y_deadline - now;
++                        if (wns > 25000000ull) wns = 25000000ull;
++                        rb_cond_wait_for(&g_fu_cv, &g_fu_mu, wns);
++                    }
++                    atomic_fetch_sub_explicit(&g_fu_waiters, 1u, memory_order_relaxed);
++                    pthread_mutex_unlock(&g_fu_mu);
++                }
++            }
+             if (cacheId || (execFix && (outerF || libF))) {
+                 os_unfair_lock_lock(&g_shader_lock);
+                 id<MTLLibrary> hit = cacheId ? g_rb_msl_cache[cacheId] : nil;
+@@ -15851,6 +15915,7 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+                 if (outerF) __atomic_store_n(&outerF->queued, 0, __ATOMIC_RELEASE);
+                 if (libF) __atomic_store_n(&libF->queued, 0, __ATOMIC_RELEASE);
+             }
++            if (!effSubmit) atomic_fetch_add_explicit(&g_rb_urgent_msl_busy, 1, memory_order_acq_rel);
+             @autoreleasepool {
+                 NSError *e = nil;
+                 id<MTLLibrary> lib = s2a_mtl_source(device, src, options, &e);
+@@ -15862,6 +15927,11 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+                 outErr = e;
+ #endif
+             }
++            if (!effSubmit &&
++                atomic_fetch_sub_explicit(&g_rb_urgent_msl_busy, 1, memory_order_acq_rel) == 1 &&
++                atomic_load_explicit(&g_msl_bg_waiters, memory_order_relaxed) > 0) {
++                rb_msl_bg_wake();
++            }
+             if (execFix && (outerF || libF)) {
+                 os_unfair_lock_lock(&g_shader_lock);
+                 if (outerF) outerF->exec_builder = NULL;
+@@ -16472,6 +16542,8 @@ static uint64_t flight_wait_locked(ShaderFlight *flight) {
+     pthread_t exec_t = execFix ? flight->exec_builder : NULL;
+     pthread_override_t ov_exec = (exec_t && !pthread_equal(exec_t, self_t) && (!flight->builder || !pthread_equal(exec_t, flight->builder))) ? pthread_override_qos_class_start_np(exec_t, QOS_CLASS_USER_INTERACTIVE, 0) : NULL;
+     os_unfair_lock_unlock(&g_shader_lock);
++    if (sub && execFix && rb_urgent_yield_submit_on() && atomic_load_explicit(&g_fu_waiters, memory_order_relaxed) > 0)
++        rb_fu_wake();
+     uint64_t start = bp_now();
+     dispatch_group_wait(flight->done, DISPATCH_TIME_FOREVER);
+     uint64_t elapsed = bp_now() - start;
+@@ -16513,6 +16585,8 @@ static int flight_wait_grace_locked(ShaderFlight *flight, uint64_t grace_ns, uin
+     pthread_t exec_t = execFix ? flight->exec_builder : NULL;
+     pthread_override_t ov_exec = (exec_t && !pthread_equal(exec_t, self_t) && (!flight->builder || !pthread_equal(exec_t, flight->builder))) ? pthread_override_qos_class_start_np(exec_t, QOS_CLASS_USER_INTERACTIVE, 0) : NULL;
+     os_unfair_lock_unlock(&g_shader_lock);
++    if (sub && execFix && rb_urgent_yield_submit_on() && atomic_load_explicit(&g_fu_waiters, memory_order_relaxed) > 0)
++        rb_fu_wake();
+     uint64_t start = bp_now();
+     long timed_out = dispatch_group_wait(flight->done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)grace_ns));
+     uint64_t elapsed = bp_now() - start;
+@@ -16582,6 +16656,46 @@ static NvShader *rb_shader_load_depth(NSString *pc, int stage, int layer, int de
+         }
+     }
+     int bg_gated = !on_sub_thread() && !t_rb_msl_urgent;
++    if (!on_sub_thread() && !bg_gated && t_rb_msl_speculative && rb_urgent_yield_submit_on() &&
++        atomic_load_explicit(&g_wp_phase, memory_order_relaxed) != WARM_FRONT &&
++        (rb_fu_burst_active() ||
++         (rb_live_obs_priority_on() && atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0))) {
++        os_unfair_lock_unlock(&g_shader_lock);
++        const uint64_t y_deadline = bp_now() + FU_YIELD_MAX_MS * 1000000ull;
++        pthread_mutex_lock(&g_fu_mu);
++        atomic_fetch_add_explicit(&g_fu_waiters, 1u, memory_order_relaxed);
++        while (!dm_gfx_session_stopping() && !nvn_be_stopping() &&
++               (rb_fu_burst_active() ||
++                (rb_live_obs_priority_on() && atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0))) {
++            uint64_t now = bp_now();
++            if (now >= y_deadline) break;
++            uint64_t wns = y_deadline - now;
++            if (wns > 25000000ull) wns = 25000000ull;
++            rb_cond_wait_for(&g_fu_cv, &g_fu_mu, wns);
++        }
++        atomic_fetch_sub_explicit(&g_fu_waiters, 1u, memory_order_relaxed);
++        pthread_mutex_unlock(&g_fu_mu);
++        if (nvn_be_stopping() || dm_gfx_session_stopping()) return nil;
++        os_unfair_lock_lock(&g_shader_lock);
++        cached = g_shcache[identity];
++        if (cached) {
++            atomic_fetch_add_explicit(&g_shader_hits, 1, memory_order_relaxed);
++            os_unfair_lock_unlock(&g_shader_lock);
++            return cached;
++        }
++        flight = g_shader_flights[identity];
++        if (flight) {
++            if (hint) {
++                os_unfair_lock_unlock(&g_shader_lock);
++                return nil;
++            }
++            atomic_fetch_add_explicit(&g_shader_waits, 1, memory_order_relaxed);
++            uint64_t elapsed = flight_wait_locked(flight);
++            atomic_fetch_add_explicit(&g_shader_wait_ns, elapsed, memory_order_relaxed);
++            if (wait_ns) *wait_ns = elapsed;
++            return flight->shader;
++        }
++    }
+     if (bg_gated) {
+         os_unfair_lock_unlock(&g_shader_lock);
+         if (!rb_msl_bg_enter()) return nil;
+@@ -21971,7 +22085,6 @@ static _Atomic int g_rb_obs_msl_active;
+ // speculative warm_task() rows yield lane 1 and the single active-3D scene MSL slot
+ // to real on-screen skipped draws (Seg 110: 6,712 draws_skipped_shlib, F980 690.5 ms).
+ // Opt-out: S2A_RB_LIVE_OBS_PRIORITY=0.
+-static _Atomic unsigned g_rb_live_obs_shaders;
+ static int rb_live_obs_priority_on(void) {
+     static _Atomic int v = -1;
+     int r = atomic_load_explicit(&v, memory_order_relaxed);
+@@ -22059,13 +22172,15 @@ static int rb_observed_shader_load_ex(NSString *key, int stage, int depth, int o
+             // never fall into rb_msl_bg_enter() or bypass serial rb.urgent.msl (preserving 0491/0480).
+             int prev_urgent = t_rb_msl_urgent;
+             int prev_scene_claimed = t_rb_scene_msl_claimed;
++            int prev_live_thread = t_rb_live_obs_thread;
+             const int maxTh = rb_bind_serious_on() ? 2 : 1;
+             const int th = rb_cached_thermal();
+             int claimed = !prev_urgent && th <= maxTh &&
+                 !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) &&
+                 rb_claim_scene_msl();
+             int urgent_serial = rb_urgent_serial_fix_on() && !prev_urgent && !claimed &&
+-                th <= 1 && rb_obs_msl_qos_on();
++                th <= (count_live ? maxTh : 1) && rb_obs_msl_qos_on();
++            if (count_live) t_rb_live_obs_thread = 1;
+             if (claimed || urgent_serial) {
+                 t_rb_msl_urgent = 1;
+                 if (claimed) t_rb_scene_msl_claimed = 1;
+@@ -22078,6 +22193,7 @@ static int rb_observed_shader_load_ex(NSString *key, int stage, int depth, int o
+             } else if (built_flag && !nvn_be_stopping()) {
+                 sh_failed = YES;
+             }
++            t_rb_live_obs_thread = prev_live_thread;
+             if (claimed || urgent_serial) {
+                 t_rb_scene_msl_claimed = prev_scene_claimed;
+                 t_rb_msl_urgent = prev_urgent;
+@@ -22097,7 +22213,10 @@ static int rb_observed_shader_load_ex(NSString *key, int stage, int depth, int o
+         BOOL wake_spec = count_live &&
+             atomic_fetch_sub_explicit(&g_rb_live_obs_shaders, 1u, memory_order_acq_rel) == 1u;
+         os_unfair_lock_unlock(&g_shpre_mu);
+-        if (wake_spec) rb_spec_wake(&g_spec_gate);
++        if (wake_spec) {
++            rb_spec_wake(&g_spec_gate);
++            if (rb_urgent_yield_submit_on()) rb_fu_wake();
++        }
+     };
+     if (on_worker && rb_pacing_setting(&g_rb_urgent_continue,"S2A_RB_URGENT_CONTINUATION")) {
+         // The translation already occupies an observed slot. Complete its library
+@@ -22114,7 +22233,10 @@ static int rb_observed_shader_load_ex(NSString *key, int stage, int depth, int o
+             atomic_fetch_sub_explicit(&g_rb_live_obs_shaders, 1u, memory_order_acq_rel) == 1u;
+     }
+     os_unfair_lock_unlock(&g_shpre_mu);
+-    if (wake_spec) rb_spec_wake(&g_spec_gate);
++    if (wake_spec) {
++        rb_spec_wake(&g_spec_gate);
++        if (rb_urgent_yield_submit_on()) rb_fu_wake();
++    }
+     return accepted;
+ }
+ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_worker) {
+@@ -23380,17 +23502,23 @@ static void warm_task(WarmTask *t) {
+                 th <= maxTh &&
+                 !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) &&
+                 rb_claim_scene_msl();
+-            // RewindBox (patch 0592): route unclaimed promoted rows through serial rb.urgent.msl
+-            // instead of falling into rb_msl_bg_enter() + bypassing urgent_q (Seg 113 F603/F1981).
++            // RewindBox (patch 0592 / 0597): route unclaimed promoted rows through serial
++            // rb.urgent.msl only when neither live draws nor submit waits are active, and mark
++            // warm_task_local speculative so multi-stage rows yield before publishing flights.
+             int urgent_serial = rb_urgent_serial_fix_on() && rb_observed_promoted_fix_on() &&
+-                !prev_urgent && !claimed && th <= 1 && rb_obs_msl_qos_on();
++                !prev_urgent && !claimed &&
++                (!rb_urgent_yield_submit_on() || (!liveWaiting && !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed))) &&
++                th <= 1 && rb_obs_msl_qos_on();
+             if (claimed || urgent_serial) {
+                 t_rb_msl_urgent = 1;
+                 if (claimed) t_rb_scene_msl_claimed = 1;
+             }
++            int prev_spec = t_rb_msl_speculative;
++            t_rb_msl_speculative = 1;
+             rb_warm_context = YES;
+             g_rb_picked_hint = 0;
+             warm_task_local(t);  // Includes its stage libraries and variants.
++            t_rb_msl_speculative = prev_spec;
+             if (claimed || urgent_serial) {
+                 t_rb_scene_msl_claimed = prev_scene_claimed;
+                 t_rb_msl_urgent = prev_urgent;
