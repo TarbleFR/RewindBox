@@ -1,0 +1,165 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 3cbcf80..1e80085 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1446,9 +1446,55 @@ void nvn_be_pool_addressed(const void *mem, uint64_t size) {
+ // So a pool is not put into the residency set when created; it is put in, and the residency set committed on the spot, the first time the GPU gets its address through nvn_be_addr / mtl_gpu_addr -- these are the only two ways the GPU gets pool addresses,
+ // and committing on the spot is earlier than any command buffer commit that uses it. CPU-side reads of pool contents through nvn_be_addr trigger it too (conservative, never misses). Caller holds g_mu
+ static uint64_t g_gmem_rgen = 1;   // the raw pool table's residency generation (gmem_map rebuilds when it moves)
++// RewindBox (patch 0595): defer zero-copy MTLBuffer creation on non-split memory pools
++// until first GPU address/residency use (pool_res / gmem_scan / gmem_map). On Seg 114
++// (Fire Emblem F1800), 937/1679 pools were texture-only (res==0, ~3.5 GB) yet their
++// eager MTLBuffers pushed Metal currentAllocatedSize to 6551 MB > 5461 MB
++// recommendedMaxWorkingSetSize; up_tex_src() already reads g_pools[i].host directly.
++// Split far-alias views (view==1) stay eager to keep vm_remap lifetime tied to buf's
++// deallocator. Opt-out: S2A_RB_LAZY_POOL_BUF=0.
++static int rb_lazy_pool_buf_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_LAZY_POOL_BUF");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static id<MTLBuffer> rb_pool_make_buf(const void *mem, uint64_t size, uintptr_t ha, uintptr_t len, void (^unview)(void *, NSUInteger)) {
++    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)ha length:len options:MTLResourceStorageModeShared deallocator:unview];
++    // Pokémon Legends: Z-A: twice on the Mac a small pool's buffer was refused although its pages were one read-write VM region, both times while another heavy job (a shader compile,
++    // a second game instance) took the machine's memory; every run on an idle machine created all of them. Wiring the pages may fail under memory pressure: retry for up to about 2 s
++    for (int t = 0; !buf && t < 12; t++) {
++        usleep(10000u << (t < 4 ? t : 4));
++        buf = [g_dev newBufferWithBytesNoCopy:(void *)ha length:len options:MTLResourceStorageModeShared deallocator:unview];
++        if (buf) MLOG("【红】 memory pool %p+%#llx: the zero-copy buffer was refused, created at retry %d", mem, (unsigned long long)size, t + 1);
++    }
++    if (!buf) {   // say what the pages looked like: every VM region over the range, with its protection (an unmapped page in the range is the usual cause)
++        for (vm_address_t r = ha; r < ha + len; ) {
++            vm_size_t rs = 0; vm_region_basic_info_data_64_t vi; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
++            if (vm_region_64(mach_task_self(), &r, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&vi, &cnt, &obj) != KERN_SUCCESS) { MLOG("【红】   no VM region at or after %#llx", (unsigned long long)r); break; }
++            MLOG("【红】   VM region %#llx+%#llx protection %d (max %d)", (unsigned long long)r, (unsigned long long)rs, vi.protection, vi.max_protection);
++            r += rs;
++        }
++        MDIE("memory pool %p+%#llx: failed to create the zero-copy buffer over %#lx..%#lx", mem, (unsigned long long)size, (unsigned long)ha, (unsigned long)(ha + len));
++    }
++    return buf;
++}
++static void pool_ensure_buf_locked(int i) {   // caller holds g_mu
++    if (g_pools[i].buf) return;
++    uintptr_t pg = (uintptr_t)getpagesize(), a = g_pools[i].base, b = (g_pools[i].hi + pg - 1) & ~(pg - 1);
++    id<MTLBuffer> buf = rb_pool_make_buf(g_pools[i].key, (uint64_t)(g_pools[i].hi - g_pools[i].lo), g_pools[i].host, b - a, nil);
++    g_pools[i].buf = buf;
++    g_pools[i].gpu = buf.gpuAddress;
++    [g_keep addObject:buf];
++}
+ static void pool_res(int i) {
+     if (!g_pools[i].reg) { g_pools[i].reg = 1; if (g_pools[i].gslot) g_gmem_rgen++; }   // the raw pool table never takes it out (gmem_scan): bindings encoded with its address may be reused;
+                                                                                           //   a table that has its entry cold or tracked is rebuilt with it plainly usable
++    pool_ensure_buf_locked(i);
+     if (g_pools[i].res) return;
+     res_add(g_pools[i].buf); if (!rb_res_once_on()) res_commit(); g_pools[i].res = 1; g_pool_res_n++;   // RewindBox (patch 0072): committed before the command buffer that uses it
+ }
+@@ -1488,23 +1534,8 @@ static void nvn_be_pool_add_body(const void *mem, uint64_t size) {
+     int view = 0; uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1), ha = pool_host(a, b, &view);
+     void (^unview)(void *, NSUInteger) = view ? ^(void *p, NSUInteger n) { vm_deallocate(mach_task_self(), (vm_address_t)p, n); } : nil;   // a view of a split shadow goes with its buffer (pool_host)
+     if (ha != a) MLOG("memory pool %p+%#llx is in the far alias region: zero-copy buffer over its shadow %#lx", mem, (unsigned long long)size, (unsigned long)ha);
+-    id<MTLBuffer> buf = [g_dev newBufferWithBytesNoCopy:(void *)ha length:b - a options:MTLResourceStorageModeShared deallocator:unview];
+-    // Pokémon Legends: Z-A: twice on the Mac a small pool's buffer was refused although its pages were one read-write VM region, both times while another heavy job (a shader compile,
+-    // a second game instance) took the machine's memory; every run on an idle machine created all of them. Wiring the pages may fail under memory pressure: retry for up to about 2 s
+-    for (int t = 0; !buf && t < 12; t++) {
+-        usleep(10000u << (t < 4 ? t : 4));
+-        buf = [g_dev newBufferWithBytesNoCopy:(void *)ha length:b - a options:MTLResourceStorageModeShared deallocator:unview];
+-        if (buf) MLOG("【红】 memory pool %p+%#llx: the zero-copy buffer was refused, created at retry %d", mem, (unsigned long long)size, t + 1);
+-    }
+-    if (!buf) {   // say what the pages looked like: every VM region over the range, with its protection (an unmapped page in the range is the usual cause)
+-        for (vm_address_t r = ha; r < ha + (b - a); ) {
+-            vm_size_t rs = 0; vm_region_basic_info_data_64_t vi; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
+-            if (vm_region_64(mach_task_self(), &r, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&vi, &cnt, &obj) != KERN_SUCCESS) { MLOG("【红】   no VM region at or after %#llx", (unsigned long long)r); break; }
+-            MLOG("【红】   VM region %#llx+%#llx protection %d (max %d)", (unsigned long long)r, (unsigned long long)rs, vi.protection, vi.max_protection);
+-            r += rs;
+-        }
+-        MDIE("memory pool %p+%#llx: failed to create the zero-copy buffer over %#lx..%#lx", mem, (unsigned long long)size, (unsigned long)ha, (unsigned long)(ha + (b - a)));
+-    }
++    id<MTLBuffer> buf = (!rb_lazy_pool_buf_on() || view) ? rb_pool_make_buf(mem, size, ha, b - a, unview) : nil;
++    uint64_t gpu = buf ? buf.gpuAddress : 0;
+     pthread_mutex_lock(&g_mu);
+     rb_pidx_before_edit();
+     if (g_npool == g_cap) { int c = g_cap ? g_cap * 2 : 64;
+@@ -1512,9 +1543,9 @@ static void nvn_be_pool_add_body(const void *mem, uint64_t size) {
+         g_cap = c; }
+     g_rb_pidx_edit = g_pidx_ok && g_rb_pidx_unique ? 1 : 0;
+     g_pidx_ok = 0; g_plast = -1; atomic_fetch_add(&g_pool_gen, 1);   // the address index and the per-thread caches are invalid (pool_find, pc_get)
+-    g_pools[g_npool++] = (pool_ent){lo, hi, a, buf, buf.gpuAddress, mem, 0, ha};   // not in the residency set yet: put in the first time it is addressed (pool_res)
++    g_pools[g_npool++] = (pool_ent){lo, hi, a, buf, gpu, mem, 0, ha};   // not in the residency set yet: put in the first time it is addressed (pool_res)
+     g_pool_adds++;
+-    [g_keep addObject:buf];
++    if (buf) [g_keep addObject:buf];
+     pthread_mutex_unlock(&g_mu);
+ }
+ 
+@@ -1527,10 +1558,13 @@ static void nvn_be_pool_del_body(const void *mem) {
+     // The no-copy buffer goes through deferred release (out of the residency set and unreferenced after submitted commands complete). It used to be removed only from g_keep while the residency set still held a strong reference: after the pool was freed the buffer stayed alive wrapping that guest memory,
+     // and a new pool at the same address wrapped it again. Engage's title demo cycles scenes; GPU allocated grew to 5.4 GB and resident memory to 3.6 GB in 850 s
+     for (int i = 0; i < g_npool; i++)
+-        if (g_pools[i].key == mem) { id<MTLBuffer> b = g_pools[i].buf; [g_keep removeObject:b]; if (!xq_buf_hold_retire((__bridge void *)b)) defer_obj_release(b); if (g_pools[i].res) g_pool_res_n--;
+-            if (!g_dead_pools) g_dead_pools = [NSHashTable weakObjectsHashTable];
++        if (g_pools[i].key == mem) { id<MTLBuffer> b = g_pools[i].buf;
++            if (b) { [g_keep removeObject:b]; if (!xq_buf_hold_retire((__bridge void *)b)) defer_obj_release(b);
++                if (!g_dead_pools) g_dead_pools = [NSHashTable weakObjectsHashTable];
++                [g_dead_pools addObject:b]; }
++            if (g_pools[i].res) g_pool_res_n--;
+             gslot_put(i);
+-            [g_dead_pools addObject:b]; g_pools[i] = g_pools[--g_npool]; if (i < g_npool && g_pools[i].gslot) g_gslot_pool[g_pools[i].gslot - 1] = i;   // the moved pool's bit follows it
++            g_pools[i] = g_pools[--g_npool]; if (i < g_npool && g_pools[i].gslot) g_gslot_pool[g_pools[i].gslot - 1] = i;   // the moved pool's bit follows it
+             g_rb_pidx_edit = g_pidx_ok && g_rb_pidx_unique ? 2 : 0;
+             g_rb_pidx_removed = i;
+             g_pidx_ok = 0; g_plast = -1; atomic_fetch_add(&g_pool_gen, 1); break; }
+@@ -9719,8 +9753,9 @@ static void res_top(const char *why, uint64_t fp, uint64_t was, uint64_t av, int
+     struct { uint64_t lo, len; int st; } tp[RB_TOP_N]; memset(tp, 0, sizeof tp);   // st: 1 a pool's buffer, 2 a finalized pool's
+     CFMutableSetRef ps = CFSetCreateMutable(NULL, 0, NULL); CFMutableDictionaryRef kd = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);   // kd: a batch's buffer -> its index in kp + 1
+     pthread_mutex_lock(&g_mu);
+-    for (int i = 0; i < g_npool; i++) { const void *p = (__bridge const void *)g_pools[i].buf; if (!p) continue; CFSetAddValue(ps, p);
+-        for (int q = 0; q < RB_TOP_N; q++) if (p == (__bridge const void *)top[q]) { tp[q].lo = g_pools[i].lo; tp[q].len = g_pools[i].hi - g_pools[i].lo; tp[q].st = 1; }
++    for (int i = 0; i < g_npool; i++) { const void *p = (__bridge const void *)g_pools[i].buf;
++        if (p) { CFSetAddValue(ps, p);
++            for (int q = 0; q < RB_TOP_N; q++) if (p == (__bridge const void *)top[q]) { tp[q].lo = g_pools[i].lo; tp[q].len = g_pools[i].hi - g_pools[i].lo; tp[q].st = 1; } }
+         if (nk) rb_top_keep_mark(kp, nk, g_pools[i].host, g_pools[i].host + (pool_buf_end(g_pools[i].hi) - g_pools[i].base), g_pools[i].base, 1); }   // its buffer's bytes (nvn_be_pool_add_body)
+     for (id<MTLBuffer> b in g_dead_pools) { const void *p = (__bridge const void *)b; CFSetAddValue(ps, p); for (int q = 0; q < RB_TOP_N; q++) if (p == (__bridge const void *)top[q] && !tp[q].st) tp[q].st = 2;
+         if (nk) { uintptr_t h = (uintptr_t)b.contents; if (h) rb_top_keep_mark(kp, nk, h, h + b.length, 0, 2); } }
+@@ -25258,7 +25293,7 @@ static void gmem_scan(void) {
+             int i = g_gslot_pool[k * 32 + __builtin_ctz(bits)]; if (i < 0) continue;
+             pool_ent *p = &g_pools[i]; p->gseen = now;
+             if (p->reg || p->gm) continue;
+-            if (!p->res) { res_add(p->buf); p->res = 1; g_pool_res_n++; added++; }
++            if (!p->res) { pool_ensure_buf_locked(i); res_add(p->buf); p->res = 1; g_pool_res_n++; added++; }
+             p->gm = 1; changed++; g_gm_in++;
+         }
+     }
+@@ -25310,12 +25345,12 @@ static id<MTLBuffer> gmem_map(void) {
+             inwin[pi[k]] = 1;
+             if (!addr_meets(lo, hi)) continue;
+             if (ne == cap) break;
+-            e[ne++] = (gmem_ent){g + (lo - c), g + (hi - c), p->gpu - p->base + c - g, lo, pi[k]};
++            e[ne++] = (gmem_ent){g + (lo - c), g + (hi - c), c - g, lo, pi[k]};
+         }
+     }
+     for (int k = 0; k < g_npool && ne < cap; k++) {   // pools no window holds: the game was given their CPU address (gva_alloc refused)
+         pool_ent *p = &g_pools[pi[k]];
+-        if (!inwin[pi[k]] && addr_meets(p->lo, p->hi)) e[ne++] = (gmem_ent){p->lo, p->hi, p->gpu - p->base, p->lo, pi[k]};
++        if (!inwin[pi[k]] && addr_meets(p->lo, p->hi)) e[ne++] = (gmem_ent){p->lo, p->hi, 0, p->lo, pi[k]};
+     }
+     if (!gmem_enabled()) ne = 0;
+     qsort(e, (size_t)ne, sizeof *e, gmem_ent_cmp);
+@@ -25327,9 +25362,11 @@ static id<MTLBuffer> gmem_map(void) {
+         if (n == GMEM_ENTRIES) { over++; continue; }
+         pool_ent *p = &g_pools[e[k].pool];
+         int usable = p->reg || p->gm, bit = p->reg || p->gm == 2 ? -1 : gslot_get(e[k].pool);   // a bit: not resident, or resident only while reached
+-        if (!usable && bit < 0) { if (!p->res) { res_add(p->buf); p->res = 1; g_pool_res_n++; } p->gm = 2; usable = 1; nobit++; }   // no bit left to learn whether it is reached: resident for good
++        if (!usable && bit < 0) { if (!p->res) { pool_ensure_buf_locked(e[k].pool); res_add(p->buf); p->res = 1; g_pool_res_n++; } p->gm = 2; usable = 1; nobit++; }   // no bit left to learn whether it is reached: resident for good
++        if (usable) pool_ensure_buf_locked(e[k].pool);
+         uint32_t state = bit >= 0 ? (uint32_t)bit + 1 : 0;
+-        uint64_t w[3] = {lo, usable ? hi : lo, usable ? e[k].delta : hi};   // a cold entry: ends where it starts, its true end in the delta words
++        uint64_t delta = usable ? (p->gpu - p->base + e[k].delta) : hi;
++        uint64_t w[3] = {lo, usable ? hi : lo, delta};   // a cold entry: ends where it starts, its true end in the delta words
+         memcpy(t + (size_t)n * GMEM_ENTRY, w, sizeof w); memcpy(t + (size_t)n * GMEM_ENTRY + 28, &state, sizeof state); cp[n++] = e[k].cpu + (lo - e[k].lo); end = hi; cold += !usable;
+     }
+     g_gmem_built_rgen = rgen;
