@@ -250,6 +250,26 @@ internal static class MetalFormatTable
         format == RbxMetalPixelFormat.S8Uint ||
         format == RbxMetalPixelFormat.X32S8;
 
+    /// <summary>
+    /// Returns the bitmask of color channels physically present in a Metal pixel format
+    /// (R=0x1, RG=0x3, RGB=0x7, RGBA/BGRA=0xF) so alpha-less formats like R11G11B10Float
+    /// and R*/RG* recognize full-channel clears and opaque overwrites without false partial-mask fallbacks.
+    /// </summary>
+    public static uint GetValidColorChannelMask(RbxMetalPixelFormat format) => format switch
+    {
+        RbxMetalPixelFormat.R8Unorm or RbxMetalPixelFormat.R8Snorm or RbxMetalPixelFormat.R8Uint
+            or RbxMetalPixelFormat.R8Sint or RbxMetalPixelFormat.R16Float or RbxMetalPixelFormat.R16Unorm
+            or RbxMetalPixelFormat.R16Snorm or RbxMetalPixelFormat.R16Uint or RbxMetalPixelFormat.R16Sint
+            or RbxMetalPixelFormat.R32Float or RbxMetalPixelFormat.R32Uint or RbxMetalPixelFormat.R32Sint => 0x1u,
+        RbxMetalPixelFormat.Rg8Unorm or RbxMetalPixelFormat.Rg8Snorm or RbxMetalPixelFormat.Rg8Uint
+            or RbxMetalPixelFormat.Rg8Sint or RbxMetalPixelFormat.Rg16Float or RbxMetalPixelFormat.Rg16Unorm
+            or RbxMetalPixelFormat.Rg16Snorm or RbxMetalPixelFormat.Rg16Uint or RbxMetalPixelFormat.Rg16Sint
+            or RbxMetalPixelFormat.Rg32Float or RbxMetalPixelFormat.Rg32Uint or RbxMetalPixelFormat.Rg32Sint => 0x3u,
+        RbxMetalPixelFormat.R11G11B10Float or RbxMetalPixelFormat.Rgb9E5Float
+            or RbxMetalPixelFormat.B5G6R5Unorm => 0x7u,
+        _ => 0xFu,
+    };
+
     public static bool IsBcFormat(RbxMetalPixelFormat format) =>
         (format >= RbxMetalPixelFormat.Bc1RgbaUnorm && format <= RbxMetalPixelFormat.Bc7Srgb) ||
         (format >= RbxMetalPixelFormat.Bc4Snorm && format <= RbxMetalPixelFormat.Bc6hSf16);

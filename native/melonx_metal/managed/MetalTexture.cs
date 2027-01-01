@@ -21,17 +21,21 @@ internal sealed class MetalTextureAsyncState
     private bool _asyncPassPrevious;
     private ulong _asyncClearFrame;
     private int _inBindlessArray;
+    private int _hasCpuFullUpload;
 
     internal bool HasCompleteRenderPass => _hasCompleteRenderPass;
     internal bool IsPresentationTarget => _isPresentationTarget;
     internal bool InBindlessArray => Volatile.Read(ref _inBindlessArray) != 0;
+    internal bool IsCpuUploadedStatic => Volatile.Read(ref _hasCpuFullUpload) != 0 && !_hasCompleteRenderPass && _asyncPassFrame == 0;
 
     internal void MarkPresentationTarget() => _isPresentationTarget = true;
     internal void MarkRenderPassComplete() => _hasCompleteRenderPass = true;
     internal void MarkInBindlessArray() => Volatile.Write(ref _inBindlessArray, 1);
+    internal void NoteCpuFullUpload() => Volatile.Write(ref _hasCpuFullUpload, 1);
 
     internal void NoteAsyncPass(ulong frame)
     {
+        Volatile.Write(ref _hasCpuFullUpload, 0);
         if (_asyncPassFrame != frame)
         {
             _asyncPassPrevious = _asyncPassFrame != 0 && _asyncPassFrame + 1 == frame;
@@ -41,6 +45,7 @@ internal sealed class MetalTextureAsyncState
 
     internal void NoteAsyncFullClear(ulong frame)
     {
+        Volatile.Write(ref _hasCpuFullUpload, 0);
         _asyncClearFrame = frame;
     }
 
@@ -155,16 +160,23 @@ internal sealed class MetalTexture : ITexture, IDisposable
         fixed (byte* ptr = pixels)
         {
             bool ok = MetalRhiNative.TextureUpload2D(_device, h, mipLevel, slice, x, y, width, height, bytesPerRow, (nint)ptr, (ulong)pixels.Length) == (int)RbxMetalStatus.Ok;
-            if (ok && _renderer != null)
+            if (ok)
             {
-                var pipe = _renderer.PipelineImpl;
-                if (!pipe.IsCurrentThreadRenderThread || pipe.IsRenderPassActive)
+                if (mipLevel == 0u && slice == 0u && x == 0u && y == 0u && width >= NativeWidth && height >= NativeHeight)
                 {
-                    pipe.MarkExternalUpload();
+                    AsyncState.NoteCpuFullUpload();
                 }
-                if (needsGpuBcTranscode && (!pipe.IsRenderPassActive || MetalRhiNative.CmdIsRenderPassActive(_device) == 0u))
+                if (_renderer != null)
                 {
-                    pipe.InvalidateComputeStageCache();
+                    var pipe = _renderer.PipelineImpl;
+                    if (!pipe.IsCurrentThreadRenderThread || pipe.IsRenderPassActive)
+                    {
+                        pipe.MarkExternalUpload();
+                    }
+                    if (needsGpuBcTranscode && (!pipe.IsRenderPassActive || MetalRhiNative.CmdIsRenderPassActive(_device) == 0u))
+                    {
+                        pipe.InvalidateComputeStageCache();
+                    }
                 }
             }
             return ok;
@@ -182,7 +194,11 @@ internal sealed class MetalTexture : ITexture, IDisposable
             return;
         }
         ulong frame = _renderer.AsyncFrame;
-        if (AsyncState.AsyncClearedWholeIn(frame) || dstTex.AsyncState.IsPresentationTarget)
+        bool staticCpuBackdrop = AsyncState.IsCpuUploadedStatic &&
+                                 dstTex.NativeWidth != dstTex.NativeHeight &&
+                                 dstTex.NativeWidth >= 128u &&
+                                 dstTex.NativeHeight >= 72u;
+        if (AsyncState.AsyncClearedWholeIn(frame) || staticCpuBackdrop || dstTex.AsyncState.IsPresentationTarget)
         {
             dstTex.AsyncState.NoteAsyncFullClear(frame);
         }
@@ -435,11 +451,15 @@ internal sealed class MetalTexture : ITexture, IDisposable
                     (uint)copyW, (uint)copyH, 1u);
                 if (st == (int)RbxMetalStatus.Ok)
                 {
+                    bool dstLargeRect2D = dstTex.NativeWidth > 256u &&
+                                          dstTex.NativeHeight > 256u &&
+                                          dstTex.NativeWidth != dstTex.NativeHeight;
                     bool coversWhole = dstTex.Info.GetLayers() <= 1 &&
                                        !Info.IsCompressed &&
                                        !dstTex.Info.IsCompressed &&
                                        dstX == 0 && dstY == 0 &&
-                                       copyW >= dstTex.Width && copyH >= dstTex.Height;
+                                       ((copyW >= dstTex.Width && copyH >= dstTex.Height) ||
+                                        (dstLargeRect2D && copyW * 2 >= dstTex.Width && copyH * 2 >= dstTex.Height));
                     NoteWholeSurfaceCopyIfSafe(dstTex, coversWhole);
                     return;
                 }
@@ -462,9 +482,13 @@ internal sealed class MetalTexture : ITexture, IDisposable
         int dstMaxX = Math.Max(dstRegion.X1, dstRegion.X2);
         int dstMinY = Math.Min(dstRegion.Y1, dstRegion.Y2);
         int dstMaxY = Math.Max(dstRegion.Y1, dstRegion.Y2);
+        bool blitLargeRect2D = dstTex.NativeWidth > 256u &&
+                               dstTex.NativeHeight > 256u &&
+                               dstTex.NativeWidth != dstTex.NativeHeight;
         bool blitCoversWhole = dstTex.Info.GetLayers() <= 1 &&
                                dstMinX <= 0 && dstMinY <= 0 &&
-                               dstMaxX >= dstTex.Width && dstMaxY >= dstTex.Height;
+                               ((dstMaxX >= dstTex.Width && dstMaxY >= dstTex.Height) ||
+                                (blitLargeRect2D && dstMaxX * 2 >= dstTex.Width && dstMaxY * 2 >= dstTex.Height));
         NoteWholeSurfaceCopyIfSafe(dstTex, blitCoversWhole);
     }
 
@@ -800,6 +824,10 @@ internal sealed class MetalTexture : ITexture, IDisposable
                 (nint)ptr,
                 (ulong)pixels.Length) == (int)RbxMetalStatus.Ok)
             {
+                if (level == 0 && layer == 0 && x == 0 && y == 0 && z == 0 && w >= Width && h >= Height)
+                {
+                    AsyncState.NoteCpuFullUpload();
+                }
                 if (_renderer != null)
                 {
                     var pipe = _renderer.PipelineImpl;

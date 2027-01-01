@@ -1411,6 +1411,27 @@ internal sealed class MetalDeferredStagePool : IDisposable
         return false;
     }
 
+    public static bool SpirvFragmentMayDiscard(ReadOnlySpan<byte> bytes)
+    {
+        if (!HasValidSpirvHeader(bytes)) return true; // Fail closed on malformed/missing SPIR-V.
+        ReadOnlySpan<uint> words = MemoryMarshal.Cast<byte, uint>(bytes);
+        int i = 5;
+        while (i < words.Length)
+        {
+            uint inst = words[i];
+            int wordCount = (int)(inst >> 16);
+            uint opcode = inst & 0xFFFFu;
+            if (wordCount <= 0 || i + wordCount > words.Length) return true;
+            // OpKill (252), OpTerminateInvocation (4416), OpDemoteToHelperInvocation (5380)
+            if (opcode == 252u || opcode == 4416u || opcode == 5380u)
+            {
+                return true;
+            }
+            i += wordCount;
+        }
+        return false;
+    }
+
     public StageBlobEntry Acquire(ReadOnlySpan<byte> rawSpirv, bool isVertex, out StageBlobKey key)
     {
         ComputeStageHash(rawSpirv, out ulong hi, out ulong lo);
@@ -2651,6 +2672,7 @@ internal sealed class MetalProgram : IProgram
     private ulong _computeShaderHandle;
     private ulong _computePipelineHandle;
     private bool _needsFragmentBufferSizes;
+    private int _fragmentMayDiscard = 1; // Fail closed until fragment SPIR-V is scanned without discard ops.
     private bool _needsComputeBufferSizes;
     private bool _hasComputeStorageWrite;
     private uint _fragmentSetsMask;
@@ -2803,6 +2825,7 @@ internal sealed class MetalProgram : IProgram
     public ulong ComputeShaderHandle => Volatile.Read(ref _computeShaderHandle);
     public bool NeedsVertexBufferSizes => _vertexVariantNeedsSizes[Volatile.Read(ref _initialVertexVariantIdx)];
     public bool NeedsFragmentBufferSizes => _needsFragmentBufferSizes;
+    internal bool FragmentMayDiscard => Volatile.Read(ref _fragmentShaderHandle) != 0 && Volatile.Read(ref _fragmentMayDiscard) != 0;
     public bool NeedsComputeBufferSizes => _needsComputeBufferSizes;
     public bool HasComputeStorageWrite => _hasComputeStorageWrite;
     public uint FragmentSetsMask => _fragmentSetsMask;
@@ -4103,6 +4126,7 @@ internal sealed class MetalProgram : IProgram
                 _fragmentTboSetsMask = 0u;
                 _fragmentSetOffsets = EmptySetOffsets;
                 _needsFragmentBufferSizes = false;
+                Volatile.Write(ref _fragmentMayDiscard, 1);
 
                 ReleaseVertexStageEntryLocked();
             }
@@ -6018,6 +6042,10 @@ internal sealed class MetalProgram : IProgram
             _preciseMath,
             stage == RbxMetalShaderStage.Vertex && flipVertY,
             stage == RbxMetalShaderStage.Vertex && enablePointSize);
+        if (stage == RbxMetalShaderStage.Fragment)
+        {
+            Volatile.Write(ref _fragmentMayDiscard, MetalDeferredStagePool.SpirvFragmentMayDiscard(spirv) ? 1 : 0);
+        }
         return true;
     }
 

@@ -229,6 +229,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private long _asyncHeldSpecial;
     private long _asyncHeldState;
     private long _asyncHeldBounded;
+    private uint _lastUnclearW;
+    private uint _lastUnclearH;
+    private uint _lastUnclearFmt;
+    private uint _lastUnclearMeta; // bits 0..3: colorCount, bit 4: hasDepth, bits 5..8: c0 mask, bit 9: c0 blend, bit 10: dTest, bit 11: dWrite, bits 12..15: clamped drawCount (0..15)
     private long _drawSubmitSequence;
     private bool _currentPassHadDraw;
     private bool _currentPassHadSkippedDraw;
@@ -237,17 +241,55 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private void NoteDrawSubmitted() => Volatile.Write(ref _drawSubmitSequence, _drawSubmitSequence + 1);
 
-    private void RecordAsyncHeld(AsyncHeldReason reason)
+    private void RecordAsyncHeld(AsyncHeldReason reason, uint drawCount = 0u)
     {
         _asyncHeldDraws++;
         switch (reason)
         {
             case AsyncHeldReason.PresUncleared: _asyncHeldPres++; break;
-            case AsyncHeldReason.OffscreenUncleared: _asyncHeldUnclear++; break;
+            case AsyncHeldReason.OffscreenUncleared:
+                _asyncHeldUnclear++;
+                CaptureLastUnclearSnapshot(drawCount);
+                break;
             case AsyncHeldReason.SpecialTarget: _asyncHeldSpecial++; break;
             case AsyncHeldReason.FullscreenOrState: _asyncHeldState++; break;
             case AsyncHeldReason.BoundedFirstFrame: _asyncHeldBounded++; break;
         }
+    }
+
+    private void CaptureLastUnclearSnapshot(uint drawCount)
+    {
+        uint cCount = 0u;
+        MetalTexture firstRt = null;
+        int firstIdx = -1;
+        for (int i = 0; i < MaxColorTargets; i++)
+        {
+            MetalTexture rt = _colorTargets[i];
+            if (rt != null && rt.NativeHandle != 0)
+            {
+                if (firstRt == null) { firstRt = rt; firstIdx = i; }
+                cCount++;
+            }
+        }
+        bool hasDepth = _depthStencilTarget != null && _depthStencilTarget.NativeHandle != 0;
+        MetalTexture rep = firstRt ?? (hasDepth ? _depthStencilTarget : null);
+        uint mask = firstIdx >= 0 ? (_colorWriteMasks[firstIdx] & 0xFu) : 0u;
+        uint blendBit = (firstIdx >= 0 && _blends[firstIdx].Enable) ? 1u : 0u;
+        uint dTestBit = _depthTest.TestEnable ? 1u : 0u;
+        uint dWriteBit = _depthTest.WriteEnable ? 1u : 0u;
+        uint clampedCount = Math.Min(15u, drawCount);
+        Volatile.Write(ref _lastUnclearW, rep?.NativeWidth ?? 0u);
+        Volatile.Write(ref _lastUnclearH, rep?.NativeHeight ?? 0u);
+        Volatile.Write(ref _lastUnclearFmt, rep != null ? (uint)rep.Format : 0u);
+        Volatile.Write(
+            ref _lastUnclearMeta,
+            (Math.Min(15u, cCount) & 0xFu) |
+            ((hasDepth ? 1u : 0u) << 4) |
+            (mask << 5) |
+            (blendBit << 9) |
+            (dTestBit << 10) |
+            (dWriteBit << 11) |
+            (clampedCount << 12));
     }
 
     internal string FormatDrawSkipSummary()
@@ -266,6 +308,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         long hs = Volatile.Read(ref _asyncHeldSpecial);
         long hf = Volatile.Read(ref _asyncHeldState);
         long hb = Volatile.Read(ref _asyncHeldBounded);
+        if (hu > 0)
+        {
+            uint uw = Volatile.Read(ref _lastUnclearW);
+            uint uh = Volatile.Read(ref _lastUnclearH);
+            uint uf = Volatile.Read(ref _lastUnclearFmt);
+            uint um = Volatile.Read(ref _lastUnclearMeta);
+            return FormattableString.Invariant(
+                $"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b} held={h} hby={hp}/{hu}/{hs}/{hf}/{hb} lastU={uw}x{uh}:f{uf}:c{um & 0xFu}d{(um >> 4) & 1u}m{(um >> 5) & 0xFu}b{(um >> 9) & 1u}dt{(um >> 10) & 1u}dw{(um >> 11) & 1u}v{(um >> 12) & 0xFu}");
+        }
         return FormattableString.Invariant($"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b} held={h} hby={hp}/{hu}/{hs}/{hf}/{hb}");
     }
 
@@ -302,6 +353,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         return rt.NativeWidth <= 256u || rt.NativeHeight <= 256u;
     }
 
+    private static bool IsAsyncOverwriteEligible2D(MetalTexture rt)
+    {
+        // Exclude non-2D (1D LUT, 3D volume, cube, array), square targets (shadow/RVT/atlas),
+        // and tiny strips/LUTs (<128x72), while permitting 16:9 bloom/blur/DOF mips (e.g. 320x180, 160x90).
+        return !IsNon2DAttachment(rt) &&
+               rt.NativeWidth != rt.NativeHeight &&
+               rt.NativeWidth >= 128u &&
+               rt.NativeHeight >= 72u;
+    }
+
     private bool IsFullTargetRect(MetalTexture rt)
     {
         return _scissors[0].X == 0u &&
@@ -313,6 +374,26 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                _viewports[0].Y <= 0.5f &&
                _viewports[0].Width >= rt.NativeWidth - 0.5f &&
                _viewports[0].Height >= rt.NativeHeight - 0.5f;
+    }
+
+    private bool IsFullOrDrsTargetRect(MetalTexture rt)
+    {
+        if (IsFullTargetRect(rt))
+        {
+            return true;
+        }
+        return !IsNon2DAttachment(rt) &&
+               !IsSmall2DAttachment(rt) &&
+               rt.NativeWidth != rt.NativeHeight &&
+               _scissors[0].X == 0u &&
+               _scissors[0].Y == 0u &&
+               _scissors[0].Width * 2u >= rt.NativeWidth &&
+               _scissors[0].Height * 2u >= rt.NativeHeight &&
+               _viewportCount > 0 &&
+               _viewports[0].X <= 0.5f &&
+               _viewports[0].Y <= 0.5f &&
+               _viewports[0].Width * 2f >= rt.NativeWidth - 0.5f &&
+               _viewports[0].Height * 2f >= rt.NativeHeight - 0.5f;
     }
 
     private bool IsFullscreenCriticalDraw(uint count, uint instanceCount)
@@ -345,50 +426,81 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 singleRt = rt;
             }
         }
-        return activeColors == 1 &&
-               !_blends[singleIdx].Enable &&
-               (_colorWriteMasks[singleIdx] & 0xFu) == 0xFu &&
+        if (activeColors != 1 || _blends[singleIdx].Enable)
+        {
+            return false;
+        }
+        uint validMask = MetalFormatTable.GetValidColorChannelMask(singleRt.Format);
+        return (_colorWriteMasks[singleIdx] & validMask) == validMask &&
                IsFullTargetRect(singleRt);
     }
 
     private void NoteFullscreenOpaqueOverwriteIfApplicable(uint count, uint instanceCount)
     {
         if (count == 0u || count > 6u || instanceCount != 1u ||
-            _depthTest.TestEnable || _depthTest.WriteEnable || _stencilTest.TestEnable)
+            _stencilTest.TestEnable || _multisample.AlphaToCoverageEnable)
         {
             return;
         }
+        bool depthAlwaysPass = !_depthTest.TestEnable ||
+                               _depthTest.Func is CompareOp.Always or CompareOp.AlwaysGl;
+        if (!depthAlwaysPass)
+        {
+            return;
+        }
+        if (count != 3u && _vertexAttribCount != 0 && _currentPassHadDraw)
+        {
+            return;
+        }
+        if (_program == null || _program.FragmentMayDiscard)
+        {
+            return;
+        }
+
+        ulong frame = _renderer.AsyncFrame;
         int activeColors = 0;
-        int singleIdx = -1;
-        MetalTexture singleRt = null;
+        bool allColorsOverwrite = true;
+        bool anyColorNeedsMark = false;
         for (int i = 0; i < MaxColorTargets; i++)
         {
             MetalTexture rt = _colorTargets[i];
-            if (rt != null && rt.NativeHandle != 0)
+            if (rt == null || rt.NativeHandle == 0) continue;
+            activeColors++;
+            uint validMask = MetalFormatTable.GetValidColorChannelMask(rt.Format);
+            if (_blends[i].Enable ||
+                (_colorWriteMasks[i] & validMask) != validMask ||
+                !IsAsyncOverwriteEligible2D(rt) ||
+                !IsFullOrDrsTargetRect(rt))
             {
-                activeColors++;
-                singleIdx = i;
-                singleRt = rt;
+                allColorsOverwrite = false;
+                break;
+            }
+            if (!rt.AsyncState.AsyncClearedWholeIn(frame))
+            {
+                anyColorNeedsMark = true;
             }
         }
-        if (activeColors != 1 ||
-            _blends[singleIdx].Enable ||
-            (_colorWriteMasks[singleIdx] & 0xFu) != 0xFu)
+
+        if (activeColors > 0 && allColorsOverwrite && anyColorNeedsMark)
         {
-            return;
+            for (int i = 0; i < MaxColorTargets; i++)
+            {
+                MetalTexture rt = _colorTargets[i];
+                if (rt != null && rt.NativeHandle != 0)
+                {
+                    rt.AsyncState.NoteAsyncFullClear(frame);
+                }
+            }
         }
-        ulong frame = _renderer.AsyncFrame;
-        if (singleRt.AsyncState.AsyncClearedWholeIn(frame) ||
-            IsNon2DAttachment(singleRt) ||
-            IsSmall2DAttachment(singleRt) ||
-            singleRt.NativeWidth == singleRt.NativeHeight ||
-            !IsFullTargetRect(singleRt))
+
+        if (_depthTest.WriteEnable &&
+            _depthStencilTarget != null &&
+            _depthStencilTarget.NativeHandle != 0 &&
+            !_depthStencilTarget.AsyncState.AsyncClearedWholeIn(frame) &&
+            IsAsyncOverwriteEligible2D(_depthStencilTarget) &&
+            IsFullOrDrsTargetRect(_depthStencilTarget))
         {
-            return;
-        }
-        if (count == 3u || _vertexAttribCount == 0 || !_currentPassHadDraw)
-        {
-            singleRt.AsyncState.NoteAsyncFullClear(frame);
+            _depthStencilTarget.AsyncState.NoteAsyncFullClear(frame);
         }
     }
 
@@ -999,7 +1111,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         uint targetLayer = (uint)Math.Max(0, layer);
         int layers = Math.Clamp(layerCount, 1, Math.Max(1, maxLayers - (int)targetLayer));
 
-        bool fullMask = mask4 == 0xFu;
+        uint validMask = MetalFormatTable.GetValidColorChannelMask(rt.Format);
+        bool fullMask = (mask4 & validMask) == validMask;
         bool fullScissor = _scissors[0].X == 0u &&
                            _scissors[0].Y == 0u &&
                            _scissors[0].Width >= rt.NativeWidth &&
@@ -1053,7 +1166,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             return;
         }
 
-        bool clearsWholeSurface = fullMask && fullScissor && targetLayer == 0u && layers >= maxLayers;
+        // Reaching MTLLoadActionClear clears the entire surface (including memoryless RTs with sub-rect scissor).
+        bool clearsWholeSurface = fullMask && (fullScissor || rt.IsMemoryless) && targetLayer == 0u && layers >= maxLayers;
         if (targetLayer > 0u || layers > 1)
         {
             EndActiveRenderPass();
@@ -1158,7 +1272,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             return;
         }
 
-        bool clearsWholeDepth = depthMask && !partialStencilMask && fullScissor && targetLayer == 0u && layers >= maxLayers;
+        bool clearsWholeDepth = depthMask && !partialStencilMask && (fullScissor || _depthStencilTarget.IsMemoryless) && targetLayer == 0u && layers >= maxLayers;
         if (targetLayer > 0u || layers > 1)
         {
             EndActiveRenderPass();
@@ -1681,11 +1795,18 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             float dMaxX = Math.Max(dstRegion.X1, dstRegion.X2);
             float dMinY = Math.Min(dstRegion.Y1, dstRegion.Y2);
             float dMaxY = Math.Max(dstRegion.Y1, dstRegion.Y2);
-            if (dMinX <= 0.5f && dMinY <= 0.5f &&
-                dMaxX >= dstTex.NativeWidth - 0.5f && dMaxY >= dstTex.NativeHeight - 0.5f)
+            bool coversFull = dMinX <= 0.5f && dMinY <= 0.5f &&
+                              dMaxX >= dstTex.NativeWidth - 0.5f && dMaxY >= dstTex.NativeHeight - 0.5f;
+            bool coversDrs = !IsSmall2DAttachment(dstTex) &&
+                             dstTex.NativeWidth != dstTex.NativeHeight &&
+                             dMinX <= 0.5f && dMinY <= 0.5f &&
+                             dMaxX * 2f >= dstTex.NativeWidth - 0.5f && dMaxY * 2f >= dstTex.NativeHeight - 0.5f;
+            if (coversFull || coversDrs)
             {
                 ulong frame = _renderer.AsyncFrame;
-                if (srcTex.AsyncState.AsyncClearedWholeIn(frame) || dstTex.AsyncState.IsPresentationTarget)
+                bool staticCpuBackdrop = srcTex.AsyncState.IsCpuUploadedStatic &&
+                                         IsAsyncOverwriteEligible2D(dstTex);
+                if (srcTex.AsyncState.AsyncClearedWholeIn(frame) || staticCpuBackdrop || dstTex.AsyncState.IsPresentationTarget)
                 {
                     dstTex.AsyncState.NoteAsyncFullClear(frame);
                 }
@@ -2450,7 +2571,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 else
                 {
                     int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
-                    RecordAsyncHeld(heldReason);
+                    RecordAsyncHeld(heldReason, count);
                     long ht0 = Stopwatch.GetTimestamp();
                     bool ok = _program.TryWaitNativeReady(remMs);
                     double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
@@ -2469,7 +2590,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 if (_program.IsAsyncCompileEnabled)
                 {
-                    RecordAsyncHeld(heldReason);
+                    RecordAsyncHeld(heldReason, count);
                 }
                 FlushPendingGpuWorkBeforeBlockingCompile();
                 if (!_program.EnsureNativeReady(blocking: true))
@@ -2643,7 +2764,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                                 int remMs = _frameCriticalHoldBudgetMs > 0.5
                                     ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
                                     : 0;
-                                RecordAsyncHeld(heldReason);
+                                RecordAsyncHeld(heldReason, count);
                                 long pt0 = Stopwatch.GetTimestamp();
                                 pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, remMs);
                                 double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
@@ -2663,7 +2784,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             {
                                 if (_program.IsAsyncCompileEnabled)
                                 {
-                                    RecordAsyncHeld(heldReason);
+                                    RecordAsyncHeld(heldReason, count);
                                 }
                                 bool flushedBeforePso = attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
                                 pso = _program.GetOrCreateGraphicsPipeline(in desc, in psoKey);
