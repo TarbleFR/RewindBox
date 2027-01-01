@@ -1827,6 +1827,13 @@ public:
                 (aoMaskTex_ != nil) && (aoMaskDepthTex_ != nil) &&
                 (aoMaskOpaquePso_ != nil) && (aoMaskAlphaPso_ != nil) &&
                 (dssAoMask_ != nil) && (vBuf != nil) && !batches_.empty();
+            const uint32_t effAaPreset =
+                needAa
+                    ? ((activeGameProfile_ == METAL3D_GAME_PROFILE_SUIKODEN_TIERKREIS &&
+                        activeSmaaPreset_ >= 2u)
+                           ? 3u
+                           : activeSmaaPreset_)
+                    : 0u;
             if (needEnhance) {
                 shParams.fbWidth = uint32_t(_framebufferWidth);
                 shParams.fbHeight = uint32_t(_framebufferHeight);
@@ -1835,7 +1842,7 @@ public:
                 shParams.useWBuffer = uniforms_.useWBuffer;
                 // Bit 4 ensures cool-tinted AO shading in both nds_3d.metal and nds_presentation.metal even when Sun shadows are OFF.
                 shParams.shadowMode = needShadows ? ((activeAoMode_ & 3u) | 4u | themeBits) : 0u;
-                shParams.aaPreset = needAa ? activeSmaaPreset_ : 0u;
+                shParams.aaPreset = effAaPreset;
                 shParams.clearDepth = uniforms_.clearDepth;
                 shParams.aoDistance = activeAoDistance_;
                 shParams.aoMode = needShadows ? activeAoMode_ : 0u;
@@ -1890,7 +1897,7 @@ public:
             gDiag.lastUseEnh.store(useEnhLighting ? 1u : 0u, std::memory_order_relaxed);
             gDiag.lastUse1Mrt.store(use1Mrt ? 1u : 0u, std::memory_order_relaxed);
             gDiag.lastShadowMode.store(needShadows ? activeShadowMode_ : 0u, std::memory_order_relaxed);
-            gDiag.lastAaPreset.store(needAa ? activeSmaaPreset_ : 0u, std::memory_order_relaxed);
+            gDiag.lastAaPreset.store(effAaPreset, std::memory_order_relaxed);
             gDiag.lastFusedEnhance.store(fusedEnhanceThisFrame ? 1u : 0u, std::memory_order_relaxed);
             const bool useZBufFast = (uniforms_.useWBuffer == 0u) &&
                                      (useMsaa

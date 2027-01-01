@@ -1933,6 +1933,18 @@ static inline half fused_aa_safe_luma(half4 c, half fallbackLuma) {
     return (c.a >= 0.5h) ? fused_sh_luma(c.rgb) : fallbackLuma;
 }
 
+static inline half fused_aa_safe_metric(half4 c, half3 w, half fallbackVal) {
+    return (c.a >= 0.5h) ? dot(c.rgb, w) : fallbackVal;
+}
+
+static inline half fused_aa_chroma_diff(half4 a, half4 b) {
+    if (a.a < 0.5h || b.a < 0.5h) return 0.0h;
+    const half3 d = abs(a.rgb - b.rgb);
+    const half lumaD = abs(fused_sh_luma(a.rgb) - fused_sh_luma(b.rgb));
+    const half maxC = max(d.r, max(d.g, d.b));
+    return max(lumaD, maxC * 0.72h);
+}
+
 static inline float fused_sh_linear_depth(float d, uint useWBuffer) {
     if (useWBuffer != 0u) {
         return max(d * 512.0f, 0.001f);
@@ -1958,6 +1970,7 @@ static inline half3 apply_fused_post_enhance(
     half3 rgb = cM.rgb;
 
     if (p.aaPreset > 0u && cM.a >= 0.5h) {
+        const bool isUltra = (p.aaPreset >= 3u);
         const half lM = fused_sh_luma(rgb);
         const half4 cN = inColor.sample(sLin, uv3d + float2(0.0f, -invStep.y));
         const half4 cS = inColor.sample(sLin, uv3d + float2(0.0f,  invStep.y));
@@ -1973,35 +1986,63 @@ static inline half3 apply_fused_post_enhance(
         const half lMax = max(lM, max(max(lN, lS), max(lW, lE)));
         const half lRange = lMax - lMin;
 
-        const half edgeMin = (p.aaPreset >= 2u) ? 0.050h : 0.068h;
-        const half edgeRel = (p.aaPreset >= 2u) ? 0.125h : 0.16h;
+        half cRange = lRange;
+        if (isUltra) {
+            const half cdN = fused_aa_chroma_diff(cN, cM);
+            const half cdS = fused_aa_chroma_diff(cS, cM);
+            const half cdW = fused_aa_chroma_diff(cW, cM);
+            const half cdE = fused_aa_chroma_diff(cE, cM);
+            cRange = max(lRange, max(max(cdN, cdS), max(cdW, cdE)));
+        }
 
-        if (lRange >= max(edgeMin, lMax * edgeRel)) {
-            const half lNW = fused_aa_safe_luma(inColor.sample(sLin, uv3d + float2(-invStep.x, -invStep.y)), lM);
-            const half lNE = fused_aa_safe_luma(inColor.sample(sLin, uv3d + float2( invStep.x, -invStep.y)), lM);
-            const half lSW = fused_aa_safe_luma(inColor.sample(sLin, uv3d + float2(-invStep.x,  invStep.y)), lM);
-            const half lSE = fused_aa_safe_luma(inColor.sample(sLin, uv3d + float2( invStep.x,  invStep.y)), lM);
+        const half edgeMin = isUltra ? 0.022h : ((p.aaPreset >= 2u) ? 0.050h : 0.068h);
+        const half edgeRel = isUltra ? 0.060h : ((p.aaPreset >= 2u) ? 0.125h : 0.16h);
 
-            const half lNS = lN + lS;
-            const half lWE = lW + lE;
-            const half edgeH = abs(-2.0h * lW + (lNW + lSW)) + 2.0h * abs(-2.0h * lM + lNS) + abs(-2.0h * lE + (lNE + lSE));
-            const half edgeV = abs(-2.0h * lN + (lNW + lNE)) + 2.0h * abs(-2.0h * lM + lWE) + abs(-2.0h * lS + (lSW + lSE));
+        if (cRange >= max(edgeMin, lMax * edgeRel)) {
+            half3 metricW = half3(0.2126h, 0.7152h, 0.0722h);
+            half mM = lM, mN = lN, mS = lS, mW = lW, mE = lE, mRange = lRange;
+            if (isUltra && lRange < cRange * 0.80h) {
+                const half3 dN = (cN.a >= 0.5h) ? abs(cN.rgb - rgb) : half3(0.0h);
+                const half3 dS = (cS.a >= 0.5h) ? abs(cS.rgb - rgb) : half3(0.0h);
+                const half3 dW = (cW.a >= 0.5h) ? abs(cW.rgb - rgb) : half3(0.0h);
+                const half3 dE = (cE.a >= 0.5h) ? abs(cE.rgb - rgb) : half3(0.0h);
+                const half3 dMax = max(max(dN, dS), max(dW, dE));
+                metricW = (dMax.r >= dMax.g && dMax.r >= dMax.b)
+                              ? half3(1.0h, 0.0h, 0.0h)
+                              : ((dMax.g >= dMax.b) ? half3(0.0h, 1.0h, 0.0h) : half3(0.0h, 0.0h, 1.0h));
+                mM = dot(rgb, metricW);
+                mN = fused_aa_safe_metric(cN, metricW, mM);
+                mS = fused_aa_safe_metric(cS, metricW, mM);
+                mW = fused_aa_safe_metric(cW, metricW, mM);
+                mE = fused_aa_safe_metric(cE, metricW, mM);
+                mRange = max(mM, max(max(mN, mS), max(mW, mE))) - min(mM, min(min(mN, mS), min(mW, mE)));
+            }
+
+            const half mNW = fused_aa_safe_metric(inColor.sample(sLin, uv3d + float2(-invStep.x, -invStep.y)), metricW, mM);
+            const half mNE = fused_aa_safe_metric(inColor.sample(sLin, uv3d + float2( invStep.x, -invStep.y)), metricW, mM);
+            const half mSW = fused_aa_safe_metric(inColor.sample(sLin, uv3d + float2(-invStep.x,  invStep.y)), metricW, mM);
+            const half mSE = fused_aa_safe_metric(inColor.sample(sLin, uv3d + float2( invStep.x,  invStep.y)), metricW, mM);
+
+            const half mNS = mN + mS;
+            const half mWE = mW + mE;
+            const half edgeH = abs(-2.0h * mW + (mNW + mSW)) + 2.0h * abs(-2.0h * mM + mNS) + abs(-2.0h * mE + (mNE + mSE));
+            const half edgeV = abs(-2.0h * mN + (mNW + mNE)) + 2.0h * abs(-2.0h * mM + mWE) + abs(-2.0h * mS + (mSW + mSE));
             const bool isHoriz = (edgeH >= edgeV);
 
-            const half l1 = isHoriz ? lN : lW;
-            const half l2 = isHoriz ? lS : lE;
-            const half g1 = abs(l1 - lM);
-            const half g2 = abs(l2 - lM);
+            const half m1 = isHoriz ? mN : mW;
+            const half m2 = isHoriz ? mS : mE;
+            const half g1 = abs(m1 - mM);
+            const half g2 = abs(m2 - mM);
             const bool is1Steeper = (g1 >= g2);
             const half gradScaled = 0.25h * max(g1, g2);
 
             float stepLen = isHoriz ? invStep.y : invStep.x;
-            half lLocalAvg;
+            half mLocalAvg;
             if (is1Steeper) {
                 stepLen = -stepLen;
-                lLocalAvg = 0.5h * (l1 + lM);
+                mLocalAvg = 0.5h * (m1 + mM);
             } else {
-                lLocalAvg = 0.5h * (l2 + lM);
+                mLocalAvg = 0.5h * (m2 + mM);
             }
 
             float2 curUv = uv3d;
@@ -2012,23 +2053,24 @@ static inline half3 apply_fused_post_enhance(
             float2 uv1 = curUv - tang;
             float2 uv2 = curUv + tang;
 
-            half lEnd1 = fused_aa_safe_luma(inColor.sample(sLin, uv1), lLocalAvg) - lLocalAvg;
-            half lEnd2 = fused_aa_safe_luma(inColor.sample(sLin, uv2), lLocalAvg) - lLocalAvg;
-            bool done1 = abs(lEnd1) >= gradScaled;
-            bool done2 = abs(lEnd2) >= gradScaled;
+            half mEnd1 = fused_aa_safe_metric(inColor.sample(sLin, uv1), metricW, mLocalAvg) - mLocalAvg;
+            half mEnd2 = fused_aa_safe_metric(inColor.sample(sLin, uv2), metricW, mLocalAvg) - mLocalAvg;
+            bool done1 = abs(mEnd1) >= gradScaled;
+            bool done2 = abs(mEnd2) >= gradScaled;
 
-            const uint maxIter = (p.aaPreset >= 2u) ? 3u : 2u;
+            constexpr float kUltraStrides[8] = { 1.0f, 1.5f, 2.0f, 2.5f, 3.5f, 4.5f, 6.0f, 8.0f };
+            const uint maxIter = isUltra ? 8u : ((p.aaPreset >= 2u) ? 3u : 2u);
             for (uint it = 0u; it < maxIter && (!done1 || !done2); ++it) {
-                const float stride = (it == 0u) ? 1.5f : ((it == 1u) ? 2.5f : 4.0f);
+                const float stride = isUltra ? kUltraStrides[it] : ((it == 0u) ? 1.5f : ((it == 1u) ? 2.5f : 4.0f));
                 if (!done1) {
                     uv1 -= tang * stride;
-                    lEnd1 = fused_aa_safe_luma(inColor.sample(sLin, uv1), lLocalAvg) - lLocalAvg;
-                    done1 = abs(lEnd1) >= gradScaled;
+                    mEnd1 = fused_aa_safe_metric(inColor.sample(sLin, uv1), metricW, mLocalAvg) - mLocalAvg;
+                    done1 = abs(mEnd1) >= gradScaled;
                 }
                 if (!done2) {
                     uv2 += tang * stride;
-                    lEnd2 = fused_aa_safe_luma(inColor.sample(sLin, uv2), lLocalAvg) - lLocalAvg;
-                    done2 = abs(lEnd2) >= gradScaled;
+                    mEnd2 = fused_aa_safe_metric(inColor.sample(sLin, uv2), metricW, mLocalAvg) - mLocalAvg;
+                    done2 = abs(mEnd2) >= gradScaled;
                 }
             }
 
@@ -2037,14 +2079,15 @@ static inline half3 apply_fused_post_enhance(
             const bool isDir1 = (dist1 < dist2);
             const float distFinal = min(dist1, dist2);
             const float edgeSpan = max(dist1 + dist2, 1e-6f);
-            const bool isCenterSmaller = (lM < lLocalAvg);
-            const bool correctVar = ((isDir1 ? lEnd1 : lEnd2) < 0.0h) != isCenterSmaller;
+            const bool isCenterSmaller = (mM < mLocalAvg);
+            const bool correctVar = ((isDir1 ? mEnd1 : mEnd2) < 0.0h) != isCenterSmaller;
             float edgeOff = correctVar ? max(0.0f, 0.5f - distFinal / edgeSpan) : 0.0f;
 
-            const half lAvg = (2.0h * (lNS + lWE) + (lNW + lNE + lSW + lSE)) * (1.0h / 12.0h);
-            const half subTmp = clamp(abs(lAvg - lM) / max(lRange, 1e-4h), 0.0h, 1.0h);
+            const half mAvg = (2.0h * (mNS + mWE) + (mNW + mNE + mSW + mSE)) * (1.0h / 12.0h);
+            const half subTmp = clamp(abs(mAvg - mM) / max(mRange, 1e-4h), 0.0h, 1.0h);
             const half subSmooth = (-2.0h * subTmp + 3.0h) * subTmp * subTmp;
-            const float subOff = float(subSmooth * subSmooth) * ((p.aaPreset >= 2u) ? 0.55f : 0.38f);
+            const float subCap = isUltra ? 0.72f : ((p.aaPreset >= 2u) ? 0.55f : 0.38f);
+            const float subOff = float(subSmooth * subSmooth) * subCap;
             const float finalOff = max(edgeOff, subOff);
 
             if (finalOff > 0.01f) {
@@ -2054,6 +2097,20 @@ static inline half3 apply_fused_post_enhance(
                 const half4 blended = inColor.sample(sLin, sampleUv);
                 if (blended.a >= 0.95h) {
                     rgb = blended.rgb;
+                }
+                if (isUltra && min(edgeH, edgeV) > max(edgeH, edgeV) * 0.45h && finalOff > 0.05f) {
+                    const half o1 = isHoriz ? mW : mN;
+                    const half o2 = isHoriz ? mE : mS;
+                    const float oStep = (abs(o1 - mM) >= abs(o2 - mM))
+                                            ? -(isHoriz ? invStep.x : invStep.y)
+                                            :  (isHoriz ? invStep.x : invStep.y);
+                    float2 orthoUv = uv3d;
+                    if (isHoriz) orthoUv.x += finalOff * 0.35f * oStep;
+                    else         orthoUv.y += finalOff * 0.35f * oStep;
+                    const half4 orthoBlended = inColor.sample(sLin, orthoUv);
+                    if (orthoBlended.a >= 0.95h) {
+                        rgb = mix(rgb, orthoBlended.rgb, 0.28h);
+                    }
                 }
             }
         }
