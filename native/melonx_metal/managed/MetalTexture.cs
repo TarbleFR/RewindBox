@@ -20,6 +20,7 @@ internal sealed class MetalTextureAsyncState
     private ulong _asyncPassFrame;
     private bool _asyncPassPrevious;
     private ulong _asyncClearFrame;
+    private bool _asyncClearPrevious;
     private ulong _lastRejectedClearFrame;
     private uint _lastRejectedClearCode;
     private int _inBindlessArray;
@@ -48,7 +49,11 @@ internal sealed class MetalTextureAsyncState
     internal void NoteAsyncFullClear(ulong frame)
     {
         Volatile.Write(ref _hasCpuFullUpload, 0);
-        _asyncClearFrame = frame;
+        if (_asyncClearFrame != frame)
+        {
+            _asyncClearPrevious = _asyncClearFrame != 0 && _asyncClearFrame + 1 == frame;
+            _asyncClearFrame = frame;
+        }
     }
 
     internal void NoteClearRejected(ulong frame, uint reasonCode)
@@ -67,6 +72,15 @@ internal sealed class MetalTextureAsyncState
     internal bool AsyncClearedWholeIn(ulong frame)
     {
         return frame != 0 && _asyncClearFrame == frame;
+    }
+
+    internal bool AsyncClearedEveryFramePipelined(ulong frame)
+    {
+        // Double-buffered engines (e.g. SSBU) clear Frame N+1's offscreen scene color/depth right
+        // before Window.Present(Frame N) increments AsyncFrame, leaving _asyncClearFrame == frame - 1.
+        // Requiring two consecutive frame clears (_asyncClearPrevious) guarantees one-shot caches,
+        // periodic bakes, and paused frames stay strictly held.
+        return frame > 1 && _asyncClearFrame + 1 == frame && _asyncClearPrevious;
     }
 
     internal uint GetClearFrameDelta(ulong frame)

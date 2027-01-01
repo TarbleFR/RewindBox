@@ -527,6 +527,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         bool incomplete = false;
         bool allHadPrevPass = true;
         bool anyClearedWhole = false;
+        bool anyClearedWholePipelined = false;
         bool allColorsClearedWhole = true;
         bool hasNon2D = false;
         bool hasSmall2D = false;
@@ -552,6 +553,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 allHadPrevPass = false;
             }
+            bool rtNon2D = IsNon2DAttachment(rt);
+            bool rtSmall2D = !rtNon2D && IsSmall2DAttachment(rt);
+            bool rtSquare = rt.NativeWidth == rt.NativeHeight;
             if (st.AsyncClearedWholeIn(frame))
             {
                 anyClearedWhole = true;
@@ -559,16 +563,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             else
             {
                 allColorsClearedWhole = false;
+                if (!rtNon2D && !rtSmall2D && !rtSquare && st.AsyncClearedEveryFramePipelined(frame))
+                {
+                    anyClearedWholePipelined = true;
+                }
             }
-            if (IsNon2DAttachment(rt))
+            if (rtNon2D)
             {
                 hasNon2D = true;
             }
-            else if (IsSmall2DAttachment(rt))
+            else if (rtSmall2D)
             {
                 hasSmall2D = true;
             }
-            if (rt.NativeWidth == rt.NativeHeight)
+            if (rtSquare)
             {
                 hasSquareAttachment = true;
             }
@@ -587,19 +595,26 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 allHadPrevPass = false;
             }
+            bool dNon2D = IsNon2DAttachment(_depthStencilTarget);
+            bool dSmall2D = !dNon2D && IsSmall2DAttachment(_depthStencilTarget);
+            bool dSquare = _depthStencilTarget.NativeWidth == _depthStencilTarget.NativeHeight;
             if (dst.AsyncClearedWholeIn(frame))
             {
                 anyClearedWhole = true;
             }
-            if (IsNon2DAttachment(_depthStencilTarget))
+            else if (!dNon2D && !dSmall2D && !dSquare && dst.AsyncClearedEveryFramePipelined(frame))
+            {
+                anyClearedWholePipelined = true;
+            }
+            if (dNon2D)
             {
                 hasNon2D = true;
             }
-            else if (IsSmall2DAttachment(_depthStencilTarget))
+            else if (dSmall2D)
             {
                 hasSmall2D = true;
             }
-            if (_depthStencilTarget.NativeWidth == _depthStencilTarget.NativeHeight)
+            if (dSquare)
             {
                 hasSquareAttachment = true;
             }
@@ -626,9 +641,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
 
         // Match Vulkan adapt_async_regenerated_targets: any offscreen target NOT cleared/overwritten
-        // whole in this frame (bloom downsample/upsample, auto-exposure, tonemap, TAA/motion feedback,
-        // skybox overwrite, persistent atlas/bake) MUST compile synchronously.
-        if (!anyClearedWhole)
+        // whole in this frame (or cleared every consecutive pipelined frame right before Present on
+        // a large non-square 2D scene target) MUST compile synchronously.
+        if (!anyClearedWhole && !anyClearedWholePipelined)
         {
             heldReason = AsyncHeldReason.OffscreenUncleared;
             return true;
