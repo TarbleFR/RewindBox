@@ -1,5 +1,5 @@
 diff --git a/rpcs3/Emu/Cell/SPUARM64Lowering.h b/rpcs3/Emu/Cell/SPUARM64Lowering.h
-index bd07ed3..eb1cf33 100644
+index bd07ed3..af86664 100644
 --- a/rpcs3/Emu/Cell/SPUARM64Lowering.h
 +++ b/rpcs3/Emu/Cell/SPUARM64Lowering.h
 @@ -7,6 +7,7 @@
@@ -207,8 +207,8 @@ index bd07ed3..eb1cf33 100644
 +			continue;
 +
 +		BasicBlock* const root_bb = rev_out->getParent();
-+		SmallPtrSet<Instruction*, 48> nodes;
-+		SmallPtrSet<Instruction*, 48> in_progress;
++		SmallPtrSet<Instruction*, 32> nodes;
++		SmallPtrSet<Instruction*, 32> in_progress;
 +		SmallVector<Instruction*, 48> order;
 +		SmallVector<std::pair<Instruction*, Value*>, 8> rev_leaves;
 +		SmallPtrSet<Instruction*, 8> rev_leaf_set;
@@ -1662,7 +1662,7 @@ index 5a8731c..12b75db 100644
  		if (depth_stencil_state)
  		{
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
-index fc3e205..e23f604 100644
+index fc3e205..0a15cce 100644
 --- a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
 @@ -927,6 +927,43 @@ namespace
@@ -1697,8 +1697,8 @@ index fc3e205..e23f604 100644
 +		(void)tr.access_compute(nullptr, nullptr, tex_d, &box0, barrier_blit);
 +		(void)tr.access_compute(nullptr, nullptr, tex_e, &box0, barrier_dispatch);
 +		tr.end_compute(5);
-+		qb = begin_clear(tex_b);
-+		check(!qb.any(), "disjoint B write after blit/dispatch on D,E needs no attachment barrier");
++		qb = begin_clear(scratch);
++		check(!qb.any(), "disjoint scratch write after blit/dispatch on D,E needs no attachment barrier");
 +		const void* const batch_fs[2] = { tex_d, tex_e };
 +		check(tr.use_render_textures(batch_fs, 2, barrier_fragment) == (barrier_blit | barrier_dispatch),
 +			"batched use_render_textures merges blit|dispatch into one barrier");
