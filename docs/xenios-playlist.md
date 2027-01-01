@@ -1061,6 +1061,72 @@ directly (236 files, +21,622/−3,727 lines).
   (IPA 972 still carries XeniOS 2.4.1 `9def0aef…`); nothing of 2.4.7 has run on
   an iPhone.
 
+## XeniOS 2.4.12 (1 Jan 2027)
+
+The owner's update: XeniOS 2.4.12 (12763), tag `release-v2.4.12-build-12763`
+(GitHub release « 2.4.12-12763 », Latest, stable, 30 Dec 2026), commit
+`d2bf2ab1302b1a5ad5b03d892f88d6547ab5f1d5`, replacing 2.4.7 (`a743863e5`,
+shipped in IPAs 973 to 1009). Both revisions were fetched by SHA and compared
+directly (676 files, +83,824/−62,532 lines).
+
+- **Upstream changes (2.4.8–2.4.12).** Metal/EDRAM render-pass and shader
+  variants optimizations (`draw_coverage.*`, `edram_model.*`,
+  `metal_render_passes.cc`, `metal_render_target_resolve.cc`,
+  `xe_shader_variant` in `cmake/XeniaHelpers.cmake`, speed improvements for
+  Ninja Gaiden II and other games), updated `third_party/spirv2air`
+  (`b8075d8e5`) and `game-patches` (`faa018eea`, including Minecraft
+  Performance patch improvements), unified persistent dual-mapped iOS JIT with
+  `IOSJitMemory::NeedsToolPreparation()` / `MappingRefused()` /
+  `BorrowHeldRegion()` for the interpreter (stability without JIT), serialized
+  emulator/profile lifecycle locking (`LockEmulator()` / `LockProfiles()` /
+  `SetProfileServicesReady()`), title update compatibility checking
+  (`src/xenia/app/title_update_check.cc`), and direct `view_controller_`
+  presentation in `IOSWindowedAppContext::PromptMessageBoxUI` (removing
+  `set_message_box_prompt_callback`).
+- **Build, facade and patch.** `packages/xenia_internal_bridge/core/target.cmake`
+  adds `${CMAKE_CURRENT_SOURCE_DIR}/title_update_check.cc` (matching upstream
+  `cmake/ios/App.cmake`). `packages/xenia_internal_bridge/core/XeniaCore.mm`
+  replaces removed `IOSJitMemory::PacksCode()` and
+  `xe_ios_requires_debugger_broker()` with `IOSJitMemory::NeedsToolPreparation()`
+  (through `NEO_XENIA_JIT_BROKER_PATH`), removes the dead
+  `set_message_box_prompt_callback` / `PromptMessageBox` wrapper, and binds
+  `g_context->set_view_controller(PromptRoot() ?: g_host_controller)` (and
+  refreshes `PromptRoot()` before `LaunchGame`) so upstream
+  `PromptMessageBoxUI` presents on the visible app window rather than the
+  unpresented fallback controller. `rewindbox-core.patch` rebased cleanly on
+  `d2bf2ab13` (same 9 files, added lines only; `NeoXeniaNotifyKernelReady()`
+  moved after `subsystems_ready_ = true;` in `xenia_main_ios.mm` so player 1
+  sign-in runs after `SetupSubsystems()` sets `SetProfileServicesReady(true)`).
+  12 of the 23 tracked files in `upstream-files.json` were updated.
+  `xenia_core_patch_test.py --upstream`, `xenia_embedding_test.py --upstream`
+  (9/9) and `xenia_objc_namespace_test.py --upstream` (213 upstream
+  declarations, 0 clashes) pass. `build_core.sh` and
+  `.github/workflows/xenia-core.yml` required no change.
+- **Legal.** `assets/apple/Acknowledgements.json`, `LICENSE`,
+  `third_party/FFmpeg` (`dfc5a399…`), `third_party/ffmpeg-xenia` (`960c7c84…`),
+  `third_party/mspack` (`91d0f943…`), `third_party/date`,
+  `third_party/miniaudio` and `DXBCChecksum.cpp` are all byte-identical to
+  2.4.7 (`XeniOS-Acknowledgements.json` and `XeniOS-LICENSE.txt` verified
+  byte-identical to `XeniaCore.framework/{Acknowledgements.json,LICENSE.txt}`).
+  `license-sources.json`, `date-notices.txt`, `XeniOS-DXBC-notices.txt`,
+  `RewindBox-MODIFICATIONS.md`, `THIRD_PARTY_NOTICES.md` and
+  `ENGINE_CORRESPONDING_SOURCES.md` name 2.4.12 (`d2bf2ab13`).
+- **Core and pin.** Run 53150504432 (commit `c043fe607`, `macos-26`, Xcode
+  26.6 `17F113`, iOS SDK 26.5; 42 min 15 s, job `164588384785`) compiled it on
+  the first try and `verify_core.py` passed: binary `70,176,544` B
+  (`4c809943…4b34`), minos `26.0.0`, `NeoXenia_GetAPI` the only export, 90
+  Objective-C classes (0 bridge clashes), 37 Apple system dependencies
+  (identical set to 2.4.7; no shader converter or non-system library). Artifact
+  `18406894260` (`XeniaCore-c043fe607…`, `15,823,344` B, `deff9745…ece4`,
+  expires `2027-01-15T14:58:42Z`) downloaded, digest-verified against the
+  GitHub API, and pinned with `core_pin.py pin` / `verify`: packaged
+  fingerprint `d55b973f…c6f8`, `core-pin.json` SHA-256 `5bada888…2028`.
+  `docs/evidence/xenios-core-delivery-declarations-2026-11-12.json` rebound to
+  `d2bf2ab13`, the new pin and all 10 recipe digests.
+- **Not delivered / not measured on iPhone:** no IPA embeds this 2.4.12 Core
+  yet (IPA 1009 still carries XeniOS 2.4.7 `97aa189a…`); nothing of 2.4.12 has
+  run on an iPhone.
+
 ## State and limits (10 Nov 2026)
 
 - Implemented and host-tested: catalog, policy, Consoles tab, playlist import

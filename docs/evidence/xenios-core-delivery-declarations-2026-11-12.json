@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "review_date": "2026-12-24",
+ "review_date": "2027-01-01",
  "scope": "Delivery that ships XeniaCore (docs/xenios-playlist.md), chained after the Xbox 360 playlist review, whose engine_binaries_bundled is empty. It binds the engine pin (build-utils/xenia/core-pin.json: XeniOS revision, binary, packaged fingerprint, producing run), the RewindBox files compiled into that binary, and the two statically linked LGPL libraries of XeniOS, FFmpeg and libmspack: their exact sources, configuration and the relinking means chosen. Since XeniOS 2.3.5 no shader converter ships beside it: the Core compiles its shaders with spirv2air (BSD-3-Clause, in the XeniOS acknowledgements). Apple's Metal Shader Converter runtime shipped beside the Cores up to XeniOS 2.3.2 (IPAs up to 896), not built from source, under Apple's EA1844 (assets/legal/metal-shader-converter; open points 1-3 of the maintainer's dossier stay open for those builds). No package, dependency or source declaration changes. This review does not attest complete corresponding source and is not a legal clearance.",
  "baseline_inventory": "docs/evidence/xenios-playlist-declarations-2026-11-11.json",
  "baseline_inventory_sha256": "0e90ab79d4cd76762137babb3933dde42fc24c0e1f475a46b9ce4d5001f2742b",
@@ -17,27 +17,27 @@
  "engine": {
   "component": "XeniaCore (XeniOS, Xbox 360)",
   "repository": "https://github.com/xenios-jp/XeniOS.git",
-  "revision": "a743863e5a1d0c773e113d7ac262d81ee1bea1a2",
+  "revision": "d2bf2ab1302b1a5ad5b03d892f88d6547ab5f1d5",
   "license": "BSD-3-Clause (assets/legal/XeniOS-BSD-3-Clause.txt); third-party notices in assets/legal/xenios",
   "core_pin": "build-utils/xenia/core-pin.json",
-  "core_pin_sha256": "d676a6db818e405e2dc8e2b7829259b1dd02713cb58271e8ce84922d2ddf20ba",
+  "core_pin_sha256": "5bada8889a8a64f907e0c447f61bd4b2413ecf67cd18e94033213f78765f2028",
   "producer": {
    "workflow": ".github/workflows/xenia-core.yml",
-   "run": 51588612628,
-   "artifact": 17770883485
+   "run": 53150504432,
+   "artifact": 18406894260
   },
-  "binary_sha256": "71cbe55c14e01632727016914ade45adbd4bdc8a47c8a5f704403863f6d69cbe",
-  "packaged_fingerprint": "97aa189a12af64d87c9ff97ad6896f33dd4f747f42189e6361522b50e2e1f2c6",
+  "binary_sha256": "4c80994315e11315950bab61d91dde5a0795b2ad14214030751441db07a74b34",
+  "packaged_fingerprint": "d55b973f82838b2dc06126a50ff7aa7128ee8012223c1ae079ad973d8ea7c6f8",
   "recipe_sha256": {
    "build-utils/xenia/build_core.sh": "578cba3d5d5882afc314d6fa213970a51f7f8e712684dac40ff86d7cdb729cf7",
    "build-utils/xenia/prepare_source.py": "7f0d94e507a731136625842827962770e6fd201753e64e5365a28575762409d5",
-   "build-utils/xenia/rewindbox-core.patch": "b91138c2b2cbfe1b27190942de85fc19c46b563126bba1030dfaba8f0fd33672",
-   "build-utils/xenia/upstream-files.json": "94040debd6635fa716e627011b81a69d4fed8f610c3a7789e85f19ed0a87f8ca",
-   "packages/xenia_internal_bridge/core/XeniaCore.mm": "341fd499e3be555e91998dfb3a03c49531508997e8143bbd047483f3c464d024",
+   "build-utils/xenia/rewindbox-core.patch": "4129dd811caec1fb156d8ae925939596fc2d7cec74899dd555a43017365630b4",
+   "build-utils/xenia/upstream-files.json": "b20b9317c84614a788689e61171459023f3e1c90a744cab9c3d225205a984526",
+   "packages/xenia_internal_bridge/core/XeniaCore.mm": "216f12925e00a886bb380214a7eb03d684ba9bdd4dd73f8bff26bde62e8cf67c",
    "packages/xenia_internal_bridge/core/XeniaCoreInput.h": "236edbf81355c7141b2ed2707b714ca41c69ad52759d7d82c40875cd68924a1d",
    "packages/xenia_internal_bridge/core/exports.txt": "22d0dd9e29951f50f70642650e75d64133c96735195dfb564afd62e569644e02",
    "packages/xenia_internal_bridge/core/neo_xenia_core_hooks.h": "8651cabeaee6935da4321d0647a5ca9b15eccf5975d7edd3feb18a2291f20387",
-   "packages/xenia_internal_bridge/core/target.cmake": "fcc1cf92a303f4bc9b200106bcef95aead5db6a019f0d373c760dbac18d31ad0",
+   "packages/xenia_internal_bridge/core/target.cmake": "99091931389502433a39e6925ab3a22e7e26dc97ddbbf5b60eef08b9760746bb",
    "packages/xenia_internal_bridge/ios/Classes/XeniaCoreABI.h": "712d0ea9cc21de22d95f9a7ea6c3a7b17b04c43dcda58deffb6350bb90c8fae9"
   },
   "recipe_note": "These RewindBox files are compiled into, or drive the build of, the pinned binary; the collector refuses the tree if any of them differs, so the IPA's own host source archive (BUILD_SOURCE_EVIDENCE.json immutable_host_source_archive) holds the recipe that built it.",

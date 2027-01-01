@@ -1,23 +1,23 @@
 {
   "status": "verified",
-  "source": "a743863e5a1d0c773e113d7ac262d81ee1bea1a2",
-  "run": 51588612628,
-  "job": 159448110209,
+  "source": "d2bf2ab1302b1a5ad5b03d892f88d6547ab5f1d5",
+  "run": 53150504432,
+  "job": 164588384785,
   "attempt": 1,
   "workflow": ".github/workflows/xenia-core.yml",
-  "artifact": 17770883485,
-  "name": "XeniaCore-907f57825e3638059e498c4161946e29c0437d70",
-  "bytes": 10487360,
-  "sha256": "a79ed81664eddd7270e80b3eb6379cc5bc3bd01de02b814d60f9fd8f47a7feb4",
-  "expiresAt": "2027-01-07T13:16:09Z",
+  "artifact": 18406894260,
+  "name": "XeniaCore-c043fe607b1869c858b8cbf9c76cea0319eca850",
+  "bytes": 15823344,
+  "sha256": "deff974598d933895ca1fd7f97d40f8b83c7bfd5c2eee62bc9747fabca2fece4",
+  "expiresAt": "2027-01-15T14:58:42Z",
   "image": "Frameworks/XeniaCore.framework/XeniaCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "71cbe55c14e01632727016914ade45adbd4bdc8a47c8a5f704403863f6d69cbe",
-      "bytes": 32500240
+      "sha256": "4c80994315e11315950bab61d91dde5a0795b2ad14214030751441db07a74b34",
+      "bytes": 70176544
     }
   },
-  "packagedFingerprint": "97aa189a12af64d87c9ff97ad6896f33dd4f747f42189e6361522b50e2e1f2c6",
+  "packagedFingerprint": "d55b973f82838b2dc06126a50ff7aa7128ee8012223c1ae079ad973d8ea7c6f8",
   "minimumOS": "26.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -61,10 +61,10 @@
   ],
   "sdkNote": "Built with an iOS 26 SDK unless sdk says 27: StateReporting and the external-display scene accessory are then compiled out, absent on iOS 27 devices too (docs/xenios-playlist.md).",
   "replaces": {
-    "source": "c60adae7b8ea57c2a545b2e993bf180a48b6d074",
-    "run": 50371878430,
-    "artifact": 17263990333,
-    "packagedFingerprint": "9def0aeff469670cecda010e9f1b544d4e83d26b62ed3ef27486d49856b2e71f",
-    "reason": "XeniOS 2.4.7 (12582, a743863e5) replaces 2.4.1 (12502, c60adae7b), the owner's update"
+    "source": "a743863e5a1d0c773e113d7ac262d81ee1bea1a2",
+    "run": 51588612628,
+    "artifact": 17770883485,
+    "packagedFingerprint": "97aa189a12af64d87c9ff97ad6896f33dd4f747f42189e6361522b50e2e1f2c6",
+    "reason": "XeniOS 2.4.12 (12763, d2bf2ab13) replaces 2.4.7 (12582, a743863e5), the owner's update"
   }
 }
