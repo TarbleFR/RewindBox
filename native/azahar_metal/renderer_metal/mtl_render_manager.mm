@@ -241,7 +241,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         trim_split_aborted = true;
         if (current_depth_discarded && depth_surf) {
             depth_surf->runtime.MarkFullClearDepthRead(depth_surf->addr, depth_surf->width,
-                                                       depth_surf->height, 180u, "trim_split");
+                                                       depth_surf->height, 180u);
             depth_surf->ResetFullClearDeadStoreStreaks();
         }
     }
@@ -309,8 +309,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
             } else if (depth_surf->last_depth_pass_was_full_clear) {
                 if (depth_surf->last_depth_pass_discarded) {
                     depth_surf->runtime.MarkFullClearDepthRead(depth_surf->addr, depth_surf->width,
-                                                               depth_surf->height, 180u,
-                                                               "begin_read");
+                                                               depth_surf->height, 180u);
                     depth_surf->ResetFullClearDeadStoreStreaks();
                 } else if (prev_depth_slot < Surface::kMaxDepthPassSlots) {
                     depth_surf->full_clear_dead_store_streak[prev_depth_slot] = 0u;
@@ -323,7 +322,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 depth_surf->depth_loaded_in_frame = true;
                 depth_surf->single_pass_clear_streak = 0;
                 depth_surf->runtime.MarkPersistentDepth(depth_surf->addr, depth_surf->width,
-                                                        depth_surf->height, 180u, "begin_load");
+                                                        depth_surf->height);
                 if (depth_surf->is_memoryless) {
                     depth_surf->EnsureMaterialized();
                     depth_tex = depth_surf->Texture();
