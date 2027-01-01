@@ -1,0 +1,139 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 3a0c3fa..69f8f2e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14866,15 +14866,14 @@ static int g_msl_bg_active;
+ static _Atomic unsigned g_msl_bg_waiters;
+ static _Thread_local int t_rb_msl_urgent;
+ static _Thread_local int t_rb_scene_msl_claimed;
+-static _Thread_local int t_rb_msl_speculative;
+-static _Thread_local int t_rb_live_obs_thread;
++static _Thread_local int t_rb_on_observed_lane;
+ static _Atomic int g_rb_urgent_msl_busy;
+ static _Atomic unsigned g_rb_live_obs_shaders;
+ static int rb_live_obs_priority_on(void);
+-// RewindBox (patch 0597): prevent off-submit urgent_q and background rb_msl_bg_enter
+-// compiles from competing with submit_q during g_fu_waiting > 0 (Seg 114 F676 2248 ms /
+-// 9 compiles 11760 ms, F487 1200 ms / 71 compiles) and prevent speculative warm_task rows
+-// from queuing ahead of live skipped draws (F980 1417 ms, F1503 1700 ms).
++// RewindBox (patch 0597 / 0598): prevent off-submit urgent_q (during g_fu_waiting > 0)
++// and off-lane background rb_msl_bg_enter compiles from competing with submit_q or live
++// skipped draws, while never sleeping inside g_observed lanes 0/1 (which caused a circular
++// starvation livelock in Seg 115: pending=36->41, prepared frozen at 509, sksh doubled).
+ // Opt-out: S2A_RB_URGENT_YIELD_SUBMIT=0.
+ static int rb_urgent_yield_submit_on(void) {
+     static _Atomic int v = -1;
+@@ -15060,7 +15059,7 @@ static int rb_msl_bg_enter(void) {
+         int active3d = atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30 &&
+             (rb_bulk_busy() ||
+              (rb_msl_active_cap_on() && atomic_load_explicit(&g_rb_gpu_active, memory_order_relaxed)));
+-        int obs_yield = !front && active3d && !t_rb_live_obs_thread && rb_urgent_yield_submit_on() &&
++        int obs_yield = !front && active3d && !t_rb_on_observed_lane && rb_urgent_yield_submit_on() &&
+             ((rb_live_obs_priority_on() && atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0) ||
+              atomic_load_explicit(&g_rb_urgent_msl_busy, memory_order_relaxed) > 0);
+         int yield = !front && now < yield_deadline &&
+@@ -16656,46 +16655,6 @@ static NvShader *rb_shader_load_depth(NSString *pc, int stage, int layer, int de
+         }
+     }
+     int bg_gated = !on_sub_thread() && !t_rb_msl_urgent;
+-    if (!on_sub_thread() && !bg_gated && t_rb_msl_speculative && rb_urgent_yield_submit_on() &&
+-        atomic_load_explicit(&g_wp_phase, memory_order_relaxed) != WARM_FRONT &&
+-        (rb_fu_burst_active() ||
+-         (rb_live_obs_priority_on() && atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0))) {
+-        os_unfair_lock_unlock(&g_shader_lock);
+-        const uint64_t y_deadline = bp_now() + FU_YIELD_MAX_MS * 1000000ull;
+-        pthread_mutex_lock(&g_fu_mu);
+-        atomic_fetch_add_explicit(&g_fu_waiters, 1u, memory_order_relaxed);
+-        while (!dm_gfx_session_stopping() && !nvn_be_stopping() &&
+-               (rb_fu_burst_active() ||
+-                (rb_live_obs_priority_on() && atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0))) {
+-            uint64_t now = bp_now();
+-            if (now >= y_deadline) break;
+-            uint64_t wns = y_deadline - now;
+-            if (wns > 25000000ull) wns = 25000000ull;
+-            rb_cond_wait_for(&g_fu_cv, &g_fu_mu, wns);
+-        }
+-        atomic_fetch_sub_explicit(&g_fu_waiters, 1u, memory_order_relaxed);
+-        pthread_mutex_unlock(&g_fu_mu);
+-        if (nvn_be_stopping() || dm_gfx_session_stopping()) return nil;
+-        os_unfair_lock_lock(&g_shader_lock);
+-        cached = g_shcache[identity];
+-        if (cached) {
+-            atomic_fetch_add_explicit(&g_shader_hits, 1, memory_order_relaxed);
+-            os_unfair_lock_unlock(&g_shader_lock);
+-            return cached;
+-        }
+-        flight = g_shader_flights[identity];
+-        if (flight) {
+-            if (hint) {
+-                os_unfair_lock_unlock(&g_shader_lock);
+-                return nil;
+-            }
+-            atomic_fetch_add_explicit(&g_shader_waits, 1, memory_order_relaxed);
+-            uint64_t elapsed = flight_wait_locked(flight);
+-            atomic_fetch_add_explicit(&g_shader_wait_ns, elapsed, memory_order_relaxed);
+-            if (wait_ns) *wait_ns = elapsed;
+-            return flight->shader;
+-        }
+-    }
+     if (bg_gated) {
+         os_unfair_lock_unlock(&g_shader_lock);
+         if (!rb_msl_bg_enter()) return nil;
+@@ -22172,7 +22131,7 @@ static int rb_observed_shader_load_ex(NSString *key, int stage, int depth, int o
+             // never fall into rb_msl_bg_enter() or bypass serial rb.urgent.msl (preserving 0491/0480).
+             int prev_urgent = t_rb_msl_urgent;
+             int prev_scene_claimed = t_rb_scene_msl_claimed;
+-            int prev_live_thread = t_rb_live_obs_thread;
++            int prev_obs_lane = t_rb_on_observed_lane;
+             const int maxTh = rb_bind_serious_on() ? 2 : 1;
+             const int th = rb_cached_thermal();
+             int claimed = !prev_urgent && th <= maxTh &&
+@@ -22180,7 +22139,7 @@ static int rb_observed_shader_load_ex(NSString *key, int stage, int depth, int o
+                 rb_claim_scene_msl();
+             int urgent_serial = rb_urgent_serial_fix_on() && !prev_urgent && !claimed &&
+                 th <= (count_live ? maxTh : 1) && rb_obs_msl_qos_on();
+-            if (count_live) t_rb_live_obs_thread = 1;
++            t_rb_on_observed_lane = 1;
+             if (claimed || urgent_serial) {
+                 t_rb_msl_urgent = 1;
+                 if (claimed) t_rb_scene_msl_claimed = 1;
+@@ -22193,7 +22152,7 @@ static int rb_observed_shader_load_ex(NSString *key, int stage, int depth, int o
+             } else if (built_flag && !nvn_be_stopping()) {
+                 sh_failed = YES;
+             }
+-            t_rb_live_obs_thread = prev_live_thread;
++            t_rb_on_observed_lane = prev_obs_lane;
+             if (claimed || urgent_serial) {
+                 t_rb_scene_msl_claimed = prev_scene_claimed;
+                 t_rb_msl_urgent = prev_urgent;
+@@ -23502,23 +23461,21 @@ static void warm_task(WarmTask *t) {
+                 th <= maxTh &&
+                 !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) &&
+                 rb_claim_scene_msl();
+-            // RewindBox (patch 0592 / 0597): route unclaimed promoted rows through serial
+-            // rb.urgent.msl only when neither live draws nor submit waits are active, and mark
+-            // warm_task_local speculative so multi-stage rows yield before publishing flights.
++            // RewindBox (patch 0592 / 0598): route unclaimed promoted rows through serial
++            // rb.urgent.msl and mark t_rb_on_observed_lane=1 so an already-popped row on lane 0
++            // finishes without sleeping in rb_msl_bg_enter() (0596 already orders live_ring ahead).
+             int urgent_serial = rb_urgent_serial_fix_on() && rb_observed_promoted_fix_on() &&
+-                !prev_urgent && !claimed &&
+-                (!rb_urgent_yield_submit_on() || (!liveWaiting && !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed))) &&
+-                th <= 1 && rb_obs_msl_qos_on();
++                !prev_urgent && !claimed && th <= 1 && rb_obs_msl_qos_on();
+             if (claimed || urgent_serial) {
+                 t_rb_msl_urgent = 1;
+                 if (claimed) t_rb_scene_msl_claimed = 1;
+             }
+-            int prev_spec = t_rb_msl_speculative;
+-            t_rb_msl_speculative = 1;
++            int prev_obs_lane = t_rb_on_observed_lane;
++            t_rb_on_observed_lane = 1;
+             rb_warm_context = YES;
+             g_rb_picked_hint = 0;
+             warm_task_local(t);  // Includes its stage libraries and variants.
+-            t_rb_msl_speculative = prev_spec;
++            t_rb_on_observed_lane = prev_obs_lane;
+             if (claimed || urgent_serial) {
+                 t_rb_scene_msl_claimed = prev_scene_claimed;
+                 t_rb_msl_urgent = prev_urgent;
