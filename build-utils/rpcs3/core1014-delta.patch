@@ -106985,7 +106985,7 @@ index 0000000..0a15cce
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 new file mode 100644
-index 0000000..e396eae
+index 0000000..d0e4e88
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 @@ -0,0 +1,577 @@
@@ -107089,7 +107089,7 @@ index 0000000..e396eae
 +		a.device = "Apple A17 Pro GPU";
 +		a.system = "Version 26.1 (Build 23B85)";
 +		check(a.version == archive_format_version, "the identity carries the archive format version");
-+		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=13\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
++		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=14\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
 +			"sidecar text: one field per line");
 +
 +		const std::string base = archive_base_name(a);

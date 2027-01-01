@@ -1818,9 +1818,18 @@ index 7dfd155..ff02ae9 100644
  	{
  		if (!i.check_mask || i.test(rsx_vertex_program.output_mask))
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
-index 7f99dc9..e396eae 100644
+index 7f99dc9..d0e4e88 100644
 --- a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+@@ -98,7 +98,7 @@ namespace
+ 		a.device = "Apple A17 Pro GPU";
+ 		a.system = "Version 26.1 (Build 23B85)";
+ 		check(a.version == archive_format_version, "the identity carries the archive format version");
+-		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=13\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
++		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=14\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
+ 			"sidecar text: one field per line");
+ 
+ 		const std::string base = archive_base_name(a);
 @@ -552,8 +552,8 @@ namespace
  			"\tr0 = hdr_color;\n"
  			"}\n", true, false) == (1u << 1),
