@@ -727,6 +727,11 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         # CIR+/JITARM64 CPU thread as the sole P-core tenant (QOS_CLASS_USER_INTERACTIVE).
         self.assertIn('pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);', patch_src)
         self.assertIn('pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, -8);', patch_src)
+        # Segment 101 GPU fix #2: per-EFB-slot mid-pass DeviceVis barrier promotion
+        self.assertIn('m_efb_slot_mid_dev_prev', patch_src)
+        self.assertIn('m_efb_slot_mid_dev_hold', patch_src)
+        self.assertIn('m_next_pass_promote_dev_fs', patch_src)
+        self.assertIn('pending_non_target_fs', patch_src)
         self.assertIn('DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);\n      ctx.event_queue4 = dispatch_queue_create("dolphin.metal4.timeline"', modern)
 
 
