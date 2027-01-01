@@ -1,0 +1,112 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 31e0858..8321f2c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -9015,10 +9015,23 @@ static int rb_serious_idle_shader_first_pending(void) {
+ int nvn_rb_bulk_busy(void) {
+     return rb_bulk_busy();
+ }
++// RewindBox (patch 0604): fast loading-door idle exit and symmetric 3D re-enter in
++// rb_bulk_sample(), plus 250 ms (was 2000 ms) utility->userInitiated_idle step-up dwell
++// in warm_pick_row(). Seg 117 (Fire Emblem, thermal=0, headroom=3445 MiB) had 25-frame
++// black loading doors (F3555-F3579: GPU 2.4 ms, submit 0.4 ms) where 239 new Saramis
++// shaders registered, yet RB_HEAT_SAMPLES=24 x 2 windows (56 frames) + 2000 ms dwell
++// never cleared active3d before F3580 stalled 3318 ms (1616 ms submit_msl + 1194 ms
++// shared_wait on fallback .metal files already on disk). Opt-out: S2A_RB_FAST_LOADING_WARM=0.
++static _Atomic int g_rb_fast_loading_warm_opt;
++static uint64_t g_rb_fast_idle_frame;
++static int rb_fast_loading_warm_on(void) {
++    return rb_pacing_setting(&g_rb_fast_loading_warm_opt, "S2A_RB_FAST_LOADING_WARM");
++}
+ static void rb_bulk_sample(uint64_t frame) {
+     if (!nvn2_on()) return;
+     if (frame < RB_HEAT_SAMPLES + 8) {
+         g_rb_bulk_votes = 0;
++        g_rb_fast_idle_frame = 0;
+         atomic_store_explicit(&g_rb_gpu_active, 0, memory_order_relaxed);
+         atomic_store_explicit(&g_rb_30hz_menu_idle, 0, memory_order_relaxed);
+         if (atomic_exchange_explicit(&g_rb_bulk_busy, 0, memory_order_relaxed)) {
+@@ -9028,7 +9041,56 @@ static void rb_bulk_sample(uint64_t frame) {
+         }
+         return;
+     }
+-    if (frame % RB_HEAT_SAMPLES || !nvn_present_fps) return;
++    if (!nvn_present_fps) return;
++    if (rb_fast_loading_warm_on() && (frame % 2 == 0)) {
++        int cur_busy = rb_bulk_busy();
++        int cur_gact = atomic_load_explicit(&g_rb_gpu_active, memory_order_relaxed);
++        if (cur_busy || cur_gact) {
++            int calm = 0;
++            double last_ms = 0.0, last_sm = -1.0;
++            for (unsigned j = 0; j < 6; ++j) {
++                double ms = nvn_be_gpu_ms(frame - 4 - j);
++                double sm = nvn_hle_submit_cpu_ms ? nvn_hle_submit_cpu_ms(frame - 4 - j) : -1.0;
++                if (ms > 0.0 && ms < 5.0 && (sm < 0.0 || sm < 3.0)) {
++                    ++calm;
++                    if (j == 0) { last_ms = ms; last_sm = sm; }
++                } else {
++                    break;
++                }
++            }
++            if (calm == 6) {
++                g_rb_bulk_votes = 0;
++                g_rb_fast_idle_frame = frame;
++                atomic_store_explicit(&g_rb_bulk_busy, 0, memory_order_relaxed);
++                atomic_store_explicit(&g_rb_gpu_active, 0, memory_order_relaxed);
++                rb_spec_invalidate_and_wake();
++                rb_msl_bg_wake();
++                rb_reg_drain_deferred();
++                MLOG("[rb-prewarm] fast loading-door idle exit frame=%llu gpu_ms=%.2f sub_ms=%.2f",
++                     (unsigned long long)frame, last_ms, last_sm);
++                return;
++            }
++        } else {
++            int hot = 0;
++            for (unsigned j = 0; j < 3; ++j) {
++                double ms = nvn_be_gpu_ms(frame - 4 - j);
++                if (ms >= 12.0) ++hot;
++                else break;
++            }
++            if (hot == 3) {
++                g_rb_fast_idle_frame = 0;
++                atomic_store_explicit(&g_rb_gpu_active, 1, memory_order_relaxed);
++                atomic_store_explicit(&g_rb_30hz_menu_idle, 0, memory_order_relaxed);
++                rb_spec_invalidate_and_wake();
++                return;
++            }
++        }
++    }
++    if (frame % RB_HEAT_SAMPLES) return;
++    if (g_rb_fast_idle_frame) {
++        if (frame < g_rb_fast_idle_frame + RB_HEAT_SAMPLES + 8) return;
++        g_rb_fast_idle_frame = 0;
++    }
+     const int pause3d = rb_warm_pause_3d_on();
+     int fps = nvn_present_fps();
+     if (!pause3d && (fps != g_rb_bulk_fps || fps <= 0)) {
+@@ -23152,10 +23214,11 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         }
+         if (rb_hot_utility_worker && background && !required && !rb_ref_path()) {
+             if (rb_warm_idle_level() > 0) {
++                const uint64_t stepUpNs = rb_fast_loading_warm_on() ? 250000000ull : 2000000000ull;
+                 uint64_t now = bp_now(), since = atomic_load_explicit(&g_rb_warm_idle_since, memory_order_relaxed);
+                 if (!since) {
+                     atomic_compare_exchange_strong_explicit(&g_rb_warm_idle_since, &since, now, memory_order_relaxed, memory_order_relaxed);
+-                } else if (now >= since && now - since >= 2000000000ull) {
++                } else if (now >= since && now - since >= stepUpNs) {
+                     rb_spec_wake(&g_spec_gate);
+                     return -1;
+                 }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index aa15a2e..56fe81f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -499,6 +499,8 @@ int nvn_be_shutdown_session(void) {
+     rb_uniform_reset();
+     rb_interval_heat = (rb_thermal_interval){0};
+     g_rb_bulk_votes = 0; g_rb_bulk_fps = 0;
++    g_rb_fast_idle_frame = 0;
++    atomic_store(&g_rb_fast_loading_warm_opt, 0);
+     atomic_store(&g_rb_bulk_busy,0);
+     atomic_store(&g_rb_gpu_active,0);
+     atomic_store(&g_rb_30hz_menu_idle,0);
