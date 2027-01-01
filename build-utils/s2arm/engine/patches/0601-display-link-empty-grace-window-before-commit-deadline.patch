@@ -1,0 +1,177 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index d9aa96c..7ea9c73 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -40877,6 +40877,34 @@ static _Atomic int g_link20_unavailable;
+ // Set under g_pq_mu with the range. Zero keeps the existing cadence for
+ // opt-outs, other titles, 20/120 Hz and non-divisible external displays.
+ static int g_rb_link_hz;
++// RewindBox (patch 0601): bounded grace wait when the display-link callback arrives past the
++// shown frame's hold and finds the present queue empty. Seg 116 (Fire Emblem, 60 Hz exact link,
++// commit_lead=16 ms, present=0.3 ms, blit_slack=+8..9 ms) showed 47-54 frames per 5 s missing
++// the callback by a median of 3-4 ms and paying a full +16.7 ms vsync drop (50 ms instead of
++// 33.3 ms) even though their GPU work finished 4-11 ms before targetPresentationTimestamp.
++// Wait up to min(grace_ms, 0.45 * period, targetTimestamp - now - 5 ms) on a dedicated condvar
++// signalled immediately by present_enqueue / suspend / stop. Opt-out: S2A_RB_LINK_EMPTY_GRACE_MS=0.
++static int rb_link_empty_grace_ms(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_LINK_EMPTY_GRACE_MS");
++        if (e && *e) {
++            int n = atoi(e);
++            r = n <= 0 ? 0 : (n > 10 ? 10 : n);
++        } else {
++            r = 7;
++        }
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static pthread_cond_t g_link_empty_cv = PTHREAD_COND_INITIALIZER;
++static int g_link_empty_waiting;   // under g_pq_mu
++static int g_link_stop_queued;
++static _Atomic int g_link_stop;
++static _Atomic int g_link_mode = 1;   // 1 / 2 same as g_dm_present_link, 3 = 30 Hz, 4 = 20 Hz
++static _Atomic int g_present_discard;
+ typedef struct {
+     unsigned raw, filtered, held, empty, busy, missing_drawable, submitted, failed, merged, late;
+     uint64_t first_arrival;
+@@ -40888,6 +40916,8 @@ typedef struct {
+     int _windowHz;
+     rb_link_lead _lead;              // RewindBox (lean 0327): the window's lead trace, outside rb_link_window (copied for the line only when the trace is on)
+     rb_link_lead_state _leadState;   // RewindBox (lean 0327): kept from window to window, reset with _phase
++    unsigned _graceWaits, _graceHits;
++    double _graceHitMs;
+ }
+ @end
+ 
+@@ -40953,6 +40983,7 @@ static void rb_release_link_rt(uint64_t now) {
+         _phase = (rb_display_phase){0};
+         _window = (rb_link_window){0};
+         _windowHz = exact_hz;
++        _graceWaits = _graceHits = 0; _graceHitMs = 0;
+         if (exact_hz && rb_link_lead_on()) _leadState = (rb_link_lead_state){0};   // RewindBox (lean 0327)
+     }
+     if (!active) exact_hz = 0;
+@@ -40962,10 +40993,14 @@ static void rb_release_link_rt(uint64_t now) {
+         // or percentile sorting between commit, signalDrawable and present.
+         if (_window.raw == 300) {
+             const rb_link_window w = _window;
++            const unsigned gw = _graceWaits, gh = _graceHits;
++            const double gms = _graceHitMs;
++            const int gcfg = rb_link_empty_grace_ms();
+             double hz = arrival > w.first_arrival ? w.raw * 1e9 / (arrival - w.first_arrival) : 0;
+             if (!lead) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                 MLOG("[rb-link] requested_hz=%d callback_hz=%.2f callbacks=%u filtered=%u held=%u empty_queue=%u gpu_slot_busy=%u no_drawable=%u submitted=%u failed=%u merged=%u missed_submit_deadline=%u max_queue_ms=%.2f",
+                      exact_hz, hz, w.raw, w.filtered, w.held, w.empty, w.busy, w.missing_drawable, w.submitted, w.failed, w.merged, w.late, w.queue_max_ms);
++                if (gw) MLOG("[rb-link-grace] waits=%u hits=%u avg_hit_ms=%.2f grace_ms=%d", gw, gh, gh ? gms / gh : 0.0, gcfg);
+             });
+             else {   // RewindBox (lean 0327): the same line with the lead trace's fields at its end; their percentiles are read on the utility queue (rb_link_lead_format)
+                 const rb_link_lead l = _lead;
+@@ -40974,9 +41009,11 @@ static void rb_release_link_rt(uint64_t now) {
+                     rb_link_lead_format(more, sizeof more, &l);
+                     MLOG("[rb-link] requested_hz=%d callback_hz=%.2f callbacks=%u filtered=%u held=%u empty_queue=%u gpu_slot_busy=%u no_drawable=%u submitted=%u failed=%u merged=%u missed_submit_deadline=%u max_queue_ms=%.2f%s",
+                          exact_hz, hz, w.raw, w.filtered, w.held, w.empty, w.busy, w.missing_drawable, w.submitted, w.failed, w.merged, w.late, w.queue_max_ms, more);
++                    if (gw) MLOG("[rb-link-grace] waits=%u hits=%u avg_hit_ms=%.2f grace_ms=%d", gw, gh, gh ? gms / gh : 0.0, gcfg);
+                 });
+             }
+             _window = (rb_link_window){0};
++            _graceWaits = _graceHits = 0; _graceHitMs = 0;
+         }
+         if (!_window.raw++) { _window.first_arrival = arrival; if (lead) rb_link_lead_reset(&_lead); }   // RewindBox (lean 0327): the lead trace starts with the window
+         if (!rb_display_tick(&_phase, exact_hz, update.targetPresentationTimestamp)) {
+@@ -41004,6 +41041,39 @@ static void rb_release_link_rt(uint64_t now) {
+     if (action == RB_TICK_NOTIFY) pthread_cond_broadcast(&g_link_cv);
+     pthread_mutex_unlock(&g_link_mu);
+     pthread_mutex_lock(&g_pq_mu);
++    if (active && g_dm_present_link && g_pq_read == g_pq_in &&
++        !(g_link_hold_until > 0 && update.targetPresentationTimestamp < g_link_hold_until - tol) &&
++        update.targetTimestamp > 0 && !g_link_stop_queued &&
++        !atomic_load_explicit(&g_link_stop, memory_order_relaxed) &&
++        !atomic_load_explicit(&g_present_discard, memory_order_relaxed)) {
++        int grace_ms = rb_link_empty_grace_ms();
++        if (grace_ms > 0) {
++            double period_s = exact_hz > 0 ? (1.0 / exact_hz) : (atomic_load_explicit(&g_link_mode, memory_order_relaxed) == 2 ? (1.0 / 120.0) : (1.0 / 60.0));
++            double max_wait_s = fmin(grace_ms * 1e-3, period_s * 0.45);
++            double now_s = CACurrentMediaTime();
++            double avail_s = (update.targetTimestamp - now_s) - 0.005;
++            double wait_s = fmin(max_wait_s, avail_s);
++            if (wait_s > 0.0005) {
++                double deadline_s = now_s + wait_s;
++                g_link_empty_waiting = 1;
++                if (exact_hz) _graceWaits++;
++                while (g_dm_present_link && g_pq_read == g_pq_in && !g_link_stop_queued &&
++                       !atomic_load_explicit(&g_link_stop, memory_order_relaxed) &&
++                       !atomic_load_explicit(&g_present_discard, memory_order_relaxed)) {
++                    double rem_s = deadline_s - CACurrentMediaTime();
++                    if (rem_s <= 0.0001) break;
++                    struct timespec ts = { 0, (long)(rem_s * 1e9) };
++                    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec = ts.tv_nsec / 1000000000L; ts.tv_nsec %= 1000000000L; }
++                    if (pthread_cond_timedwait_relative_np(&g_link_empty_cv, &g_pq_mu, &ts) == ETIMEDOUT) break;
++                }
++                g_link_empty_waiting = 0;
++                if (exact_hz && g_dm_present_link && g_pq_read < g_pq_in) {
++                    _graceHits++;
++                    _graceHitMs += (CACurrentMediaTime() - now_s) * 1e3;
++                }
++            }
++        }
++    }
+     if (!g_dm_present_link || g_pq_read == g_pq_in) {
+         if (exact_hz) {
+             if (update.targetPresentationTimestamp < g_link_hold_until - tol) _window.held++;
+@@ -41083,8 +41153,7 @@ static void rb_release_link_rt(uint64_t now) {
+ 
+ static CAMetalDisplayLink *g_link; static CFRunLoopRef g_link_rl; static _Atomic int g_link_started;
+ static pthread_t g_link_thread;
+-static int g_link_joinable, g_link_stop_queued;
+-static _Atomic int g_link_stop;
++static int g_link_joinable;
+ static int g_link_applied;
+ static int g_link_owns_layer, g_classic_busy;   // Under g_pq_mu: nextDrawable throws while the layer has the display link object attached, so the present thread that takes its own drawable and the display link object are mutually exclusive
+ static int link_on(void) { return g_dm_present_link && g_link != nil; }
+@@ -41103,7 +41172,6 @@ static CAFrameRateRange link_range(int mode) {
+     g_link_vperiod = 0;
+     return mode == 2 ? CAFrameRateRangeMake(60, 120, 120) : CAFrameRateRangeMake(rate, rate, rate);
+ }
+-static _Atomic int g_link_mode = 1;   // 1 / 2 same as g_dm_present_link, 3 = 30 Hz, 4 = 20 Hz
+ static os_unfair_lock g_rb_cadence_lock = OS_UNFAIR_LOCK_INIT;
+ static rb_cadence_candidate g_rb_display_cadence;
+ static int g_link_pending;
+@@ -41112,6 +41180,7 @@ static link_backoff g_low;   // 降到低频档的退避（nvn_link_backoff.h）
+ // Called under g_pq_mu. Only link_main invalidates the display link; repeating
+ // invalidate after the run-loop block has detached its layer crashes in CA.
+ static void link_stop_locked(void) {
++    if (g_link_empty_waiting) pthread_cond_broadcast(&g_link_empty_cv);
+     CFRunLoopRef rl = g_link_rl;
+     if (!rl || g_link_stop_queued) return;
+     g_link_stop_queued = 1;
+@@ -41381,6 +41450,7 @@ static void present_drop_for_suspend(void) {
+     rb_fg_promotion_hint_set(0);
+     rb_fg_host_clear_wait();
+     pthread_mutex_lock(&g_pq_mu);
++    if (g_link_empty_waiting) pthread_cond_broadcast(&g_link_empty_cv);
+     if (g_link_owns_layer) {
+         uint64_t n = g_pq_in - g_pq_read;
+         for (uint64_t k = g_pq_read + 1; k <= g_pq_in; k++) { present_store(k, -1); rb_present_complete(k); }
+@@ -41428,7 +41498,6 @@ static void *present_main(void *arg) {
+ }
+ uint32_t nvn_be_present_qos(void) { return atomic_load(&g_present_qos); }
+ static void present_start(void) { pthread_t th; if (pthread_create(&th, NULL, present_main, NULL)) MDIE("cannot start the present thread"); pthread_detach(th); }
+-static _Atomic int g_present_discard;
+ void mtl_link_pause(int on);
+ // The short period when the front end goes to the background and waits for the game to save: presents are dropped directly (the display link does not call back in the background, enqueueing would block the game thread; nobody sees the picture anyway).
+ // When turned on, also clear the frames already queued: the system first stops the display-link callback and only afterwards notifies about going to the background, and in that gap the game has already filled the swapchain and is stuck at "before acquiring the next texture, wait for its previous present to be processed"
+@@ -41480,8 +41549,10 @@ static uint64_t present_enqueue(const tex_t *t, double period, const int crop[4]
+     pq_item *it = &g_pq[g_pq_in % PQ]; *it = (pq_item){*t, period, atomic_load(&g_cur_frame), {0}, CACurrentMediaTime(), ev_val, display_hold, t_rb_fb30_enqueue, rf};
+     if (crop) memcpy(it->crop, crop, sizeof it->crop);   // The current frame's state is enqueued with the ticket number, rather than reading the mutable window late on the present thread
+     uint64_t tk = ++g_pq_in;
+-    // Enqueue makes a consumer runnable only when the classic presenter owns an empty queue.
++    // Enqueue makes a consumer runnable only when the classic presenter owns an empty queue
++    // or the display-link callback is waiting in its bounded empty-queue grace window.
+     if (!g_link_owns_layer && tk - 1 == g_pq_read) pthread_cond_signal(&g_classic_work);
++    else if (g_link_empty_waiting) pthread_cond_signal(&g_link_empty_cv);
+     pthread_mutex_unlock(&g_pq_mu);
+     return tk;
+ }
