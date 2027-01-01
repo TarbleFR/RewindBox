@@ -9,35 +9,35 @@
   ],
   "legalFolder": "Dolphin",
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
-  "payloadFingerprint": "7eb51cbf4466e0107780e580f7e71f4e69e04d01f5fa29830d8521a544a666ce",
+  "payloadFingerprint": "619efcb2a2c3f2bc73e1838a7d30eccb05da1e2bd7251b0399eb844b88f170ae",
   "origin": {
-    "run": 53147408387,
+    "run": 53199254812,
     "attempt": 1,
-    "artifact": 18404657803,
-    "name": "DolphinCore-AchievementTranslation-8fcfd3e2c7c93bfa4512e3867fb18bee46a4255c",
-    "bytes": 10383959,
-    "sha256": "40340e7964539d5ded0bd4d9ceed12afcbf85f930860c02b3c140029bc1ea31c",
-    "expiresAt": "2027-01-15T13:56:28Z",
+    "artifact": 18425038060,
+    "name": "DolphinCore-AchievementTranslation-198f5c46b85cf374e799fec09a311a242d76146a",
+    "bytes": 10386182,
+    "sha256": "5430e3ad03d37c8fda3693ab7eb46001e089415589d6f9336564e132a3ba1992",
+    "expiresAt": "2027-01-15T21:10:11Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 164578688416,
+    "job": 164742333881,
     "jobName": "Build Dolphin Core arm64",
-    "source": "8fcfd3e2c7c93bfa4512e3867fb18bee46a4255c",
-    "tree": "e13c84b65c2d6479a652e79d9448db8ca7b104fb"
+    "source": "198f5c46b85cf374e799fec09a311a242d76146a",
+    "tree": "5c7a23098c085f474beb2a5531e6106b292419b7"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17848384,
-    "sha256": "2e371223a10ad1f28feca9e891a829f15be9f6630476800862e4d905d578e9d1",
+    "bytes": 17848944,
+    "sha256": "7f3893001e55b91cad6861e63bda8808396d79808ebe4f9b9d3619fa4aa59a89",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ]
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "5be9dd662dab37f4b899d1a9246b12a61d303831fbbaee59147fa413b58eef80",
+    "build-utils/patch_dolphin_internal_core_v2.py": "131dbc398b4250bd106b143cc2d3b81074d2ee670a549dd9ed43bccc7882c665",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "5ac165e4bd027155b708bfba3a715f06be7fdd59570c6fa805d873a700b9a730",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "d0103b6fabd00b61459cf229ac30dbd04deec764b3fdd20f03511ba3faef4e1c",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "fd533a00551711a71c5dbf412b3a5c6a283573126b309562865db3be5ce5dc15",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "17e4f2d7cfc14c02b855739f6686a55d7bb7ff7fdb78a2c030e9734e1a298b4b",
     "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "508078bb87aa7385a2c17dea25435cab636561e9b65c3bc0b8b779ea7788995a",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
@@ -53,10 +53,10 @@
     "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "ecd1f7da9edb9d88398321f9566728527d5d6be4ae9e1636bf62353e969ce765"
   },
   "replaces": {
-    "source": "743b296b9ccf7649795c7e0f0d085f026dbbed48",
-    "run": 53134275152,
-    "artifact": 18399203385,
-    "payloadFingerprint": "fdada738e6bb9c55400f80e2cf75dcecdd58cb77b4509bc407c943726c3b2128"
+    "source": "8fcfd3e2c7c93bfa4512e3867fb18bee46a4255c",
+    "run": 53147408387,
+    "artifact": 18404657803,
+    "payloadFingerprint": "7eb51cbf4466e0107780e580f7e71f4e69e04d01f5fa29830d8521a544a666ce"
   },
-  "note": "Verified standalone arm64 Dolphin Core (run 53147408387, source 8fcfd3e2c = 9a7da9d54 + 8fcfd3e2c on Claude): Seg 101 GPU Metal 4 shader ALU & mid-pass barrier closure keeping bdd98ec5f (FS/CS hazard tables cap=256 + tick pruning), 5d8d7a1d6 (revert NotMipmapped), bd729b8cc (A18 Pro E-core isolation for Video/AsyncShaderCompiler/timeline), CIR+ (Cluster 0 157.87 KiB < 192 KiB), 3D Perspective 16x AF, savestates (sizeof(PixelShaderConstants)==1536 unchanged), 0 PS-UID changes, and Frame Gen untouched: (1) 9a7da9d54 appends CPU-precomputed float4 metal_rcp_texdims[8] (128 B) after PixelShaderConstants in Metal uniform buffer to replace 2x FP32 SFU divisions per sampleTexture and per-texgen SHL/ITOF/2x-div in fixpoint_uv with multiply/single-rcp, folds WriteTevRegular16 algebraically (tevMul16/tevInvMul16/Zero/One/a==b, redundant clamp & u8 mask elision), prunes dead sampleTextureWrapper/tevcoord/fixpoint_uv/zCoord, and bumps cache epoch to -m4shv8 / Metal-BinArchive-v9- (0 new PS-UID bits); (2) 8fcfd3e2c learns per-EFB-slot mid-pass DeviceVis barrier stages (60-frame anti-oscillation hold refreshed on writable texture sample) and promotes pending non-target FS writes into BeginRenderPass to eliminate ~6 redundant mid-pass DeviceVis barriers/frame. Binary 17848384 B, payloadFingerprint 7eb51cbf4466e0107780e580f7e71f4e69e04d01f5fa29830d8521a544a666ce. NOT YET MEASURED on physical iPhone."
+  "note": "Verified standalone arm64 Dolphin Core (run 53199254812, source 198f5c46b = e25dab8ed + 198f5c46b on Claude): Seg 103 dual-axis closure (CLPC QoS anti-regression + Metal 4 GPU shader v10) keeping proven gains 9a7da9d54 (metal_rcp_texdims + WriteTevRegular16 folding), 8fcfd3e2c (per-slot DeviceVis promotion, -5.8 bar/f -2.0 dev/f), bdd98ec5f (FS/CS hazard tables), CIR+ (Cluster 0 157.87 KiB < 192 KiB), 3D Perspective 16x AF, savestates (sizeof(PixelShaderConstants)==1536 unchanged), 0 PS-UID changes, and Frame Gen untouched: (1) e25dab8ed partially reverts regressive bd729b8cc (tested across IPA 1009 & 1010: cpuEncodeMs +48%, RACE_A -5.05 FPS, RACE_B -3.93 FPS, 0 CIR+ gain) restoring Dual-Core Video RunGpuLoop to QOS_CLASS_USER_INITIATED and dolphin.metal4.timeline to QOS_CLASS_USER_INTERACTIVE (Golden Baseline Seg 98 state) while keeping AsyncShaderCompiler workers on E-cores (QOS_CLASS_UTILITY, -8); (2) 198f5c46b eliminates per-sample fixed-point UV round-trip (fptosi/<<8>>8/sitofp) via direct float UV fast-path for non-indirect/unwrapped/non-addprev stages, extends Metal PSBlock tail (240 B, offset 1536) with CPU-precomputed metal_uv_scale/metal_lod_bias/metal_fog_aux, moves WriteFog curve/u16 blend and 8-bit WriteBlend to FP16 (keeping FP32 clamp before cast and FP32 RGBA6 / 63.0 exact), enables NEOSTATION_HALF_TEX_SAMPLERS + bit-exact u16 luminance on TextureConverterShaderGen identity color/intensity EFB copies, and bumps cache epoch to -m4shv9 / Metal-BinArchive-v10-. Binary 17848944 B, payloadFingerprint 619efcb2a2c3f2bc73e1838a7d30eccb05da1e2bd7251b0399eb844b88f170ae. NOT YET MEASURED on physical iPhone."
 }
