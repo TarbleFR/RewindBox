@@ -159,7 +159,6 @@ void Metal4RecordRenderPassDetails(Metal4RenderPassKind kind, u32 fbfetch_draws,
 void Metal4RecordAlphaDiscardKind(u32 tex_draws, u32 ras_draws, u32 other_draws);
 void Metal4RecordUberDraws(u32 uber_draws);
 void Metal4RecordHalfTexShaderCompile(bool ok, bool had_warn);
-void Metal4RecordHalfOutShaderCompile(bool ok);
 bool Metal4RaceTraceActive();
 void Metal4RaceTraceLog(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void Metal4RaceTraceLogPass(int slot_idx, int ts_tok, const char* fmt, ...)
@@ -1274,8 +1273,6 @@ struct Metal4ContextState
   std::atomic<u64> stats_half_tex_ok{0};
   std::atomic<u64> stats_half_tex_warn{0};
   std::atomic<u64> stats_half_tex_fail{0};
-  std::atomic<u64> stats_half_out_ok{0};
-  std::atomic<u64> stats_half_out_fail{0};
   std::atomic<u64> stats_gpu_stage_us[static_cast<size_t>(Metal::Metal4GpuPassStage::Count)]{};
   std::atomic<u64> stats_gpu_ts_frames{0};
   struct RaceTraceEntry
@@ -1679,15 +1676,6 @@ void Metal::Metal4RecordHalfTexShaderCompile(bool ok, bool had_warn)
   }
 }
 
-void Metal::Metal4RecordHalfOutShaderCompile(bool ok)
-{
-  auto& ctx = GetMetal4();
-  if (ok)
-    ctx.stats_half_out_ok.fetch_add(1, std::memory_order_relaxed);
-  else
-    ctx.stats_half_out_fail.fetch_add(1, std::memory_order_relaxed);
-}
-
 int Metal::Metal4BeginPassTimestamp(int slot_idx, id cb4)
 {
 #if DOL_HAS_METAL4_SDK
@@ -1781,8 +1769,6 @@ void EmitRaceTraceAndClear(Metal4ContextState& ctx)
   const u64 ht_ok = ctx.stats_half_tex_ok.load(std::memory_order_relaxed);
   const u64 ht_warn = ctx.stats_half_tex_warn.load(std::memory_order_relaxed);
   const u64 ht_fail = ctx.stats_half_tex_fail.load(std::memory_order_relaxed);
-  const u64 ho_ok = ctx.stats_half_out_ok.load(std::memory_order_relaxed);
-  const u64 ho_fail = ctx.stats_half_out_fail.load(std::memory_order_relaxed);
   const u64 aot_hit = ctx.stats_aot_hits.load(std::memory_order_relaxed);
   const u64 aot_miss = ctx.stats_aot_misses.load(std::memory_order_relaxed);
   const u64 aot_add = ctx.stats_aot_adds.load(std::memory_order_relaxed);
@@ -1793,18 +1779,16 @@ void EmitRaceTraceAndClear(Metal4ContextState& ctx)
   const u64 lib_hit = ctx.stats_msl_lib_hits.load(std::memory_order_relaxed);
   const u64 lib_cmp = ctx.stats_msl_lib_compiles.load(std::memory_order_relaxed);
   std::string payload;
-  payload.reserve(entries.size() * 144u + 512u);
-  char hdr[512];
+  payload.reserve(entries.size() * 144u + 448u);
+  char hdr[448];
   const int hn = std::snprintf(
       hdr, sizeof(hdr),
       "META frame=%llu sum_ms=%.2f halfTex[ok=%llu warn=%llu fail=%llu] "
-      "halfOut[ok=%llu fail=%llu] "
       "aot[hit=%llu miss=%llu add=%llu save=%llu libH=%llu libC=%llu "
       "init[ok=%llu kb=%llu fail=%llu]]\n",
       static_cast<unsigned long long>(frame_id), sum_us / 1000.0,
       static_cast<unsigned long long>(ht_ok), static_cast<unsigned long long>(ht_warn),
-      static_cast<unsigned long long>(ht_fail), static_cast<unsigned long long>(ho_ok),
-      static_cast<unsigned long long>(ho_fail), static_cast<unsigned long long>(aot_hit),
+      static_cast<unsigned long long>(ht_fail), static_cast<unsigned long long>(aot_hit),
       static_cast<unsigned long long>(aot_miss), static_cast<unsigned long long>(aot_add),
       static_cast<unsigned long long>(aot_save), static_cast<unsigned long long>(lib_hit),
       static_cast<unsigned long long>(lib_cmp), static_cast<unsigned long long>(aot_init_ok),
@@ -2179,8 +2163,6 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.stats_half_tex_ok.store(0, std::memory_order_relaxed);
       ctx.stats_half_tex_warn.store(0, std::memory_order_relaxed);
       ctx.stats_half_tex_fail.store(0, std::memory_order_relaxed);
-      ctx.stats_half_out_ok.store(0, std::memory_order_relaxed);
-      ctx.stats_half_out_fail.store(0, std::memory_order_relaxed);
       for (size_t i = 0; i < static_cast<size_t>(Metal::Metal4GpuPassStage::Count); ++i)
         ctx.stats_gpu_stage_us[i].store(0, std::memory_order_relaxed);
       ctx.stats_gpu_ts_frames.store(0, std::memory_order_relaxed);
@@ -4173,8 +4155,10 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
       const std::string suffix = dev_tok + "-iOS" + std::to_string(os.majorVersion) + "_" +
                                  std::to_string(os.minorVersion) + "_" +
                                  std::to_string(os.patchVersion) + "-" + game_tok + ".metallib";
-      for (u32 ver = 1; ver <= 8; ++ver)
+      for (u32 ver = 1; ver <= 9; ++ver)
       {
+        if (ver == 8)
+          continue;
         const std::string legacy = dir + "Metal-BinArchive-v" + std::to_string(ver) + "-" + suffix;
         if (File::Exists(legacy))
           File::Delete(legacy);
@@ -4188,7 +4172,7 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
           }
         }
       }
-      const std::string base_path = dir + "Metal-BinArchive-v9-" + suffix;
+      const std::string base_path = dir + "Metal-BinArchive-v8-" + suffix;
 
       auto state = std::make_shared<ArchiveState>();
       state->device = MRCRetain(device);
