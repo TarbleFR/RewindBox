@@ -705,6 +705,12 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('old_tmi.texgentype != new_tmi.texgentype', patch_src)
         self.assertIn('xfmem.texMtxInfo[i].texgentype != TexGenType::Regular', patch_src)
         self.assertIn('if (use_16bit && (uid_data->texMtxInfo_n_projection & (1u << i)) == 0)', patch_src)
+        # Segment 98 GPU fix #2: zero-bias TMU path & MTLSamplerMipFilterNotMipmapped when MipMode::None
+        self.assertIn('u32 no_lod_bias : 1;', patch_src)
+        self.assertIn('if ((bp.changes & 0x60) != 0)', patch_src)
+        self.assertIn('if (!host_config.backend_sampler_lod_bias && !no_lod_bias)', patch_src)
+        self.assertIn('bpmem.tex.GetUnit(m).texMode0.mipmap_filter != MipMode::None', patch_src)
+        self.assertIn('MTLSamplerMipFilterNotMipmapped', patch_src)
 
 
 if __name__ == '__main__':

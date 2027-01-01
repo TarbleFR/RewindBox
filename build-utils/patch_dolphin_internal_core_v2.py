@@ -3066,6 +3066,20 @@ def patch_metal_modernization(root: Path) -> None:
               '    return;',
               'dirty PS UID on BPMEM_TREF change')
         patch(bp_structs_cpp,
+              '    case TexUnitAddress::Register::SETMODE0:\n'
+              '    case TexUnitAddress::Register::SETMODE1:\n'
+              '      TMEM::ConfigurationChanged(tex_address, bp.newvalue);\n'
+              '      return;',
+              '    case TexUnitAddress::Register::SETMODE0:\n'
+              '      TMEM::ConfigurationChanged(tex_address, bp.newvalue);\n'
+              '      if ((bp.changes & 0x60) != 0)\n'
+              '        g_vertex_manager->SetPixelShaderUidChanged();\n'
+              '      return;\n'
+              '    case TexUnitAddress::Register::SETMODE1:\n'
+              '      TMEM::ConfigurationChanged(tex_address, bp.newvalue);\n'
+              '      return;',
+              'dirty PS UID when TexMode0::mipmap_filter (bits 5..6) changes in BPMEM_TX_SETMODE0')
+        patch(bp_structs_cpp,
               '  case BPMEM_IND_CMD:\n'
               '    pixel_shader_manager.SetTevIndirectChanged();\n'
               '    return;',
@@ -6720,10 +6734,13 @@ def patch_metal_modernization(root: Path) -> None:
           '  {\n'
           '    const SamplerSelector sel(state);\n'
           '    const u32 eff_aniso = force_no_aniso ? 1u : (1u << sel.AnisotropicFiltering());\n'
+          '    const bool not_mipmapped = (eff_aniso == 1u) && (state.tm1.min_lod.Value() == 0u) &&\n'
+          '                               (state.tm1.max_lod.Value() == 0u);\n'
           '    auto desc = MRCTransfer([MTLSamplerDescriptor new]);\n'
           '    [desc setMinFilter:ConvertMinMag(sel.MinFilter())];\n'
           '    [desc setMagFilter:ConvertMinMag(sel.MagFilter())];\n'
-          '    [desc setMipFilter:ConvertMip(sel.MipFilter())];\n'
+          '    [desc setMipFilter:not_mipmapped ? MTLSamplerMipFilterNotMipmapped :\n'
+          '                                       ConvertMip(sel.MipFilter())];\n'
           '    [desc setSAddressMode:Convert(sel.WrapU())];\n'
           '    [desc setTAddressMode:Convert(sel.WrapV())];\n'
           '    [desc setMaxAnisotropy:eff_aniso];\n'
@@ -16064,17 +16081,26 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
     )
     patch(
         psgen_h,
+        '  u32 pad0 : 4;\n'
+        '  u32 useDstAlpha : 1;',
+        '  u32 pad0 : 3;\n'
+        '  u32 no_lod_bias : 1;\n'
+        '  u32 useDstAlpha : 1;',
+        'reserve 1 padding bit (no_lod_bias) in pixel_shader_uid_data with zero struct size change',
+    )
+    patch(
+        psgen_h,
         'void WritePixelShaderCommonHeader(ShaderCode& out, APIType api_type,\n'
         '                                  const ShaderHostConfig& host_config, bool bounding_box);\n'
         'void WriteFragmentBody(APIType api_type, const ShaderHostConfig& host_config,\n'
         '                       const pixel_shader_uid_data* uid_data, ShaderCode& out);',
         'void WritePixelShaderCommonHeader(ShaderCode& out, APIType api_type,\n'
         '                                  const ShaderHostConfig& host_config, bool bounding_box,\n'
-        '                                  bool use_16bit_sample = false);\n'
+        '                                  bool use_16bit_sample = false, bool no_lod_bias = false);\n'
         'void WriteFragmentBody(APIType api_type, const ShaderHostConfig& host_config,\n'
         '                       const pixel_shader_uid_data* uid_data, ShaderCode& out,\n'
         '                       bool use_16bit = false);',
-        'add optional 16-bit TEV parameters to PixelShaderGen.h declarations',
+        'add optional 16-bit TEV and no_lod_bias parameters to PixelShaderGen.h declarations',
     )
 
     psgen_cpp = root / 'Source/Core/VideoCommon/PixelShaderGen.cpp'
@@ -16147,8 +16173,8 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '                                  const ShaderHostConfig& host_config, bool bounding_box)',
         'void WritePixelShaderCommonHeader(ShaderCode& out, APIType api_type,\n'
         '                                  const ShaderHostConfig& host_config, bool bounding_box,\n'
-        '                                  bool use_16bit_sample)',
-        'add use_16bit_sample parameter to WritePixelShaderCommonHeader',
+        '                                  bool use_16bit_sample, bool no_lod_bias)',
+        'add use_16bit_sample and no_lod_bias parameters to WritePixelShaderCommonHeader',
     )
 
     patch(
@@ -16161,7 +16187,7 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '    out.Write("  float size_s = float(" I_TEXDIMS "[texmap].x * 128);\\n"\n'
         '              "  float size_t = float(" I_TEXDIMS "[texmap].y * 128);\\n"\n'
         '              "  float3 coords = float3(float(uv.x) / size_s, float(uv.y) / size_t, layer);\\n");\n'
-        '    if (!host_config.backend_sampler_lod_bias)\n'
+        '    if (!host_config.backend_sampler_lod_bias && !no_lod_bias)\n'
         '    {\n'
         '      out.Write("  uint texmode0 = samp_texmode0(texmap);\\n"\n'
         '                "  float lod_bias = float({}) / 256.0f;\\n"\n'
@@ -16274,8 +16300,77 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '  // Stuff that is shared between ubershaders and pixelgen.\n'
         '  WriteBitfieldExtractHeader(out, api_type, host_config);\n\n'
         '  WritePixelShaderCommonHeader(out, api_type, host_config, uid_data->bounding_box,\n'
-        '                               use_metal_16bit_tev);',
-        'enable bit-exact 16-bit TEV mode for Metal specialized pixel shaders',
+        '                               use_metal_16bit_tev, uid_data->no_lod_bias != 0);',
+        'enable bit-exact 16-bit TEV mode and zero-bias TMU path for Metal specialized pixel shaders',
+    )
+
+    patch(
+        psgen_cpp,
+        '  uid_data->fog_fsel = bpmem.fog.c_proj_fsel.fsel;\n'
+        '  uid_data->fog_proj = bpmem.fog.c_proj_fsel.proj;\n'
+        '  uid_data->fog_RangeBaseEnabled = bpmem.fogRange.Base.Enabled;\n\n'
+        '  return out;\n'
+        '}\n\n'
+        'void ClearUnusedPixelShaderUidBits(APIType api_type, const ShaderHostConfig& host_config,\n'
+        '                                   PixelShaderUid* uid)\n'
+        '{\n'
+        '  pixel_shader_uid_data* const uid_data = uid->GetUidData();\n\n'
+        '  // OpenGL and Vulkan convert implicitly normalized color outputs to their uint representation.\n'
+        '  // Therefore, it is not necessary to use a uint output on these backends. We also disable the\n'
+        '  // uint output when logic op is not supported (i.e. driver/device does not support D3D11.1).\n'
+        '  if (api_type != APIType::D3D || !host_config.backend_logic_op)\n'
+        '    uid_data->uint_output = 0;',
+        '  uid_data->fog_fsel = bpmem.fog.c_proj_fsel.fsel;\n'
+        '  uid_data->fog_proj = bpmem.fog.c_proj_fsel.proj;\n'
+        '  uid_data->fog_RangeBaseEnabled = bpmem.fogRange.Base.Enabled;\n\n'
+        '  // When every texture unit sampled by this pixel shader has MipMode::None, SamplerState::Generate\n'
+        '  // guarantees tm0.lod_bias == 0 and TextureCacheBase::GetSamplerState never applies arbitrary-mip\n'
+        '  // lod_offset, so omitting bias(lod_bias) and samp_texmode0 UBO load is 100% bit-exact.\n'
+        '  u32 used_texmaps = 0;\n'
+        '  for (u32 i = 0; i < uid_data->genMode_numindstages; ++i)\n'
+        '  {\n'
+        '    if ((uid_data->nIndirectStagesUsed & (1u << i)) != 0)\n'
+        '      used_texmaps |= 1u << uid_data->GetTevindirefMap(i);\n'
+        '  }\n'
+        '  if (uid_data->genMode_numtexgens > 0)\n'
+        '  {\n'
+        '    for (u32 n = 0; n < numStages; ++n)\n'
+        '    {\n'
+        '      if (uid_data->stagehash[n].tevorders_enable)\n'
+        '        used_texmaps |= 1u << uid_data->stagehash[n].tevorders_texmap;\n'
+        '    }\n'
+        '  }\n'
+        '  if (used_texmaps != 0)\n'
+        '  {\n'
+        '    bool all_no_mip = true;\n'
+        '    for (u32 m = 0; m < 8; ++m)\n'
+        '    {\n'
+        '      if ((used_texmaps & (1u << m)) != 0 &&\n'
+        '          bpmem.tex.GetUnit(m).texMode0.mipmap_filter != MipMode::None)\n'
+        '      {\n'
+        '        all_no_mip = false;\n'
+        '        break;\n'
+        '      }\n'
+        '    }\n'
+        '    uid_data->no_lod_bias = all_no_mip ? 1u : 0u;\n'
+        '  }\n\n'
+        '  return out;\n'
+        '}\n\n'
+        'void ClearUnusedPixelShaderUidBits(APIType api_type, const ShaderHostConfig& host_config,\n'
+        '                                   PixelShaderUid* uid)\n'
+        '{\n'
+        '  pixel_shader_uid_data* const uid_data = uid->GetUidData();\n\n'
+        '  if (api_type != APIType::Metal || host_config.manual_texture_sampling ||\n'
+        '      host_config.backend_sampler_lod_bias)\n'
+        '  {\n'
+        '    uid_data->no_lod_bias = 0;\n'
+        '  }\n\n'
+        '  // OpenGL and Vulkan convert implicitly normalized color outputs to their uint representation.\n'
+        '  // Therefore, it is not necessary to use a uint output on these backends. We also disable the\n'
+        '  // uint output when logic op is not supported (i.e. driver/device does not support D3D11.1).\n'
+        '  if (api_type != APIType::D3D || !host_config.backend_logic_op)\n'
+        '    uid_data->uint_output = 0;',
+        'compute no_lod_bias UID bit for MipMode::None textures and clear on non-Metal backends',
     )
 
     patch(
