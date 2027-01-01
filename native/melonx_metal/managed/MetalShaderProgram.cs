@@ -123,6 +123,7 @@ internal sealed class UrgentDemandTicket
 internal sealed partial class MetalCompileScheduler : IDisposable
 {
     private const int CompileWorkerStackBytes = 4 * 1024 * 1024;
+    internal const int ParallelHelpHitsThreshold = int.MaxValue / 4;
 
     // Darwin pthread QoS classes (sys/qos.h): NativeAOT ignores ThreadPriority on iOS,
     // leaving DemandCompile at Mach priority 31 behind RenderThread (47).
@@ -169,17 +170,32 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private readonly Func<bool> _isGameplayActive;
     private readonly Func<ulong> _getDeviceAllocatedBytes;
     private readonly Func<bool> _isActiveHeavyRendering;
+    private readonly object _syncCompileWaitLock = new();
+    private int _syncCompileWakeSeq;
     private volatile bool _disposed;
     private int _activeDemandWork;
     private int _busyDemandWorkers;
     private int _activeSyncCompiles;
     private long _lastForegroundCompileTicks;
 
+    private void WakeSyncCompileWaiters()
+    {
+        Interlocked.Increment(ref _syncCompileWakeSeq);
+        lock (_syncCompileWaitLock)
+        {
+            Monitor.PulseAll(_syncCompileWaitLock);
+        }
+    }
+
     public void EnterSyncCompile() => Interlocked.Increment(ref _activeSyncCompiles);
     public void ExitSyncCompile()
     {
         Volatile.Write(ref _lastForegroundCompileTicks, Stopwatch.GetTimestamp());
-        Interlocked.Decrement(ref _activeSyncCompiles);
+        if (Interlocked.Decrement(ref _activeSyncCompiles) == 0)
+        {
+            WakeSyncCompileWaiters();
+            MaybeWakeExtraDemandWorker();
+        }
     }
 
     public bool HasSyncCompile => Volatile.Read(ref _activeSyncCompiles) > 0;
@@ -305,6 +321,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 if (isUrgentCompute)
                 {
                     _urgentComputeQueue.Enqueue(work);
+                    WakeSyncCompileWaiters();
                 }
                 else
                 {
@@ -347,6 +364,10 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 added = true;
             }
             _demandSignal.Release();
+            if (Volatile.Read(ref ticket.Hits) >= ParallelHelpHitsThreshold)
+            {
+                WakeSyncCompileWaiters();
+            }
             MaybeWakeExtraDemandWorker();
         }
         catch (InvalidOperationException)
@@ -376,7 +397,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         return ticket;
     }
 
-    private bool TryDequeueHighestHitUrgent(out Action work, out UrgentDemandTicket ticket)
+    private bool TryDequeueHighestHitUrgent(out Action work, out UrgentDemandTicket ticket, bool onlyParallelHelp = false)
     {
         lock (_urgentDemandLock)
         {
@@ -387,19 +408,29 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 ticket = null;
                 return false;
             }
-            int bestIdx = 0;
-            int bestHits = Volatile.Read(ref _urgentDemandList[0].Ticket.Hits);
-            uint bestSeq = _urgentDemandList[0].Seq;
-            for (int i = 1; i < count; i++)
+            int bestIdx = -1;
+            int bestHits = int.MinValue;
+            uint bestSeq = 0;
+            for (int i = 0; i < count; i++)
             {
                 var cur = _urgentDemandList[i];
                 int curHits = Volatile.Read(ref cur.Ticket.Hits);
-                if (curHits > bestHits || (curHits == bestHits && unchecked((int)(cur.Seq - bestSeq)) < 0))
+                if (onlyParallelHelp && curHits < ParallelHelpHitsThreshold)
+                {
+                    continue;
+                }
+                if (bestIdx < 0 || curHits > bestHits || (curHits == bestHits && unchecked((int)(cur.Seq - bestSeq)) < 0))
                 {
                     bestIdx = i;
                     bestHits = curHits;
                     bestSeq = cur.Seq;
                 }
+            }
+            if (bestIdx < 0)
+            {
+                work = null;
+                ticket = null;
+                return false;
             }
             var chosen = _urgentDemandList[bestIdx];
             _urgentDemandList[bestIdx] = _urgentDemandList[count - 1];
@@ -411,48 +442,62 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         }
     }
 
-    private bool TryDequeueDemandWork(ref int urgentStreak, out Action work, out bool isUrgentCompute, out bool isNormal)
+    private bool TryDequeueDemandWork(
+        ref int urgentStreak,
+        bool syncCompileOnly,
+        out Action work,
+        out bool isUrgentCompute,
+        out bool isParallelHelp)
     {
         work = null;
         isUrgentCompute = false;
-        isNormal = false;
+        isParallelHelp = false;
         if (_urgentComputeQueue.TryDequeue(out work))
         {
             isUrgentCompute = true;
             urgentStreak++;
             return true;
         }
+        if (syncCompileOnly)
+        {
+            // While RenderThread is inside a synchronous blocking shader/PSO compile, do not let
+            // DemandCompile workers dequeue speculative/skippable async graphics compiles and saturate
+            // MTLCompilerService XPC ahead of RenderThread; only assist urgent compute and parallel
+            // VS/FS stage-help tasks (Hits >= ParallelHelpHitsThreshold).
+            if (TryDequeueHighestHitUrgent(out work, out _, onlyParallelHelp: true))
+            {
+                isParallelHelp = true;
+                urgentStreak++;
+                return true;
+            }
+            return false;
+        }
         if (urgentStreak >= 3 && _normalDemandQueue.TryDequeue(out work))
         {
             urgentStreak = 0;
-            isNormal = true;
             return true;
         }
-        if (TryDequeueHighestHitUrgent(out work, out _))
+        if (TryDequeueHighestHitUrgent(out work, out UrgentDemandTicket urgentTicket, onlyParallelHelp: false))
         {
+            isParallelHelp = urgentTicket != null && Volatile.Read(ref urgentTicket.Hits) >= ParallelHelpHitsThreshold;
             urgentStreak++;
             return true;
         }
         if (_normalDemandQueue.TryDequeue(out work))
         {
             urgentStreak = 0;
-            isNormal = true;
             return true;
         }
         return false;
     }
 
-    private bool ExecuteDemandWork(Action work, bool isUrgentCompute, bool isNormal)
+    private bool ExecuteDemandWork(Action work, bool isUrgentCompute, bool isParallelHelp)
     {
-        if (isNormal && HasSyncCompile)
+        bool elevateQos = isUrgentCompute || isParallelHelp;
+        if (elevateQos)
         {
-            // Do not saturate MTLCompilerService XPC behind non-urgent graphics compiles
-            // while RenderThread is synchronously waiting on a shader/PSO compile.
-            if (_shutdownCts.Token.WaitHandle.WaitOne(15)) return false;
-        }
-        if (isUrgentCompute)
-        {
-            // Avoid p47 -> p37 XPC priority inversion when RenderThread blocks on compute.
+            // Avoid p47 -> p37 XPC priority inversion when RenderThread blocks on compute
+            // or parallel VS/FS stage-help compilation.
             TrySetDarwinThreadQos(0x21); // QOS_CLASS_USER_INTERACTIVE
         }
         Interlocked.Increment(ref _busyDemandWorkers);
@@ -467,7 +512,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         finally
         {
             Interlocked.Decrement(ref _busyDemandWorkers);
-            if (isUrgentCompute)
+            if (elevateQos)
             {
                 TrySetDarwinThreadQos(QosClassUserInitiated);
             }
@@ -493,18 +538,38 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                     while (!_disposed &&
                            !_shutdownCts.IsCancellationRequested &&
                            CanUseExtraDemandWorker() &&
-                           TryDequeueDemandWork(ref urgentStreak, out Action extraWork, out bool extraUrgentCompute, out bool extraNormal))
+                           TryDequeueDemandWork(ref urgentStreak, syncCompileOnly: HasSyncCompile, out Action extraWork, out bool extraUrgentCompute, out bool extraParallelHelp))
                     {
-                        if (!ExecuteDemandWork(extraWork, extraUrgentCompute, extraNormal)) return;
+                        if (!ExecuteDemandWork(extraWork, extraUrgentCompute, extraParallelHelp)) return;
                     }
                     continue;
                 }
 
                 _demandSignal.Wait(_shutdownCts.Token);
                 if (_disposed || _shutdownCts.IsCancellationRequested) break;
-                if (TryDequeueDemandWork(ref urgentStreak, out Action work, out bool isUrgentCompute, out bool isNormal))
+                while (!_disposed && !_shutdownCts.IsCancellationRequested)
                 {
-                    if (!ExecuteDemandWork(work, isUrgentCompute, isNormal)) break;
+                    int wakeSeq = Volatile.Read(ref _syncCompileWakeSeq);
+                    bool syncOnly = HasSyncCompile;
+                    if (TryDequeueDemandWork(ref urgentStreak, syncCompileOnly: syncOnly, out Action work, out bool isUrgentCompute, out bool isParallelHelp))
+                    {
+                        if (!ExecuteDemandWork(work, isUrgentCompute, isParallelHelp)) return;
+                        break;
+                    }
+                    if (!syncOnly)
+                    {
+                        break;
+                    }
+                    lock (_syncCompileWaitLock)
+                    {
+                        if (!_disposed &&
+                            !_shutdownCts.IsCancellationRequested &&
+                            HasSyncCompile &&
+                            Volatile.Read(ref _syncCompileWakeSeq) == wakeSeq)
+                        {
+                            Monitor.Wait(_syncCompileWaitLock, 10);
+                        }
+                    }
                 }
             }
         }
@@ -898,6 +963,7 @@ internal sealed partial class MetalCompileScheduler : IDisposable
         if (_disposed) return;
         _disposed = true;
         _shutdownCts.Cancel();
+        WakeSyncCompileWaiters();
         _backgroundQueue.CompleteAdding();
         while (_urgentComputeQueue.TryDequeue(out _)) { }
         lock (_urgentDemandLock)
