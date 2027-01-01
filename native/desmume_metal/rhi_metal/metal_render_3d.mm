@@ -6564,8 +6564,11 @@ private:
                 // Case C: Full continuous 3D worlds (DQM Joker, Animal Crossing, 3D Adventure, Racing):
                 // build tight vertical Actor Columns from per-actor shadow blobs and spatially clustered
                 // DS hardware shadow volumes (POLYGON_MODE_SHADOW), then assemble complete character/NPC/monster
-                // meshes via world-space architecture filters + 2-pass connected-limb expansion so close-ups
-                // and multi-actor cutscenes never drop torsos, heads, hair, arms, or monster limbs.
+                // meshes via distance- & depth-ratio-invariant world-space filters + 2-pass connected-limb expansion.
+                // IMPORTANT: sceneSpan (= wP92 - wP05) collapses to ~0.15*wP50 when facing a flat wall
+                // (e.g. DQM Joker office bookcases/doors, wr=1.08..1.55), while eye-space coordinates span
+                // ~2.67*wP50 horizontally. Always anchor world-space scale to refScale >= 1.60*wP50!
+                const float refScale = std::max(sceneSpan, wP50 * 1.60f);
                 struct ActorCol {
                     float minR, maxR;
                     float minUp, maxUp;
@@ -6607,18 +6610,19 @@ private:
                     const float dR = c.maxR - c.minR;
                     const float dF = c.maxF - c.minF;
                     const float horizSpan = std::sqrt(dR * dR + dF * dF);
-                    if (horizSpan > sceneSpan * 0.42f || ndcDiag > 1.75f) return;
+                    c.wMid = 0.5f * (c.minW + c.maxW);
+                    const float colRef = std::max(refScale, c.wMid * 1.60f);
+                    if (horizSpan > colRef * 0.45f || ndcDiag > 1.75f) return;
                     c.cR = 0.5f * (c.minR + c.maxR);
                     c.cF = 0.5f * (c.minF + c.maxF);
-                    c.wMid = 0.5f * (c.minW + c.maxW);
-                    c.rHoriz = std::max(0.5f * horizSpan, std::max(c.wMid * 0.085f, sceneSpan * 0.015f));
+                    c.rHoriz = std::max(0.5f * horizSpan, std::max(c.wMid * 0.11f, refScale * 0.022f));
                     cols.push_back(c);
                 };
 
                 // Tight spatial clustering for POLYGON_MODE_SHADOW volumes so nearby actors stay separate.
                 std::vector<ActorCol> svClusters;
                 svClusters.reserve(24u);
-                const float svMergePad = std::max(sceneSpan * 0.007f, wP50 * 0.015f);
+                const float svMergePad = std::max(wP50 * 0.018f, refScale * 0.006f);
                 for (const DrawBatch& b : batches_) {
                     if (b.blobShadowCandidate) {
                         addColumnFromBatch(b);
@@ -6701,11 +6705,12 @@ private:
                     const float dR = cl.maxR - cl.minR;
                     const float dF = cl.maxF - cl.minF;
                     const float horizSpan = std::sqrt(dR * dR + dF * dF);
-                    if (horizSpan > sceneSpan * 0.42f || ndcDiag > 1.75f) continue;
+                    cl.wMid = 0.5f * (cl.minW + cl.maxW);
+                    const float colRef = std::max(refScale, cl.wMid * 1.60f);
+                    if (horizSpan > colRef * 0.45f || ndcDiag > 1.75f) continue;
                     cl.cR = 0.5f * (cl.minR + cl.maxR);
                     cl.cF = 0.5f * (cl.minF + cl.maxF);
-                    cl.wMid = 0.5f * (cl.minW + cl.maxW);
-                    cl.rHoriz = std::max(0.5f * horizSpan, std::max(cl.wMid * 0.085f, sceneSpan * 0.015f));
+                    cl.rHoriz = std::max(0.5f * horizSpan, std::max(cl.wMid * 0.11f, refScale * 0.022f));
                     cols.push_back(cl);
                 }
 
@@ -6715,6 +6720,7 @@ private:
                     float minUp = 1e30f, maxUp = -1e30f;
                     float minF = 1e30f, maxF = -1e30f;
                     float minW = 1e30f;
+                    float minNdcY = 1e30f;
                     float maxNdcY = -1e30f;
                     float horizSpan = 0.0f;
                     float heightSpan = 0.0f;
@@ -6768,6 +6774,7 @@ private:
                         const float nx0 = clipPos[vi].x / w0, ny0 = clipPos[vi].y / w0;
                         const float nx1 = clipPos[vi + 1u].x / w1, ny1 = clipPos[vi + 1u].y / w1;
                         const float nx2 = clipPos[vi + 2u].x / w2, ny2 = clipPos[vi + 2u].y / w2;
+                        m.minNdcY = std::min(m.minNdcY, std::min(ny0, std::min(ny1, ny2)));
                         m.maxNdcY = std::max(m.maxNdcY, std::max(ny0, std::max(ny1, ny2)));
                         sumTriNdcArea += 0.5f * std::fabs((nx1 - nx0) * (ny2 - ny0) - (nx2 - nx0) * (ny1 - ny0));
 
@@ -6810,17 +6817,19 @@ private:
 
                     const float floorFrac = float(floorTris) / float(m.totalTris);
                     const float ceilFrac = float(ceilTris) / float(m.totalTris);
+                    const float localRef = std::max(refScale, m.minW * 1.60f);
 
-                    // Distance-invariant world-space architecture filters (never reject close-up characters).
+                    // Distance- & depth-ratio-invariant world-space architecture filters.
                     const bool isFlatFloor =
                         (floorFrac >= 0.65f) &&
-                        (m.heightSpan <= std::max(m.batchSpan * 0.14f, sceneSpan * 0.010f)) &&
-                        (m.horizSpan > sceneSpan * 0.055f);
+                        (m.heightSpan <= std::max(m.batchSpan * 0.14f, localRef * 0.015f)) &&
+                        (m.horizSpan > localRef * 0.08f);
                     const bool isCeiling =
                         (ceilFrac >= 0.50f) &&
-                        (m.batchSpan > sceneSpan * 0.12f || m.maxNdcY > 0.35f);
-                    const bool isLargeArchTri = (m.maxTriEdgeWorld > sceneSpan * 0.22f);
-                    const bool isHugeWorld = (m.batchSpan > sceneSpan * 0.46f);
+                        (m.batchSpan > localRef * 0.22f) &&
+                        (m.maxNdcY > 0.35f);
+                    const bool isLargeArchTri = (m.maxTriEdgeWorld > localRef * 0.28f);
+                    const bool isHugeWorld = (m.batchSpan > localRef * 0.58f);
                     if (isFlatFloor || isCeiling || isLargeArchTri || isHugeWorld) continue;
                     m.eligible = true;
                 }
@@ -6838,29 +6847,56 @@ private:
                         float bestDist = 1e30f;
                         for (size_t ci = 0u; ci < cols.size(); ++ci) {
                             const ActorCol& col = cols[ci];
-                            const float colScale = std::max(col.rHoriz, col.wMid * 0.085f);
-                            const float maxH = std::max(8.5f * colScale, sceneSpan * 0.28f);
-                            const float maxV = std::max(10.0f * colScale, sceneSpan * 0.34f);
+                            const float colScale = std::max(col.rHoriz, col.wMid * 0.11f);
+                            const float maxH = std::max(8.5f * colScale, refScale * 0.35f);
+                            const float maxV = std::max(10.5f * colScale, refScale * 0.45f);
                             if (m.horizSpan > maxH || m.heightSpan > maxV) continue;
-                            const float hPad = 2.45f * colScale;
+                            const float hPad = 2.65f * colScale;
                             if (m.maxR < col.cR - hPad || m.minR > col.cR + hPad ||
                                 m.maxF < col.cF - hPad || m.minF > col.cF + hPad) {
                                 continue;
                             }
-                            if (m.maxUp < col.minUp - 0.65f * colScale ||
-                                m.minUp > col.maxUp + 8.5f * colScale ||
-                                m.maxUp > col.minUp + 10.5f * colScale) {
+                            if (m.maxUp < col.minUp - 0.70f * colScale ||
+                                m.minUp > col.maxUp + 9.0f * colScale ||
+                                m.maxUp > col.minUp + 11.0f * colScale) {
                                 continue;
                             }
                             const float drC = bMidR - col.cR;
                             const float dfC = bMidF - col.cF;
                             const float distRF = std::sqrt(drC * drC + dfC * dfC);
-                            if (distRF <= 2.75f * colScale + 0.45f * bHalfRF && distRF < bestDist) {
+                            if (distRF <= 2.90f * colScale + 0.50f * bHalfRF && distRF < bestDist) {
                                 bestDist = distRF;
                                 bestCol = int(ci);
                             }
                         }
                         batchColIdx[bi] = bestCol;
+                    }
+
+                    // Foreground off-screen-feet hero seed: when a background NPC is visible (!cols.empty())
+                    // while the player character stands close to the camera with boots clipped below screen.
+                    for (size_t bi = 0u; bi < batches_.size(); ++bi) {
+                        const ActorBatchMeta& m = bMeta[bi];
+                        if (!m.eligible || batchColIdx[bi] >= 0) continue;
+                        const float localRef = std::max(refScale, m.minW * 1.60f);
+                        if (m.totalTris >= 14u &&
+                            m.minNdcY < -0.50f &&
+                            m.minW <= wP05 * 1.45f &&
+                            m.batchSpan <= localRef * 0.36f &&
+                            m.maxTriEdgeWorld <= localRef * 0.18f &&
+                            m.avgTriNdcArea <= 0.0085f &&
+                            cols.size() < 48u) {
+                            ActorCol fg{};
+                            fg.minR = m.minR; fg.maxR = m.maxR;
+                            fg.minUp = m.minUp; fg.maxUp = m.maxUp;
+                            fg.minF = m.minF; fg.maxF = m.maxF;
+                            fg.minW = m.minW; fg.maxW = m.minW;
+                            fg.wMid = m.minW;
+                            fg.cR = 0.5f * (m.minR + m.maxR);
+                            fg.cF = 0.5f * (m.minF + m.maxF);
+                            fg.rHoriz = std::max(0.5f * m.horizSpan, std::max(m.minW * 0.12f, refScale * 0.025f));
+                            batchColIdx[bi] = int(cols.size());
+                            cols.push_back(fg);
+                        }
                     }
 
                     // Pass 2: 2-iteration 3D spatial connected-limb expansion to attach leaning heads,
@@ -6878,31 +6914,32 @@ private:
                         for (size_t bi = 0u; bi < batches_.size(); ++bi) {
                             const ActorBatchMeta& m = bMeta[bi];
                             if (!m.eligible || batchColIdx[bi] >= 0) continue;
-                            if (m.batchSpan > sceneSpan * 0.24f || m.maxTriEdgeWorld > sceneSpan * 0.14f) continue;
+                            const float localRef = std::max(refScale, m.minW * 1.60f);
+                            if (m.batchSpan > localRef * 0.32f || m.maxTriEdgeWorld > localRef * 0.18f) continue;
                             const float bMidR = 0.5f * (m.minR + m.maxR);
                             const float bMidF = 0.5f * (m.minF + m.maxF);
                             for (size_t seedBi : matchedIdx) {
                                 const int ci = batchColIdx[seedBi];
                                 const ActorCol& col = cols[size_t(ci)];
-                                const float colScale = std::max(col.rHoriz, col.wMid * 0.085f);
-                                const float envH = 4.4f * colScale;
+                                const float colScale = std::max(col.rHoriz, col.wMid * 0.11f);
+                                const float envH = 4.6f * colScale;
                                 if (bMidR < col.cR - envH || bMidR > col.cR + envH ||
                                     bMidF < col.cF - envH || bMidF > col.cF + envH) {
                                     continue;
                                 }
                                 if (m.maxUp <= col.minUp + 0.15f * colScale ||
                                     m.minUp < col.minUp - 0.35f * colScale ||
-                                    m.maxUp > col.minUp + 11.5f * colScale) {
+                                    m.maxUp > col.minUp + 12.0f * colScale) {
                                     continue;
                                 }
                                 const float drC = bMidR - col.cR;
                                 const float dfC = bMidF - col.cF;
-                                if (std::sqrt(drC * drC + dfC * dfC) > 2.0f * colScale &&
+                                if (std::sqrt(drC * drC + dfC * dfC) > 2.2f * colScale &&
                                     m.minUp < col.minUp + 0.45f * colScale) {
                                     continue;
                                 }
                                 const ActorBatchMeta& s = bMeta[seedBi];
-                                const float linkPad = std::max(colScale * 0.38f, sceneSpan * 0.008f);
+                                const float linkPad = std::max(colScale * 0.42f, refScale * 0.010f);
                                 if (m.maxR >= s.minR - linkPad && m.minR <= s.maxR + linkPad &&
                                     m.maxUp >= s.minUp - linkPad && m.minUp <= s.maxUp + linkPad &&
                                     m.maxF >= s.minF - linkPad && m.minF <= s.maxF + linkPad) {
@@ -6920,11 +6957,12 @@ private:
                     for (size_t bi = 0u; bi < batches_.size(); ++bi) {
                         const ActorBatchMeta& m = bMeta[bi];
                         if (!m.eligible) continue;
+                        const float localRef = std::max(refScale, m.minW * 1.60f);
                         if (m.totalTris >= 12u &&
-                            m.batchSpan <= sceneSpan * 0.30f &&
-                            m.maxTriEdgeWorld <= sceneSpan * 0.14f &&
-                            m.minW <= wP50 * 1.18f &&
-                            m.avgTriNdcArea <= 0.0065f) {
+                            m.batchSpan <= localRef * 0.36f &&
+                            m.maxTriEdgeWorld <= localRef * 0.18f &&
+                            m.minW <= wP50 * 1.25f &&
+                            m.avgTriNdcArea <= 0.0085f) {
                             batchColIdx[bi] = 0;
                         }
                     }
