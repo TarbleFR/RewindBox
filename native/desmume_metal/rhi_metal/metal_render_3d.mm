@@ -268,6 +268,7 @@ static std::atomic<uint32_t> gLastPolyCount{0};
 static std::atomic<bool> gPressureFlush{false};
 static std::atomic<uint64_t> gMetalDisplayToken{1};
 static std::atomic<bool> gAllowFusedPostEnhance{false};
+static std::atomic<int32_t> gPlayerPadDir{0};
 
 struct Metal3DDiagAtomics {
     std::atomic<uint64_t> frames{0};
@@ -6458,14 +6459,87 @@ private:
         float F[3];
         float R[3];
         float U[3];
-        if (activeVisualTheme_ == 4u || activeVisualTheme_ == 3u) {
-            // Static eye-space sun (matches Animal Crossing's locked sun angle):
-            // DQM Joker uses a static ~46 deg sun (~0.96x height silhouette) so every character
-            // and monster casts a complete 3D shadow that visibly moves with their orientation
-            // while world lighting stays strictly static.
-            const float sx = isDqmJoker ? -0.56f : ((activeVisualTheme_ == 3u) ? -0.56f : -0.80f);
-            const float sy = isDqmJoker ?  0.72f : ((activeVisualTheme_ == 3u) ?  0.78f :  0.56f);
-            const float sz = isDqmJoker ? -0.40f : ((activeVisualTheme_ == 3u) ? -0.28f : -0.22f);
+        const bool isSuikodenExp =
+            (activeGameProfile_ == METAL3D_GAME_PROFILE_SUIKODEN_TIERKREIS) && !has3DGroundFloor_;
+        const bool usePlayerMoveShadow = isDqmJoker || isSuikodenExp;
+        if (usePlayerMoveShadow) {
+            // Movement-aligned dynamic shadow direction for DQM Joker & Suikoden Tierkreis exploration:
+            // light stays ahead of the player's travel direction on the ground plane (W_right, W_fwd)
+            // so walking forward (+W_fwd) casts the shadow cleanly behind the player (-W_fwd),
+            // walking backward (-W_fwd) casts it in front (+W_fwd), and turning left/right/diagonal
+            // smoothly glides the shadow opposite to movement. Frozen menus/pauses never rotate shadows.
+            uint64_t scenePosHash = 1469598103934665603ull;
+            const size_t hashStride = std::max<size_t>(1u, totalVerts / 8u);
+            for (size_t vi = 0u; vi < totalVerts; vi += hashStride) {
+                const float w = std::max(clipPos[vi].w, 1e-4f);
+                const float iw = 1.0f / w;
+                const int64_t qx = int64_t(std::llround(clipPos[vi].x * iw * 512.0f));
+                const int64_t qy = int64_t(std::llround(clipPos[vi].y * iw * 512.0f));
+                const int64_t qw = int64_t(std::llround(w * 256.0f));
+                scenePosHash = (scenePosHash ^ uint64_t(qx)) * 1099511628211ull;
+                scenePosHash = (scenePosHash ^ uint64_t(qy)) * 1099511628211ull;
+                scenePosHash = (scenePosHash ^ uint64_t(qw)) * 1099511628211ull;
+            }
+            const bool sceneMoved = !hasPrevScenePosHash_ || (scenePosHash != prevScenePosHash_);
+            prevScenePosHash_ = scenePosHash;
+            hasPrevScenePosHash_ = true;
+
+            const int32_t packedPad = gPlayerPadDir.load(std::memory_order_relaxed);
+            const int8_t padX = int8_t(uint8_t(packedPad & 0xFF));
+            const int8_t padY = int8_t(uint8_t((packedPad >> 8) & 0xFF));
+            if (padX != 0 || padY != 0) {
+                if (sceneMoved) {
+                    if (playerPadActiveFrames_ < 100u) playerPadActiveFrames_++;
+                    if (playerPadActiveFrames_ >= 2u) {
+                        constexpr float kPi = 3.14159265f;
+                        constexpr float kTwoPi = 6.28318530f;
+                        float curAng = std::atan2(playerShadowDirR_, playerShadowDirF_);
+                        const float tgtAng = std::atan2(float(padX), float(padY));
+                        float diff = tgtAng - curAng;
+                        while (diff >  kPi) diff -= kTwoPi;
+                        while (diff < -kPi) diff += kTwoPi;
+                        if (std::fabs(diff) > 3.12f) {
+                            diff = kPi;
+                        }
+                        curAng += std::clamp(diff * 0.20f, -0.28f, 0.28f);
+                        playerShadowDirR_ = std::sin(curAng);
+                        playerShadowDirF_ = std::cos(curAng);
+                    }
+                }
+            } else {
+                playerPadActiveFrames_ = 0u;
+            }
+
+            const float elevSin = isDqmJoker ? 0.72f : 0.64f;
+            const float elevCos = std::sqrt(std::max(1.0f - elevSin * elevSin, 0.01f));
+            const float lR = elevCos * playerShadowDirR_;
+            const float lU = elevSin;
+            const float lF = elevCos * playerShadowDirF_;
+            const float lRaw[3] = {
+                lR * W_right[0] + lU * W_up[0] + lF * W_fwd[0],
+                lR * W_right[1] + lU * W_up[1] + lF * W_fwd[1],
+                lR * W_right[2] + lU * W_up[2] + lF * W_fwd[2]
+            };
+            const float lInv = 1.0f / std::sqrt(lRaw[0] * lRaw[0] + lRaw[1] * lRaw[1] + lRaw[2] * lRaw[2]);
+            L[0] = lRaw[0] * lInv; L[1] = lRaw[1] * lInv; L[2] = lRaw[2] * lInv;
+            F[0] = -L[0]; F[1] = -L[1]; F[2] = -L[2];
+            // R = normalize(cross(W_up, F)) — non-singular across all 360 deg since |cross| = elevCos >= 0.69.
+            float rx = W_up[1] * F[2] - W_up[2] * F[1];
+            float ry = W_up[2] * F[0] - W_up[0] * F[2];
+            float rz = W_up[0] * F[1] - W_up[1] * F[0];
+            const float rLen = std::sqrt(rx * rx + ry * ry + rz * rz);
+            R[0] = (rLen > 1e-5f) ? (rx / rLen) : 1.0f;
+            R[1] = (rLen > 1e-5f) ? (ry / rLen) : 0.0f;
+            R[2] = (rLen > 1e-5f) ? (rz / rLen) : 0.0f;
+            U[0] = F[1] * R[2] - F[2] * R[1];
+            U[1] = F[2] * R[0] - F[0] * R[2];
+            U[2] = F[0] * R[1] - F[1] * R[0];
+        } else if (activeVisualTheme_ == 4u || activeVisualTheme_ == 3u) {
+            // Static eye-space sun for Suikoden 3D combat & Theme 3 (prevents battle menu inputs
+            // or slopes from shifting combat/adventure shadows).
+            const float sx = (activeVisualTheme_ == 3u) ? -0.56f : -0.80f;
+            const float sy = (activeVisualTheme_ == 3u) ?  0.78f :  0.56f;
+            const float sz = (activeVisualTheme_ == 3u) ? -0.28f : -0.22f;
             const float sInv = 1.0f / std::sqrt(sx * sx + sy * sy + sz * sz);
             L[0] = sx * sInv; L[1] = sy * sInv; L[2] = sz * sInv;
             F[0] = -L[0]; F[1] = -L[1]; F[2] = -L[2];
@@ -9107,6 +9181,11 @@ private:
     float shadowSpanBucket_ = 0.0f;
     uint32_t shadowSpanShrinkFrames_ = 0u;
     float smoothTunnelBlend_ = 0.0f;
+    float playerShadowDirR_ = -0.35f;
+    float playerShadowDirF_ = 0.937f;
+    uint32_t playerPadActiveFrames_ = 0u;
+    uint64_t prevScenePosHash_ = 0u;
+    bool hasPrevScenePosHash_ = false;
     Nds3DEnhanceUniforms enhUniforms_{};
     bool hasSunShadowThisFrame_ = false;
     bool hasEnhVertsThisFrame_ = false;
@@ -9195,6 +9274,11 @@ void WarmupMetal3DEnhancedPipelines() {
 
 void SetMetal3DFusedPostEnhanceAllowed(bool allowed) {
     gAllowFusedPostEnhance.store(allowed, std::memory_order_release);
+}
+
+void SetMetal3DPlayerPadInput(int8_t dirX, int8_t dirY) {
+    const int32_t packed = (int32_t(uint8_t(dirX))) | (int32_t(uint8_t(dirY)) << 8);
+    gPlayerPadDir.store(packed, std::memory_order_relaxed);
 }
 
 Metal3DDiagSnapshot GetMetal3DDiagSnapshot() {

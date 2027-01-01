@@ -50,6 +50,7 @@ uint32_t GetMetal3DLastPolyCount();
 void NotifyMetal3DMemoryPressure();
 void WarmupMetal3DEnhancedPipelines();
 void SetMetal3DFusedPostEnhanceAllowed(bool allowed);
+void SetMetal3DPlayerPadInput(int8_t dirX, int8_t dirY);
 
 // Temporary Seg 44 attribution snapshot (to be reverted after measuring next physical IPA).
 struct Metal3DDiagSnapshot {

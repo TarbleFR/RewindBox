@@ -1583,6 +1583,9 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
 
             // Apply digital buttons, touch, lid, and microphone
             const uint32_t b = inst->buttons.load(std::memory_order_relaxed);
+            const int8_t padX = ((b & NEO_NDS_BTN_RIGHT) != 0 ? 1 : 0) - ((b & NEO_NDS_BTN_LEFT) != 0 ? 1 : 0);
+            const int8_t padY = ((b & NEO_NDS_BTN_UP) != 0 ? 1 : 0) - ((b & NEO_NDS_BTN_DOWN) != 0 ? 1 : 0);
+            DesmumeMetal::SetMetal3DPlayerPadInput(padX, padY);
             const bool lid = inst->lidClosed.load(std::memory_order_relaxed) ||
                              ((b & NEO_NDS_BTN_LID) != 0);
             const bool mic = inst->micPressed.load(std::memory_order_relaxed) ||
