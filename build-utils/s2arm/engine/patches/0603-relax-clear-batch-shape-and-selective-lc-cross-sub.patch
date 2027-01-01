@@ -1,0 +1,312 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 4afccf1..31e0858 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2494,6 +2494,7 @@ static rb_attachment_ranges g_rb_descriptor_bytes, g_rb_virtual_bytes;
+ static _Atomic uint64_t g_rb_vbytes_gen;
+ enum { RB_BATCH_SHAPE, RB_BATCH_EXPOSURE, RB_BATCH_BACKING, RB_BATCH_LAYOUT, RB_BATCH_REASON_COUNT };
+ static _Atomic uint64_t g_rb_mrt_reason[RB_BATCH_REASON_COUNT];
++static _Atomic uint64_t g_rb_mrt_shape_why[5];   // 0=other 1=proj 2=view 3=tex 4=virt
+ static _Atomic uint64_t g_rb_mrt_cut, g_rb_mrt_no_landing, g_rb_mrt_batch, g_rb_mrt_no_plan;
+ static _Atomic uint64_t g_rb_mrt_no_descriptor, g_rb_mrt_private_loads, g_rb_mrt_private_barriers;
+ static _Atomic uint64_t g_rb_live_classes[3], g_rb_live_stores, g_rb_live_bytes, g_rb_plane_load_bytes, g_rb_clear_barriers;
+@@ -12220,10 +12221,13 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+              (unsigned long long)atomic_load(&g_rb_live_bytes), (unsigned long long)atomic_load(&g_rb_plane_load_bytes),
+              (unsigned long long)atomic_load(&g_rb_clear_barriers));
+         if (rb_tile_enabled(RB_TILE_MRT))
+-            MLOG("[tbdr] MRT cumulative frame=%llu segment_cut=%llu no_adjacent_landing=%llu projected_clear_pairs=%llu rejected_plan=%llu rejected_encoder=%llu shape=%llu exposure=%llu backing=%llu layout=%llu private_sibling_load=%llu private_sibling_entry_saved=%llu",
++            MLOG("[tbdr] MRT cumulative frame=%llu segment_cut=%llu no_adjacent_landing=%llu projected_clear_pairs=%llu rejected_plan=%llu rejected_encoder=%llu shape=%llu shape_sub=%llu/%llu/%llu/%llu/%llu exposure=%llu backing=%llu layout=%llu private_sibling_load=%llu private_sibling_entry_saved=%llu",
+                  frame,(unsigned long long)atomic_load(&g_rb_mrt_cut),(unsigned long long)atomic_load(&g_rb_mrt_no_landing),
+                  (unsigned long long)atomic_load(&g_rb_mrt_batch),(unsigned long long)atomic_load(&g_rb_mrt_no_plan),
+                  (unsigned long long)atomic_load(&g_rb_mrt_no_descriptor),(unsigned long long)atomic_load(&g_rb_mrt_reason[RB_BATCH_SHAPE]),
++                 (unsigned long long)atomic_load(&g_rb_mrt_shape_why[0]),(unsigned long long)atomic_load(&g_rb_mrt_shape_why[1]),
++                 (unsigned long long)atomic_load(&g_rb_mrt_shape_why[2]),(unsigned long long)atomic_load(&g_rb_mrt_shape_why[3]),
++                 (unsigned long long)atomic_load(&g_rb_mrt_shape_why[4]),
+                  (unsigned long long)atomic_load(&g_rb_mrt_reason[RB_BATCH_EXPOSURE]),(unsigned long long)atomic_load(&g_rb_mrt_reason[RB_BATCH_BACKING]),
+                  (unsigned long long)atomic_load(&g_rb_mrt_reason[RB_BATCH_LAYOUT]),(unsigned long long)atomic_load(&g_rb_mrt_private_loads),
+                  (unsigned long long)atomic_load(&g_rb_mrt_private_barriers));
+@@ -34111,25 +34115,21 @@ static void lc_keep_group(lc_group *g) {
+ static void lc_keep_state(void) {
+     for (int gi = 0; gi < g_nlc; gi++) lc_keep_group(&g_lc[gi]);
+ }
+-static int lc_can_cross_sub(void) {
+-    if (g_nlc <= 0 || tbdr_on() || g_m3 || g_rb_clear_expected) return 0;
++static int lc_group_can_cross_sub(const lc_group *g) {
+     const unsigned ext = NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE |
+                          NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET |
+                          NVN_TEXTURE_FLAGS_SPARSE;
+-    for (int gi = 0; gi < g_nlc; gi++) {
+-        const lc_group *g = &g_lc[gi];
+-        for (int i = 0; i < 8; i++) if (g->clear_c[i]) {
+-            const tex_t *t = g->rt.color[i];
+-            if (!t || t->magic != MAGIC('T','E','X',0) || !t->serial || t->has_layout || (t->d.flags & ext) ||
+-                !t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
+-                !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) return 0;
+-        }
+-        if (g->clear_d || g->clear_s) {
+-            const tex_t *t = g->rt.depth;
+-            if (!t || t->magic != MAGIC('T','E','X',0) || !t->serial || t->has_layout || (t->d.flags & ext) ||
+-                !t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
+-                !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) return 0;
+-        }
++    for (int i = 0; i < 8; i++) if (g->clear_c[i]) {
++        const tex_t *t = g->rt.color[i];
++        if (!t || t->magic != MAGIC('T','E','X',0) || !t->serial || t->has_layout || (t->d.flags & ext) ||
++            !t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
++            !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) return 0;
++    }
++    if (g->clear_d || g->clear_s) {
++        const tex_t *t = g->rt.depth;
++        if (!t || t->magic != MAGIC('T','E','X',0) || !t->serial || t->has_layout || (t->d.flags & ext) ||
++            !t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
++            !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) return 0;
+     }
+     return 1;
+ }
+@@ -34182,16 +34182,37 @@ typedef struct {
+     int reject;
+     id<MTLTexture> native[9];
+     uint16_t level[9], slice[9];
+-    uint8_t stencil;
++    uint8_t stencil, shape_sub;
+ } RBClearPlan;
+ static int rb_clear_reject(RBClearPlan *plan, int reason) {
+     plan->reject = reason;
+     return 0;
+ }
++static int rb_clear_shape_fail(RBClearPlan *plan, uint8_t sub) {
++    if (!plan->shape_sub) plan->shape_sub = sub;
++    return 0;
++}
++// RewindBox (patch 0603): relax clear-only MRT batch shape checks for fields attach() never
++// reads (t->set_swz, t->stencil on combined DS clears, v->set_swizzle, v->set_dsmode, identity
++// v->set_target, single-layer 2D_ARRAY) and allow non-adjacent disjoint same-size batching in
++// lc_land_groups(). Seg 117 logged 12,575/12,575 (100%) clear pairs rejected with shape=12575
++// (exposure=0, backing=0, layout=0) while landing 7.00-10.92 clear-only passes/f (40-49 MB/f).
++// Opt-out: S2A_RB_CLEAR_BATCH_RELAX=0.
++static int rb_clear_batch_relax_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_CLEAR_BATCH_RELAX");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static int rb_clear_project_relax_on(void);
+ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots) {
+     const int want_ds = g->clear_d || g->clear_s;
+     if (g->rt.n<0 || g->rt.n>8 || (!!g->rt.depth != !!want_ds)) return 0;
++    const int relax_shape = rb_clear_batch_relax_on();
+     unsigned before=plan->planes.count;
+     for (int i=0; i<9; i++) {
+         int depth=i==8;
+@@ -34201,14 +34222,21 @@ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots
+         if (!depth && i>=g->rt.n) return 0;
+         const view_t *v=depth ? &g->rt.dview : &g->rt.cview[i];
+         int view=depth ? g->rt.has_dview : g->rt.has_cview[i];
+-        if (view && ((v->set_levels && v->nlevels > 1) || (v->set_layers && v->nlayers > 1) ||
+-            (v->set_format && v->format!=t->d.format) || v->set_target || v->set_dsmode || v->set_swizzle)) return 0;
++        if (view) {
++            int bad_view = (v->set_levels && v->nlevels > 1) || (v->set_layers && v->nlayers > 1) ||
++                           (v->set_format && v->format != t->d.format);
++            if (!relax_shape) bad_view |= v->set_target || v->set_dsmode || v->set_swizzle;
++            else if (v->set_target && v->target != NVN_TEXTURE_TARGET_2D && v->target != t->d.target) bad_view = 1;
++            if (bad_view) return rb_clear_shape_fail(plan, 2);
++        }
+         const uint16_t lv = (uint16_t)(view && v->set_levels ? v->base_level : 0);
+         const uint16_t sl = (uint16_t)(view && v->set_layers ? v->min_layer : 0);
+         if (t->magic!=MAGIC('T','E','X',0) || !t->serial || !t->mem || !t->pool ||
+-            (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
+-            (t->d.target!=NVN_TEXTURE_TARGET_2D && !(t->d.target==NVN_TEXTURE_TARGET_2D_ARRAY && view && v->set_layers)) ||
+-            t->d.samples>1 || (!view && t->L.layers!=1) || t->set_swz || t->stencil) return 0;
++            (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) return rb_clear_shape_fail(plan, 4);
++        int target_ok = t->d.target == NVN_TEXTURE_TARGET_2D ||
++                        (t->d.target == NVN_TEXTURE_TARGET_2D_ARRAY && ((view && v->set_layers) || (relax_shape && t->L.layers == 1)));
++        if (!target_ok || t->d.samples>1 || (!view && t->L.layers!=1) || (!relax_shape && (t->set_swz || t->stencil)))
++            return rb_clear_shape_fail(plan, 3);
+         // Reject alternate mappings and unknown pool offsets, even if the current
+         // native objects differ. Disjoint physical spans across distinct pools are safe (checked by rb_clear_batch_add).
+         if (!t->pool->mem || t->off<0 ||
+@@ -34358,7 +34386,7 @@ static int rb_clear_project(const lc_group *src, const lc_group *other, lc_group
+ }
+ static int rb_projected_pair(RBClearPlan *plan, const lc_group *a, const lc_group *b) {
+     lc_group left, right;
+-    if (!rb_clear_project(a, b, &left) || !rb_clear_project(b, a, &right)) return 0;
++    if (!rb_clear_project(a, b, &left) || !rb_clear_project(b, a, &right)) return rb_clear_shape_fail(plan, 1);
+     return rb_clear_include(plan, &left, 0) && rb_clear_include(plan, &right, 0);
+ }
+ // Only compare adjacent groups the existing queue is already materializing at
+@@ -34406,6 +34434,8 @@ static int rb_clear_combine_run(const lc_group *groups, int start, int count) {
+         } else {
+             atomic_fetch_add_explicit(&g_rb_mrt_no_plan,1,memory_order_relaxed);
+             atomic_fetch_add_explicit(&g_rb_mrt_reason[partial.reject],1,memory_order_relaxed);
++            if (partial.reject == RB_BATCH_SHAPE && partial.shape_sub < 5)
++                atomic_fetch_add_explicit(&g_rb_mrt_shape_why[partial.shape_sub],1,memory_order_relaxed);
+         }
+     }
+     if (!accepted) {
+@@ -34452,15 +34482,94 @@ static int rb_clear_combine(const lc_group *first, const lc_group *second) {
+     lc_group pair[2] = {*first, *second};
+     return rb_clear_combine_run(pair, 0, 2) >= 2;
+ }
++static int lc_groups_overlap(const lc_group *a, const lc_group *b);
++static int rb_clear_combine_disjoint(const lc_group *groups, uint8_t done[LC_MAX], int start, int count) {
++    if (!rb_clear_batch_relax_on() || start + 2 >= count || !g_cb || g_m3 || g_enc || g_nubd || g_nbcrt ||
++        g_imfit_npend || g_imwr_npend || g_rlane || g_rp_layered || g_fz.active || g_hoist_n ||
++        g_defer_replaying || g_rc_skip || (g_vis_counting && !rb_clear_query_on()) || g_rb_discard_mask || g_rb_next_clear_mask ||
++        g_wd > 0) return 0;
++    const lc_group *first = &groups[start];
++    RBClearPlan plan = {0};
++    int projected = 0;
++    if (!rb_clear_include(&plan, first, 0)) {
++        if (!rb_tile_enabled(RB_TILE_MRT)) return 0;
++        lc_group proj = {0};
++        if (!rb_clear_project(first, first, &proj)) return 0;
++        plan = (RBClearPlan){0};
++        if (!rb_clear_include(&plan, &proj, 0)) return 0;
++        projected = 1;
++    }
++    int picked[LC_MAX];
++    int npick = 0;
++    picked[npick++] = start;
++    const int allow_proj = rb_tile_enabled(RB_TILE_MRT) && rb_clear_project_relax_on();
++    for (int gj = start + 1; gj < count; gj++) {
++        if (done[gj]) continue;
++        const lc_group *cand_g = &groups[gj];
++        int any = cand_g->clear_d || cand_g->clear_s;
++        for (int i = 0; i < 8 && !any; i++) any = cand_g->clear_c[i];
++        if (!any) continue;
++        int blocked = 0;
++        for (int gk = start; gk < gj; gk++) {
++            if (done[gk]) continue;
++            int in_pick = 0;
++            for (int pi = 0; pi < npick; pi++) if (picked[pi] == gk) { in_pick = 1; break; }
++            if (in_pick) continue;
++            if (lc_groups_overlap(&groups[gk], cand_g)) { blocked = 1; break; }
++        }
++        if (blocked || !rb_tile_scale_safe(&first->rt, &cand_g->rt)) continue;
++        RBClearPlan try_plan = plan;
++        int ok = rb_clear_include(&try_plan, cand_g, 0);
++        int used_proj = 0;
++        if (!ok && allow_proj) {
++            lc_group proj = {0};
++            if (rb_clear_project(cand_g, first, &proj)) {
++                try_plan = plan;
++                ok = rb_clear_include(&try_plan, &proj, 0);
++                if (ok) used_proj = 1;
++            }
++        }
++        if (!ok) continue;
++        plan = try_plan;
++        if (used_proj) projected = 1;
++        picked[npick++] = gj;
++    }
++    if (npick < 2) return 0;
++    if (!rb_clear_execute_plan(&plan)) return 0;
++    for (int pi = 0; pi < npick; pi++) {
++        int idx = picked[pi];
++        done[idx] = 1;
++        if (projected) {
++            const lc_group *mg = &groups[idx];
++            for (int i = 0; i < mg->rt.n; ++i) rt_seen_mark(mg->rt.color[i]);
++            rt_seen_mark(mg->rt.depth);
++        }
++    }
++    if (projected) atomic_fetch_add_explicit(&g_rb_mrt_batch, 1, memory_order_relaxed);
++    atomic_fetch_add_explicit(&g_rb_clear_saved, (uint64_t)(npick - 1), memory_order_relaxed);
++    return npick;
++}
+ static void lc_land_groups(const lc_group *groups, int n, uint32_t rb_why) {
+     const uint64_t rb_l0 = g_lc_landed, rb_b0 = g_bw_store;   // RewindBox (lean 0329): [rb-lc-why]
+     typeof(R) save = R;
+-    for (int gi = 0; gi < n; gi++) { const lc_group *g = &groups[gi]; int any = g->clear_d || g->clear_s; for (int i = 0; i < 8; i++) any |= g->clear_c[i];
+-        if (!any || !g_cb) continue;
++    uint8_t done[LC_MAX] = {0};
++    for (int gi = 0; gi < n; gi++) {
++        if (done[gi]) continue;
++        const lc_group *g = &groups[gi]; int any = g->clear_d || g->clear_s; for (int i = 0; i < 8; i++) any |= g->clear_c[i];
++        if (!any || !g_cb) { done[gi] = 1; continue; }
+         if (gi+1<n && rb_clear_batch_on()) {
+-            int merged = rb_clear_combine_run(groups, gi, n);
+-            if (merged >= 2) { gi += merged - 1; continue; }
++            if (!done[gi + 1]) {
++                int run_end = gi + 1;
++                while (run_end < n && !done[run_end]) run_end++;
++                int merged = rb_clear_combine_run(groups, gi, run_end);
++                if (merged >= 2) {
++                    for (int k = 0; k < merged; k++) done[gi + k] = 1;
++                    continue;
++                }
++            }
++            if (rb_clear_combine_disjoint(groups, done, gi, n) >= 2) continue;
+         }
++        done[gi] = 1;
+         lc_apply(g);
+         rp_begin_ex(1); rp_end(); g_lc_landed++; }
+     R = save; rb_rt_gen_bump();
+@@ -34563,6 +34672,20 @@ static void rb_lc_prune_released(void) {
+     if (dropped) lc_prune_empty();
+     if (!g_nlc) g_lc_queue = NULL;
+ }
++// Selectively land only waiting clear groups that cannot safely cross a command-list or
++// submission boundary (with transitive alias closure), preserving eligible CPU_NO_ACCESS clears
++// so the next command list or submission's draw pass can adopt them as MTLLoadActionClear.
++static int lc_prepare_cross_sub(uint32_t why) {
++    if (g_nlc <= 0 || tbdr_on() || g_m3 || g_rb_clear_expected) return 0;
++    uint8_t hit[LC_MAX] = {0};
++    int nbad = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        if (!lc_group_can_cross_sub(&g_lc[gi])) { hit[gi] = 1; nbad++; }
++    }
++    if (nbad == g_nlc) return 0;
++    if (nbad > 0) lc_land_selected(hit, why);
++    return g_nlc > 0;
++}
+ static void rb_lc_flush_pending(void) {
+     if (!g_nlc) { g_lc_queue = NULL; g_lc_carry_sub = 0; return; }
+     g_lc_carry_sub = 0;
+@@ -38787,7 +38910,16 @@ void nvn_be_exec(const uint8_t *p) {
+             p += h.size;
+             continue;
+         }
+-        if (g_nlc && !lc_keeps(h.op) && !(h.op == OP_END && (g_ret_n || (rb_lc_selective_on() && g_nrest) || (rb_lc_cross_sub_on() && rb_inside_piece() && lc_can_cross_sub())))) lc_land_why(h.op == OP_END ? (uint32_t)RB_LC_WHY_LIST_END : (uint32_t)RB_LC_WHY_OP | (uint32_t)h.op << 8);   // see lc_keeps (a sub-list's, non-final handle's, or eligible same-queue piece's end keeps clears queued); RewindBox (lean 0329 / patch 0417 / patch 0422)
++        if (g_nlc && !lc_keeps(h.op)) {
++            if (h.op == OP_END) {
++                if (!(g_ret_n || (rb_lc_selective_on() && g_nrest))) {
++                    if (!(rb_lc_cross_sub_on() && rb_inside_piece() && lc_prepare_cross_sub(RB_LC_WHY_LIST_END)))
++                        lc_land_why(RB_LC_WHY_LIST_END);
++                }
++            } else {
++                lc_land_why((uint32_t)RB_LC_WHY_OP | (uint32_t)h.op << 8);
++            }
++        }   // see lc_keeps (a sub-list's, non-final handle's, or eligible same-queue piece's end keeps clears queued); RewindBox (lean 0329 / patch 0417 / patch 0422 / patch 0603)
+         if (g_gr.active && !geo_run_keeps(h.op)) geo_run_flush();   // only state settings and draws stay inside a geometry run (nvn_geometry.inc ①)
+         switch (h.op) {
+             case OP_END: g_exec_cur = NULL;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 67b8eab..aa15a2e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -246,6 +246,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_mrt_no_descriptor, 0); atomic_store(&g_rb_mrt_private_loads, 0);
+     atomic_store(&g_rb_mrt_private_barriers, 0);
+     for (int i=0; i<RB_BATCH_REASON_COUNT; ++i) atomic_store(&g_rb_mrt_reason[i], 0);
++    for (int i=0; i<5; ++i) atomic_store(&g_rb_mrt_shape_why[i], 0);
+     atomic_store(&g_rb_tile_options, 0);
+     atomic_store(&g_rb_fair_native_tiles, 0);
+     atomic_store(&g_rb_producer_mode, 0);
+diff --git a/graphics/nvn/gfx/nvn/nvn_xqueue.inc b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+index 4dbea27..b353d51 100644
+--- a/graphics/nvn/gfx/nvn/nvn_xqueue.inc
++++ b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+@@ -345,7 +345,7 @@ static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
+ #ifdef RB_XQ_TEST_DEVICE
+     uint64_t fence = rb_test_xq_commit();
+ #else
+-    if (g_nlc && !g_xq_unwind && (g_rb_fsync_n == f0 || rb_lc_cross_fence_on()) && rb_lc_cross_sub_on() && lc_can_cross_sub()) {
++    if (g_nlc && !g_xq_unwind && (g_rb_fsync_n == f0 || rb_lc_cross_fence_on()) && rb_lc_cross_sub_on() && lc_prepare_cross_sub(RB_LC_WHY_SUB_END)) {
+         lc_keep_state(); g_lc_queue = q; g_lc_carry_sub = 1;
+     } else {
+         g_lc_carry_sub = 0; g_lc_queue = NULL;
