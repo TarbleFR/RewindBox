@@ -4155,9 +4155,9 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
       const std::string suffix = dev_tok + "-iOS" + std::to_string(os.majorVersion) + "_" +
                                  std::to_string(os.minorVersion) + "_" +
                                  std::to_string(os.patchVersion) + "-" + game_tok + ".metallib";
-      for (u32 ver = 1; ver <= 10; ++ver)
+      for (u32 ver = 1; ver <= 11; ++ver)
       {
-        if (ver == 9)
+        if (ver == 10)
           continue;
         const std::string legacy = dir + "Metal-BinArchive-v" + std::to_string(ver) + "-" + suffix;
         if (File::Exists(legacy))
@@ -4172,7 +4172,7 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
           }
         }
       }
-      const std::string base_path = dir + "Metal-BinArchive-v9-" + suffix;
+      const std::string base_path = dir + "Metal-BinArchive-v10-" + suffix;
 
       auto state = std::make_shared<ArchiveState>();
       state->device = MRCRetain(device);
