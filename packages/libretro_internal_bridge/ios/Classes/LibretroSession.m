@@ -762,6 +762,10 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   const double gpu = _presenter.gpuMilliseconds;
   if (gpu > 0.0) {
     snap.gpuMs = gpu;
+    const double effGpu = _presenter.gpuEffectiveMaxClockMilliseconds;
+    if (effGpu > 0.0) {
+      snap.gpuEffectiveMaxClockMs = effGpu;
+    }
   }
   snap.p99Ms = [self sampledP99Ms];
   snap.thermalState = (NSInteger)NSProcessInfo.processInfo.thermalState;

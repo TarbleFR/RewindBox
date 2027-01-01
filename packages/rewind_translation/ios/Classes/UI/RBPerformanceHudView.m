@@ -2,6 +2,7 @@
 
 #include <mach/mach.h>
 #include <math.h>
+#include <os/lock.h>
 #include <string.h>
 
 static const NSUInteger RBPerfHudFpsCapacity = 60u;
@@ -18,6 +19,7 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
     _displayRefreshHz = -1.0;
     _speedPercent = -1.0;
     _gpuMs = -1.0;
+    _gpuEffectiveMaxClockMs = -1.0;
     _p99Ms = -1.0;
     _frameMs = -1.0;
     _cpuPercent = -1.0;
@@ -74,6 +76,7 @@ static const NSUInteger RBPerfHudFrameTimeCapacity = 120u;
 
     _primaryLabel = [self makeLabelWithSize:11.5 weight:UIFontWeightBold];
     _timingLabel = [self makeLabelWithSize:10.0 weight:UIFontWeightMedium];
+    _timingLabel.minimumScaleFactor = 0.62;
     _timingLabel.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
     _systemLabel = [self makeLabelWithSize:10.0 weight:UIFontWeightMedium];
 
@@ -330,7 +333,18 @@ static UIColor *RBPerfHudColorForMetrics(double fps, double speedPercent, double
 
         NSMutableArray<NSString *> *timingParts = [NSMutableArray arrayWithCapacity:4];
         if (hasGpuMs) {
-            [timingParts addObject:[NSString stringWithFormat:@"GPU %.1f ms", snapshot.gpuMs]];
+            const BOOL hasDvfsEffective =
+                snapshot.gpuMs > 0.0 &&
+                isfinite(snapshot.gpuEffectiveMaxClockMs) &&
+                snapshot.gpuEffectiveMaxClockMs > 0.0 &&
+                snapshot.gpuMs >= snapshot.gpuEffectiveMaxClockMs * 1.15;
+            if (hasDvfsEffective) {
+                [timingParts addObject:[NSString stringWithFormat:@"GPU %.1f ms (~%.1f @max)",
+                                                                  snapshot.gpuMs,
+                                                                  snapshot.gpuEffectiveMaxClockMs]];
+            } else {
+                [timingParts addObject:[NSString stringWithFormat:@"GPU %.1f ms", snapshot.gpuMs]];
+            }
             if (hasP99) {
                 [timingParts addObject:[NSString stringWithFormat:@"p99 %.1f ms", effP99]];
             } else if (hasCpuPct) {
@@ -704,6 +718,157 @@ static UIColor *RBPerfHudColorForMetrics(double fps, double speedPercent, double
         return [UIColor colorWithRed:1.00 green:0.34 blue:0.34 alpha:1.0];
     }
     return [self fpsColorForValue:fps];
+}
+
+@end
+
+static const double RBDvfsMinValidRefMs = 0.03;
+static const double RBDvfsMaxValidRefMs = 50.0;
+static const double RBDvfsMinScale = 1.0;
+static const double RBDvfsMaxScale = 10.0;
+static const double RBDvfsEmaAlpha = 0.35;
+static const NSUInteger RBDvfsWarmupSamples = 3u;
+
+static double RBDvfsMedian3(double a, double b, double c) {
+    if (a > b) {
+        const double t = a;
+        a = b;
+        b = t;
+    }
+    if (b > c) {
+        b = c;
+        if (a > b) {
+            b = a;
+        }
+    }
+    return b;
+}
+
+@implementation RBGpuDvfsEstimator {
+    os_unfair_lock _lock;
+    BOOL _hasConfigKey;
+    uint64_t _configKey;
+    double _recent3[3];
+    NSUInteger _recentHead;
+    NSUInteger _sampleCount;
+    double _referenceFloorMs;
+    double _currentReferenceMs;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (!self) return nil;
+    _lock = OS_UNFAIR_LOCK_INIT;
+    return self;
+}
+
+- (void)resetLocked {
+    _hasConfigKey = NO;
+    _configKey = 0u;
+    _recent3[0] = 0.0;
+    _recent3[1] = 0.0;
+    _recent3[2] = 0.0;
+    _recentHead = 0u;
+    _sampleCount = 0u;
+    _referenceFloorMs = 0.0;
+    _currentReferenceMs = 0.0;
+}
+
+- (void)reset {
+    os_unfair_lock_lock(&_lock);
+    [self resetLocked];
+    os_unfair_lock_unlock(&_lock);
+}
+
+- (void)recordReferencePassMs:(double)refPassMs configKey:(uint64_t)configKey {
+    if (!isfinite(refPassMs) || refPassMs < RBDvfsMinValidRefMs || refPassMs > RBDvfsMaxValidRefMs) {
+        return;
+    }
+    os_unfair_lock_lock(&_lock);
+    if (_hasConfigKey && _configKey != configKey) {
+        [self resetLocked];
+    }
+    _hasConfigKey = YES;
+    _configKey = configKey;
+    _recent3[_recentHead] = refPassMs;
+    _recentHead = (_recentHead + 1u) % 3u;
+    _sampleCount++;
+    if (_sampleCount >= RBDvfsWarmupSamples) {
+        const double med3 = RBDvfsMedian3(_recent3[0], _recent3[1], _recent3[2]);
+        if (_referenceFloorMs <= 0.0 || med3 < _referenceFloorMs) {
+            _referenceFloorMs = med3;
+        }
+        if (_currentReferenceMs <= 0.0) {
+            _currentReferenceMs = med3;
+        } else {
+            _currentReferenceMs = _currentReferenceMs * (1.0 - RBDvfsEmaAlpha) + med3 * RBDvfsEmaAlpha;
+        }
+    }
+    os_unfair_lock_unlock(&_lock);
+}
+
+- (double)dvfsScaleLocked {
+    if (_sampleCount < RBDvfsWarmupSamples || _referenceFloorMs <= 0.0 || _currentReferenceMs <= 0.0) {
+        return RBDvfsMinScale;
+    }
+    const double ratio = _currentReferenceMs / _referenceFloorMs;
+    if (!isfinite(ratio) || ratio < RBDvfsMinScale) {
+        return RBDvfsMinScale;
+    }
+    if (ratio > RBDvfsMaxScale) {
+        return RBDvfsMaxScale;
+    }
+    return ratio;
+}
+
+- (double)referenceFloorMs {
+    os_unfair_lock_lock(&_lock);
+    const double val = _referenceFloorMs;
+    os_unfair_lock_unlock(&_lock);
+    return val;
+}
+
+- (double)currentReferenceMs {
+    os_unfair_lock_lock(&_lock);
+    const double val = _currentReferenceMs;
+    os_unfair_lock_unlock(&_lock);
+    return val;
+}
+
+- (double)dvfsScale {
+    os_unfair_lock_lock(&_lock);
+    const double val = [self dvfsScaleLocked];
+    os_unfair_lock_unlock(&_lock);
+    return val;
+}
+
+- (NSUInteger)sampleCount {
+    os_unfair_lock_lock(&_lock);
+    const NSUInteger val = _sampleCount;
+    os_unfair_lock_unlock(&_lock);
+    return val;
+}
+
+- (BOOL)isCalibrated {
+    os_unfair_lock_lock(&_lock);
+    const BOOL val = (_sampleCount >= RBDvfsWarmupSamples && _referenceFloorMs > 0.0 && _currentReferenceMs > 0.0);
+    os_unfair_lock_unlock(&_lock);
+    return val;
+}
+
+- (double)effectiveGpuMsForRawGpuMs:(double)rawGpuMs {
+    if (!isfinite(rawGpuMs) || rawGpuMs <= 0.0) {
+        return -1.0;
+    }
+    os_unfair_lock_lock(&_lock);
+    const BOOL ready = (_sampleCount >= RBDvfsWarmupSamples && _referenceFloorMs > 0.0 && _currentReferenceMs > 0.0);
+    const double scale = ready ? [self dvfsScaleLocked] : 0.0;
+    os_unfair_lock_unlock(&_lock);
+    if (!ready || !(scale >= RBDvfsMinScale)) {
+        return -1.0;
+    }
+    const double effective = rawGpuMs / scale;
+    return (isfinite(effective) && effective > 0.0) ? effective : -1.0;
 }
 
 @end

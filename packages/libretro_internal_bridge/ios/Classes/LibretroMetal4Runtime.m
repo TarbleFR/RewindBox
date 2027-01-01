@@ -1563,8 +1563,22 @@ static void LibretroEnsureMetalFXLoaded(void) {
 
 - (void)commitAsyncWithRetainedObjects:(nullable NSArray *)retainedObjects
                             completion:(nullable void (^)(BOOL ok, double gpuMs, NSError *_Nullable error))completion {
+  [self commitAsyncWithRetainedObjects:retainedObjects
+                    detailedCompletion:(completion != nil
+                                            ? ^(BOOL ok, double totalGpuMs, double finalCbGpuMs, NSError *error) {
+                                                (void)finalCbGpuMs;
+                                                completion(ok, totalGpuMs, error);
+                                              }
+                                            : nil)];
+}
+
+- (void)commitAsyncWithRetainedObjects:(nullable NSArray *)retainedObjects
+                    detailedCompletion:(nullable void (^)(BOOL ok,
+                                                          double totalGpuMs,
+                                                          double finalCbGpuMs,
+                                                          NSError *_Nullable error))completion {
   if (!_frameCmdOpen) {
-    if (completion != nil) completion(NO, 0.0, nil);
+    if (completion != nil) completion(NO, 0.0, 0.0, nil);
     return;
   }
   const uint32_t slot = _activeSlot;
@@ -1607,23 +1621,24 @@ static void LibretroEnsureMetalFXLoaded(void) {
         (void)keepCb;
         LibretroMetal4Runtime *owner = weakSelf;
         NSError *fbErr = fb.error;
-        double gpuMs = 0.0;
+        double finalCbGpuMs = 0.0;
         if (fbErr != nil) {
           [owner noteMetal4FeedbackError:@"async" error:fbErr];
         } else {
           if (owner != nil) atomic_store(&owner->_consecutiveCommitErrors, 0u);
           if (fb.GPUEndTime > fb.GPUStartTime) {
-            gpuMs = (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
+            finalCbGpuMs = (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
           }
         }
+        double totalGpuMs = finalCbGpuMs;
         if (owner != nil) {
           const uint64_t priorUs = atomic_exchange(&owner->_slotAccumGpuUs[slot], 0ull);
-          gpuMs += (double)priorUs / 1000.0;
+          totalGpuMs += (double)priorUs / 1000.0;
         }
         if (retireBatch.count > 0) {
           [owner removeRetiredAllocations:retireBatch];
         }
-        if (completion != nil) completion(fbErr == nil, gpuMs, fbErr);
+        if (completion != nil) completion(fbErr == nil, totalGpuMs, finalCbGpuMs, fbErr);
         if (fbGroup != nil) dispatch_group_leave(fbGroup);
       }];
 
@@ -1632,7 +1647,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
       if (q == nil || atomic_load(&_shutDown)) {
         os_unfair_lock_unlock(&_commitLock);
         for (uint32_t i = 0; i < count; ++i) drawables[i] = nil;
-        if (completion != nil) completion(NO, 0.0, nil);
+        if (completion != nil) completion(NO, 0.0, 0.0, nil);
         return;
       }
       if (fbGroup != nil) dispatch_group_enter(fbGroup);
@@ -1660,7 +1675,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
       return;
     }
 #endif
-    if (completion != nil) completion(NO, 0.0, nil);
+    if (completion != nil) completion(NO, 0.0, 0.0, nil);
     return;
   }
 
@@ -1668,7 +1683,7 @@ static void LibretroEnsureMetalFXLoaded(void) {
   _activeCb3 = nil;
   _frameCmdOpen = NO;
   if (cb == nil) {
-    if (completion != nil) completion(NO, 0.0, nil);
+    if (completion != nil) completion(NO, 0.0, 0.0, nil);
     return;
   }
   NSArray *keepAlive = [retainedObjects copy];
@@ -1679,15 +1694,16 @@ static void LibretroEnsureMetalFXLoaded(void) {
     (void)keepAlive;
     LibretroMetal4Runtime *owner = weakSelf;
     const BOOL ok = completed.status == MTLCommandBufferStatusCompleted;
-    double gpuMs = 0.0;
+    double finalCbGpuMs = 0.0;
     if (ok && completed.GPUEndTime > completed.GPUStartTime) {
-      gpuMs = (completed.GPUEndTime - completed.GPUStartTime) * 1000.0;
+      finalCbGpuMs = (completed.GPUEndTime - completed.GPUStartTime) * 1000.0;
     }
+    double totalGpuMs = finalCbGpuMs;
     if (owner != nil) {
       const uint64_t priorUs = atomic_exchange(&owner->_slotAccumGpuUs[slot], 0ull);
-      gpuMs += (double)priorUs / 1000.0;
+      totalGpuMs += (double)priorUs / 1000.0;
     }
-    if (completion != nil) completion(ok, gpuMs, completed.error);
+    if (completion != nil) completion(ok, totalGpuMs, finalCbGpuMs, completed.error);
     if (fbGroup != nil) dispatch_group_leave(fbGroup);
   }];
   [cb commit];

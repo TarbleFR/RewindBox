@@ -228,6 +228,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Median GPU time of the presenter's command buffers over the last 120
 /// frames, in milliseconds; 0 until measured.
 @property(atomic, readonly) double gpuMilliseconds;
+/// Self-calibrated estimate of GPU time at maximum GPU clock in milliseconds
+/// derived from the constant-work presentation command buffer; < 0 until calibrated.
+@property(atomic, readonly) double gpuEffectiveMaxClockMilliseconds;
 
 /// Emulation thread: draws the last frame `iterations` times into an
 /// off-screen texture of the drawable's size with the current screens and

@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <XCTest/XCTest.h>
+#include <math.h>
 #import "../ios/Classes/Public/RewindTranslation.h"
 
 @interface RBPerformanceHudViewTests : XCTestCase
@@ -239,6 +240,154 @@ static UILabel *RBTestFindLabelWithIdentifier(UIView *root, NSString *identifier
     rawSnap.fps = 30.0;
     [rawHud updateWithSnapshot:rawSnap];
     XCTAssertEqualObjects(rawPrimary.textColor, red);
+}
+
+- (void)testGpuEffectiveMaxClockFormattingGuardrailsAndCompactLayout {
+    RBPerformanceHudView *hud = [[RBPerformanceHudView alloc] initWithFrame:CGRectMake(0, 0, 246, 102)];
+    [hud layoutIfNeeded];
+    UILabel *timing = RBTestFindLabelWithIdentifier(hud, hud.timingAccessibilityIdentifier);
+    XCTAssertNotNil(timing);
+    XCTAssertTrue(timing.adjustsFontSizeToFitWidth);
+
+    // 1. Default / unavailable (-1.0) preserves the exact legacy timing format.
+    RBPerformanceHudSnapshot *snap = [[RBPerformanceHudSnapshot alloc] init];
+    XCTAssertLessThan(snap.gpuEffectiveMaxClockMs, 0.0);
+    snap.fps = 60.0;
+    snap.speedPercent = 100.0;
+    snap.gpuMs = 14.8;
+    snap.p99Ms = 20.2;
+    snap.displayRefreshHz = 120.0;
+    [hud updateWithSnapshot:snap];
+    XCTAssertEqualObjects(timing.text, @"GPU 14.8 ms · p99 20.2 ms · 120 Hz");
+    XCTAssertTrue([hud.accessibilityValue containsString:@"GPU 14.8 ms · p99 20.2 ms · 120 Hz"]);
+
+    // 2. Non-finite, zero, negative, and > gpuMs values never fabricate an @max suffix.
+    const double invalidEffectiveValues[] = {0.0, -3.5, NAN, -INFINITY, INFINITY, 18.0};
+    for (NSUInteger i = 0; i < sizeof(invalidEffectiveValues) / sizeof(invalidEffectiveValues[0]); ++i) {
+        snap.gpuEffectiveMaxClockMs = invalidEffectiveValues[i];
+        [hud updateWithSnapshot:snap];
+        XCTAssertEqualObjects(timing.text, @"GPU 14.8 ms · p99 20.2 ms · 120 Hz");
+        XCTAssertFalse([hud.accessibilityValue containsString:@"@max"]);
+    }
+
+    // 3. Near full GPU clock (< 1.15x DVFS ratio) keeps the clean raw format.
+    snap.gpuMs = 14.8;
+    snap.gpuEffectiveMaxClockMs = 13.5; // 1.096x < 1.15x
+    [hud updateWithSnapshot:snap];
+    XCTAssertEqualObjects(timing.text, @"GPU 14.8 ms · p99 20.2 ms · 120 Hz");
+    XCTAssertFalse([hud.accessibilityValue containsString:@"@max"]);
+
+    snap.gpuMs = 11.4;
+    snap.gpuEffectiveMaxClockMs = 10.0; // 1.14x < 1.15x
+    [hud updateWithSnapshot:snap];
+    XCTAssertEqualObjects(timing.text, @"GPU 11.4 ms · p99 20.2 ms · 120 Hz");
+
+    // 4. Exact 1.15x boundary and strong DVFS downclock show compact "(~X.X @max)".
+    snap.gpuMs = 11.5;
+    snap.gpuEffectiveMaxClockMs = 10.0;
+    [hud updateWithSnapshot:snap];
+    XCTAssertEqualObjects(timing.text, @"GPU 11.5 ms (~10.0 @max) · p99 20.2 ms · 120 Hz");
+
+    snap.gpuMs = 14.8;
+    snap.gpuEffectiveMaxClockMs = 1.6;
+    [hud updateWithSnapshot:snap];
+    XCTAssertEqualObjects(timing.text, @"GPU 14.8 ms (~1.6 @max) · p99 20.2 ms · 120 Hz");
+    XCTAssertTrue([hud.accessibilityValue containsString:@"GPU 14.8 ms (~1.6 @max) · p99 20.2 ms · 120 Hz"]);
+
+    // 5. Verify no horizontal truncation on narrow portrait (246 pt) and standard (258 pt) cards.
+    const CGFloat widths[] = {246.0, 258.0, 268.0};
+    for (NSUInteger wIdx = 0; wIdx < sizeof(widths) / sizeof(widths[0]); ++wIdx) {
+        hud.frame = CGRectMake(0, 0, widths[wIdx], 102);
+        [hud layoutIfNeeded];
+        const CGSize naturalSize = [timing.text sizeWithAttributes:@{NSFontAttributeName : timing.font}];
+        const CGFloat minScaledWidth = naturalSize.width * timing.minimumScaleFactor;
+        XCTAssertLessThanOrEqual(minScaledWidth, timing.bounds.size.width + 0.5);
+
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:hud.bounds.size];
+        UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [hud.layer renderInContext:ctx.CGContext];
+        }];
+        XCTAssertNotNil(img.CGImage);
+    }
+}
+
+- (void)testGpuDvfsEstimatorCalibrationGlitchRejectionClampAndConfigReset {
+    RBGpuDvfsEstimator *est = [[RBGpuDvfsEstimator alloc] init];
+    XCTAssertFalse(est.isCalibrated);
+    XCTAssertEqual(est.sampleCount, (NSUInteger)0);
+    XCTAssertEqualWithAccuracy(est.dvfsScale, 1.0, 1e-6);
+    XCTAssertLessThan([est effectiveGpuMsForRawGpuMs:15.2], 0.0);
+
+    // Invalid / out-of-range reference durations must be ignored.
+    const uint64_t cfgA = 0x1001u;
+    const double invalidRefs[] = {0.0, -0.5, 0.01, 0.029, 55.0, NAN, INFINITY, -INFINITY};
+    for (NSUInteger i = 0; i < sizeof(invalidRefs) / sizeof(invalidRefs[0]); ++i) {
+        [est recordReferencePassMs:invalidRefs[i] configKey:cfgA];
+    }
+    XCTAssertEqual(est.sampleCount, (NSUInteger)0);
+    XCTAssertFalse(est.isCalibrated);
+
+    // Warm-up requires 3 valid samples before producing an estimate.
+    [est recordReferencePassMs:0.25 configKey:cfgA];
+    [est recordReferencePassMs:0.25 configKey:cfgA];
+    XCTAssertEqual(est.sampleCount, (NSUInteger)2);
+    XCTAssertFalse(est.isCalibrated);
+    XCTAssertLessThan([est effectiveGpuMsForRawGpuMs:15.2], 0.0);
+
+    [est recordReferencePassMs:0.25 configKey:cfgA];
+    XCTAssertTrue(est.isCalibrated);
+    XCTAssertEqualWithAccuracy(est.referenceFloorMs, 0.25, 1e-6);
+    XCTAssertEqualWithAccuracy(est.dvfsScale, 1.0, 1e-6);
+    XCTAssertEqualWithAccuracy([est effectiveGpuMsForRawGpuMs:15.2], 15.2, 1e-3);
+
+    // A single anomalous low-duration glitch must not poison referenceFloorMs.
+    [est recordReferencePassMs:0.04 configKey:cfgA];
+    [est recordReferencePassMs:0.25 configKey:cfgA];
+    XCTAssertEqualWithAccuracy(est.referenceFloorMs, 0.25, 1e-6);
+    XCTAssertEqualWithAccuracy(est.dvfsScale, 1.0, 1e-6);
+
+    // Sustained ~8x DVFS downclock (0.25 ms -> 2.00 ms) converges to ~8x scale (~1.9 ms @max).
+    for (NSUInteger i = 0; i < 20; ++i) {
+        [est recordReferencePassMs:2.00 configKey:cfgA];
+    }
+    XCTAssertEqualWithAccuracy(est.referenceFloorMs, 0.25, 1e-6);
+    XCTAssertGreaterThan(est.dvfsScale, 7.5);
+    XCTAssertLessThanOrEqual(est.dvfsScale, 8.05);
+    const double eff8x = [est effectiveGpuMsForRawGpuMs:15.2];
+    XCTAssertGreaterThan(eff8x, 1.8);
+    XCTAssertLessThan(eff8x, 2.1);
+
+    // Invalid raw GPU values always return < 0 even when calibrated.
+    XCTAssertLessThan([est effectiveGpuMsForRawGpuMs:0.0], 0.0);
+    XCTAssertLessThan([est effectiveGpuMsForRawGpuMs:-2.0], 0.0);
+    XCTAssertLessThan([est effectiveGpuMsForRawGpuMs:NAN], 0.0);
+
+    // Extreme slowdown (> 10x) clamps strictly to 10.0x.
+    for (NSUInteger i = 0; i < 25; ++i) {
+        [est recordReferencePassMs:3.75 configKey:cfgA];
+    }
+    XCTAssertEqualWithAccuracy(est.dvfsScale, 10.0, 1e-6);
+    XCTAssertEqualWithAccuracy([est effectiveGpuMsForRawGpuMs:15.0], 1.5, 1e-3);
+
+    // Resolution / FI / pipeline mode change (different configKey) resets calibration immediately.
+    const uint64_t cfgB = 0x2002u;
+    [est recordReferencePassMs:0.50 configKey:cfgB];
+    XCTAssertEqual(est.sampleCount, (NSUInteger)1);
+    XCTAssertFalse(est.isCalibrated);
+    XCTAssertLessThan([est effectiveGpuMsForRawGpuMs:15.0], 0.0);
+
+    [est recordReferencePassMs:0.50 configKey:cfgB];
+    [est recordReferencePassMs:0.50 configKey:cfgB];
+    XCTAssertTrue(est.isCalibrated);
+    XCTAssertEqualWithAccuracy(est.referenceFloorMs, 0.50, 1e-6);
+    XCTAssertEqualWithAccuracy(est.dvfsScale, 1.0, 1e-6);
+
+    // Explicit reset clears calibration cleanly.
+    [est reset];
+    XCTAssertFalse(est.isCalibrated);
+    XCTAssertEqual(est.sampleCount, (NSUInteger)0);
+    XCTAssertEqualWithAccuracy(est.referenceFloorMs, 0.0, 1e-6);
+    XCTAssertLessThan([est effectiveGpuMsForRawGpuMs:10.0], 0.0);
 }
 
 @end

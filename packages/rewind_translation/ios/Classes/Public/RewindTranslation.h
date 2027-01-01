@@ -210,6 +210,9 @@ FOUNDATION_EXPORT void RBLiveTelemetryC_EndSession(uint64_t generation);
 @property(nonatomic, copy, nullable) NSString *timingText;
 /// GPU frame time in milliseconds (< 0 if not measured).
 @property(nonatomic, assign) double gpuMs;
+/// Self-calibrated estimate of GPU frame time at maximum GPU clock in milliseconds
+/// (compensating iOS DVFS downclocking; < 0 when unavailable or uncalibrated).
+@property(nonatomic, assign) double gpuEffectiveMaxClockMs;
 /// 99th-percentile frame time in milliseconds (< 0 if not measured).
 @property(nonatomic, assign) double p99Ms;
 /// Emulation/frame duration in milliseconds (< 0 if not measured).
@@ -258,6 +261,43 @@ FOUNDATION_EXPORT void RBLiveTelemetryC_EndSession(uint64_t generation);
 /// 25/30 FPS games running at 100% speed stay green; falls back to raw FPS
 /// thresholds when speedPercent <= 0 or unavailable.
 + (UIColor *)fpsColorForValue:(double)fps speedPercent:(double)speedPercent;
+
+@end
+
+/// Self-calibrated, SoC-agnostic GPU DVFS clock-scale estimator.
+///
+/// Tracks a constant-work-per-frame GPU reference pass (for example a fullscreen
+/// `present`, `post`, or `gpu_fi` pass at fixed output resolution and pipeline mode).
+/// Maintains a glitch-resistant auto-calibrated floor `referenceFloorMs` (automatically
+/// reset whenever `configKey` changes — output size, orientation, upscaling, or FI mode)
+/// and derives `dvfsScale = clamp(currentReferenceMs / referenceFloorMs, 1.0, 10.0)` so
+/// the unified HUD can display full-clock GPU cost (`rawGpuMs / dvfsScale`) alongside raw
+/// Metal GPU time without modifying raw logs or embedding device-specific constants.
+@interface RBGpuDvfsEstimator : NSObject
+
+/// Current calibrated reference pass floor in milliseconds (<= 0 until calibrated).
+@property(nonatomic, assign, readonly) double referenceFloorMs;
+/// Smoothed current reference pass duration in milliseconds (<= 0 until calibrated).
+@property(nonatomic, assign, readonly) double currentReferenceMs;
+/// Estimated DVFS slowdown factor in [1.0, 10.0] (1.0 when uncalibrated or at full clock).
+@property(nonatomic, assign, readonly) double dvfsScale;
+/// Number of valid reference samples observed for the active configuration.
+@property(nonatomic, assign, readonly) NSUInteger sampleCount;
+/// YES once enough valid reference samples have been observed to produce an estimate.
+@property(nonatomic, assign, readonly, getter=isCalibrated) BOOL calibrated;
+
+/// Clears all calibration state (call on session reset or overlay hide).
+- (void)reset;
+
+/// Records one measured duration (ms) of a constant-work GPU reference pass for the
+/// given `configKey` (hash of output dimensions & pipeline/FI/upscale state).
+/// Non-finite or out-of-range glitches (< 0.03 ms or > 50.0 ms) are ignored.
+/// Changing `configKey` automatically resets calibration before recording.
+- (void)recordReferencePassMs:(double)refPassMs configKey:(uint64_t)configKey;
+
+/// Returns `rawGpuMs / dvfsScale` when calibrated and `rawGpuMs > 0`; returns `-1.0`
+/// when uncalibrated or when `rawGpuMs` is invalid (never invents a value).
+- (double)effectiveGpuMsForRawGpuMs:(double)rawGpuMs;
 
 @end
 

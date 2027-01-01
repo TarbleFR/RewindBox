@@ -355,6 +355,7 @@ static NSSet<UIPress *> *S2ArmFilterGamepadPresses(NSSet<UIPress *> *presses) {
 @property(nonatomic, strong, nullable) RBTranslationSessionHandle *translationSession;
 @property(nonatomic, strong, nullable) S2ArmLiveTelemetry *liveTelemetry;
 @property(nonatomic, strong, nullable) RBPerformanceHudView *perfHudView;
+@property(nonatomic, strong, nullable) RBGpuDvfsEstimator *gpuDvfsEstimator;
 @property(nonatomic, strong, nullable) NSTimer *perfTimer;
 @property(nonatomic, assign) double lastCpuSeconds;
 @property(nonatomic, assign) NSTimeInterval lastCpuWallTime;
@@ -454,6 +455,7 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
     [perfHud.heightAnchor constraintEqualToConstant:102],
   ]];
   self.perfHudView = perfHud;
+  self.gpuDvfsEstimator = [[RBGpuDvfsEstimator alloc] init];
 #endif
   __weak S2ArmSessionMenu *weakSelf = self;
   self.controllerConnected = [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidConnectNotification
@@ -517,6 +519,8 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
   [self.perfHudView reset];
   [self.perfHudView removeFromSuperview];
   self.perfHudView = nil;
+  [self.gpuDvfsEstimator reset];
+  self.gpuDvfsEstimator = nil;
   self.lastCpuWallTime = 0;
   [self.liveTelemetry stop];
   self.liveTelemetry = nil;
@@ -753,6 +757,44 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
     snap.cpuModeText = [cpuMode isKindOfClass:NSString.class] && [cpuMode length] ? cpuMode : @"JIT";
     snap.graphicsApiText = S2ArmJsonBool(stats, @"metal4", YES) ? @"M4" : @"M3";
     snap.gpuMs = S2ArmJsonDouble(stats, @"gpu_ms", -1.0);
+    if (snap.gpuMs > 0.0) {
+      double refPassMs = S2ArmJsonDouble(stats, @"present_ms", -1.0);
+      uint64_t refSource = 0u;
+      if (refPassMs > 0.0) {
+        refSource = 1u;
+      } else {
+        refPassMs = S2ArmJsonDouble(stats, @"gpu_present_ms", -1.0);
+        if (refPassMs > 0.0) {
+          refSource = 2u;
+        } else {
+          refPassMs = S2ArmJsonDouble(stats, @"post_ms", -1.0);
+          if (refPassMs > 0.0) {
+            refSource = 3u;
+          } else {
+            refPassMs = S2ArmJsonDouble(stats, @"gpu_fi_ms", -1.0);
+            if (refPassMs > 0.0) {
+              refSource = 4u;
+            }
+          }
+        }
+      }
+      if (refSource != 0u) {
+        if (!self.gpuDvfsEstimator) self.gpuDvfsEstimator = [[RBGpuDvfsEstimator alloc] init];
+        const CGSize viewSz = self.viewController.view ? self.viewController.view.bounds.size : CGSizeZero;
+        const uint64_t vw = (uint64_t)llround(fmax(0.0, (double)viewSz.width));
+        const uint64_t vh = (uint64_t)llround(fmax(0.0, (double)viewSz.height));
+        const uint64_t scaleX100 = (uint64_t)llround(fmax(0.0, scale) * 100.0);
+        const uint64_t modeBits =
+            (refSource & 0x7u) |
+            (fgActive ? (1ull << 3) : 0ull) |
+            (S2ArmJsonBool(stats, @"metal4", YES) ? (1ull << 4) : 0ull);
+        uint64_t cfgKey = modeBits;
+        cfgKey = cfgKey * 1315423911ull ^ scaleX100;
+        cfgKey = cfgKey * 1315423911ull ^ (vw << 16) ^ vh;
+        [self.gpuDvfsEstimator recordReferencePassMs:refPassMs configKey:cfgKey];
+        snap.gpuEffectiveMaxClockMs = [self.gpuDvfsEstimator effectiveGpuMsForRawGpuMs:snap.gpuMs];
+      }
+    }
     snap.frameMs = S2ArmJsonDouble(stats, @"frame_ms", -1.0);
     snap.p99Ms = S2ArmJsonDouble(stats, @"p99_ms", -1.0);
   } else {
@@ -808,6 +850,7 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
       [self.perfTimer invalidate];
       self.perfTimer = nil;
       [self.perfHudView reset];
+      [self.gpuDvfsEstimator reset];
       self.lastCpuWallTime = 0;
     }
   }

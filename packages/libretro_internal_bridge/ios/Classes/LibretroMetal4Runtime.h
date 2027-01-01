@@ -185,6 +185,15 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)commitAsyncWithRetainedObjects:(nullable NSArray *)retainedObjects
                             completion:(nullable void (^)(BOOL ok, double gpuMs, NSError *_Nullable error))completion;
 
+/// Same as `commitAsyncWithRetainedObjects:completion:`, also reporting the GPU duration
+/// of the final presentation command buffer alone (`finalCbGpuMs`, without prior split-CB
+/// offscreen passes) for zero-overhead DVFS clock estimation.
+- (void)commitAsyncWithRetainedObjects:(nullable NSArray *)retainedObjects
+                    detailedCompletion:(nullable void (^)(BOOL ok,
+                                                          double totalGpuMs,
+                                                          double finalCbGpuMs,
+                                                          NSError *_Nullable error))completion;
+
 /// Commits the open command buffer synchronously (for GPU benchmark measurements).
 - (BOOL)commitSyncWithGpuMs:(double *_Nullable)outGpuMs;
 

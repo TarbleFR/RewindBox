@@ -942,6 +942,9 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   LibretroVTFrameInterpolator *_vtFi;
   uint32_t _vtFiW;
   uint32_t _vtFiH;
+
+  // Self-calibrated DVFS clock-scale estimator fed by the final present CB.
+  RBGpuDvfsEstimator *_gpuDvfsEstimator;
 }
 
 - (nullable instancetype)initWithLayer:(CAMetalLayer *)layer {
@@ -950,6 +953,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   _device = MTLCreateSystemDefaultDevice();
   if (_device == nil) return nil;
   _lock = OS_UNFAIR_LOCK_INIT;
+  _gpuDvfsEstimator = [[RBGpuDvfsEstimator alloc] init];
   _layer = layer;
   _runtime = [[LibretroMetal4Runtime alloc] initWithDevice:_device];
   if (_runtime == nil) return nil;
@@ -2565,31 +2569,48 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   dispatch_group_t copied = sourceCopiedOnGpu ? sourceReaders : nil;
   __weak LibretroMetalPresenter *weakSelf = self;
   BOOL tapAfterBlit = (rawFrameTap != nil && mappings != nil && texture != nil && source != nil && width > 0 && height > 0);
+  const BOOL canSampleDvfsRef = !isRepresent && !(flushedIntermediate && !fiEmitted);
+  uint64_t dvfsConfigKey =
+      ((uint64_t)(fiEmitted ? 1u : 0u)) |
+      ((uint64_t)(flushedIntermediate ? 1u : 0u) << 1) |
+      ((uint64_t)(self.metalFXActive ? 1u : 0u) << 2) |
+      ((uint64_t)(self.hdrActive ? 1u : 0u) << 3) |
+      ((uint64_t)(_runtime.metal4Active ? 1u : 0u) << 4) |
+      ((uint64_t)(sourceCopiedOnGpu ? 1u : 0u) << 5) |
+      ((uint64_t)((uint32_t)settings.upscaleMode & 0xFu) << 8) |
+      ((uint64_t)((uint32_t)settings.frameInterpMode & 0xFu) << 12) |
+      ((uint64_t)((uint32_t)settings.colorProfile & 0xFu) << 16);
+  dvfsConfigKey = dvfsConfigKey * 1315423911ull ^ generation;
+  dvfsConfigKey = dvfsConfigKey * 1315423911ull ^ (((uint64_t)targetWidth << 16) ^ (uint64_t)targetHeight);
+  dvfsConfigKey = dvfsConfigKey * 1315423911ull ^ (((uint64_t)width << 16) ^ (uint64_t)height);
   [_runtime commitAsyncWithRetainedObjects:retained
-                                completion:^(BOOL ok, double gpuMs, NSError *err) {
-                                  if (tapAfterBlit && ok) {
-                                    rawFrameTap(texture, width, height, flipped, mappings);
-                                  }
-                                  if (readers != nil) dispatch_group_leave(readers);
-                                  if (copied != nil) dispatch_group_leave(copied);
-                                  dispatch_semaphore_signal(semaphore);
-                                  LibretroMetalPresenter *owner = weakSelf;
-                                  if (ok && !isRepresent && gpuMs > 0.0) {
-                                    [owner recordGPUTimeMs:gpuMs generation:generation];
-                                  }
-                                  [owner completeSlangActivation:slangCompletion
-                                                 encodingFailure:slangEncodingFailure
-                                                           gpuOk:ok
-                                                           error:err
-                                                      generation:generation];
-                                  if ((trace || !ok) && diagnostic != nil) {
-                                    diagnostic([NSString
-                                        stringWithFormat:@"metal: completed ok=%d m4=%d gpu_ms=%.3f error=%@ gen=%llu",
-                                                         ok ? 1 : 0, owner.metal4Active ? 1 : 0, gpuMs, err,
-                                                         (unsigned long long)generation]);
-                                  }
-                                  if (completion != nil) completion();
-                                }];
+                        detailedCompletion:^(BOOL ok, double totalGpuMs, double finalCbGpuMs, NSError *err) {
+                          if (tapAfterBlit && ok) {
+                            rawFrameTap(texture, width, height, flipped, mappings);
+                          }
+                          if (readers != nil) dispatch_group_leave(readers);
+                          if (copied != nil) dispatch_group_leave(copied);
+                          dispatch_semaphore_signal(semaphore);
+                          LibretroMetalPresenter *owner = weakSelf;
+                          if (ok && !isRepresent && totalGpuMs > 0.0) {
+                            [owner recordGPUTimeMs:totalGpuMs generation:generation];
+                          }
+                          if (ok && canSampleDvfsRef && finalCbGpuMs > 0.0) {
+                            [owner recordDvfsReferenceMs:finalCbGpuMs configKey:dvfsConfigKey];
+                          }
+                          [owner completeSlangActivation:slangCompletion
+                                         encodingFailure:slangEncodingFailure
+                                                   gpuOk:ok
+                                                   error:err
+                                              generation:generation];
+                          if ((trace || !ok) && diagnostic != nil) {
+                            diagnostic([NSString
+                                stringWithFormat:@"metal: completed ok=%d m4=%d gpu_ms=%.3f error=%@ gen=%llu",
+                                                 ok ? 1 : 0, owner.metal4Active ? 1 : 0, totalGpuMs, err,
+                                                 (unsigned long long)generation]);
+                          }
+                          if (completion != nil) completion();
+                        }];
 }
 
 /// Split-CB opt-in Frame Interpolation for single-screen cores:
@@ -4418,6 +4439,16 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   memcpy(samples, _gpuSamples, count * sizeof(double));
   os_unfair_lock_unlock(&_lock);
   return MedianOf(samples, count);
+}
+
+- (void)recordDvfsReferenceMs:(double)milliseconds configKey:(uint64_t)configKey {
+  [_gpuDvfsEstimator recordReferencePassMs:milliseconds configKey:configKey];
+}
+
+- (double)gpuEffectiveMaxClockMilliseconds {
+  const double rawGpuMs = self.gpuMilliseconds;
+  if (!(rawGpuMs > 0.0) || !isfinite(rawGpuMs)) return -1.0;
+  return [_gpuDvfsEstimator effectiveGpuMsForRawGpuMs:rawGpuMs];
 }
 
 - (double)measureLastFrameGPUTime:(NSUInteger)iterations {

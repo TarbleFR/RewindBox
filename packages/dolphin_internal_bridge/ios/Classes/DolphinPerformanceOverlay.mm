@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "DolphinPerformanceOverlay.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 
@@ -25,6 +26,7 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
   std::array<DOLPerformanceSample, DOLPerformanceCapacity> _dolSamples;
   NSUInteger _dolSampleStart;
   NSUInteger _dolSampleCount;
+  RBGpuDvfsEstimator* _gpuDvfsEstimator;
 }
 @property(nonatomic, copy) NSDictionary<NSString*, NSString*>* labels;
 @end
@@ -50,6 +52,7 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
   self.primaryAccessibilityIdentifier = @"dolphin.performance.rates";
   self.timingAccessibilityIdentifier = @"dolphin.performance.frameTime";
   self.systemAccessibilityIdentifier = @"dolphin.performance.health";
+  _gpuDvfsEstimator = [[RBGpuDvfsEstimator alloc] init];
   [self reset];
   return self;
 }
@@ -66,6 +69,7 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
   NSAssert(NSThread.isMainThread, @"Performance UI must run on the main thread");
   _dolSampleStart = 0;
   _dolSampleCount = 0;
+  [_gpuDvfsEstimator reset];
   [super reset];
 }
 
@@ -164,6 +168,36 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
   double gpuMs = 0;
   if (ReadMetric(snapshot, @"m4GpuMs", &gpuMs) && gpuMs > 0) {
     hud.gpuMs = gpuMs;
+    double refPassMs = 0.0;
+    uint64_t refSource = 0u;
+    double passTsAvail = 0.0;
+    double presentPassMs = 0.0;
+    double presentCommitMs = 0.0;
+    if (ReadMetric(snapshot, @"gpuPassTsAvail", &passTsAvail) && passTsAvail >= 0.5 &&
+        ReadMetric(snapshot, @"gpuPresentPassMs", &presentPassMs) && presentPassMs > 0.0) {
+      refPassMs = presentPassMs;
+      refSource = 1u;
+    } else if (ReadMetric(snapshot, @"gpuPresentMs", &presentCommitMs) && presentCommitMs > 0.0) {
+      refPassMs = presentCommitMs;
+      refSource = 2u;
+    }
+    if (refSource != 0u) {
+      const CGSize viewSz = self.superview ? self.superview.bounds.size : CGSizeZero;
+      const uint64_t vw = (uint64_t)std::llround(std::max(0.0, (double)viewSz.width));
+      const uint64_t vh = (uint64_t)std::llround(std::max(0.0, (double)viewSz.height));
+      const uint64_t rw = validSize ? (uint64_t)std::llround(width) : 0u;
+      const uint64_t rh = validSize ? (uint64_t)std::llround(height) : 0u;
+      const uint64_t modeBits =
+          (refSource & 0x3u) |
+          (mfxUpscale ? (1ull << 2) : 0ull) |
+          (fgActive ? (1ull << 3) : 0ull) |
+          ([hud.graphicsApiText isEqualToString:@"M4"] ? (1ull << 4) : 0ull);
+      uint64_t cfgKey = modeBits;
+      cfgKey = cfgKey * 1315423911ull ^ (rw << 16) ^ rh;
+      cfgKey = cfgKey * 1315423911ull ^ (vw << 16) ^ vh;
+      [_gpuDvfsEstimator recordReferencePassMs:refPassMs configKey:cfgKey];
+      hud.gpuEffectiveMaxClockMs = [_gpuDvfsEstimator effectiveGpuMsForRawGpuMs:gpuMs];
+    }
   }
   if (average > 0) {
     hud.frameMs = average;
