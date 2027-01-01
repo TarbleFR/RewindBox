@@ -1,0 +1,285 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index 621520e..39eda7d 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -694,6 +694,7 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+                     [(id)t3 encodeToCommandBuffer:cb3];
+                     [cb3 encodeSignalEvent:ev value:v2];
+                     atomic_fetch_add_explicit(&g_dlss_m3_inflight, 1, memory_order_relaxed);
++                    rb_m4_dlss_inflight_add();
+                     double gpu_sub = gpu_tag_begin(cur_frame);
+                     [cb3 addCompletedHandler:^(id<MTLCommandBuffer> b) {
+                         int rb_gtag = rb_gcd_tag_enter("dlss3");
+@@ -705,6 +706,7 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+                             if (ev.signaledValue < v2) ev.signaledValue = v2;
+                         }
+                         atomic_fetch_sub_explicit(&g_dlss_m3_inflight, 1, memory_order_release);
++                        rb_m4_dlss_inflight_sub();
+                         rb_gcd_tag_leave(rb_gtag);
+                     }];
+                     [cb3 commit];
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 0eecc4a..d9aa96c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -38478,7 +38478,9 @@ static BOOL sub_cut_dlss(void) {
+     NSArray<NSString *> *qsus = quar_take();
+     uint64_t sf = arena_cut();
+     if (seg_ts()) { if (!g_sclk) { g_sclk = calloc(1, sizeof *g_sclk); atomic_store(&g_sclk->refs, 1); } sc = g_sclk; atomic_fetch_add(&sc->refs, 1); }
+-    id o = fb_new();
++    int rb_coal = !g_m3 && rec_on() && g_rb_started && rb_m4_batch_commit_on() &&
++                  rb_m4_batch_wake_on() && [g_cb isKindOfClass:[DmRecCB class]] && g_gp_state == 0;
++    id o = rb_coal ? [NSMutableArray arrayWithCapacity:2] : fb_new();
+     rb_fx_commit_feedback(o, f, k, "dlss-m3");
+     atomic_fetch_add(&g_seg_inflight, 1);
+     fb_add(o, ^(id<MTL4CommitFeedback> cb) {
+@@ -38492,7 +38494,8 @@ static BOOL sub_cut_dlss(void) {
+     res_commit();
+     main_barrier_reset();
+     [g_cb endCommandBuffer];
+-    rec_commit(g_cb, o);
++    if (rb_coal) rec_commit_batch_flush(o);
++    else rec_commit(g_cb, o);
+     g_cb = rb_new_main_cb();
+     [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];
+     g_cut_draw0 = g_stat_draw;
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index 8e67f7d..69f1a89 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -266,8 +266,9 @@ static id rec_begin_render(id cb, id descriptor, id<MTLTexture> pending, int cla
+     return nil;
+ }
+ static id g_rx_cb, g_rx_enc;   // the encode thread's real command buffer and open encoder
+-// RewindBox (patch 0599): Metal 4 per-frame command buffer commit batching on dm-encode.
+-// Opt-out: S2A_RB_M4_BATCH_COMMIT=0.
++// RewindBox (patch 0599 / 0600): Metal 4 per-frame command buffer commit batching on dm-encode,
++// GPU-idle wakeups across all main commits + DLSS-M3, and pre-DLSS batch coalescing.
++// Opt-out: S2A_RB_M4_BATCH_COMMIT=0 (0599+0600) or S2A_RB_M4_BATCH_WAKE=0 (0600 only).
+ enum { RB_M4_BATCH_MAX = 8, RB_M4_BATCH_IDLE_DRAWS = 256 };
+ typedef void (^rec_fb_fn)(id<MTL4CommitFeedback> f);
+ static int rb_m4_batch_commit_on(void) {
+@@ -280,16 +281,50 @@ static int rb_m4_batch_commit_on(void) {
+     }
+     return r;
+ }
++static int rb_m4_batch_wake_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_M4_BATCH_WAKE");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static id<MTL4CommandBuffer> g_m4_batch_cb[RB_M4_BATCH_MAX];
+ static NSMutableArray *g_m4_batch_fb;
+ static uint64_t g_m4_batch_fence, g_m4_batch_draws;
+ static unsigned g_m4_batch_n;
+ static _Atomic int g_rb_q4_inflight;
++static _Atomic int g_rb_m4_dlss_inflight;
++static _Atomic int g_rb_m4_batch_ready;
+ static _Atomic int g_rb_m4_batch_pending;
+ static _Atomic uint64_t g_rb_m4_committed_fence;
+ static _Atomic uint64_t g_rb_m4_flush_req_fence;
+ static uint64_t g_rb_m4_batches, g_rb_m4_batched_cbs, g_rb_m4_next_log = 3000;
++static uint64_t g_rb_m4_idle_wakes, g_rb_m4_dlss_coalesced;
+ static uint64_t g_rb_m4_flush_why[6];   // 0=drain 1=order 2=cap 3=wait 4=idle 5=timeout
++static inline int rb_m4_gpu_idle_now(void) {
++    if (!rb_m4_batch_wake_on())
++        return atomic_load_explicit(&g_rb_q4_inflight, memory_order_relaxed) <= 0;
++    return atomic_load_explicit(&g_rb_q4_inflight, memory_order_seq_cst) <= 0 &&
++           atomic_load_explicit(&g_rb_m4_dlss_inflight, memory_order_seq_cst) <= 0;
++}
++static void rec_m4_wake_on_gpu_idle(void) {
++    if (!rb_m4_batch_wake_on()) return;
++    if (!atomic_load_explicit(&g_rb_m4_batch_ready, memory_order_seq_cst)) return;
++    if (!rb_m4_gpu_idle_now()) return;
++    pthread_mutex_lock(&g_rb_mu);
++    if (g_rb_sleeping) pthread_cond_signal(&g_rb_work);
++    pthread_mutex_unlock(&g_rb_mu);
++}
++static inline void rb_m4_dlss_inflight_add(void) {
++    atomic_fetch_add_explicit(&g_rb_m4_dlss_inflight, 1, memory_order_relaxed);
++}
++static inline void rb_m4_dlss_inflight_sub(void) {
++    if (atomic_fetch_sub_explicit(&g_rb_m4_dlss_inflight, 1, memory_order_seq_cst) == 1)
++        rec_m4_wake_on_gpu_idle();
++}
+ static inline void rb_m4_note_committed_fence(uint64_t f) {
+     uint64_t cur = atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_relaxed);
+     while (f > cur && !atomic_compare_exchange_weak_explicit(&g_rb_m4_committed_fence, &cur, f, memory_order_release, memory_order_relaxed)) {}
+@@ -312,12 +347,14 @@ static void rec_m4_batch_flush(int why) {
+     g_m4_batch_fb = nil;
+     g_m4_batch_fence = 0;
+     g_m4_batch_draws = 0;
++    atomic_store_explicit(&g_rb_m4_batch_ready, 0, memory_order_release);
+     atomic_fetch_sub_explicit(&g_rb_m4_batch_pending, (int)n, memory_order_acq_rel);
+     if (gpu_go()) {
+         MTL4CommitOptions *opt = [MTL4CommitOptions new];
+         atomic_fetch_add_explicit(&g_rb_q4_inflight, 1, memory_order_relaxed);
+         [opt addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+-            atomic_fetch_sub_explicit(&g_rb_q4_inflight, 1, memory_order_relaxed);
++            int prev = atomic_fetch_sub_explicit(&g_rb_q4_inflight, 1, memory_order_seq_cst);
++            if (prev == 1) rec_m4_wake_on_gpu_idle();
+             for (rec_fb_fn h in handlers) h(fb);
+         }];
+         pthread_mutex_lock(&g_res_mu);
+@@ -335,12 +372,13 @@ static void rec_m4_batch_flush(int why) {
+     if (why >= 0 && why < 6) g_rb_m4_flush_why[why]++;
+     if (g_rb_m4_batched_cbs >= g_rb_m4_next_log) {
+         g_rb_m4_next_log = g_rb_m4_batched_cbs + 3000;
+-        MLOG("[rb-m4-batch] batches=%llu cbs=%llu avg=%.2f why(drain=%llu order=%llu cap=%llu wait=%llu idle=%llu timeout=%llu)",
++        MLOG("[rb-m4-batch] batches=%llu cbs=%llu avg=%.2f why(drain=%llu order=%llu cap=%llu wait=%llu idle=%llu timeout=%llu) idle_wake=%llu dlss_coal=%llu",
+              (unsigned long long)g_rb_m4_batches, (unsigned long long)g_rb_m4_batched_cbs,
+              g_rb_m4_batches ? (double)g_rb_m4_batched_cbs / (double)g_rb_m4_batches : 0.0,
+              (unsigned long long)g_rb_m4_flush_why[0], (unsigned long long)g_rb_m4_flush_why[1],
+              (unsigned long long)g_rb_m4_flush_why[2], (unsigned long long)g_rb_m4_flush_why[3],
+-             (unsigned long long)g_rb_m4_flush_why[4], (unsigned long long)g_rb_m4_flush_why[5]);
++             (unsigned long long)g_rb_m4_flush_why[4], (unsigned long long)g_rb_m4_flush_why[5],
++             (unsigned long long)g_rb_m4_idle_wakes, (unsigned long long)g_rb_m4_dlss_coalesced);
+     }
+ }
+ static void dlss_fx_run(id cb, const uint64_t *a);   // nvn_dlss.inc: a[0] scaler, a[1..4] color / depth / motion / output (retained by the record), the rest its parameters
+@@ -355,6 +393,15 @@ static void rec_exec(const rec_t *r) {
+         if (r->op == RO_COMMIT) ubc_wait(a[2]);   // the uniform shadows this command buffer reads
+         id<MTL4CommandBuffer> buffers[] = {r->op == RO_COMMIT ? g_rx_cb : rec_id(a[1])}; MTL4CommitOptions *o = rec_id(a[0]);
+         if (gpu_go()) {   // GPU 安全停（nvn_mtl.m mtl_gpu_halt）后不交
++            if (r->op == RO_COMMIT && !g_m3 && rb_m4_batch_commit_on() && rb_m4_batch_wake_on()) {
++                if (!o) o = [MTL4CommitOptions new];
++                atomic_fetch_add_explicit(&g_rb_q4_inflight, 1, memory_order_relaxed);
++                [o addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
++                    (void)fb;
++                    if (atomic_fetch_sub_explicit(&g_rb_q4_inflight, 1, memory_order_seq_cst) == 1)
++                        rec_m4_wake_on_gpu_idle();
++                }];
++            }
+             pthread_mutex_lock(&g_res_mu);
+             if (o) [g_q4 commit:buffers count:1 options:o]; else [g_q4 commit:buffers count:1];
+             pthread_mutex_unlock(&g_res_mu);
+@@ -366,18 +413,22 @@ static void rec_exec(const rec_t *r) {
+         id<MTL4CommandBuffer> cb = g_rx_cb;
+         g_rx_cb = nil;
+         if (cb) {
++            if (g_m4_batch_n >= RB_M4_BATCH_MAX) rec_m4_batch_flush(2);
+             if (!g_m4_batch_fb) g_m4_batch_fb = [NSMutableArray arrayWithCapacity:12];
+             NSArray *src_fb = rec_id(a[0]);
+             if (src_fb) [g_m4_batch_fb addObjectsFromArray:src_fb];
+             g_m4_batch_cb[g_m4_batch_n++] = cb;
+             if (a[1] > g_m4_batch_fence) g_m4_batch_fence = a[1];
+             g_m4_batch_draws += a[3];
++            int ready = g_m4_batch_draws >= RB_M4_BATCH_IDLE_DRAWS;
++            if (ready) atomic_store_explicit(&g_rb_m4_batch_ready, 1, memory_order_seq_cst);
+             uint64_t req = atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire);
+-            if (mtl_gpu_halted()) rec_m4_batch_flush(1);
+-            else if (req >= g_m4_batch_fence && g_m4_batch_fence) rec_m4_batch_flush(3);
++            if (mtl_gpu_halted() || a[4]) {
++                if (a[4] && g_m4_batch_n > 1) g_rb_m4_dlss_coalesced++;
++                rec_m4_batch_flush(1);
++            } else if (req >= g_m4_batch_fence && g_m4_batch_fence) rec_m4_batch_flush(3);
+             else if (g_m4_batch_n >= RB_M4_BATCH_MAX) rec_m4_batch_flush(2);
+-            else if (atomic_load_explicit(&g_rb_q4_inflight, memory_order_relaxed) == 0 &&
+-                     g_m4_batch_draws >= RB_M4_BATCH_IDLE_DRAWS) rec_m4_batch_flush(4);
++            else if (ready && rb_m4_gpu_idle_now()) rec_m4_batch_flush(4);
+         } else {
+             atomic_fetch_sub_explicit(&g_rb_m4_batch_pending, 1, memory_order_acq_rel);
+         }
+@@ -646,29 +697,36 @@ static void *rec_thread(void *arg) {
+         while (!g_rb_head) {
+             if (g_m4_batch_n > 0) {
+                 uint64_t req = atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire);
+-                if (req > atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_relaxed)) {
++                int want_wait = req > atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_relaxed);
++                int want_idle = !want_wait && rb_m4_batch_wake_on() &&
++                                g_m4_batch_draws >= RB_M4_BATCH_IDLE_DRAWS && rb_m4_gpu_idle_now();
++                if (want_wait || want_idle) {
+                     g_rb_busy = 1;
+                     pthread_mutex_unlock(&g_rb_mu);
+-                    @autoreleasepool { rec_m4_batch_flush(3); }
++                    @autoreleasepool { rec_m4_batch_flush(want_wait ? 3 : 4); }
+                     pthread_mutex_lock(&g_rb_mu);
+                     g_rb_busy = 0;
+                     if (!g_rb_head) pthread_cond_broadcast(&g_rb_idle);
+                     continue;
+                 }
+                 g_rb_sleeping = 1;
+-                struct timespec ts = {0, 12000000};
++                struct timespec ts = {0, rb_m4_batch_wake_on() ? 4000000 : 12000000};
+                 int rc = pthread_cond_timedwait_relative_np(&g_rb_work, &g_rb_mu, &ts);
+                 g_rb_sleeping = 0;
+-                if (!g_rb_head && g_m4_batch_n > 0 &&
+-                    (rc == ETIMEDOUT ||
+-                     atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire) >
+-                         atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_relaxed))) {
+-                    g_rb_busy = 1;
+-                    pthread_mutex_unlock(&g_rb_mu);
+-                    @autoreleasepool { rec_m4_batch_flush(rc == ETIMEDOUT ? 5 : 3); }
+-                    pthread_mutex_lock(&g_rb_mu);
+-                    g_rb_busy = 0;
+-                    if (!g_rb_head) pthread_cond_broadcast(&g_rb_idle);
++                if (!g_rb_head && g_m4_batch_n > 0) {
++                    int wake_wait = atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire) >
++                                    atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_relaxed);
++                    int wake_idle = !wake_wait && rc != ETIMEDOUT && rb_m4_batch_wake_on() &&
++                                    g_m4_batch_draws >= RB_M4_BATCH_IDLE_DRAWS && rb_m4_gpu_idle_now();
++                    if (rc == ETIMEDOUT || wake_wait || wake_idle) {
++                        if (wake_idle) g_rb_m4_idle_wakes++;
++                        g_rb_busy = 1;
++                        pthread_mutex_unlock(&g_rb_mu);
++                        @autoreleasepool { rec_m4_batch_flush(wake_wait ? 3 : wake_idle ? 4 : 5); }
++                        pthread_mutex_lock(&g_rb_mu);
++                        g_rb_busy = 0;
++                        if (!g_rb_head) pthread_cond_broadcast(&g_rb_idle);
++                    }
+                 }
+                 continue;
+             }
+@@ -679,10 +737,14 @@ static void *rec_thread(void *arg) {
+         uint64_t lv0[2][4], lv1[2][4]; thr_lv_take(lv0);
+         @autoreleasepool {
+             for (int i = 0; i < b->n; i++) rec_exec(&b->r[i]);
+-            if (g_m4_batch_n > 0 &&
+-                atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire) >
++            if (g_m4_batch_n > 0) {
++                if (atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire) >
+                     atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_relaxed)) {
+-                rec_m4_batch_flush(3);
++                    rec_m4_batch_flush(3);
++                } else if (rb_m4_batch_wake_on() &&
++                           g_m4_batch_draws >= RB_M4_BATCH_IDLE_DRAWS && rb_m4_gpu_idle_now()) {
++                    rec_m4_batch_flush(4);
++                }
+             }
+         }
+         thr_lv_take(lv1); thr_lv_add(0, lv0, lv1);
+@@ -1008,5 +1070,17 @@ static void rec_commit_batch(NSMutableArray *fb_list, uint64_t fence, uint64_t d
+     r->a[1] = fence;
+     r->a[2] = ubc_head();
+     r->a[3] = draws;
++    r->a[4] = 0;
++}
++static void rec_commit_batch_flush(NSMutableArray *fb_list) {
++    geo_run_flush();
++    ubq_flush();
++    atomic_fetch_add_explicit(&g_rb_m4_batch_pending, 1, memory_order_release);
++    rec_t *r = rec_put(RO_COMMIT_BATCH, 1);
++    r->a[0] = rec_obj(fb_list);
++    r->a[1] = 0;
++    r->a[2] = ubc_head();
++    r->a[3] = 0;
++    r->a[4] = 1;
+ }
+ static void rec_signal(id ev, uint64_t v) { geo_run_flush(); if (rec_on() && g_rb_started) { rec_t *r = rec_put(RO_SIGNAL, 1); r->a[0] = rec_obj(ev); r->a[1] = v; } else if (!mtl_gpu_halted()) { [g_q4 signalEvent:ev value:v]; if (ev == (id)g_ev) { atomic_store_explicit(&g_rb_ev_submitted, v, memory_order_release); rb_m4_note_committed_fence(v); } } }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index add4fa3..2202ca1 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -379,6 +379,7 @@ int nvn_be_shutdown_session(void) {
+     if (g_rb_cur) { free(g_rb_cur); g_rb_cur = NULL; }
+     g_rx_cb = g_rx_enc = nil;
+     g_rec_cur_ren = g_rec_cur_cmp = nil;
++    atomic_store_explicit(&g_rb_m4_batch_ready, 0, memory_order_relaxed);
+     pthread_mutex_unlock(&g_rb_mu);
+     // Native widening holds copied uniform buffers and per-shader core ids.
+     for (int s = 0; s < 6; s++) for (int b = 0; b < 16; b++) { free(g_wd_cbv[s][b]); g_wd_cbv[s][b] = NULL; g_wd_cbq[s][b] = 0; }
