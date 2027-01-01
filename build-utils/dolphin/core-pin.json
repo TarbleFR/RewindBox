@@ -9,35 +9,35 @@
   ],
   "legalFolder": "Dolphin",
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
-  "payloadFingerprint": "e645f9cb13c2ccdb54bbb6b0daafc3edfd380d00342522621642b230dd2512e2",
+  "payloadFingerprint": "fdada738e6bb9c55400f80e2cf75dcecdd58cb77b4509bc407c943726c3b2128",
   "origin": {
-    "run": 53123419478,
+    "run": 53134275152,
     "attempt": 1,
-    "artifact": 18395004415,
-    "name": "DolphinCore-AchievementTranslation-4e615492f4cec9d138887c6f18b1bafa4055b9d6",
-    "bytes": 10381925,
-    "sha256": "24957af49729471e0f77bd9f512302a2ffc52d9ba485b79b932f003231adc12b",
-    "expiresAt": "2027-01-15T10:14:56Z",
+    "artifact": 18399203385,
+    "name": "DolphinCore-AchievementTranslation-743b296b9ccf7649795c7e0f0d085f026dbbed48",
+    "bytes": 10381641,
+    "sha256": "223749a30b622ee4616e0f0184161f99a9447c28b00fc0af9037fbb919973c66",
+    "expiresAt": "2027-01-15T11:56:22Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 164503607733,
+    "job": 164537519504,
     "jobName": "Build Dolphin Core arm64",
-    "source": "4e615492f4cec9d138887c6f18b1bafa4055b9d6",
-    "tree": "44c50e31a593dbb83f95dcf11d5229391b28509b"
+    "source": "743b296b9ccf7649795c7e0f0d085f026dbbed48",
+    "tree": "e8a5a4e8f61a9918e053ce7a510eac51b987605f"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
     "bytes": 17830992,
-    "sha256": "870970fe3a60a6f7c2d7083ad7a992b529e3ef231979a44c91689945b1a83df8",
+    "sha256": "29dae680259528476757c82935c5549ba6e88cd23609e2598f20abfd1c4718d2",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ]
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "96b62f7da9c592e08881b6c7271d913187d2d5a55bca5f278697e88b3c16120f",
+    "build-utils/patch_dolphin_internal_core_v2.py": "64d48244427c0cf52d9b6523f56a25d4e6c16a7590f97cc152658701163bd292",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "5ac165e4bd027155b708bfba3a715f06be7fdd59570c6fa805d873a700b9a730",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "e9719979fd6d5cdb946c99d37a9a09ad3340e76369ce8e3fa44d54ce818b12a2",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "2c3eedf942517bd703b947c811bcb30d70a82480a7a37d22feef7ba19b2cb2bc",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "17e4f2d7cfc14c02b855739f6686a55d7bb7ff7fdb78a2c030e9734e1a298b4b",
     "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "508078bb87aa7385a2c17dea25435cab636561e9b65c3bc0b8b779ea7788995a",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
@@ -53,10 +53,10 @@
     "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "ecd1f7da9edb9d88398321f9566728527d5d6be4ae9e1636bf62353e969ce765"
   },
   "replaces": {
-    "source": "51580a66ea3cf7f66e5079149ccdb9d457c4dfee",
-    "run": 53060881092,
-    "artifact": 18370171343,
-    "payloadFingerprint": "95782de8c6a4046e2ca97243f67272c65f79e933423233ae5b64c0b6e4342a9e"
+    "source": "4e615492f4cec9d138887c6f18b1bafa4055b9d6",
+    "run": 53123419478,
+    "artifact": 18395004415,
+    "payloadFingerprint": "e645f9cb13c2ccdb54bbb6b0daafc3edfd380d00342522621642b230dd2512e2"
   },
-  "note": "Verified standalone arm64 Dolphin Core (run 53123419478, source 4e615492f): Seg 99 anti-stagnation revert + Metal 4 GPU hazard/sampler lot keeping CIR+ (Cluster 0 157.87 KiB < 192 KiB), 3D Perspective 16x AF, -m4shv7 / Metal-BinArchive-v8- (0 new PS-UID bits), and Frame Gen untouched: (1) 6454392c7 reverts regressive 51580a66e shader/UID lot (Seg 99 clock-normalized +10.5..21.7% GPU regression, +534 PSOs, 10802 UberShader fallback draws on RACE_B) back to Golden Baseline ba4d4ef2e and auto-purges Metal-BinArchive-v9-* shards; (2) bdd98ec5f separates Metal 4 FS/CS texture write/read hazard tables (cap 256) and adds StampAndPruneMetal4Hazards(tick) + completed-tick pruning on m_m4_prev_frame_upload_war to stop permanent 64-entry overflow DeviceVis (Frag|Dispatch|Blit) flushes; (3) 4e615492f enables MTLSamplerMipFilterNotMipmapped on eff_aniso==1 single-mip (force_no_aniso) and zero-LOD (min_lod==0 && max_lod==0) Metal 4 samplers without altering PS-UIDs or archive epoch. Binary 17830992 B, payloadFingerprint e645f9cb13c2ccdb54bbb6b0daafc3edfd380d00342522621642b230dd2512e2. NOT YET MEASURED on physical iPhone."
+  "note": "Verified standalone arm64 Dolphin Core (run 53134275152, source 743b296b9 = merge of 5d8d7a1d6 + bd729b8cc onto Claude): Seg 100 anti-stagnation revert + A18 Pro CLPC mono-P-core isolation keeping bdd98ec5f (FS/CS separated Metal 4 hazard tables cap=256 + tick pruning), CIR+ (Cluster 0 157.87 KiB < 192 KiB), 3D Perspective 16x AF, -m4shv7 / Metal-BinArchive-v8- (warm archive preserved, 0 PS-UID changes), and Frame Gen untouched: (1) 5d8d7a1d6 reverts regressive 4e615492f MTLSamplerMipFilterNotMipmapped (Seg 100 RACE_B H2 disc/(cpy+bl) +14.9%, disc/opaq +10.5%, TRACE #0 L125 +11.0% / REINT +56.1% / Bloom9 +25.0% at constant Main 3D); (2) bd729b8cc isolates A18 Pro P-core to CIR+ by moving Dual-Core Video RunGpuLoop (QOS_CLASS_UTILITY,0 after init_video), AsyncShaderCompiler workers (QOS_CLASS_UTILITY,-8), and dolphin.metal4.timeline (QOS_CLASS_UTILITY,0) onto E-cores while keeping CPU thread and Single-Core CPU-GPU thread at QOS_CLASS_USER_INTERACTIVE. Binary 17830992 B, payloadFingerprint fdada738e6bb9c55400f80e2cf75dcecdd58cb77b4509bc407c943726c3b2128. NOT YET MEASURED on physical iPhone."
 }
