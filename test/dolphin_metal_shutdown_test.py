@@ -715,6 +715,9 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('m_m4_prev_frame_upload_war_tick <= done_tick', patch_src)
         self.assertNotIn('m_m4_tex_write_count', patch_src)
         self.assertNotIn('m_m4_tex_read_count', patch_src)
+        # Segment 99 GPU fix #2: MTLSamplerMipFilterNotMipmapped on 1x single-mip & zero-LOD samplers
+        self.assertIn('MTLSamplerMipFilterNotMipmapped', patch_src)
+        self.assertIn('state.tm1.min_lod.Value() == 0u && state.tm1.max_lod.Value() == 0u', patch_src)
 
 
 if __name__ == '__main__':
