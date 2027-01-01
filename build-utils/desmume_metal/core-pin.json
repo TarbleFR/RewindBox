@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 53118124677,
-  "job": 164486969355,
+  "run": 53130519319,
+  "job": 164525757221,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18393760333,
-  "name": "DesmumeMetalCore-5bdc4cf41a18f0ae5e19294695ce8c1eadea65db",
-  "bytes": 1847436,
-  "sha256": "6138a20e7f855b8112eb917337ca6aa196c004716390bd243b54880b7d702f9a",
-  "expiresAt": "2027-01-15T09:20:57Z",
+  "artifact": 18398845214,
+  "name": "DesmumeMetalCore-72e15de80992f2703d0a783ec81abb5b44fcbe3b",
+  "bytes": 1848483,
+  "sha256": "74c1e27a5c7524c8bcf5cc7da39f8e676adaac97bb5f96747d39ce6ef0ff0a56",
+  "expiresAt": "2027-01-15T11:18:11Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "a46a0617fd0b84ce9e9389bfef5f5a23f40f4f988d303f7c380d9555be0738ea",
-      "bytes": 5265040
+      "sha256": "8adbb2fbe53bf7fa91b060f29f340c78b39f46787da8d9155c7e7472ed453a81",
+      "bytes": 5265432
     }
   },
   "metallib": {
     "sha256": "a5e7ae8870dcc50cdf9fdf241f0106dbccaa7c1c13bda0b1af7668480516bc2b",
     "bytes": 748383
   },
-  "packagedFingerprint": "5a2c365d3ed5d1fc807e39df4587c8b99390720e95320e0d9cc641684e16a59b",
+  "packagedFingerprint": "611b97c3c17feb30e87591ee0a043af24ae1494a4197f4dc6c5f86a6a230686d",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 53109028728,
-    "artifact": 18389920472,
-    "packagedFingerprint": "956070c70082e34f90b0b74a5ad9b555419ab7d57d0767892a6a0614201adaf6",
-    "reason": "Switch 3D MetalFX to jitter-free Spatial scaler + softer mip bias, complete dynamic actor shadows following orientation, strip faint shadow residue, and 6-dir mask-gated continuous actor MXAO"
+    "run": 53118124677,
+    "artifact": 18393760333,
+    "packagedFingerprint": "5a2c365d3ed5d1fc807e39df4587c8b99390720e95320e0d9cc641684e16a59b",
+    "reason": "Fix actor classification refScale collapse (sv1 black halo regression), add off-screen-feet hero seed, align dynamic shadows opposite player movement in DQM Joker and Suikoden exploration, and append (experimental) to pause menu preset in 12 locales"
   }
 }
