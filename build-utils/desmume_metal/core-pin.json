@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 53106082730,
-  "job": 164449471050,
+  "run": 53109028728,
+  "job": 164458579030,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18389065250,
-  "name": "DesmumeMetalCore-2b5513f77c01f3f0f4ee2bb96ec2b6d20704b2d2",
-  "bytes": 1831928,
-  "sha256": "cd1b6450bb414536e99ad107d4845d477bb07fa7e03bdeafc016af198d9655e6",
-  "expiresAt": "2027-01-15T07:23:39Z",
+  "artifact": 18389920472,
+  "name": "DesmumeMetalCore-c91138944b1f0871f941271233383b7a1c020a1c",
+  "bytes": 1848214,
+  "sha256": "32b3928603fb678fce60217b5417ab6bcfef9239c80f897e8a43b79209efd2ae",
+  "expiresAt": "2027-01-15T07:53:12Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "45926324ead924e192e576606faa77fba676ab2058f3dac304a48e64d4b9971e",
-      "bytes": 5247872
+      "sha256": "f262fecb9cbb39ef19a457c28a5e2e92c9909a64f3b9568543997c60d80a649c",
+      "bytes": 5265200
     }
   },
   "metallib": {
-    "sha256": "aa1d18622c47d84e4b7c65d6d71863fd9195a698b308c54ec61f7ce4dded5726",
-    "bytes": 724996
+    "sha256": "a4487a85caec0c438ba1783ef49b11783b3b02a039371747a84bbeb8d97cbce8",
+    "bytes": 744863
   },
-  "packagedFingerprint": "e25cae8b28bebc33c3ca7c82bc14052e557d5ae26c7a1d798ade415d9a9546af",
+  "packagedFingerprint": "956070c70082e34f90b0b74a5ad9b555419ab7d57d0767892a6a0614201adaf6",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 53052561097,
-    "artifact": 18365549834,
-    "packagedFingerprint": "a54bbb26be8ff95fbc97f44ed83f020f47d6378d48efee410a14993a38174961",
-    "reason": "Actor-only MXAO mask, static world shadows with actor-only dynamic cast shadows, and SMAA Ultra Max (aaPreset=3) in Suikoden Tierkreis"
+    "run": 53106082730,
+    "artifact": 18389065250,
+    "packagedFingerprint": "e25cae8b28bebc33c3ca7c82bc14052e557d5ae26c7a1d798ade415d9a9546af",
+    "reason": "MetalFX Temporal + Spatial 3D super-resolution (Quality ~67%, DLSS Metal 4 counterpart) integrated into RewindBox Presets alongside actor-only MXAO and SMAA"
   }
 }
