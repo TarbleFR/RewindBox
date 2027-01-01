@@ -1,0 +1,278 @@
+From ef7b421c394e231845957e9c7936d93352be404e Mon Sep 17 00:00:00 2001
+From: RewindBox <dev@rewindbox.local>
+Date: Sat, 2 Jan 2027 00:11:21 +0100
+Subject: [PATCH] 0611: deduplicate pool MRU and widen fast pgen lookups in
+ vbuf/ib/ubo hot paths
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 162 +++++++++++++++++++++++++++------
+ 1 file changed, 136 insertions(+), 26 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 33c131b..217cc41 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1409,23 +1409,43 @@ static NSHashTable *g_dead_pools;
+ // Every buffer binding of every draw used to take g_mu, which game threads creating pools and the GPU completion handler also take, and search the pool index. Two levels: a table direct-mapped
+ // by 4 KB page, then the last 8 pools found, which also fill the table. Breath of the Wild binds from more pools a frame than 8 entries alone could hold (about 2300 of its 21000 lookups a frame
+ // took the lock), and its uniform rings move to a new page every few draws (the table alone missed as often)
+-enum { PC_BITS = 10, PC_RECENT = 8 };
++// RewindBox (patch 0611): 64 KB direct-mapped slot + 24-entry deduplicated move-toward-front
++// pool MRU + lockless pgen-aware pc_get_pgen(). Fire Emblem uses 54+ pools (615 MB); 4 KB
++// hashing and undeduplicated 8-slot MRU caused 26% bind_vbufs misses (492/f) and UBO pool misses.
++enum { PC_BITS = 10, PC_RECENT = 24 };
+ static _Atomic uint64_t g_pool_gen = 1;
+ typedef struct { uintptr_t lo, hi, base; __unsafe_unretained id<MTLBuffer> buf; uint64_t gpu; uintptr_t host; } pc_ent;   // host: buf.contents (the pool's pages, or their far shadow), kept so a CPU read sends no message
+ static __thread struct { uint64_t gen; unsigned next; pc_ent r[PC_RECENT], e[1u << PC_BITS]; } t_pc;   // an empty entry has hi 0
+-static inline unsigned pc_slot(uint64_t addr) { return (unsigned)(((addr >> 12) * 0x9E3779B97F4A7C15ull) >> (64 - PC_BITS)); }
+-static inline const pc_ent *pc_get(uint64_t addr, uint64_t len) {
+-    if (t_pc.gen != atomic_load_explicit(&g_pool_gen, memory_order_acquire)) return NULL;
++static inline unsigned pc_slot(uint64_t addr) { return (unsigned)(((addr >> 16) * 0x9E3779B97F4A7C15ull) >> (64 - PC_BITS)); }
++static inline const pc_ent *pc_get_pgen(uint64_t addr, uint64_t len, uint64_t gen) {
++    if (t_pc.gen != gen) return NULL;
+     pc_ent *c = &t_pc.e[pc_slot(addr)];
+-    if (addr >= c->lo && addr + len <= c->hi) return c;
+-    for (unsigned k = 0; k < PC_RECENT; k++) { const pc_ent *x = &t_pc.r[k]; if (addr >= x->lo && addr + len <= x->hi) { *c = *x; return c; } }
++    if (addr >= c->lo && addr < c->hi && len <= c->hi - addr) return c;
++    for (unsigned k = 0; k < PC_RECENT; k++) {
++        pc_ent *x = &t_pc.r[k];
++        if (!x->hi) break;
++        if (addr >= x->lo && addr < x->hi && len <= x->hi - addr) {
++            *c = *x;
++            if (k > 0) { pc_ent tmp = t_pc.r[k - 1]; t_pc.r[k - 1] = *x; *x = tmp; }
++            return c;
++        }
++    }
+     return NULL;
+ }
++static inline const pc_ent *pc_get(uint64_t addr, uint64_t len) {
++    return pc_get_pgen(addr, len, atomic_load_explicit(&g_pool_gen, memory_order_acquire));
++}
+ static void pc_put(int i, uint64_t addr) {   // caller holds g_mu, pool i is resident and holds addr
+     uint64_t gen = atomic_load_explicit(&g_pool_gen, memory_order_relaxed);
+-    if (t_pc.gen != gen) { memset(t_pc.r, 0, sizeof t_pc.r); memset(t_pc.e, 0, sizeof t_pc.e); t_pc.gen = gen; }
++    if (t_pc.gen != gen) { memset(t_pc.r, 0, sizeof t_pc.r); memset(t_pc.e, 0, sizeof t_pc.e); t_pc.gen = gen; t_pc.next = 0; }
+     pc_ent c = {g_pools[i].lo, g_pools[i].hi, g_pools[i].base, g_pools[i].buf, g_pools[i].gpu, g_pools[i].host};
+-    t_pc.e[pc_slot(addr)] = c; t_pc.r[t_pc.next++ % PC_RECENT] = c;
++    t_pc.e[pc_slot(addr)] = c;
++    unsigned slot = PC_RECENT;
++    for (unsigned k = 0; k < PC_RECENT; k++) {
++        if (!t_pc.r[k].hi || (t_pc.r[k].lo == c.lo && t_pc.r[k].hi == c.hi)) { slot = k; break; }
++    }
++    if (slot == PC_RECENT) slot = t_pc.next++ % PC_RECENT;
++    t_pc.r[slot] = c;
+ }
+ static _Atomic uint64_t g_reg_gen = 1;   // Change generation of memory pool / texture / sampler registration: one of the invalidation conditions for argument buffer reuse
+ // Raw global memory (gmem_map below) reaches only pools the game holds a GPU address in, and the driver gives addresses out by buffer, pool or texture (hle_nvn.c pool_mark_addressed:
+@@ -18863,9 +18883,9 @@ static void bind_vbufs(id<MTL4RenderCommandEncoder> en) {
+             uint64_t addr = S.vbuf[s].address, gpu;
+             if (!addr) continue;
+             if (g_vbuf_cache && !xq_on && cache[s].addr == addr && cache[s].gen == gen) { gpu = cache[s].gpu; g_vbuf_reuse++; }
+-            else if (pool_fast && cache[s].gen == gen && cache[s].hi) {
+-                uint64_t ca = nvn_ga2ca_inline(addr);
+-                if (ca >= cache[s].lo && ca < cache[s].hi) {
++            else if (pool_fast) {
++                const uint64_t ca = nvn_ga2ca_inline(addr);
++                if (cache[s].gen == gen && ca >= cache[s].lo && ca < cache[s].hi) {
+                     gpu = cache[s].gpu_base + (ca - cache[s].base);
+                     cache[s].addr = addr; cache[s].gpu = gpu;
+                     g_vbuf_reuse++;
+@@ -18885,6 +18905,30 @@ static void bind_vbufs(id<MTL4RenderCommandEncoder> en) {
+                             }
+                         }
+                     }
++                    if (!mru_hit && rb_replay_hot_fast_on()) {
++                        const pc_ent *pc = pc_get_pgen(ca, 1, gen);
++                        if (pc) {
++                            gpu = pc->gpu + (ca - pc->base);
++                            cache[s].addr = addr; cache[s].gpu = gpu;
++                            cache[s].lo = pc->lo; cache[s].hi = pc->hi; cache[s].base = pc->base; cache[s].gpu_base = pc->gpu;
++                            cache[s].gen = gen;
++                            if (vpool_mru) {
++                                int dst = -1;
++                                for (int k = 0; k < vpool_n; k++) {
++                                    if (vpool[k].gen == gen && vpool[k].lo == pc->lo && vpool[k].hi == pc->hi) { dst = -2; break; }
++                                    if (dst < 0 && vpool[k].gen != gen) dst = k;
++                                }
++                                if (dst != -2) {
++                                    unsigned vs = dst >= 0 ? (unsigned)dst : (vpool_next++ & (unsigned)(vpool_n - 1));
++                                    vpool[vs].lo = pc->lo; vpool[vs].hi = pc->hi;
++                                    vpool[vs].base = pc->base; vpool[vs].gpu_base = pc->gpu;
++                                    vpool[vs].gen = gen;
++                                }
++                            }
++                            g_vbuf_reuse++;
++                            mru_hit = 1;
++                        }
++                    }
+                     if (!mru_hit) {
+                         void *mb; uint64_t mo; g_vbuf_resolve++;
+                         uint64_t pav; if (!gpu_addr_want(addr, 1, S.vbuf[s].size, &mb, &mo, &gpu, &pav)) { RED_ONCE(162, "vertex buffer slot %d address %#llx is in no memory pool: the slot reads zeros (first case)", s, (unsigned long long)addr); vbuf_zero(en, s); continue; }
+@@ -18894,10 +18938,17 @@ static void bind_vbufs(id<MTL4RenderCommandEncoder> en) {
+                             cache[s].lo = pc->lo; cache[s].hi = pc->hi; cache[s].base = pc->base; cache[s].gpu_base = pc->gpu;
+                             cache[s].gen = t_pc.gen; gen = t_pc.gen;
+                             if (vpool_mru) {
+-                                unsigned vs = vpool_next++ & (unsigned)(vpool_n - 1);
+-                                vpool[vs].lo = pc->lo; vpool[vs].hi = pc->hi;
+-                                vpool[vs].base = pc->base; vpool[vs].gpu_base = pc->gpu;
+-                                vpool[vs].gen = t_pc.gen;
++                                int dst = -1;
++                                for (int k = 0; k < vpool_n; k++) {
++                                    if (vpool[k].gen == gen && vpool[k].lo == pc->lo && vpool[k].hi == pc->hi) { dst = -2; break; }
++                                    if (dst < 0 && vpool[k].gen != gen) dst = k;
++                                }
++                                if (dst != -2) {
++                                    unsigned vs = dst >= 0 ? (unsigned)dst : (vpool_next++ & (unsigned)(vpool_n - 1));
++                                    vpool[vs].lo = pc->lo; vpool[vs].hi = pc->hi;
++                                    vpool[vs].base = pc->base; vpool[vs].gpu_base = pc->gpu;
++                                    vpool[vs].gen = gen;
++                                }
+                             }
+                         } else {
+                             cache[s].addr = addr; cache[s].gpu = gpu; cache[s].hi = 0;
+@@ -25775,15 +25826,26 @@ static inline uint32_t ubo_handle_fast(int stage, int reg, int off, uint64_t pge
+         if (__builtin_expect(ce->addr == u->addr && ce->size == u->size && ce->pgen == pgen && ce->host != NULL, 1)) {
+             uint32_t h; memcpy(&h, ce->host + off, 4); return h;
+         }
+-        if (__builtin_expect(rb_args_ubo_cache_on() && !xq_state_is_active() && ce->pgen == pgen && ce->phost != 0, 1)) {
++        if (__builtin_expect(rb_args_ubo_cache_on() && !xq_state_is_active(), 1)) {
+             const uint64_t ua = nvn_ga2ca_inline(u->addr);
+-            if (__builtin_expect(ua >= ce->plo && ua < ce->phi && u->size <= ce->phi - ua, 1)) {
++            if (__builtin_expect(ce->pgen == pgen && ce->phost != 0 && ua >= ce->plo && ua < ce->phi && u->size <= ce->phi - ua, 1)) {
+                 const uint64_t uoff = ua - ce->pbase;
+                 ce->addr = u->addr; ce->size = u->size;
+                 ce->off = uoff; ce->gpu = ce->pgpu + uoff; ce->avail = ce->pbuf_end - ua;
+                 ce->host = (const uint8_t *)(ce->phost + uoff);
+                 uint32_t h; memcpy(&h, ce->host + off, 4); return h;
+             }
++            const pc_ent *c = pc_get_pgen(ua, 1, pgen);
++            if (__builtin_expect(c != NULL && c->buf != nil && c->host != 0 && u->size <= c->hi - ua, 1)) {
++                const uint64_t uoff = ua - c->base;
++                const uint64_t buf_end = pool_buf_end(c->hi);
++                ce->addr = u->addr; ce->size = u->size; ce->pgen = pgen;
++                ce->buf = (__bridge void *)c->buf; ce->off = uoff; ce->gpu = c->gpu + uoff; ce->avail = buf_end - ua;
++                ce->plo = c->lo; ce->phi = c->hi; ce->pbase = c->base;
++                ce->pgpu = c->gpu; ce->pbuf_end = buf_end; ce->phost = c->host;
++                ce->host = (const uint8_t *)(c->host + uoff);
++                uint32_t h; memcpy(&h, ce->host + off, 4); return h;
++            }
+         }
+     }
+     return ubo_handle(stage, reg, off);
+@@ -26472,9 +26534,9 @@ static inline int cbuf_slot_fast(NvShader *sh, int nvn_stage, int reg, int rmu_h
+                 return 1;
+             }
+         }
+-        if (__builtin_expect(u->addr && u->size && ce->pgen == rb_pgen && ce->buf != NULL && !xq_state_is_active() && ce->phi, 1)) {
++        if (__builtin_expect(u->addr && u->size && !xq_state_is_active(), 1)) {
+             const uint64_t ua = nvn_ga2ca_inline(u->addr);
+-            if (__builtin_expect(ua >= ce->plo && ua < ce->phi, 1)) {
++            if (__builtin_expect(ce->pgen == rb_pgen && ce->buf != NULL && ce->phi && ua >= ce->plo && ua < ce->phi, 1)) {
+                 const uint64_t uoff = ua - ce->pbase;
+                 const uint64_t uavail = ce->pbuf_end - ua;
+                 const uint64_t want = cb_want(sh, reg);
+@@ -26482,11 +26544,30 @@ static inline int cbuf_slot_fast(NvShader *sh, int nvn_stage, int reg, int rmu_h
+                     const uint64_t ugpu = ce->pgpu + uoff;
+                     ce->addr = u->addr; ce->size = u->size;
+                     ce->off = uoff; ce->gpu = ugpu; ce->avail = uavail;
+-                    ce->host = (u->size <= ce->phi - ua) ? (const uint8_t *)(ce->phost + uoff) : NULL;
++                    ce->host = (ce->phost && u->size <= ce->phi - ua) ? (const uint8_t *)(ce->phost + uoff) : NULL;
+                     *mb = ce->buf; *mo = uoff; *gpu = ugpu; *pav = uavail;
+                     *ul = cb_len(sh, reg, u->size); *pk = 2;
+                     return 1;
+                 }
++            } else if (rb_replay_hot_fast_on()) {
++                const pc_ent *c = pc_get_pgen(ua, 1, rb_pgen);
++                if (__builtin_expect(c != NULL && c->buf != nil, 1)) {
++                    const uint64_t uoff = ua - c->base;
++                    const uint64_t buf_end = pool_buf_end(c->hi);
++                    const uint64_t uavail = buf_end - ua;
++                    const uint64_t want = cb_want(sh, reg);
++                    if (!want || (u->size >= want && uavail >= want)) {
++                        const uint64_t ugpu = c->gpu + uoff;
++                        ce->addr = u->addr; ce->size = u->size; ce->pgen = rb_pgen;
++                        ce->buf = (__bridge void *)c->buf; ce->off = uoff; ce->gpu = ugpu; ce->avail = uavail;
++                        ce->plo = c->lo; ce->phi = c->hi; ce->pbase = c->base;
++                        ce->pgpu = c->gpu; ce->pbuf_end = buf_end; ce->phost = c->host;
++                        ce->host = (c->host && u->size <= c->hi - ua) ? (const uint8_t *)(c->host + uoff) : NULL;
++                        *mb = ce->buf; *mo = uoff; *gpu = ugpu; *pav = uavail;
++                        *ul = cb_len(sh, reg, u->size); *pk = 2;
++                        return 1;
++                    }
++                }
+             }
+         }
+     }
+@@ -36959,8 +37040,9 @@ static void draw_emit(id en, MTLPrimitiveType mp, int prim, const p_draw *dw, co
+                 return;
+             }
+         }
+-        static struct { uint64_t lo, hi, base, gpu_base, buf_end, gen; } ib_cache[4];
++        static struct { uint64_t lo, hi, base, gpu_base, buf_end, gen; } ib_cache[8];
+         static unsigned ib_next;
++        const int ib_n = rb_replay_hot_fast_on() ? 8 : 4;
+         uint64_t gpu = 0, ilen = 0;
+         int ib_hit = 0;
+         const int xq_on = xq_state_is_active();
+@@ -36968,7 +37050,7 @@ static void draw_emit(id en, MTLPrimitiveType mp, int prim, const p_draw *dw, co
+         if (ib_fast) {
+             const uint64_t pgen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
+             const uint64_t ca = nvn_ga2ca_inline(di->ibuf);
+-            for (int k = 0; k < 4; k++) {
++            for (int k = 0; k < ib_n; k++) {
+                 if (ib_cache[k].gen == pgen && ca >= ib_cache[k].lo && ca < ib_cache[k].hi) {
+                     gpu = ib_cache[k].gpu_base + (ca - ib_cache[k].base);
+                     ilen = ib_cache[k].buf_end - ca;
+@@ -36976,6 +37058,26 @@ static void draw_emit(id en, MTLPrimitiveType mp, int prim, const p_draw *dw, co
+                     break;
+                 }
+             }
++            if (!ib_hit && rb_replay_hot_fast_on()) {
++                const pc_ent *pc = pc_get_pgen(ca, 1, pgen);
++                if (pc) {
++                    const uint64_t buf_end = pool_buf_end(pc->hi);
++                    gpu = pc->gpu + (ca - pc->base);
++                    ilen = buf_end - ca;
++                    int dst = -1;
++                    for (int k = 0; k < ib_n; k++) {
++                        if (ib_cache[k].gen == pgen && ib_cache[k].lo == pc->lo && ib_cache[k].hi == pc->hi) { dst = -2; break; }
++                        if (dst < 0 && ib_cache[k].gen != pgen) dst = k;
++                    }
++                    if (dst != -2) {
++                        unsigned slot = dst >= 0 ? (unsigned)dst : (ib_next++ & (unsigned)(ib_n - 1));
++                        ib_cache[slot].lo = pc->lo; ib_cache[slot].hi = pc->hi;
++                        ib_cache[slot].base = pc->base; ib_cache[slot].gpu_base = pc->gpu;
++                        ib_cache[slot].buf_end = buf_end; ib_cache[slot].gen = pgen;
++                    }
++                    ib_hit = 1;
++                }
++            }
+         }
+         if (!ib_hit) {
+             void *mb; uint64_t mo, pav = 0;
+@@ -36985,10 +37087,18 @@ static void draw_emit(id en, MTLPrimitiveType mp, int prim, const p_draw *dw, co
+                 const uint64_t ca = nvn_ga2ca_inline(di->ibuf);
+                 const pc_ent *pc = pc_get(ca, 1);
+                 if (pc && (__bridge void *)pc->buf == mb) {
+-                    unsigned slot = ib_next++ & 3u;
+-                    ib_cache[slot].lo = pc->lo; ib_cache[slot].hi = pc->hi;
+-                    ib_cache[slot].base = pc->base; ib_cache[slot].gpu_base = pc->gpu;
+-                    ib_cache[slot].buf_end = pool_buf_end(pc->hi); ib_cache[slot].gen = t_pc.gen;
++                    const uint64_t pgen = t_pc.gen;
++                    int dst = -1;
++                    for (int k = 0; k < ib_n; k++) {
++                        if (ib_cache[k].gen == pgen && ib_cache[k].lo == pc->lo && ib_cache[k].hi == pc->hi) { dst = -2; break; }
++                        if (dst < 0 && ib_cache[k].gen != pgen) dst = k;
++                    }
++                    if (dst != -2) {
++                        unsigned slot = dst >= 0 ? (unsigned)dst : (ib_next++ & (unsigned)(ib_n - 1));
++                        ib_cache[slot].lo = pc->lo; ib_cache[slot].hi = pc->hi;
++                        ib_cache[slot].base = pc->base; ib_cache[slot].gpu_base = pc->gpu;
++                        ib_cache[slot].buf_end = pool_buf_end(pc->hi); ib_cache[slot].gen = pgen;
++                    }
+                 }
+             }
+         }
+-- 
+2.55.0.windows.5
+
