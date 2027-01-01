@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "08e2905e3e5b951530dc40b0430f0cc3ece88f64",
-  "run": 53133225660,
-  "job": 164534212409,
+  "source": "4b13ab1d41f330ed10a8c216248bde694600ab2d",
+  "run": 53145176525,
+  "job": 164571659738,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18400165033,
-  "name": "MeloNX-engine-08e2905e3e5b951530dc40b0430f0cc3ece88f64",
-  "bytes": 105940235,
-  "sha256": "2b3f874b9e939e1adb2f4a88b4def5a1c900aae9ec2c14edb4f11fb34abf1014",
-  "expiresAt": "2027-04-01T11:39:26Z",
+  "artifact": 18404302008,
+  "name": "MeloNX-engine-4b13ab1d41f330ed10a8c216248bde694600ab2d",
+  "bytes": 105943527,
+  "sha256": "388afc675d01520ce7afd99a1063326702acaba9eab423df8972a77e05e00d07",
+  "expiresAt": "2027-04-01T13:29:12Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "d6e0fc558a8167315dedddac975ce3541d640ed4621dc829f33f8f12cff7d63e",
+      "sha256": "59b8a11486d2b1ac8712dbcfa540e3712417b49f272e5646cc2f2c81c0b8f90c",
       "bytes": 43271192
     },
     "iossimulator-arm64": {
-      "sha256": "3091955ce10eb9e930c31750bbe87826a512392f75b96459edcb9c89742e1f66",
+      "sha256": "ee2dd7e6e54021ab7cbee3a21887b2491cdf8389ad846a679ac25d25d17b99d1",
       "bytes": 43541672
     }
   },
   "identities": {
-    "ios-arm64": "3a4c3cffa59ede7c15912540d8d316f9a3014e9e1c8ff6fada18c4afd7e55a22",
-    "iossimulator-arm64": "db7d13c285c2f798c56daf133b5bb8443c6c8896b1622531b65af8ef630ee8cf"
+    "ios-arm64": "109e8223f80107d1fc5a991c925216266cc567364e9878153c6a20dc3b4fc061",
+    "iossimulator-arm64": "cc2ea42f2552b3c78ae4bab951d1e893eb9036fa7e720e4ca297ce744601c514"
   },
-  "contractSha256": "1a6ea11375e030dd50519835f0bec102d09c20cbe5aeb61b88212bcd0345528e",
-  "resultSha256": "19bdd28f44c772312dc7a47b9370d1b2abbcd27a13f2ee8ccdacfc3289f3e021",
-  "packagedFingerprint": "f9547ea911caa0075aad5b9a0e0351379649ac2905c96bf09f89bf872b70f580",
+  "contractSha256": "0d001453910b318d03dc90aa2429d815f417b7066eb561c474fd21f65c7818f5",
+  "resultSha256": "ff63f070d70bcfa80e0c46fbb53ab64485c4a0df9154f0123b7f4bac466002ce",
+  "packagedFingerprint": "63c685fcf96f66b10e44011cf91ec3f59156698c38b65581fb3ad2ffbbd0f4c1",
   "replaces": {
-    "source": "8d53a50996e3bbf236394208df97c477ab277c10",
-    "run": 53122043097,
-    "artifact": 18395645429,
-    "packagedFingerprint": "0889893fc703367e48e4c22af90ecdd4a528b631feec210523d1bcaebbe064d1",
-    "reason": "Segment 108 post-analysis lot on SSBU 01006A800016E000 Peach's Castle (IPA 1008 8d53a50996e3, Async Shaders ON, Ike vs Greninja + Poke Balls + Assist Trophies + Smash Ball + POW + Banzai Bill + Bewear, th=0 Nominal, P-core med 1.72-1.83 GHz / pc=33-40% CLPC under load, active median 57.3-57.5 FPS [beats Golden Baseline IPA 991 57.2 FPS with Async Shaders ON], % >= 90% target jumped 40.0%->66.0%, p90 60.1-60.2, >50 ms 1.2-1.4%, >100 ms 0.6-0.7%, fp_max 2362-2372 MiB, av_min 21%, 0 fullBlocking GC in gameplay, 0 memoryWarning, 0 crash, 0 visual defect across all 3 full MP4s [145.4 s], 3rd consecutive Async ON IPA with 0 defects). Audit of Segment 107 lot (36591ee31+042e08daa+8c6df0efa+aee8229c1): 100% massive wins confirmed, 0 reverts (NoteGuestFlushWaits collapsed 4854 ms->954.1 ms total [-80% vs Seg 107, -97.6% vs Seg 106; reads 21.4 ms = -99%], skip[5] 1143->412 [-64%], BoundedFirstFrame hby.b 44->24 [-45%], m4SlotW 0/0.0, DemandCompile 0 ms CPU during RenderThread HasSyncCompile freeze #19, steady-state combat 57-60.2 FPS flat green at 10.8-11.5 us/DrawIndexed and 50-57 bar/f). Dominant proven P0 bottleneck (~15 000 ms RenderThread stalls + 16/16 combat freezes 187-1792 ms, including #22 241.7 ms & #23 187.5 ms on warm StageDiskCache hits): lastU= proved 10/10 combat summaries hit OffscreenUncleared (hby.u = 137/161 = 85%) on SSBU's 1920x1080 Rgb10A2Unorm (f14) + Depth main 3D SceneColor framebuffer (c1d1m15b1dt1dw0/1). Root cause in MetalPipeline.ClearRenderTargetDepthStencil: !partialStencilMask blocked NoteAsyncFullClear whenever depthMask == true paired with a partial stencil mask (stencilMask 0x01..0xFE, proven on SSBU via 871 helper clears/5 s), even though 100% of depth was cleared across the full target and stencilMask == 0 already marked depth cleared. Surgical fix (94fb9aff7 + 08e2905e3): (1) MetalPipeline.cs computes clearsWholeDepth from depthMask && hasDepth && fullScissor/drsDepthRect/memoryless-loadClear without !partialStencilMask (matching Vulkan adapt_async_regenerated_targets and stencilMask == 0), unlocking async compilation on regenerated depth-cleared 3D scene passes while keeping all uncleared/small/square/non-2D/fullscreen targets strictly held; (2) MetalTexture.cs + MetalPipeline.cs add zero-hot-path-cost clear-frame delta & rejection-reason attribution (cd=c/d r=c/d) inside lastU= for instant verification if any OffscreenUncleared remains. Preserves Hogwarts Legacy 1024 MiB TXM arena & 2-worker DemandCompile, SSBU 512 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, Metal 4 barriers untouched (0 barrier risk), and 94 C-ABI exports. Verified CI runs 53131847042 (MeloNX Metal RHI checks, success incl. macOS GPU probe Phases 0-4, iOS/sim archives, .NET 10) and 53133225660 (MeloNX embedded engine, success in 14m33s, job 164534212409, build-smoke, 2/2 sim, 2/2 backing release, 2/2 perfDiag; 609/609 contract checks, pure LF). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "08e2905e3e5b951530dc40b0430f0cc3ece88f64",
+    "run": 53133225660,
+    "artifact": 18400165033,
+    "packagedFingerprint": "f9547ea911caa0075aad5b9a0e0351379649ac2905c96bf09f89bf872b70f580",
+    "reason": "Segment 109 post-analysis multi-fix lot on SSBU 01006A800016E000 Spring Stadium (IPA 1009 08e2905e3e5b, Async Shaders ON, Kazuya vs Simon + Poke Balls + Mew + Assist Trophies + Smash Ball + Spiny Shell + Black Hole, th=1 Fair, P-core med 1.72-1.80 GHz / pc=34-40% non-comparable raw to Nominal, active median 51.6 FPS / p90 60.1 / >50 ms 2.1% / >100 ms 1.1%, fp_max 2463 MiB, av_min 19%, 0 fullBlocking GC, 0 memoryWarning, 0 crash, 0 visual defect across all 3 full MP4s [148.5 s], 4th consecutive Async ON IPA with 0 defects; 18544/s VM decomp spike proven boot-only at t=17 s .NET_BGC). Anti-stagnation audit of last 2 lots (8d53a50996e3 Seg 107 + 08e2905e3e5b Seg 108): 8d53a50996e3 kept (proven Seg 108 wins); 08e2905e3e5b kept and completed (not reverted: 94fb9aff7 fixed depth clear rejection [r0/0 on 8/9 combat summaries] and its new cd/r attribution proved on 9/9 combat summaries [100%] the exact missing half: lastU=1920x1080:f14:c1d1m15b1dt1dw*v*:cd8/1r0/0). Two independent proven P0 structural walls closed in isolated reversible commits with 0 risky changes in critical zones (Metal 4 barriers, allocator/residency, shadows untouched): (1) cf4c7e78f (MetalTexture.cs + MetalPipeline.cs): SSBU's double-buffered pipeline calls ClearRenderTargetDepthStencil for Frame N+1 right before Window.Present(Frame N) increments AsyncFrame, leaving dDelta == 1 (cd8/1) so 157/174 (90.2%) held draws remained OffscreenUncleared (causing 408-1633 ms combat shader freezes and ~22 s / 75% of NoteGuestFlushWaits cascade); tracks _asyncClearPrevious in MetalTextureAsyncState.NoteAsyncFullClear and adds AsyncClearedEveryFramePipelined(frame) (requiring 2 consecutive frame clears) scoped strictly to large non-square 2D offscreen targets while keeping swapchains, depthless MRTs, square/small/non-2D/one-shot/paused targets strictly held. (2) 473affe (MetalPipeline.cs + MetalRenderer.cs): on compute-heavy Spring Stadium (36-43 DispatchCompute/f, 503-731 non-strict WaitForIdle/5 s), immediate commits on non-strict WaitForIdle+HasPendingComputeWrite doubled Metal 4 submits (3.4->5.7-6.6 m4c/f, CreateSync 67-82 ms/5 s, m4SlotW 3/41.7 ms at stage entry) and repeatedly closed computeEnc4 (breaking canComputeShadow and causing extra cQ + Blit->Dispatch m4CiRaw); coalesces non-strict WaitForIdle Compute+StorageWrite syncs via _hasPendingComputeWriteSync and flushes once right before BeginRenderPassInternal while preserving immediate rbx_metal_sync_wait commits (!hasRenderEnc) and immediate HasPendingReadbackCopy commits. Preserves Hogwarts Legacy 1024 MiB TXM arena & 2-worker DemandCompile, SSBU 512 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, and 94 C-ABI exports. Verified CI runs 53145176510 (MeloNX Metal RHI checks, success in 6m20s incl. macOS GPU probe Phases 0-4, iOS/sim archives, .NET 10) and 53145176525 (MeloNX embedded engine, success in 14m47s, job 164571659738, build-smoke, 2/2 sim, 2/2 backing release, 2/2 perfDiag; 609/609 contract checks, pure LF). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
