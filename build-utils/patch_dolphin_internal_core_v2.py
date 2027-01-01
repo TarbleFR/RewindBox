@@ -4457,14 +4457,12 @@ def patch_metal_modernization(root: Path) -> None:
               '  }',
               'expose BlockingLoop::IsSleeping for Dual-Core GatherPipe wakeup coalescing')
 
-    # 0b. Core.cpp + AsyncShaderCompiler.cpp: keep Dolphin's primary emulation/CPU thread as the
-    #     sole P-core (perflevel0) tenant at QOS_CLASS_USER_INTERACTIVE on Apple Silicon iOS/macOS.
-    #     On A18 Pro under sustained load (Dolphin Seg 67 probe.seg66 + S2Arm/RPCS3 CLPC proofs),
-    #     running a 2nd P-core thread alongside 4x GPU drops perflevel0 to 1.26 GHz and throttles
-    #     the GPU by ~1.6x while E-cores (perflevel1) stay at 1.61-2.42 GHz. Keep the Dual-Core
-    #     Video thread at QOS_CLASS_USER_INITIATED during init_video() for fast boot, then move
-    #     RunGpuLoop() (~25-35% CPU, ~1.5 ms encode) to QOS_CLASS_UTILITY (rel 0, E-cores) and
-    #     AsyncShaderCompiler workers to QOS_CLASS_UTILITY (rel -8, E-cores below Video thread).
+    # 0b. Core.cpp + AsyncShaderCompiler.cpp: keep Dolphin's primary emulation/CPU thread at
+    #     QOS_CLASS_USER_INTERACTIVE on Apple Silicon iOS/macOS so XNU keeps CIR+/JITARM64 on a
+    #     Performance Core, keep the Dual-Core Video thread at QOS_CLASS_USER_INITIATED (Seg 101
+    #     & Seg 103 proved moving RunGpuLoop to E-core QOS_CLASS_UTILITY regressed cpuEncodeMs
+    #     +48% and RACE_A/B -3.9..-5.0 FPS with zero CIR+ gain), and keep AsyncShaderCompiler
+    #     background workers on E-cores at QOS_CLASS_UTILITY (-8).
     core_cpp = root / 'Source/Core/Core/Core.cpp'
     if core_cpp.is_file():
         patch(core_cpp,
@@ -4503,20 +4501,7 @@ def patch_metal_modernization(root: Path) -> None:
               '#ifdef __APPLE__\n'
               '      pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);\n'
               '#endif',
-              'set QOS_CLASS_USER_INITIATED on Dual-Core Video thread boot init in Core.cpp')
-        patch(core_cpp,
-              '      if (!is_init)\n'
-              '        return;\n\n'
-              '      system.GetFifo().RunGpuLoop();',
-              '      if (!is_init)\n'
-              '        return;\n\n'
-              '#ifdef __APPLE__\n'
-              '      // Keep CIR+/JITARM64 as the sole P-core tenant during gameplay to avoid A18 Pro\n'
-              '      // CLPC dual-P-core + GPU throttling; RunGpuLoop (~5 ms/f) fits on E-cores.\n'
-              '      pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);\n'
-              '#endif\n'
-              '      system.GetFifo().RunGpuLoop();',
-              'move Dual-Core Video thread RunGpuLoop to E-core QOS_CLASS_UTILITY in Core.cpp')
+              'set QOS_CLASS_USER_INITIATED on Dual-Core Video thread in Core.cpp')
 
     asc_cpp = root / 'Source/Core/VideoCommon/AsyncShaderCompiler.cpp'
     if asc_cpp.is_file():

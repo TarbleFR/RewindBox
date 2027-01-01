@@ -2097,10 +2097,8 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.stats_aot_init_bytes.store(0, std::memory_order_relaxed);
       ctx.stats_aot_init_failed.store(0, std::memory_order_relaxed);
       ctx.timeline_event4 = MRCTransfer(static_cast<id>(ev4));
-      // Keep the lightweight 60 Hz GPU timeline completion queue on E-cores so it never wakes
-      // the 2nd P-core alongside CIR+ and triggers A18 Pro CLPC P-core/GPU throttling.
       dispatch_queue_attr_t qattr = dispatch_queue_attr_make_with_qos_class(
-          DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+          DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
       ctx.event_queue4 = dispatch_queue_create("dolphin.metal4.timeline", qattr);
       if (qattr)
         dispatch_release(qattr);
