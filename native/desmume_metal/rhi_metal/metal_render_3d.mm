@@ -1744,6 +1744,7 @@ public:
                     wantRenderEnhance = needEnhance && (postEnhanceRenderPso_ != nil);
                     const bool wantFused = wantRenderEnhance && !wantCpuCopy && !needEdgeOrFog &&
                                            !isSubResSuperRes &&
+                                           !(needShadows && hasActorAoMaskThisFrame_) &&
                                            (activeMsaaSamples_ <= 1u) &&
                                            gAllowFusedPostEnhance.load(std::memory_order_acquire) &&
                                            (gRbMetalDirect2D3D.captureActive == 0u) &&
@@ -2717,6 +2718,7 @@ public:
                                     [cenc setComputePipelineState:shadowBlurHPso_];
                                     [tc setTexture:activeShadowTexA.gpuResourceID atIndex:0];
                                     [tc setTexture:shadowTexB_.gpuResourceID atIndex:1];
+                                    [tc setTexture:aoMaskBind.gpuResourceID atIndex:2];
                                     [tc setAddress:shSlice.gpuAddress atIndex:0];
                                     [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
 
@@ -2752,11 +2754,13 @@ public:
                                 id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
                                 id<MTLTexture> depthBind = needShadows ? activeDepthTex : dummyFloatTex_;
                                 id<MTLTexture> shBind = needShadows ? activeShadowTexA : whiteTex_;
+                                id<MTLTexture> aoMaskBind = useActorAoMask ? aoMaskTex_ : whiteTex_;
                                 [penc setRenderPipelineState:postEnhanceRenderPso_];
                                 [penc setArgumentTable:tf atStages:MTLRenderStageFragment];
                                 [tf setTexture:curTex.gpuResourceID atIndex:0];
                                 [tf setTexture:depthBind.gpuResourceID atIndex:1];
                                 [tf setTexture:shBind.gpuResourceID atIndex:2];
+                                [tf setTexture:aoMaskBind.gpuResourceID atIndex:3];
                                 [tf setAddress:shSlice.gpuAddress atIndex:0];
                                 [penc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                                 if (runSuperResThisFrame && useSpatialThisFrame) {
@@ -3004,6 +3008,7 @@ public:
                                     [cenc setComputePipelineState:shadowBlurHPso_];
                                     [tc setTexture:activeShadowTexA.gpuResourceID atIndex:0];
                                     [tc setTexture:shadowTexB_.gpuResourceID atIndex:1];
+                                    [tc setTexture:aoMaskBind.gpuResourceID atIndex:2];
                                     [tc setAddress:shSlice.gpuAddress atIndex:0];
                                     [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
 
@@ -3028,12 +3033,14 @@ public:
                                 id<MTLTexture> dst = ((remStages & 1u) == 0u) ? postTex : postScratchTex_;
                                 id<MTLTexture> depthBind = needShadows ? activeDepthTex : dummyFloatTex_;
                                 id<MTLTexture> shBind = needShadows ? activeShadowTexA : whiteTex_;
+                                id<MTLTexture> aoMaskBind = useActorAoMask ? aoMaskTex_ : whiteTex_;
 
                                 [cenc setComputePipelineState:postEnhancePso_];
                                 [tc setTexture:curTex.gpuResourceID atIndex:0];
                                 [tc setTexture:depthBind.gpuResourceID atIndex:1];
                                 [tc setTexture:shBind.gpuResourceID atIndex:2];
                                 [tc setTexture:dst.gpuResourceID atIndex:3];
+                                [tc setTexture:aoMaskBind.gpuResourceID atIndex:4];
                                 [tc setAddress:shSlice.gpuAddress atIndex:0];
                                 [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
                                 curTex = dst;
@@ -3610,6 +3617,7 @@ public:
                                 [cenc setComputePipelineState:shadowBlurHPso_];
                                 [cenc setTexture:activeShadowTexA atIndex:0];
                                 [cenc setTexture:shadowTexB_ atIndex:1];
+                                [cenc setTexture:aoMaskBind atIndex:2];
                                 [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
                                 [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
 
@@ -3635,10 +3643,12 @@ public:
                             penc.label = @"DesmumeMetal.3D.PostEnhance3";
                             id<MTLTexture> depthBind = needShadows ? activeDepthTex : dummyFloatTex_;
                             id<MTLTexture> shBind = needShadows ? activeShadowTexA : whiteTex_;
+                            id<MTLTexture> aoMaskBind = useActorAoMask ? aoMaskTex_ : whiteTex_;
                             [penc setRenderPipelineState:postEnhanceRenderPso_];
                             [penc setFragmentTexture:curTex atIndex:0];
                             [penc setFragmentTexture:depthBind atIndex:1];
                             [penc setFragmentTexture:shBind atIndex:2];
+                            [penc setFragmentTexture:aoMaskBind atIndex:3];
                             [penc setFragmentBytes:&shParams length:sizeof(shParams) atIndex:0];
                             [penc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                             [penc endEncoding];
@@ -3827,6 +3837,7 @@ public:
                                 [cenc setComputePipelineState:shadowBlurHPso_];
                                 [cenc setTexture:activeShadowTexA atIndex:0];
                                 [cenc setTexture:shadowTexB_ atIndex:1];
+                                [cenc setTexture:aoMaskBind atIndex:2];
                                 [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
                                 [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
 
@@ -3842,12 +3853,14 @@ public:
                             id<MTLTexture> dst = ((remStages & 1u) == 0u) ? postTex : postScratchTex_;
                             id<MTLTexture> depthBind = needShadows ? activeDepthTex : dummyFloatTex_;
                             id<MTLTexture> shBind = needShadows ? activeShadowTexA : whiteTex_;
+                            id<MTLTexture> aoMaskBind = useActorAoMask ? aoMaskTex_ : whiteTex_;
 
                             [cenc setComputePipelineState:postEnhancePso_];
                             [cenc setTexture:curTex atIndex:0];
                             [cenc setTexture:depthBind atIndex:1];
                             [cenc setTexture:shBind atIndex:2];
                             [cenc setTexture:dst atIndex:3];
+                            [cenc setTexture:aoMaskBind atIndex:4];
                             [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
                             [cenc dispatchThreadgroups:fullGroups threadsPerThreadgroup:tg16];
                             curTex = dst;

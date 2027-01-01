@@ -1585,7 +1585,11 @@ kernel void nds3d_shadow_map(
             return;
         }
 
-        // Dual-ring 4-direction Multi-Scale MXAO Contact AO (8 L2 depth taps at quarter-res).
+        // Dual-ring Multi-Scale MXAO Contact AO (quarter-res L2-resident depth):
+        // when actor-only masked (pad0 & 1), use 6 evenly spaced directions x 2 rings (12 taps,
+        // running only on the ~5-10% actor pixels) with smooth horizon ramp & quadratic range falloff
+        // for silky-smooth, zero-discontinuity character/monster shading.
+        const bool actorOnlyAo = ((p.pad0 & 1u) != 0u);
         float mxaoBase = 0.26f;
         float mxaoMinVis = 0.74f;
         if (themeId == 1u) {
@@ -1595,12 +1599,16 @@ kernel void nds3d_shadow_map(
             mxaoBase = 0.34f;
             mxaoMinVis = 0.66f;
         } else if (themeId == 4u) {
-            mxaoBase = 0.44f;
-            mxaoMinVis = 0.56f;
+            mxaoBase = actorOnlyAo ? 0.34f : 0.44f;
+            mxaoMinVis = actorOnlyAo ? 0.66f : 0.56f;
         }
-        const float tightMul = ((themeId == 1u) ? 5.2f : ((themeId == 4u) ? 5.6f : ((shMode >= 2u) ? 5.5f : 4.5f))) * distScale;
-        const float wideMul  = ((themeId == 1u) ? 13.5f : ((themeId == 4u) ? 12.0f : ((themeId == 2u) ? 12.5f : ((shMode >= 2u) ? 12.0f : 11.5f)))) * distScale;
-        const float ndBias   = (themeId == 1u) ? 0.11f : ((themeId == 4u) ? 0.10f : 0.12f);
+        const float tightMul = (actorOnlyAo
+            ? ((themeId == 1u) ? 4.4f : ((themeId == 4u) ? 4.2f : 4.6f))
+            : ((themeId == 1u) ? 5.2f : ((themeId == 4u) ? 5.6f : ((shMode >= 2u) ? 5.5f : 4.5f)))) * distScale;
+        const float wideMul  = (actorOnlyAo
+            ? ((themeId == 1u) ? 10.5f : ((themeId == 4u) ? 9.2f : 10.0f))
+            : ((themeId == 1u) ? 13.5f : ((themeId == 4u) ? 12.0f : ((themeId == 2u) ? 12.5f : ((shMode >= 2u) ? 12.0f : 11.5f))))) * distScale;
+        const float ndBias   = (themeId == 1u) ? 0.11f : ((themeId == 4u) ? (actorOnlyAo ? 0.12f : 0.10f) : 0.12f);
         const float rTightWorld = dsPxWorld * tightMul;
         const float rWideWorld  = dsPxWorld * wideMul;
         const float rTightSh = clamp(pxPerDsSh * tightMul, 1.5f, 16.0f);
@@ -1610,6 +1618,55 @@ kernel void nds3d_shadow_map(
 
         float tightOcc = 0.0f;
         float wideOcc = 0.0f;
+        if (actorOnlyAo) {
+            const float phiA = ign * 1.04719755f;
+            float cA;
+            const float sA = sincos(phiA, cA);
+            const float2 d0 = float2(cA, sA);
+            const float2 d1 = float2(cA * 0.5f - sA * 0.8660254f, sA * 0.5f + cA * 0.8660254f);
+            const float2 d2 = float2(-cA * 0.5f - sA * 0.8660254f, -sA * 0.5f + cA * 0.8660254f);
+            const float2 dirs6[6] = { d0, d1, d2, -d0, -d1, -d2 };
+            for (uint dirIdx = 0u; dirIdx < 6u; ++dirIdx) {
+                const float2 dir = dirs6[dirIdx];
+
+                const int2 spT = clamp(int2(gid) + int2(round(dir * (rTightSh * 0.80f))), int2(0), shMax);
+                const float2 spTUv = (float2(spT) + 0.5f) * invSh;
+                const half2 sT = inLinDepth.sample(sShNear, spTUv).rg;
+                const float zSampleT = float(sT.y);
+                if (zSampleT > 0.0f) {
+                    const float3 delta = sh_view_pos(spTUv, zSampleT) - P;
+                    const float dist = length(delta);
+                    const float rel = dist * invTight;
+                    if (dist > 1e-5f && rel < 1.25f) {
+                        const float nd = smoothstep(ndBias, ndBias + 0.38f, dot(N, delta / dist));
+                        const float f = saturate(1.0f - rel * 0.80f);
+                        tightOcc += nd * (f * f);
+                    }
+                }
+
+                const int2 spW = clamp(int2(gid) + int2(round(dir * (rWideSh * 0.88f))), int2(0), shMax);
+                const float2 spWUv = (float2(spW) + 0.5f) * invSh;
+                const half2 sW = inLinDepth.sample(sShNear, spWUv).rg;
+                const float zSampleW = float(sW.y);
+                if (zSampleW > 0.0f) {
+                    const float3 delta = sh_view_pos(spWUv, zSampleW) - P;
+                    const float dist = length(delta);
+                    const float rel = dist * invWide;
+                    if (dist > 1e-5f && rel < 1.20f) {
+                        const float nd = smoothstep(ndBias + 0.03f, ndBias + 0.41f, dot(N, delta / dist));
+                        const float f = saturate(1.0f - rel * (1.0f / 1.20f));
+                        const float actorW = mix(0.35f, 1.0f, saturate(float(sW.x)));
+                        wideOcc += nd * (f * f) * actorW;
+                    }
+                }
+            }
+            const float mxao = saturate((tightOcc * 0.72f + wideOcc * 0.28f) * (1.0f / 3.20f)) *
+                               (mxaoBase * shModeMul);
+            const float minVis = min(mxaoMinVis + minVisBoost, 0.92f);
+            const float vis = max(1.0f - mxao * nearFade, minVis);
+            outShadow.write(half4(half(vis), half(zC), 0.0h, 1.0h), gid);
+            return;
+        }
         for (uint dirIdx = 0u; dirIdx < 4u; ++dirIdx) {
             const float2 dir = dirs[dirIdx];
 
@@ -1738,6 +1795,7 @@ kernel void nds3d_shadow_map(
 static inline void shadow_bilateral_blur_axis(
     texture2d<half, access::sample> inShDepth,
     texture2d<half, access::write>  outShDepth,
+    texture2d<half, access::sample> inAoMask,
     constant Nds3DShadowParams&     p,
     uint2 gid,
     int2 axis) {
@@ -1753,26 +1811,36 @@ static inline void shadow_bilateral_blur_axis(
         return;
     }
 
+    const bool actorOnlyAo = ((p.pad0 & 1u) != 0u);
+    if (actorOnlyAo && inAoMask.sample(sShNear, uvC).r < 0.5h) {
+        outShDepth.write(half4(1.0h, half(zC), 0.0h, 1.0h), gid);
+        return;
+    }
+
     const float2 stepUv = float2(axis) * invSh;
-    const float invTol = 1.0f / (0.045f * zC + 1e-4f);
-    constexpr float kW[3] = { 1.0f, 0.80f, 0.42f };
+    const float invTol = 1.0f / ((actorOnlyAo ? 0.068f : 0.045f) * zC + 1e-4f);
+    constexpr float kW5[3] = { 1.0f, 0.80f, 0.42f };
+    constexpr float kW7[4] = { 1.0f, 0.86f, 0.58f, 0.30f };
+    const int maxK = actorOnlyAo ? 3 : 2;
 
     float acc = float(self.r);
     float wSum = 1.0f;
-    for (int k = 1; k <= 2; ++k) {
-        const float sw = kW[k];
+    for (int k = 1; k <= maxK; ++k) {
+        const float sw = actorOnlyAo ? kW7[k] : kW5[k];
         const float2 off = stepUv * float(k);
-        const half2 sPos = inShDepth.sample(sShNear, uvC + off).rg;
+        const float2 uvPos = uvC + off;
+        const half2 sPos = inShDepth.sample(sShNear, uvPos).rg;
         const float zPos = float(sPos.g);
-        if (zPos > 0.0f) {
+        if (zPos > 0.0f && (!actorOnlyAo || inAoMask.sample(sShNear, uvPos).r >= 0.5h)) {
             const float x = abs(zPos - zC) * invTol;
             const float w = sw / (1.0f + x + 0.5f * x * x);
             acc += float(sPos.r) * w;
             wSum += w;
         }
-        const half2 sNeg = inShDepth.sample(sShNear, uvC - off).rg;
+        const float2 uvNeg = uvC - off;
+        const half2 sNeg = inShDepth.sample(sShNear, uvNeg).rg;
         const float zNeg = float(sNeg.g);
-        if (zNeg > 0.0f) {
+        if (zNeg > 0.0f && (!actorOnlyAo || inAoMask.sample(sShNear, uvNeg).r >= 0.5h)) {
             const float x = abs(zNeg - zC) * invTol;
             const float w = sw / (1.0f + x + 0.5f * x * x);
             acc += float(sNeg.r) * w;
@@ -1782,31 +1850,24 @@ static inline void shadow_bilateral_blur_axis(
     outShDepth.write(half4(half(saturate(acc / max(wSum, 1e-5f))), half(zC), 0.0h, 1.0h), gid);
 }
 
-// Pass 2: Horizontal 5-tap depth-guided bilateral blur on single RG16Float shadow+depth texture
+// Pass 2: Horizontal depth- & actor-mask-guided bilateral blur on RG16Float shadow+depth texture
 kernel void nds3d_shadow_blur_h(
     texture2d<half, access::sample> inShDepth  [[texture(0)]],
     texture2d<half, access::write>  outShDepth [[texture(1)]],
+    texture2d<half, access::sample> inAoMask   [[texture(2)]],
     constant Nds3DShadowParams&     p          [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]) {
-    shadow_bilateral_blur_axis(inShDepth, outShDepth, p, gid, int2(1, 0));
+    shadow_bilateral_blur_axis(inShDepth, outShDepth, inAoMask, p, gid, int2(1, 0));
 }
 
-// Pass 3: Vertical 5-tap depth-guided bilateral blur on single RG16Float shadow+depth texture
+// Pass 3: Vertical depth- & actor-mask-guided bilateral blur on RG16Float shadow+depth texture
 kernel void nds3d_shadow_blur_v(
     texture2d<half, access::sample> inShDepth  [[texture(0)]],
     texture2d<half, access::write>  outShDepth [[texture(1)]],
-    texture2d<half, access::read>   inAoMask   [[texture(2)]],
+    texture2d<half, access::sample> inAoMask   [[texture(2)]],
     constant Nds3DShadowParams&     p          [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= p.shWidth || gid.y >= p.shHeight) return;
-    if ((p.pad0 & 1u) != 0u && inAoMask.read(gid).r < 0.5h) {
-        constexpr sampler sShNear(coord::normalized, address::clamp_to_edge, filter::nearest);
-        const float2 uvC = (float2(gid) + 0.5f) / float2(float(p.shWidth), float(p.shHeight));
-        const half zC = inShDepth.sample(sShNear, uvC).g;
-        outShDepth.write(half4(1.0h, zC, 0.0h, 1.0h), gid);
-        return;
-    }
-    shadow_bilateral_blur_axis(inShDepth, outShDepth, p, gid, int2(0, 1));
+    shadow_bilateral_blur_axis(inShDepth, outShDepth, inAoMask, p, gid, int2(0, 1));
 }
 
 static inline half aa_safe_luma(half4 c, half fallbackLuma) {
@@ -1832,6 +1893,7 @@ kernel void nds3d_post_enhance(
     texture2d<float, access::read>   inDepth       [[texture(1)]],
     texture2d<half,  access::read>   inShadowDepth [[texture(2)]],
     texture2d<half,  access::write>  outColor      [[texture(3)]],
+    texture2d<half,  access::sample> inAoMask      [[texture(4)]],
     constant Nds3DShadowParams&      p             [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.fbWidth || gid.y >= p.fbHeight) return;
@@ -2016,56 +2078,67 @@ kernel void nds3d_post_enhance(
         }
     }
 
-    // 2. Optional Depth-Guided Bilateral Upsample of Quarter-Res Realistic Shadows (single RG16Float read)
-    //    Reads the 4 L2-resident quarter-res shadow texels FIRST to skip the 19.66 MiB full-res inDepth
-    //    DRAM read on fully unoccluded pixels (~80% of screen).
+    // 2. Optional Depth- & Actor-Mask-Guided Bilateral Upsample of Quarter-Res Realistic Shadows
+    //    Gates full-res MXAO smoothly by inAoMask (zero floor bleed around boots, zero 19.66 MiB
+    //    inDepth read on unoccluded/non-actor pixels).
     if ((p.shadowMode & 3u) > 0u) {
-        const int2 shMax = int2(int(p.shWidth) - 1, int(p.shHeight) - 1);
-        const float2 shCoord = uv * float2(float(p.shWidth), float(p.shHeight)) - 0.5f;
-        const int2 s0 = clamp(int2(floor(shCoord)), int2(0), shMax);
-        const int2 s1 = min(s0 + int2(1, 1), shMax);
-        const half2 sh00 = inShadowDepth.read(uint2(s0.x, s0.y)).rg;
-        const half2 sh10 = inShadowDepth.read(uint2(s1.x, s0.y)).rg;
-        const half2 sh01 = inShadowDepth.read(uint2(s0.x, s1.y)).rg;
-        const half2 sh11 = inShadowDepth.read(uint2(s1.x, s1.y)).rg;
-        const half vMin = min(min(sh00.r, sh10.r), min(sh01.r, sh11.r));
-        if (vMin < 0.996h) {
-            const half vMax = max(max(sh00.r, sh10.r), max(sh01.r, sh11.r));
-            const half zMin = min(min(sh00.g, sh10.g), min(sh01.g, sh11.g));
-            const half zMax = max(max(sh00.g, sh10.g), max(sh01.g, sh11.g));
-            const float2 fr = saturate(shCoord - float2(s0));
-            const half3 deepShadow = sh_theme_deep_shadow(rgb, p.shadowMode);
-            const bool flatAo = (zMin > 0.0h) && ((vMax - vMin) <= 0.06h || float(zMax) <= float(zMin) * 1.18f);
-            const bool tinySkyAo = (zMin <= 0.0h) && ((vMax - vMin) <= 0.04h);
-            if (flatAo || tinySkyAo) {
-                const half vis = half(saturate(mix(
-                    mix(float(sh00.r), float(sh10.r), fr.x),
-                    mix(float(sh01.r), float(sh11.r), fr.x),
-                    fr.y)));
-                rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
-            } else {
-                const float dC = inDepth.read(gid).r;
-                if (!sh_is_sky_depth(dC, p.clearDepth)) {
-                    const float zC = sh_linear_depth(dC, p.useWBuffer);
-                    const half2 shd[4] = { sh00, sh10, sh01, sh11 };
-                    const float bw[4] = {
-                        (1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
-                        (1.0f - fr.x) * fr.y,          fr.x * fr.y
-                    };
-
-                    float shAcc = 0.0f;
-                    float wAcc = 0.0f;
-                    const float invTol = 1.0f / (0.050f * zC + 1e-4f);
-                    for (int i = 0; i < 4; ++i) {
-                        const float zs = float(shd[i].g);
-                        const float dx = abs(zs - zC) * invTol;
-                        const float dw = (zs > 0.0f) ? (1.0f / (1.0f + dx + 0.5f * dx * dx)) : 0.01f;
-                        const float w = bw[i] * dw + 1e-4f;
-                        shAcc += float(shd[i].r) * w;
-                        wAcc += w;
-                    }
-                    const half vis = half(saturate(shAcc / max(wAcc, 1e-5f)));
+        const bool actorOnlyAo = ((p.pad0 & 1u) != 0u);
+        const half aoMask = actorOnlyAo ? smoothstep(0.08h, 0.62h, inAoMask.sample(sLin, uv).r) : 1.0h;
+        if (aoMask > 0.004h) {
+            const float2 shSize = float2(float(max(p.shWidth, 1u)), float(max(p.shHeight, 1u)));
+            const int2 shMax = int2(int(max(p.shWidth, 1u)) - 1, int(max(p.shHeight, 1u)) - 1);
+            const float2 shCoord = uv * shSize - 0.5f;
+            const int2 s0 = clamp(int2(floor(shCoord)), int2(0), shMax);
+            const int2 s1 = min(s0 + int2(1, 1), shMax);
+            const half2 sh00 = inShadowDepth.read(uint2(s0.x, s0.y)).rg;
+            const half2 sh10 = inShadowDepth.read(uint2(s1.x, s0.y)).rg;
+            const half2 sh01 = inShadowDepth.read(uint2(s0.x, s1.y)).rg;
+            const half2 sh11 = inShadowDepth.read(uint2(s1.x, s1.y)).rg;
+            const half vMin = min(min(sh00.r, sh10.r), min(sh01.r, sh11.r));
+            if (vMin < 0.996h) {
+                const float2 shGatherUv = (float2(s0) + 1.0f) / shSize;
+                const half4 gM = actorOnlyAo ? inAoMask.gather(sNear, shGatherUv, int2(0), component::x) : half4(1.0h);
+                const half mMin = min(min(gM.w, gM.z), min(gM.x, gM.y));
+                const half vMax = max(max(sh00.r, sh10.r), max(sh01.r, sh11.r));
+                const half zMin = min(min(sh00.g, sh10.g), min(sh01.g, sh11.g));
+                const half zMax = max(max(sh00.g, sh10.g), max(sh01.g, sh11.g));
+                const float2 fr = saturate(shCoord - float2(s0));
+                const half3 deepShadow = sh_theme_deep_shadow(rgb, p.shadowMode);
+                const bool allActorTaps = (!actorOnlyAo) || (mMin >= 0.5h);
+                const bool flatAo = allActorTaps && (zMin > 0.0h) && ((vMax - vMin) <= 0.06h || float(zMax) <= float(zMin) * 1.18f);
+                const bool tinySkyAo = allActorTaps && (zMin <= 0.0h) && ((vMax - vMin) <= 0.04h);
+                if (flatAo || tinySkyAo) {
+                    const half vis = mix(1.0h, half(saturate(mix(
+                        mix(float(sh00.r), float(sh10.r), fr.x),
+                        mix(float(sh01.r), float(sh11.r), fr.x),
+                        fr.y))), aoMask);
                     rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
+                } else {
+                    const float dC = inDepth.read(gid).r;
+                    if (!sh_is_sky_depth(dC, p.clearDepth)) {
+                        const float zC = sh_linear_depth(dC, p.useWBuffer);
+                        const half2 shd[4] = { sh00, sh10, sh01, sh11 };
+                        const half m4[4]   = { gM.w, gM.z, gM.x, gM.y };
+                        const float bw[4] = {
+                            (1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
+                            (1.0f - fr.x) * fr.y,          fr.x * fr.y
+                        };
+
+                        float shAcc = 0.0f;
+                        float wAcc = 0.0f;
+                        const float invTol = 1.0f / (0.055f * zC + 1e-4f);
+                        for (int i = 0; i < 4; ++i) {
+                            const float zs = float(shd[i].g);
+                            const float dx = abs(zs - zC) * invTol;
+                            const float dw = (zs > 0.0f) ? (1.0f / (1.0f + dx + 0.5f * dx * dx)) : 0.01f;
+                            const float mw = actorOnlyAo ? ((m4[i] >= 0.5h) ? 1.0f : 0.0005f) : 1.0f;
+                            const float w = bw[i] * dw * mw + 1e-5f;
+                            shAcc += float(shd[i].r) * w;
+                            wAcc += w;
+                        }
+                        const half vis = mix(1.0h, half(saturate(shAcc / max(wAcc, 1e-5f))), aoMask);
+                        rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
+                    }
                 }
             }
         }
@@ -2082,6 +2155,7 @@ fragment half4 nds3d_post_enhance_fragment(
     texture2d<half,  access::sample> inColor       [[texture(0)]],
     texture2d<float, access::read>   inDepth       [[texture(1)]],
     texture2d<half,  access::sample> inShadowDepth [[texture(2)]],
+    texture2d<half,  access::sample> inAoMask      [[texture(3)]],
     constant Nds3DShadowParams&      p             [[buffer(0)]]) {
     constexpr sampler sNear(coord::normalized, address::clamp_to_edge, filter::nearest);
     constexpr sampler sLin(coord::normalized, address::clamp_to_edge, filter::linear);
@@ -2259,56 +2333,64 @@ fragment half4 nds3d_post_enhance_fragment(
         }
     }
 
-    // 2. Depth-Guided Bilateral Upsample via gather4 (1 visibility gather fast-skip; 1 depth gather only if occluded)
+    // 2. Depth- & Actor-Mask-Guided Bilateral Upsample via gather4 (zero floor bleed around boots,
+    //    L2 mask fast-skip skips shadow & 19.66 MiB depth reads on ~90% non-actor pixels)
     if ((p.shadowMode & 3u) > 0u) {
-        const float2 shSize = float2(float(max(p.shWidth, 1u)), float(max(p.shHeight, 1u)));
-        const int2 shMax = int2(int(max(p.shWidth, 1u)) - 1, int(max(p.shHeight, 1u)) - 1);
-        const float2 shCoord = uv * shSize - 0.5f;
-        const int2 s0 = clamp(int2(floor(shCoord)), int2(0), shMax);
-        const float2 shGatherUv = (float2(s0) + 1.0f) / shSize;
-        const half4 gV = inShadowDepth.gather(sNear, shGatherUv, int2(0), component::x);
-        const half vMin = min(min(gV.w, gV.z), min(gV.x, gV.y));
-        if (vMin < 0.996h) {
-            const half4 gZ = inShadowDepth.gather(sNear, shGatherUv, int2(0), component::y);
-            const half vMax = max(max(gV.w, gV.z), max(gV.x, gV.y));
-            const half zMin = min(min(gZ.w, gZ.z), min(gZ.x, gZ.y));
-            const half zMax = max(max(gZ.w, gZ.z), max(gZ.x, gZ.y));
-            const float2 fr = saturate(shCoord - float2(s0));
-            const half3 deepShadow = sh_theme_deep_shadow(rgb, p.shadowMode);
-            const bool flatAo = (zMin > 0.0h) && ((vMax - vMin) <= 0.06h || float(zMax) <= float(zMin) * 1.18f);
-            const bool tinySkyAo = (zMin <= 0.0h) && ((vMax - vMin) <= 0.04h);
-            if (flatAo || tinySkyAo) {
-                // Smooth surface with no sky texel and no depth discontinuity:
-                // bilinear L2 shadow upsample matches bilateral without reading 19.66 MiB depthTex_.
-                const half vis = half(saturate(mix(
-                    mix(float(gV.w), float(gV.z), fr.x),
-                    mix(float(gV.x), float(gV.y), fr.x),
-                    fr.y)));
-                rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
-            } else {
-                const float dC = inDepth.read(gid).r;
-                if (!sh_is_sky_depth(dC, p.clearDepth)) {
-                    const float zC = sh_linear_depth(dC, p.useWBuffer);
-                    const half vis4[4] = { gV.w, gV.z, gV.x, gV.y };
-                    const half z4[4]   = { gZ.w, gZ.z, gZ.x, gZ.y };
-                    const float bw[4] = {
-                        (1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
-                        (1.0f - fr.x) * fr.y,          fr.x * fr.y
-                    };
-
-                    float shAcc = 0.0f;
-                    float wAcc = 0.0f;
-                    const float invTol = 1.0f / (0.050f * zC + 1e-4f);
-                    for (int i = 0; i < 4; ++i) {
-                        const float zs = float(z4[i]);
-                        const float dx = abs(zs - zC) * invTol;
-                        const float dw = (zs > 0.0f) ? (1.0f / (1.0f + dx + 0.5f * dx * dx)) : 0.01f;
-                        const float w = bw[i] * dw + 1e-4f;
-                        shAcc += float(vis4[i]) * w;
-                        wAcc += w;
-                    }
-                    const half vis = half(saturate(shAcc / max(wAcc, 1e-5f)));
+        const bool actorOnlyAo = ((p.pad0 & 1u) != 0u);
+        const half aoMask = actorOnlyAo ? smoothstep(0.08h, 0.62h, inAoMask.sample(sLin, uv).r) : 1.0h;
+        if (aoMask > 0.004h) {
+            const float2 shSize = float2(float(max(p.shWidth, 1u)), float(max(p.shHeight, 1u)));
+            const int2 shMax = int2(int(max(p.shWidth, 1u)) - 1, int(max(p.shHeight, 1u)) - 1);
+            const float2 shCoord = uv * shSize - 0.5f;
+            const int2 s0 = clamp(int2(floor(shCoord)), int2(0), shMax);
+            const float2 shGatherUv = (float2(s0) + 1.0f) / shSize;
+            const half4 gV = inShadowDepth.gather(sNear, shGatherUv, int2(0), component::x);
+            const half vMin = min(min(gV.w, gV.z), min(gV.x, gV.y));
+            if (vMin < 0.996h) {
+                const half4 gZ = inShadowDepth.gather(sNear, shGatherUv, int2(0), component::y);
+                const half4 gM = actorOnlyAo ? inAoMask.gather(sNear, shGatherUv, int2(0), component::x) : half4(1.0h);
+                const half mMin = min(min(gM.w, gM.z), min(gM.x, gM.y));
+                const half vMax = max(max(gV.w, gV.z), max(gV.x, gV.y));
+                const half zMin = min(min(gZ.w, gZ.z), min(gZ.x, gZ.y));
+                const half zMax = max(max(gZ.w, gZ.z), max(gZ.x, gZ.y));
+                const float2 fr = saturate(shCoord - float2(s0));
+                const half3 deepShadow = sh_theme_deep_shadow(rgb, p.shadowMode);
+                const bool allActorTaps = (!actorOnlyAo) || (mMin >= 0.5h);
+                const bool flatAo = allActorTaps && (zMin > 0.0h) && ((vMax - vMin) <= 0.06h || float(zMax) <= float(zMin) * 1.18f);
+                const bool tinySkyAo = allActorTaps && (zMin <= 0.0h) && ((vMax - vMin) <= 0.04h);
+                if (flatAo || tinySkyAo) {
+                    const half vis = mix(1.0h, half(saturate(mix(
+                        mix(float(gV.w), float(gV.z), fr.x),
+                        mix(float(gV.x), float(gV.y), fr.x),
+                        fr.y))), aoMask);
                     rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
+                } else {
+                    const float dC = inDepth.read(gid).r;
+                    if (!sh_is_sky_depth(dC, p.clearDepth)) {
+                        const float zC = sh_linear_depth(dC, p.useWBuffer);
+                        const half vis4[4] = { gV.w, gV.z, gV.x, gV.y };
+                        const half z4[4]   = { gZ.w, gZ.z, gZ.x, gZ.y };
+                        const half m4[4]   = { gM.w, gM.z, gM.x, gM.y };
+                        const float bw[4] = {
+                            (1.0f - fr.x) * (1.0f - fr.y), fr.x * (1.0f - fr.y),
+                            (1.0f - fr.x) * fr.y,          fr.x * fr.y
+                        };
+
+                        float shAcc = 0.0f;
+                        float wAcc = 0.0f;
+                        const float invTol = 1.0f / (0.055f * zC + 1e-4f);
+                        for (int i = 0; i < 4; ++i) {
+                            const float zs = float(z4[i]);
+                            const float dx = abs(zs - zC) * invTol;
+                            const float dw = (zs > 0.0f) ? (1.0f / (1.0f + dx + 0.5f * dx * dx)) : 0.01f;
+                            const float mw = actorOnlyAo ? ((m4[i] >= 0.5h) ? 1.0f : 0.0005f) : 1.0f;
+                            const float w = bw[i] * dw * mw + 1e-5f;
+                            shAcc += float(vis4[i]) * w;
+                            wAcc += w;
+                        }
+                        const half vis = mix(1.0h, half(saturate(shAcc / max(wAcc, 1e-5f))), aoMask);
+                        rgb = clamp(mix(deepShadow, rgb, vis), half3(0.0h), half3(1.0h));
+                    }
                 }
             }
         }
