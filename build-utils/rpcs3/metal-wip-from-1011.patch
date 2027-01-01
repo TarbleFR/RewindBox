@@ -1,0 +1,807 @@
+diff --git a/rpcs3/Emu/Cell/PPUThread.cpp b/rpcs3/Emu/Cell/PPUThread.cpp
+index a644378..d1ec42d 100644
+--- a/rpcs3/Emu/Cell/PPUThread.cpp
++++ b/rpcs3/Emu/Cell/PPUThread.cpp
+@@ -6701,8 +6701,17 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 		fpm_extended.addPass(SLPVectorizerPass());
+ 		fpm_extended.addPass(VectorCombinePass());
+ 		fpm_extended.addPass(InstCombinePass());
++		// Core 1012: hoist loop-invariant addresses, TOC bases, and vector constants exposed by unrolling/SLP.
++		fpm_extended.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()), /*UseMemorySSA=*/true));
++		fpm_extended.addPass(EarlyCSEPass(true));
+ 		fpm_extended.addPass(SimplifyCFGPass());
+ 		fpm_extended.addPass(ADCEPass());
++		FunctionPassManager fpm_pre_inline;
++		fpm_pre_inline.addPass(EarlyCSEPass(true));
++		fpm_pre_inline.addPass(SimplifyCFGPass());
++		fpm_pre_inline.addPass(DSEPass());
++		FunctionPassManager fpm_post_devirt;
++		fpm_post_devirt.addPass(ADCEPass());
+ 		FunctionPassManager& fpm_selected = ppu_pipeline == ppu_llvm_pipeline_type::extended ? fpm_extended : fpm;
+ #endif
+ 
+@@ -6779,7 +6788,25 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ #ifdef RPCS3_IOS
+ 		if (defer_ppu_extended)
+ 		{
+-			// Core 998: bounded intra-module inlining of small direct GHC leaf/thunk targets before
++			// Core 1012: lower pseudo-intrinsics (x86_pshufb / any_select_by_bit4) and run lightweight pre-inline
++			// cleanup on small candidate callees so real VMX/math/getter leaf helpers qualify for bounded inlining.
++			for (const auto& [func, func_size] : translated_funcs)
++			{
++				if (Emu.IsStopped())
++				{
++					ppu_log.success("LLVM: Optimization cancelled");
++					return;
++				}
++				translator.RunTransforms(*func);
++				if (func->size() <= 8 && func->getInstructionCount() <= 192)
++				{
++					const u64 pre_started = utils::get_tsc();
++					fpm_pre_inline.run(*func, fam);
++					jit_phase::g_counters.add(jit_phase::ppu_opt, utils::get_tsc() - pre_started, func_size);
++				}
++			}
++
++			// Core 998 / Core 1012: bounded intra-module inlining of small direct GHC leaf/thunk targets before
+ 			// GHC_frame_preservation_pass. All __0x... symbols retain external linkage for __resolve_symbols.
+ 			auto is_inline_safe_ppu = [&](const llvm::Function* caller, const llvm::Function* callee, const llvm::CallInst* ci) -> bool
+ 			{
+@@ -6798,9 +6825,9 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 					return false;
+ 				if (callee->isVarArg() || callee->getFunctionType() != caller->getFunctionType())
+ 					return false;
+-				if (callee->size() > 4 || callee->getInstructionCount() > 32)
++				if (callee->size() > 6 || callee->getInstructionCount() > 64)
+ 					return false;
+-				if (caller->getInstructionCount() + callee->getInstructionCount() > 256)
++				if (caller->getInstructionCount() + callee->getInstructionCount() > 384)
+ 					return false;
+ 				for (const auto& bb : *callee)
+ 				{
+@@ -6888,11 +6915,11 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 						if (!mutated_callers.contains(callee) && is_inline_safe_ppu(caller, callee, ci))
+ 						{
+ 							sites.push_back(ci);
+-							if (sites.size() >= 2)
++							if (sites.size() >= 4)
+ 								break;
+ 						}
+ 					}
+-					if (sites.size() >= 2)
++					if (sites.size() >= 4)
+ 						break;
+ 				}
+ 				for (llvm::CallInst* ci : sites)
+@@ -6908,6 +6935,10 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 				}
+ 			}
+ 
++			const bool can_devirt_const_lr = !module_part.is_relocatable && !module_part.segs.empty();
++			const u64 seg0_start = can_devirt_const_lr ? module_part.segs[0].addr : 0;
++			const u64 seg0_end = can_devirt_const_lr ? (seg0_start + module_part.segs[0].size - 1) : 0;
++
+ 			for (const auto& [func, func_size] : translated_funcs)
+ 			{
+ 				if (Emu.IsStopped())
+@@ -6915,13 +6946,84 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 					ppu_log.success("LLVM: Optimization cancelled");
+ 					return;
+ 				}
+-				if (mutated_callers.contains(func))
++				const bool was_mutated = mutated_callers.contains(func);
++				if (was_mutated)
+ 				{
+ 					restore_ghc_tail_returns(*func);
++					fam.invalidate(*func, llvm::PreservedAnalyses::none());
+ 				}
+-				translator.RunTransforms(*func);
+ 				const u64 opt_started = utils::get_tsc();
+ 				fpm_selected.run(*func, fam);
++				if (was_mutated && can_devirt_const_lr)
++				{
++					// Core 1012: devirtualize constant-LR BCLR returns exposed by BL+leaf inlining
++					// back into direct in-module GHC tail calls (eliminating m_exec/seg_base loads & indirect BR).
++					bool devirted = false;
++					Value* exec_arg = func->getArg(0);
++					Value* seg0_arg = func->getArg(2);
++					for (auto& bb : *func)
++					{
++						for (auto& inst : bb)
++						{
++							auto* ci = dyn_cast<CallInst>(&inst);
++							if (!ci || ci->getCalledFunction() || !ci->isTailCall() ||
++								ci->getCallingConv() != CallingConv::GHC ||
++								ci->getFunctionType() != _func ||
++								!ci->getNextNode() || !isa<ReturnInst>(ci->getNextNode()) ||
++								ci->getArgOperand(0) != exec_arg)
++							{
++								continue;
++							}
++							Value* callee_val = ci->getCalledOperand();
++							if (auto* i2p = dyn_cast<IntToPtrInst>(callee_val))
++							{
++								callee_val = i2p->getOperand(0);
++							}
++							auto* load = dyn_cast<LoadInst>(callee_val);
++							if (!load || !load->isSimple())
++							{
++								continue;
++							}
++							auto* gep = dyn_cast<GetElementPtrInst>(load->getPointerOperand());
++							if (!gep || gep->getPointerOperand() != exec_arg ||
++								!gep->getSourceElementType()->isIntegerTy(8) ||
++								gep->getNumIndices() != 1)
++							{
++								continue;
++							}
++							auto* off_ci = dyn_cast<ConstantInt>(gep->getOperand(1));
++							if (!off_ci)
++							{
++								continue;
++							}
++							const u64 byte_off = off_ci->getZExtValue();
++							if ((byte_off & 7ull) != 0)
++							{
++								continue;
++							}
++							const u64 target_addr = byte_off >> 1;
++							if (target_addr < seg0_start || target_addr > seg0_end)
++							{
++								continue;
++							}
++							if (auto* direct_fn = _module->getFunction(fmt::format("__0x%x", static_cast<u32>(target_addr)));
++								direct_fn && !direct_fn->isDeclaration() &&
++								!translator.IsFauxFunction(direct_fn->getName().str()) &&
++								direct_fn->getCallingConv() == CallingConv::GHC &&
++								direct_fn->getFunctionType() == _func)
++							{
++								ci->setCalledFunction(direct_fn);
++								ci->setArgOperand(2, seg0_arg);
++								devirted = true;
++							}
++						}
++					}
++					if (devirted)
++					{
++						fam.invalidate(*func, llvm::PreservedAnalyses::none());
++						fpm_post_devirt.run(*func, fam);
++					}
++				}
+ 				jit_phase::g_counters.add(jit_phase::ppu_opt, utils::get_tsc() - opt_started, func_size);
+ 			}
+ 		}
+diff --git a/rpcs3/Emu/Cell/SPUARM64Lowering.h b/rpcs3/Emu/Cell/SPUARM64Lowering.h
+index 5f67c81..bd07ed3 100644
+--- a/rpcs3/Emu/Cell/SPUARM64Lowering.h
++++ b/rpcs3/Emu/Cell/SPUARM64Lowering.h
+@@ -9,8 +9,10 @@
+ #include <llvm/IR/Intrinsics.h>
+ #include <llvm/ADT/SmallPtrSet.h>
+ #include <llvm/Analysis/ValueTracking.h>
++#include <llvm/Support/Alignment.h>
+ #include <llvm/Support/KnownBits.h>
+ #include <algorithm>
++#include <utility>
+ 
+ // Exact integer builders and post-pattern-matching byte-order transforms.
+ // They never change a memory access, guest state update, or its ordering.
+@@ -770,6 +772,313 @@ inline unsigned fold_byte_reversals(Function& function)
+ 			b_rev->eraseFromParent();
+ 		++changed;
+ 	}
++
++	auto only_used_by_inst = [](const Instruction* inst, const Instruction* user) -> bool
++	{
++		if (!inst || inst->use_empty())
++			return false;
++		for (const User* u : inst->users())
++		{
++			if (u != user)
++				return false;
++		}
++		return true;
++	};
++
++	// Core 1012: compose single-use byte reversals into constant <16 x i8> shuffles
++	// (LQD + SHUFB constant mask / ROTQBYI / word or byte splats).
++	SmallVector<WeakTrackingVH, 32> byte_shuffles;
++	for (auto& block : function)
++		for (auto& instruction : block)
++			if (auto* shuf = dyn_cast<ShuffleVectorInst>(&instruction);
++				shuf && byte_lanes(shuf->getType()) &&
++				byte_lanes(shuf->getOperand(0)->getType()) &&
++				byte_lanes(shuf->getOperand(1)->getType()))
++				byte_shuffles.push_back(shuf);
++
++	for (const auto& handle : byte_shuffles)
++	{
++		auto* shuf = dyn_cast_or_null<ShuffleVectorInst>(static_cast<Value*>(handle));
++		if (!shuf || shuf->use_empty())
++			continue;
++		Value* op0 = shuf->getOperand(0);
++		Value* op1 = shuf->getOperand(1);
++		Instruction* rev0 = nullptr;
++		Value* src0 = byte_reversal_source(op0, rev0);
++		Instruction* rev1 = nullptr;
++		Value* src1 = byte_reversal_source(op1, rev1);
++
++		const bool same_op = (op0 == op1);
++		const bool fold0 = rev0 && only_used_by_inst(rev0, shuf);
++		const bool fold1 = !same_op && rev1 && only_used_by_inst(rev1, shuf);
++		if (!fold0 && !fold1)
++			continue;
++
++		const auto mask = shuf->getShuffleMask();
++		if (mask.size() != 16)
++			continue;
++
++		SmallVector<int, 16> new_mask;
++		new_mask.reserve(16);
++		if (same_op)
++		{
++			for (int m : mask)
++			{
++				if (m < 0)
++					new_mask.push_back(-1);
++				else
++					new_mask.push_back(15 - (m & 15));
++			}
++
++			// Special case: LQD + SHUFB word splat -> narrowed scalar load + bswap32 + splat <4 x i32>.
++			if (auto* load = dyn_cast<LoadInst>(src0); load && load->isSimple() && load->hasOneUse())
++			{
++				int word_off = -1;
++				for (int k : {0, 4, 8, 12})
++				{
++					bool is_word_splat = true;
++					for (unsigned i = 0; i < 16; ++i)
++					{
++						if (new_mask[i] != k + static_cast<int>(3 - (i & 3)))
++						{
++							is_word_splat = false;
++							break;
++						}
++					}
++					if (is_word_splat)
++					{
++						word_off = k;
++						break;
++					}
++				}
++				if (word_off >= 0)
++				{
++					IRBuilder<> load_ir(load);
++					Value* ptr = word_off ? load_ir.CreateConstGEP1_64(load_ir.getInt8Ty(), load->getPointerOperand(), word_off) : load->getPointerOperand();
++					auto* i32_ty = load_ir.getInt32Ty();
++					auto* narrow = load_ir.CreateAlignedLoad(i32_ty, ptr, commonAlignment(load->getAlign(), static_cast<uint64_t>(word_off)));
++					narrow->setAAMetadata(load->getAAMetadata());
++					auto* bswap = Intrinsic::getOrInsertDeclaration(function.getParent(), Intrinsic::bswap, {i32_ty});
++					Value* word = load_ir.CreateCall(bswap, {narrow});
++					IRBuilder<> ir(shuf);
++					Value* splatted = ir.CreateVectorSplat(ElementCount::getFixed(4), word);
++					Value* result = ir.CreateBitCast(splatted, shuf->getType());
++					shuf->replaceAllUsesWith(result);
++					shuf->eraseFromParent();
++					if (rev0->use_empty())
++						rev0->eraseFromParent();
++					if (load->use_empty())
++						load->eraseFromParent();
++					++changed;
++					continue;
++				}
++			}
++
++			bool is_identity = true;
++			for (unsigned i = 0; i < 16; ++i)
++			{
++				if (new_mask[i] != static_cast<int>(i))
++				{
++					is_identity = false;
++					break;
++				}
++			}
++			IRBuilder<> ir(shuf);
++			Value* result = is_identity ? src0 : ir.CreateShuffleVector(src0, PoisonValue::get(shuf->getType()), new_mask);
++			shuf->replaceAllUsesWith(result);
++			shuf->eraseFromParent();
++			if (rev0->use_empty())
++				rev0->eraseFromParent();
++			++changed;
++			continue;
++		}
++
++		for (int m : mask)
++		{
++			if (m < 0)
++				new_mask.push_back(-1);
++			else if (m < 16)
++				new_mask.push_back(fold0 ? (15 - m) : m);
++			else
++				new_mask.push_back(fold1 ? (47 - m) : m);
++		}
++		IRBuilder<> ir(shuf);
++		Value* result = ir.CreateShuffleVector(fold0 ? src0 : op0, fold1 ? src1 : op1, new_mask);
++		shuf->replaceAllUsesWith(result);
++		shuf->eraseFromParent();
++		if (fold0 && rev0->use_empty())
++			rev0->eraseFromParent();
++		if (fold1 && rev1->use_empty())
++			rev1->eraseFromParent();
++		++changed;
++	}
++
++	// Core 1012: fold byte reversals feeding scalar extracts (preferred-slot / field LQD loads).
++	SmallVector<WeakTrackingVH, 32> rev_extract_candidates;
++	for (auto& block : function)
++		for (auto& instruction : block)
++			if (byte_reversal_source(&instruction))
++				rev_extract_candidates.push_back(&instruction);
++
++	for (const auto& handle : rev_extract_candidates)
++	{
++		auto* rev = dyn_cast_or_null<Instruction>(static_cast<Value*>(handle));
++		if (!rev || rev->use_empty())
++			continue;
++		Value* src = byte_reversal_source(rev);
++		if (!src)
++			continue;
++
++		// Narrowed big-endian scalar load: simple 16B load -> rev -> bitcast? -> <= 2 unique scalar extracts.
++		if (auto* load = dyn_cast<LoadInst>(src); load && load->isSimple() && load->hasOneUse() && byte_lanes(load->getType()))
++		{
++			struct scalar_extract_use
++			{
++				ExtractElementInst* ext;
++				unsigned elem_bytes;
++				unsigned byte_off;
++			};
++			SmallVector<scalar_extract_use, 8> uses;
++			SmallVector<BitCastInst*, 4> dead_casts;
++			bool all_valid = true;
++
++			auto collect_ext = [&](ExtractElementInst* ext) -> bool
++			{
++				auto* vec_ty = dyn_cast<FixedVectorType>(ext->getVectorOperandType());
++				auto* idx = dyn_cast<ConstantInt>(ext->getIndexOperand());
++				if (!vec_ty || !idx || vec_ty->getPrimitiveSizeInBits() != 128)
++					return false;
++				Type* elem_ty = vec_ty->getElementType();
++				if (!elem_ty->isIntegerTy() && !elem_ty->isFloatTy() && !elem_ty->isDoubleTy())
++					return false;
++				const unsigned elem_bits = elem_ty->getPrimitiveSizeInBits();
++				if (elem_bits != 8 && elem_bits != 16 && elem_bits != 32 && elem_bits != 64)
++					return false;
++				const unsigned elem_bytes = elem_bits / 8;
++				const uint64_t lane = idx->getZExtValue();
++				if (lane >= vec_ty->getNumElements())
++					return false;
++				const unsigned byte_off = 16u - static_cast<unsigned>(lane + 1) * elem_bytes;
++				uses.push_back({ext, elem_bytes, byte_off});
++				return true;
++			};
++
++			for (User* u : rev->users())
++			{
++				if (auto* ext = dyn_cast<ExtractElementInst>(u))
++				{
++					if (!collect_ext(ext))
++					{
++						all_valid = false;
++						break;
++					}
++				}
++				else if (auto* bc = dyn_cast<BitCastInst>(u))
++				{
++					if (bc->use_empty())
++					{
++						dead_casts.push_back(bc);
++						continue;
++					}
++					dead_casts.push_back(bc);
++					for (User* bcu : bc->users())
++					{
++						auto* ext = dyn_cast<ExtractElementInst>(bcu);
++						if (!ext || !collect_ext(ext))
++						{
++							all_valid = false;
++							break;
++						}
++					}
++					if (!all_valid)
++						break;
++				}
++				else
++				{
++					all_valid = false;
++					break;
++				}
++			}
++
++			if (all_valid && !uses.empty())
++			{
++				SmallVector<std::pair<unsigned, unsigned>, 4> unique_keys;
++				for (const auto& u : uses)
++				{
++					const std::pair<unsigned, unsigned> key{u.elem_bytes, u.byte_off};
++					if (std::find(unique_keys.begin(), unique_keys.end(), key) == unique_keys.end())
++						unique_keys.push_back(key);
++				}
++				if (unique_keys.size() <= 2)
++				{
++					// Emit narrowed loads at the exact program point of the original 16B load (zero aliasing/reordering risk).
++					IRBuilder<> load_ir(load);
++					SmallVector<Value*, 2> loaded_vals;
++					for (const auto& [elem_bytes, byte_off] : unique_keys)
++					{
++						Value* ptr = byte_off ? load_ir.CreateConstGEP1_64(load_ir.getInt8Ty(), load->getPointerOperand(), byte_off) : load->getPointerOperand();
++						auto* int_ty = IntegerType::get(function.getContext(), elem_bytes * 8);
++						auto* narrow = load_ir.CreateAlignedLoad(int_ty, ptr, commonAlignment(load->getAlign(), byte_off));
++						narrow->setAAMetadata(load->getAAMetadata());
++						Value* val = narrow;
++						if (elem_bytes > 1)
++						{
++							auto* bswap = Intrinsic::getOrInsertDeclaration(function.getParent(), Intrinsic::bswap, {int_ty});
++							val = load_ir.CreateCall(bswap, {narrow});
++						}
++						loaded_vals.push_back(val);
++					}
++
++					for (const auto& u : uses)
++					{
++						const std::pair<unsigned, unsigned> key{u.elem_bytes, u.byte_off};
++						const auto idx = static_cast<size_t>(std::find(unique_keys.begin(), unique_keys.end(), key) - unique_keys.begin());
++						Value* val = loaded_vals[idx];
++						if (u.ext->getType() != val->getType())
++						{
++							IRBuilder<> ext_ir(u.ext);
++							val = ext_ir.CreateBitCast(val, u.ext->getType());
++						}
++						u.ext->replaceAllUsesWith(val);
++						u.ext->eraseFromParent();
++					}
++					for (auto* bc : dead_casts)
++						if (bc->use_empty())
++							bc->eraseFromParent();
++					if (rev->use_empty())
++						rev->eraseFromParent();
++					if (load->use_empty())
++						load->eraseFromParent();
++					++changed;
++					continue;
++				}
++			}
++		}
++
++		// Fallback direct <16 x i8> extractelement(rev(src), k) -> extractelement(src, 15 - k).
++		SmallVector<ExtractElementInst*, 4> direct_byte_exts;
++		for (User* u : rev->users())
++		{
++			if (auto* ext = dyn_cast<ExtractElementInst>(u))
++			{
++				if (auto* idx = dyn_cast<ConstantInt>(ext->getIndexOperand()); idx && idx->getZExtValue() < 16)
++					direct_byte_exts.push_back(ext);
++			}
++		}
++		if (!direct_byte_exts.empty())
++		{
++			for (auto* ext : direct_byte_exts)
++			{
++				const uint64_t k = cast<ConstantInt>(ext->getIndexOperand())->getZExtValue();
++				IRBuilder<> ir(ext);
++				ext->replaceAllUsesWith(ir.CreateExtractElement(src, ir.getInt64(15 - k)));
++				ext->eraseFromParent();
++				++changed;
++			}
++			if (rev->use_empty())
++				rev->eraseFromParent();
++		}
++	}
+ 	return changed;
+ }
+ }
+diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+index f5a7756..b05ba25 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
++++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+@@ -1525,22 +1525,12 @@ namespace mtl
+ 				}
+ 
+ 				MTLCompileOptions* compile = [[MTLCompileOptions alloc] init];
+-				// Core 1007: when options.fast_math == true (RSX fragment shaders and floating-only compute blits),
+-				// use MTLMathModeRelaxed (FMA + reassociation while preserving IEEE isnan/isinf checks for
+-				// precision_clamp()) + MTLMathFloatingPointFunctionsFast (Apple AGX 1-cycle hardware SFU for
+-				// pow/exp2/log2/rsqrt/sqrt/sin/cos/div). Vertex shaders and internal conversion/typeless/resolve/
+-				// present/tile/framegen passes pass fast_math == false and stay strictly Safe + Precise;
+-				// Core 988 integer-bit _mtl_sanitize_color (0x7F800000) + clamp(-64, 64) guards FP16 bloom outputs.
+-				if (options.fast_math)
+-				{
+-					compile.mathMode = MTLMathModeRelaxed;
+-					compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
+-				}
+-				else
+-				{
+-					compile.mathMode = MTLMathModeSafe;
+-					compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+-				}
++				// Core 1012: force strict IEEE-754 Safe + Precise math on all Metal 4 shaders (reverts Core 1007 2030436).
++				// Seg 54 (IPA 1008) GTA V Exterior Snow proved Relaxed+Fast breaks HDR specular/bloom into 16x16 yellow/black
++				// blocks and horizontal blur bars; Safe+Precise preserves NaN/Inf determinism alongside Core 988 _mtl_sanitize_color.
++				(void)options.fast_math;
++				compile.mathMode = MTLMathModeSafe;
++				compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+ 				compile.preserveInvariance = options.preserve_invariance;
+ 
+ 				MTL4LibraryDescriptor* desc = [[MTL4LibraryDescriptor alloc] init];
+diff --git a/rpcs3/Emu/RSX/Metal/MTLBlit.cpp b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
+index c09f02b..877f1c7 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
+@@ -201,7 +201,7 @@ fragment int4 blit_nearest_sint(blit_vertex_out in [[stage_in]], texture2d<int,
+ 		m_library = compile_library(compiler, blit_source, error);
+ 		m_table = new_argument_table(device, 1, 1, 1);
+ 		std::string cs_error;
+-		m_cs_library = compile_library(compiler, m4_shaders::blit_cs_library_source(), library_options{ true, false }, cs_error);
++		m_cs_library = compile_library(compiler, m4_shaders::blit_cs_library_source(), cs_error);
+ 		m_cs_table = new_argument_table(device, 1, 2, 0);
+ 		return m_library && m_table;
+ 	}
+diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+index b6f6db6..0fac265 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+@@ -44,7 +44,7 @@ namespace mtl::pipeline_cache
+ 	// -----------------------------------------------------------------------------------------------------------------
+ 	// Archive identity
+ 
+-	constexpr u32 archive_format_version = 11;  // Core 1009: bump to rebuild RSX fragment pipelines with MSL 3.2 early discard (demote)
++	constexpr u32 archive_format_version = 12;  // Core 1012: bump to rebuild RSX fragment pipelines with strict IEEE Safe+Precise math (reverts Core 1007 Relaxed+Fast Snow bloom corruption)
+ 	constexpr std::string_view archive_prefix = "pipelines-";
+ 	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
+ 	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
+diff --git a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
+index 8daf653..248e149 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
+@@ -150,10 +150,10 @@ namespace mtl
+ 				{
+ 					if (!variant.library && variant.library_error.empty())
+ 					{
+-						// Core 1007: honor g_environment.fast_math (!disable_msl_fast_math) for RSX fragment shaders
+-						// (MTLMathModeRelaxed + MTLMathFloatingPointFunctionsFast) to unlock AGX hardware FMA + 1-cycle SFU
+-						// while keeping strict IEEE-754 vertex shaders and Core 988 integer-bit _mtl_sanitize_color + [-64, 64] clamp.
+-						variant.library = compile_library(g_environment.compiler, variant.msl.msl, { g_environment.fast_math, false }, variant.library_error);
++						// Core 1012: keep strict IEEE-754 Safe+Precise math on RSX fragment shaders (reverts Core 1007 2030436).
++						// Seg 54 (IPA 1008) GTA V Exterior Snow headlights/specular proved Relaxed+Fast reintroduces 16x16
++						// neon-yellow (#FFFF00) & black (#000000) + horizontal bloom NaN/Inf explosions (even with _mtl_sanitize_color).
++						variant.library = compile_library(g_environment.compiler, variant.msl.msl, { false, false }, variant.library_error);
+ 						if (!variant.library)
+ 						{
+ 							g_counters.library_failures++;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+index eb1c643..997f005 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+@@ -1941,6 +1941,92 @@ namespace mtl
+ 		return true;
+ 	}
+ 
++	bool cached_texture_section::can_prepare_gpu_copy_source(const utils::address_range32& req_range, u32 req_addr, u32 data_size, u64 dst_offset, u64 rop_sync_ts) const
++	{
++		if (flushed || !exists() || is_depth_texture() || !flush_exclusions.empty() || !rsx_pitch)
++		{
++			return false;
++		}
++		if (synchronized)
++		{
++			// Only re-snapshot an already-synchronized section when it is a stale flush_always RTT.
++			if (get_memory_read_flags() != rsx::memory_read_flags::flush_always || rop_sync_ts <= sync_timestamp)
++			{
++				return false;
++			}
++		}
++		const auto confirmed = get_confirmed_range();
++		if (!confirmed.valid() || !req_range.inside(confirmed))
++		{
++			return false;
++		}
++		if (vram_texture->samples() > 1)
++		{
++			return false;
++		}
++		if (context == rsx::texture_upload_context::framebuffer_storage)
++		{
++			const auto* surface = as_rtt(vram_texture);
++			if (!surface || surface->samples_x != 1 || surface->samples_y != 1)
++			{
++				return false;
++			}
++		}
++		const pixel_format fmt = vram_texture->format();
++		if (get_block_size(fmt) != 0)
++		{
++			return false;
++		}
++		const u32 guest_bpp = get_format_texel_width(fmt);
++		if (!guest_bpp || !width || !height || rsx_pitch != guest_bpp * width)
++		{
++			return false;
++		}
++		const auto section_range = get_section_range();
++		if (section_range != confirmed && ((confirmed.start - section_range.start) % rsx_pitch) != 0)
++		{
++			return false;
++		}
++		if (req_addr < confirmed.start || static_cast<u64>(req_addr - confirmed.start) + data_size > confirmed.length())
++		{
++			return false;
++		}
++		const u32 elem_size = get_format_element_size(fmt).first;
++		const bool need_swap = pack_unpack_swap_bytes && elem_size != 1;
++		if (need_swap)
++		{
++			if ((elem_size != 2 && elem_size != 4) ||
++				((req_addr - confirmed.start) % 4) != 0 ||
++				(dst_offset % 4) != 0 ||
++				(data_size % 4) != 0)
++			{
++				return false;
++			}
++			const auto* ct = get_compute_tasks();
++			if (!ct || !ct->ready())
++			{
++				return false;
++			}
++		}
++		return true;
++	}
++
++	void cached_texture_section::prepare_gpu_copy_source(command_context& cmd, u64 rop_sync_ts)
++	{
++		if (synchronized)
++		{
++			if (get_memory_read_flags() != rsx::memory_read_flags::flush_always || rop_sync_ts <= sync_timestamp)
++			{
++				return;
++			}
++			// Dispose any in-flight prior readback buffer before taking a fresh snapshot so prior GPU readers stay valid.
++			release_dma_resources();
++			synchronized = false;
++			sync_timestamp = 0ull;
++		}
++		copy_texture(cmd, /*miss=*/false);
++	}
++
+ 	bool texture_cache::try_gpu_copy_vertex_range(command_context& cmd, u32 req_addr, u32 data_size,
+ 		const object& dst_buffer, u64 dst_offset, void* dst_cpu_ptr, bool& out_gpu_written)
+ 	{
+@@ -1959,6 +2045,8 @@ namespace mtl
+ 				return false;
+ 			}
+ 			const auto* renderer = rsx::get_current_renderer();
++			const u64 rop_ts = renderer ? renderer->ROP_sync_timestamp : umax;
++			bool need_prepare = false;
+ 			for (auto it = m_storage.range_begin(req_range, rsx::section_bounds::full_range, true); it != m_storage.range_end(); ++it)
+ 			{
+ 				if (it->get_protection() != utils::protection::no)
+@@ -1974,10 +2062,64 @@ namespace mtl
+ 				{
+ 					return false;
+ 				}
+-				if (!it->get_gpu_copy_source(req_range, src))
++				if (!it->get_gpu_copy_source(req_range, src, rop_ts))
++				{
++					if (dst_buffer && dst_offset <= 0xFFFFFFFFull && cmd.recording() &&
++						it->can_prepare_gpu_copy_source(req_range, req_addr, data_size, dst_offset, rop_ts))
++					{
++						need_prepare = true;
++					}
++					else
++					{
++						return false;
++					}
++				}
++			}
++			if (sec_count == 1 && need_prepare)
++			{
++				// Core 1012: avoid synchronous SIGSEGV -> finish_readback -> ctx->wait(m_fence) on unsynchronized
++				// or stale flush_always vertex readback sections (Seg 54 W93-99 RSXSYNC551 texture = 104-108x / 303 ms).
++				lock.upgrade();
++				if (!no_access_range.valid() || !req_range.overlaps(no_access_range))
++				{
++					return false;
++				}
++				cached_texture_section* prep_sec = nullptr;
++				u32 prep_count = 0;
++				for (auto it = m_storage.range_begin(req_range, rsx::section_bounds::full_range, true); it != m_storage.range_end(); ++it)
++				{
++					if (it->is_dirty() || it->get_protection() != utils::protection::no)
++					{
++						continue;
++					}
++					if (++prep_count > 1)
++					{
++						return false;
++					}
++					const auto confirmed = it->get_confirmed_range();
++					if (renderer && confirmed.valid() && renderer->get_tiled_memory_region(confirmed).tile != nullptr)
++					{
++						return false;
++					}
++					prep_sec = &(*it);
++				}
++				if (prep_count != 1 || !prep_sec)
+ 				{
+ 					return false;
+ 				}
++				const u64 rop_ts_now = renderer ? renderer->ROP_sync_timestamp : umax;
++				if (!prep_sec->get_gpu_copy_source(req_range, src, rop_ts_now))
++				{
++					if (!prep_sec->can_prepare_gpu_copy_source(req_range, req_addr, data_size, dst_offset, rop_ts_now))
++					{
++						return false;
++					}
++					prep_sec->prepare_gpu_copy_source(cmd, rop_ts_now);
++					if (!prep_sec->get_gpu_copy_source(req_range, src, rop_ts_now))
++					{
++						return false;
++					}
++				}
+ 			}
+ 		}
+ 		if (sec_count != 1 || !src.download || !src.fence)
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+index 53fe834..c49d66f 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+@@ -120,12 +120,16 @@ namespace mtl
+ 			u32 height = 0;
+ 			bool swap = false;
+ 		};
+-		bool get_gpu_copy_source(const utils::address_range32& req_range, gpu_copy_source& out) const
++		bool get_gpu_copy_source(const utils::address_range32& req_range, gpu_copy_source& out, u64 rop_sync_ts = 0) const
+ 		{
+ 			if (!synchronized || flushed || m_converted || !m_download || !m_fence || m_mode != readback_mode::copy)
+ 			{
+ 				return false;
+ 			}
++			if (get_memory_read_flags() == rsx::memory_read_flags::flush_always && rop_sync_ts > sync_timestamp)
++			{
++				return false;
++			}
+ 			const auto confirmed = get_confirmed_range();
+ 			if (!confirmed.valid() || !req_range.inside(confirmed) || rsx_pitch != real_pitch || !flush_exclusions.empty())
+ 			{
+@@ -145,6 +149,8 @@ namespace mtl
+ 			out.swap = pack_unpack_swap_bytes;
+ 			return true;
+ 		}
++		bool can_prepare_gpu_copy_source(const utils::address_range32& req_range, u32 req_addr, u32 data_size, u64 dst_offset, u64 rop_sync_ts) const;
++		void prepare_gpu_copy_source(command_context& cmd, u64 rop_sync_ts);
+ 
+ 		// GPU -> host-visible buffer (VK copy_texture / dma_transfer)
+ 		void copy_texture(command_context& cmd, bool miss);
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+index c21af67..b0351f4 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+@@ -98,7 +98,7 @@ namespace
+ 		a.device = "Apple A17 Pro GPU";
+ 		a.system = "Version 26.1 (Build 23B85)";
+ 		check(a.version == archive_format_version, "the identity carries the archive format version");
+-		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=11\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
++		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=12\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
+ 			"sidecar text: one field per line");
+ 
+ 		const std::string base = archive_base_name(a);
+@@ -552,8 +552,8 @@ namespace
+ 			"\tr0 = hdr_color;\n"
+ 			"}\n", true, false) == (1u << 1),
+ 			"condition-code writes rc0/hc0 do not fail-close to 0xF");
+-		// Archive format version bumped for Core 1009.
+-		check(archive_format_version == 11, "archive format version bumped to 11 for Core 1009");
++		// Archive format version bumped for Core 1012.
++		check(archive_format_version == 12, "archive format version bumped to 12 for Core 1012");
+ 	}
+ }
+ 
