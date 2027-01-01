@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "8d53a50996e3bbf236394208df97c477ab277c10",
-  "run": 53122043097,
-  "job": 164499305521,
+  "source": "08e2905e3e5b951530dc40b0430f0cc3ece88f64",
+  "run": 53133225660,
+  "job": 164534212409,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18395645429,
-  "name": "MeloNX-engine-8d53a50996e3bbf236394208df97c477ab277c10",
-  "bytes": 105942176,
-  "sha256": "89fc4f7f1883df7718b5752fd343b8afac4efee4f9878f00c3969e9d251d0a75",
-  "expiresAt": "2027-04-01T09:53:58Z",
+  "artifact": 18400165033,
+  "name": "MeloNX-engine-08e2905e3e5b951530dc40b0430f0cc3ece88f64",
+  "bytes": 105940235,
+  "sha256": "2b3f874b9e939e1adb2f4a88b4def5a1c900aae9ec2c14edb4f11fb34abf1014",
+  "expiresAt": "2027-04-01T11:39:26Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "d99375a91e290268a509445bd68d86bb02392142785f4fb94e54e69b29cee941",
-      "bytes": 43271184
+      "sha256": "d6e0fc558a8167315dedddac975ce3541d640ed4621dc829f33f8f12cff7d63e",
+      "bytes": 43271192
     },
     "iossimulator-arm64": {
-      "sha256": "08a3cf934677034417a1c3000824ac26ba0a153a5d24e2a12ba46b4109b921bb",
-      "bytes": 43541656
+      "sha256": "3091955ce10eb9e930c31750bbe87826a512392f75b96459edcb9c89742e1f66",
+      "bytes": 43541672
     }
   },
   "identities": {
-    "ios-arm64": "e85a471524efbe25848bc2d9c6d6234988692ba34a12f0c3e3702761061fdec8",
-    "iossimulator-arm64": "aba1f15b3aed82ca519a2cae78d38ccfada4052ce7efa7b1152dd10c6c92b3a8"
+    "ios-arm64": "3a4c3cffa59ede7c15912540d8d316f9a3014e9e1c8ff6fada18c4afd7e55a22",
+    "iossimulator-arm64": "db7d13c285c2f798c56daf133b5bb8443c6c8896b1622531b65af8ef630ee8cf"
   },
-  "contractSha256": "277fde96cddd894c2eaf6a77f1c91ba7579a4b8945ab247862e3d6316ca35c82",
-  "resultSha256": "caa632fac0b59434d399c25c3cf47302810928d7e693169ac95452c52afc7eea",
-  "packagedFingerprint": "0889893fc703367e48e4c22af90ecdd4a528b631feec210523d1bcaebbe064d1",
+  "contractSha256": "1a6ea11375e030dd50519835f0bec102d09c20cbe5aeb61b88212bcd0345528e",
+  "resultSha256": "19bdd28f44c772312dc7a47b9370d1b2abbcd27a13f2ee8ccdacfc3289f3e021",
+  "packagedFingerprint": "f9547ea911caa0075aad5b9a0e0351379649ac2905c96bf09f89bf872b70f580",
   "replaces": {
-    "source": "3bdebc0d211ac2f76bf3c309e13d3244b7b61c6c",
-    "run": 53106962121,
-    "artifact": 18388058776,
-    "packagedFingerprint": "a6397ed8d690efc8d950b4d0da6979667ffe39feaf399917f6658995f4b9d83b",
-    "reason": "Segment 107 post-analysis lot on SSBU 01006A800016E000 Magicant (IPA 1007 3bdebc0d211a, Async Shaders ON, Kazuya vs Lucina + Poke Balls + Assist Trophies, th=1 Fair / P-core med 1.61 GHz / pc=11% [pc=0% in steady state, non-comparable raw to Nominal], active median 51.3-52.5 FPS, p10 39.2-40.2 [+17.7 vs Seg 106], p90 59.9, >50 ms 1.6%, >100 ms 0.4-0.5%, fp_max 2399-2402 MiB, av_min 18%, vm_decomp 80/s, 0 fullBlocking GC, 0 memoryWarning, 0 crash, 0 visual defect across 4 stutter MP4s and 3 contact sheets [66 tiles / 130.5 s]). Anti-stagnation audit of last 2 lots (c89511a65+bbcafe510+3bdebc0d2 and fbd36e74b..3389485ad): ALL wins confirmed, 0 reverts needed (held 274->126 [-54%], hby.p/s/f = 0/0/0, m4SlotW 3/35.5->0/0.0, GFW 40.6s->4.85s [-88%], skip[2] -68%, skip[5] -51%, cQ 6.4-19.3/f, cI 17.5-19.7/f 99.92% exact-range, rQ 31.8-43.5/f). Dominant proven P0 bottleneck: ~10 s RenderThread blocking shader-compile stalls + 4397 ms (90.6%) GFW cascade + combat freezes (#8 1791.8 ms, #12 1191.8 ms, #13 441.7 ms, #14 300.0 ms, #16 333.4 ms) from 126 held draws (hby=0/82/0/0/44: 82 OffscreenUncleared + 44 BoundedFirstFrame) plus DemandCompile XPC contention during RenderThread HasSyncCompile. Four isolated commits + contract sync: (1) 36591ee31 (MetalFormatTable.cs, MetalShaderProgram.cs, MetalTexture.cs, MetalPipeline.cs) honors alpha-less color channel masks (R11G11B10Float/R*/RG*), memoryless full clears, fullscreen/DRS/post-FX opaque overwrites (>=128x72, guarded by SpirvFragmentMayDiscard), static CPU backdrop copies, and adds lastU=... diagnostic; (2) 042e08daa (MetalShaderProgram.cs) pauses non-critical DemandCompile dequeues while RenderThread holds HasSyncCompile (stopping MTLCompilerService XPC saturation during 25-39 shader bursts) while letting urgent compute & parallel VS/FS stage-help tasks run at QOS_CLASS_USER_INTERACTIVE (eliminating p47->p37 XPC priority inversion); (3) 8c6df0efa (MetalPipeline.cs) resolves graphics PSO before BeginRenderPassInternal when !_renderPassActive (zero empty render passes/m4BarRenQ on async skip[5], zero TBDR double-pass on SSBU holds, and unblocks FlushPendingGpuWorkBeforeBlockingCompile on Hogwarts memoryless RTs); (4) aee8229c1 (MetalPipeline.cs) tries fast archive lookup & flushes pending GPU work before useBoundedHold waits (>=2 ms) and caps gameplay _frameCriticalHoldBudgetMs 16.0->4.0 ms (keeping 80.0 ms pre-gameplay); (5) 8d53a5099 syncs dma-core-contract.json (277fde96..., 609/609 checks, pure LF). Preserves Hogwarts Legacy 1024 MiB TXM arena & 2-worker DemandCompile, SSBU 512 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, Metal 4 barriers untouched (0 barrier risk), and 94 C-ABI exports. Verified CI runs 53122043067 (MeloNX Metal RHI checks, success incl. macOS GPU probe Phases 0-4, iOS/sim archives, .NET 10) and 53122043097 (MeloNX embedded engine, success in 13m57s, job 164499305521, build-smoke, 2/2 sim, 2/2 backing release, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "8d53a50996e3bbf236394208df97c477ab277c10",
+    "run": 53122043097,
+    "artifact": 18395645429,
+    "packagedFingerprint": "0889893fc703367e48e4c22af90ecdd4a528b631feec210523d1bcaebbe064d1",
+    "reason": "Segment 108 post-analysis lot on SSBU 01006A800016E000 Peach's Castle (IPA 1008 8d53a50996e3, Async Shaders ON, Ike vs Greninja + Poke Balls + Assist Trophies + Smash Ball + POW + Banzai Bill + Bewear, th=0 Nominal, P-core med 1.72-1.83 GHz / pc=33-40% CLPC under load, active median 57.3-57.5 FPS [beats Golden Baseline IPA 991 57.2 FPS with Async Shaders ON], % >= 90% target jumped 40.0%->66.0%, p90 60.1-60.2, >50 ms 1.2-1.4%, >100 ms 0.6-0.7%, fp_max 2362-2372 MiB, av_min 21%, 0 fullBlocking GC in gameplay, 0 memoryWarning, 0 crash, 0 visual defect across all 3 full MP4s [145.4 s], 3rd consecutive Async ON IPA with 0 defects). Audit of Segment 107 lot (36591ee31+042e08daa+8c6df0efa+aee8229c1): 100% massive wins confirmed, 0 reverts (NoteGuestFlushWaits collapsed 4854 ms->954.1 ms total [-80% vs Seg 107, -97.6% vs Seg 106; reads 21.4 ms = -99%], skip[5] 1143->412 [-64%], BoundedFirstFrame hby.b 44->24 [-45%], m4SlotW 0/0.0, DemandCompile 0 ms CPU during RenderThread HasSyncCompile freeze #19, steady-state combat 57-60.2 FPS flat green at 10.8-11.5 us/DrawIndexed and 50-57 bar/f). Dominant proven P0 bottleneck (~15 000 ms RenderThread stalls + 16/16 combat freezes 187-1792 ms, including #22 241.7 ms & #23 187.5 ms on warm StageDiskCache hits): lastU= proved 10/10 combat summaries hit OffscreenUncleared (hby.u = 137/161 = 85%) on SSBU's 1920x1080 Rgb10A2Unorm (f14) + Depth main 3D SceneColor framebuffer (c1d1m15b1dt1dw0/1). Root cause in MetalPipeline.ClearRenderTargetDepthStencil: !partialStencilMask blocked NoteAsyncFullClear whenever depthMask == true paired with a partial stencil mask (stencilMask 0x01..0xFE, proven on SSBU via 871 helper clears/5 s), even though 100% of depth was cleared across the full target and stencilMask == 0 already marked depth cleared. Surgical fix (94fb9aff7 + 08e2905e3): (1) MetalPipeline.cs computes clearsWholeDepth from depthMask && hasDepth && fullScissor/drsDepthRect/memoryless-loadClear without !partialStencilMask (matching Vulkan adapt_async_regenerated_targets and stencilMask == 0), unlocking async compilation on regenerated depth-cleared 3D scene passes while keeping all uncleared/small/square/non-2D/fullscreen targets strictly held; (2) MetalTexture.cs + MetalPipeline.cs add zero-hot-path-cost clear-frame delta & rejection-reason attribution (cd=c/d r=c/d) inside lastU= for instant verification if any OffscreenUncleared remains. Preserves Hogwarts Legacy 1024 MiB TXM arena & 2-worker DemandCompile, SSBU 512 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, Metal 4 barriers untouched (0 barrier risk), and 94 C-ABI exports. Verified CI runs 53131847042 (MeloNX Metal RHI checks, success incl. macOS GPU probe Phases 0-4, iOS/sim archives, .NET 10) and 53133225660 (MeloNX embedded engine, success in 14m33s, job 164534212409, build-smoke, 2/2 sim, 2/2 backing release, 2/2 perfDiag; 609/609 contract checks, pure LF). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
