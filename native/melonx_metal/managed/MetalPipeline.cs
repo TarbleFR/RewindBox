@@ -2689,31 +2689,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     }
                 }
             }
-            if (!_renderPassActive)
-            {
-                BeginRenderPassInternal(allowAttachmentless: true);
-                if (!_renderPassActive)
-                {
-                    _currentPassHadSkippedDraw = true;
-                    _skipDrawRpOpen++;
-                    return;
-                }
-            }
-
-            RbxMetalDrawSubmit submit = default;
-            uint submitFlags = RbxMetalDrawFlags.DoDraw | (isIndexed ? RbxMetalDrawFlags.Indexed : 0u);
+            bool needPso = _stateDirty || !_renderPassActive;
             MetalProgram.GraphicsPipelineKey psoKey = default;
             ulong pso = 0;
-            bool submittedPso = false;
-            bool submittedVbs = false;
-            bool submittedDs = false;
-            bool submittedRaster = false;
-            bool submittedBlendCol = false;
-            bool submittedViewports = false;
-            bool submittedScissors = false;
-            int vbBindCount = 0;
 
-            if (_stateDirty)
+            // Resolve the graphics PSO BEFORE opening a Metal render pass so async-skipped first
+            // draws never open empty passes / burn m4BarRenQ barriers, and blocking compiles flush
+            // pending GPU work before BeginRenderPassInternal (including on memoryless RTs).
+            if (needPso)
             {
                 if (exactPsoOverride != 0)
                 {
@@ -2786,9 +2769,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                                 {
                                     RecordAsyncHeld(heldReason, count);
                                 }
+                                bool wasRenderPassActive = _renderPassActive;
                                 bool flushedBeforePso = attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
                                 pso = _program.GetOrCreateGraphicsPipeline(in desc, in psoKey);
-                                if (flushedBeforePso)
+                                if (flushedBeforePso && wasRenderPassActive)
                                 {
                                     if (pso == 0)
                                     {
@@ -2810,6 +2794,32 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     _skipDrawNoPso++;
                     return;
                 }
+            }
+
+            if (!_renderPassActive)
+            {
+                BeginRenderPassInternal(allowAttachmentless: true);
+                if (!_renderPassActive)
+                {
+                    _currentPassHadSkippedDraw = true;
+                    _skipDrawRpOpen++;
+                    return;
+                }
+            }
+
+            RbxMetalDrawSubmit submit = default;
+            uint submitFlags = RbxMetalDrawFlags.DoDraw | (isIndexed ? RbxMetalDrawFlags.Indexed : 0u);
+            bool submittedPso = false;
+            bool submittedVbs = false;
+            bool submittedDs = false;
+            bool submittedRaster = false;
+            bool submittedBlendCol = false;
+            bool submittedViewports = false;
+            bool submittedScissors = false;
+            int vbBindCount = 0;
+
+            if (needPso)
+            {
                 submit.Pipeline = pso;
                 submitFlags |= RbxMetalDrawFlags.SetPso;
                 submittedPso = true;
@@ -3228,21 +3238,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     }
                 }
             }
-            if (!_renderPassActive)
-            {
-                BeginRenderPassInternal(allowAttachmentless: true);
-                if (!_renderPassActive)
-                {
-                    _currentPassHadSkippedDraw = true;
-                    _skipDrawRpOpen++;
-                    return false;
-                }
-            }
+            bool needPso = _stateDirty || !_renderPassActive;
+            MetalProgram.GraphicsPipelineKey key = default;
+            ulong pso = 0;
 
-            if (_stateDirty)
+            if (needPso)
             {
-                MetalProgram.GraphicsPipelineKey key;
-                ulong pso;
                 if (exactPsoOverride != 0)
                 {
                     key = exactKeyOverride;
@@ -3312,9 +3313,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                                 {
                                     RecordAsyncHeld(heldReason);
                                 }
+                                bool wasRenderPassActive = _renderPassActive;
                                 bool flushedBeforePso = attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
                                 pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
-                                if (flushedBeforePso)
+                                if (flushedBeforePso && wasRenderPassActive)
                                 {
                                     if (pso == 0)
                                     {
@@ -3336,7 +3338,21 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     _skipDrawNoPso++;
                     return false;
                 }
+            }
 
+            if (!_renderPassActive)
+            {
+                BeginRenderPassInternal(allowAttachmentless: true);
+                if (!_renderPassActive)
+                {
+                    _currentPassHadSkippedDraw = true;
+                    _skipDrawRpOpen++;
+                    return false;
+                }
+            }
+
+            if (needPso)
+            {
                 int setSt = MetalRhiNative.CmdSetRenderPipeline(_device, pso);
                 if (setSt != (int)RbxMetalStatus.Ok)
                 {
