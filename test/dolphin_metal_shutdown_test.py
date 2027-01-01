@@ -707,6 +707,14 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertNotIn('old_tmi.texgentype != new_tmi.texgentype', patch_src)
         self.assertIn('for (u32 ver = 1; ver <= 9; ++ver)', modern)
         self.assertIn('if (ver == 8)', modern)
+        # Segment 99 GPU fix #1: independent FS/CS Metal 4 hazard tables (cap 256) + completed-tick pruning
+        self.assertIn('static constexpr size_t kM4HazardTableCap = 256;', patch_src)
+        self.assertIn('M4TexWriteFsHazard m_m4_tex_writes_fs[kM4HazardTableCap]{};', patch_src)
+        self.assertIn('M4TexStageHazard m_m4_tex_writes_cs[kM4HazardTableCap]{};', patch_src)
+        self.assertIn('void Metal::StateTracker::StampAndPruneMetal4Hazards(u64 committed_tick)', patch_src)
+        self.assertIn('m_m4_prev_frame_upload_war_tick <= done_tick', patch_src)
+        self.assertNotIn('m_m4_tex_write_count', patch_src)
+        self.assertNotIn('m_m4_tex_read_count', patch_src)
 
 
 if __name__ == '__main__':
