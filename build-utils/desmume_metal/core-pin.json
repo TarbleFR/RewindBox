@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 53130519319,
-  "job": 164525757221,
+  "run": 53144641929,
+  "job": 164569935805,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18398845214,
-  "name": "DesmumeMetalCore-72e15de80992f2703d0a783ec81abb5b44fcbe3b",
-  "bytes": 1848483,
-  "sha256": "74c1e27a5c7524c8bcf5cc7da39f8e676adaac97bb5f96747d39ce6ef0ff0a56",
-  "expiresAt": "2027-01-15T11:18:11Z",
+  "artifact": 18403414552,
+  "name": "DesmumeMetalCore-f97f2e60e9d40b6805afba0dd03be0c45694790e",
+  "bytes": 1850744,
+  "sha256": "c338bb7a0af0d5caadec9708504224e258a65e96c749c3e9b4d660ebdba3a6d4",
+  "expiresAt": "2027-01-15T13:28:47Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "8adbb2fbe53bf7fa91b060f29f340c78b39f46787da8d9155c7e7472ed453a81",
-      "bytes": 5265432
+      "sha256": "d6b3e255bad1a3ed124f8780e5e850ac0bdb0cd6e7b6ac1fd63b49c484eebae7",
+      "bytes": 5265664
     }
   },
   "metallib": {
-    "sha256": "a5e7ae8870dcc50cdf9fdf241f0106dbccaa7c1c13bda0b1af7668480516bc2b",
-    "bytes": 748383
+    "sha256": "042195d00711a718e5db2b53ce18f1a4038bbb564d27d01d43e6da555c1fd2ff",
+    "bytes": 748687
   },
-  "packagedFingerprint": "611b97c3c17feb30e87591ee0a043af24ae1494a4197f4dc6c5f86a6a230686d",
+  "packagedFingerprint": "2675047b8efb1eb0661f66643d303be49db51897fcda9f77859a0ee04e7e3293",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 53118124677,
-    "artifact": 18393760333,
-    "packagedFingerprint": "5a2c365d3ed5d1fc807e39df4587c8b99390720e95320e0d9cc641684e16a59b",
-    "reason": "Fix actor classification refScale collapse (sv1 black halo regression), add off-screen-feet hero seed, align dynamic shadows opposite player movement in DQM Joker and Suikoden exploration, and append (experimental) to pause menu preset in 12 locales"
+    "run": 53130519319,
+    "artifact": 18398845214,
+    "packagedFingerprint": "611b97c3c17feb30e87591ee0a043af24ae1494a4197f4dc6c5f86a6a230686d",
+    "reason": "Prevent scenery props (railings, barrels, consoles, crates, doors) from leaking into actor dynamic lighting, MXAO, and cast shadows in DQM Joker while preserving character/monster shadows"
   }
 }
