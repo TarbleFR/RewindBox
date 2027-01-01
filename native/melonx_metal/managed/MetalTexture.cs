@@ -21,6 +21,8 @@ internal sealed class MetalTextureAsyncState
     private bool _asyncPassPrevious;
     private ulong _asyncClearFrame;
     private bool _asyncClearPrevious;
+    private bool _isPipelinedRegenerated;
+    private ulong _clearConsumedFrame;
     private ulong _lastRejectedClearFrame;
     private uint _lastRejectedClearCode;
     private int _inBindlessArray;
@@ -36,9 +38,21 @@ internal sealed class MetalTextureAsyncState
     internal void MarkInBindlessArray() => Volatile.Write(ref _inBindlessArray, 1);
     internal void NoteCpuFullUpload() => Volatile.Write(ref _hasCpuFullUpload, 1);
 
-    internal void NoteAsyncPass(ulong frame)
+    internal void NoteClearConsumed(ulong frame)
+    {
+        if (_clearConsumedFrame == 0)
+        {
+            _clearConsumedFrame = frame;
+        }
+    }
+
+    internal void NoteAsyncPass(ulong frame, bool markClearConsumed = true)
     {
         Volatile.Write(ref _hasCpuFullUpload, 0);
+        if (markClearConsumed && _clearConsumedFrame == 0)
+        {
+            _clearConsumedFrame = frame;
+        }
         if (_asyncPassFrame != frame)
         {
             _asyncPassPrevious = _asyncPassFrame != 0 && _asyncPassFrame + 1 == frame;
@@ -49,9 +63,15 @@ internal sealed class MetalTextureAsyncState
     internal void NoteAsyncFullClear(ulong frame)
     {
         Volatile.Write(ref _hasCpuFullUpload, 0);
+        _clearConsumedFrame = 0;
         if (_asyncClearFrame != frame)
         {
-            _asyncClearPrevious = _asyncClearFrame != 0 && _asyncClearFrame + 1 == frame;
+            bool consecutive = _asyncClearFrame != 0 && _asyncClearFrame + 1 == frame;
+            _asyncClearPrevious = consecutive;
+            if (consecutive)
+            {
+                _isPipelinedRegenerated = true;
+            }
             _asyncClearFrame = frame;
         }
     }
@@ -77,10 +97,23 @@ internal sealed class MetalTextureAsyncState
     internal bool AsyncClearedEveryFramePipelined(ulong frame)
     {
         // Double-buffered engines (e.g. SSBU) clear Frame N+1's offscreen scene color/depth right
-        // before Window.Present(Frame N) increments AsyncFrame, leaving _asyncClearFrame == frame - 1.
-        // Requiring two consecutive frame clears (_asyncClearPrevious) guarantees one-shot caches,
-        // periodic bakes, and paused frames stay strictly held.
-        return frame > 1 && _asyncClearFrame + 1 == frame && _asyncClearPrevious;
+        // before Window.Present(Frame N) increments AsyncFrame, leaving _asyncClearFrame == frame - 1
+        // (or frame - 2 when two queued presents drain back-to-back before the next 3D draw pass).
+        // Requiring both proven consecutive per-frame clearing (_isPipelinedRegenerated) AND that
+        // no prior frame's draw pass has consumed this clear (_clearConsumedFrame == 0 || == frame)
+        // guarantees one-shot caches, periodic bakes, and paused/uncleared frames stay strictly held
+        // while surviving 1-frame Final Smash cut-ins and queued double-presents without freezes.
+        if (frame <= 1 || _asyncClearFrame == 0 || frame <= _asyncClearFrame)
+        {
+            return false;
+        }
+        ulong delta = frame - _asyncClearFrame;
+        if (delta > 2ul)
+        {
+            return false;
+        }
+        return (_asyncClearPrevious || _isPipelinedRegenerated) &&
+               (_clearConsumedFrame == 0 || _clearConsumedFrame == frame);
     }
 
     internal uint GetClearFrameDelta(ulong frame)

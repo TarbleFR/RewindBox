@@ -336,19 +336,28 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private void CompleteCurrentPassAsyncState()
     {
-        if (_currentPassHadDraw && !_currentPassHadSkippedDraw)
+        if (_currentPassHadDraw)
         {
+            ulong asyncFrame = _renderer.AsyncFrame;
             for (int i = 0; i < MaxColorTargets; i++)
             {
                 MetalTexture rt = _colorTargets[i];
                 if (rt != null && rt.NativeHandle != 0)
                 {
-                    rt.AsyncState.MarkRenderPassComplete();
+                    rt.AsyncState.NoteClearConsumed(asyncFrame);
+                    if (!_currentPassHadSkippedDraw)
+                    {
+                        rt.AsyncState.MarkRenderPassComplete();
+                    }
                 }
             }
             if (_depthStencilTarget != null && _depthStencilTarget.NativeHandle != 0)
             {
-                _depthStencilTarget.AsyncState.MarkRenderPassComplete();
+                _depthStencilTarget.AsyncState.NoteClearConsumed(asyncFrame);
+                if (!_currentPassHadSkippedDraw)
+                {
+                    _depthStencilTarget.AsyncState.MarkRenderPassComplete();
+                }
             }
         }
         _currentPassHadDraw = false;
@@ -955,7 +964,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 NotifyCommandBufferCommitted();
             }
         }
-        BeginRenderPassInternal(allowAttachmentless: false);
+        BeginRenderPassInternal(allowAttachmentless: false, isClearOnlyPass: true);
         if (_renderPassActive)
         {
             bool urgentFlush = Interlocked.Exchange(ref _urgentFlushOnPassEnd, 0) != 0;
@@ -1390,7 +1399,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
     }
 
-    private void BeginRenderPassInternal(bool allowAttachmentless = false)
+    private void BeginRenderPassInternal(bool allowAttachmentless = false, bool isClearOnlyPass = false)
     {
         uint colorClearMask = _pendingColorClearMask;
         bool clearDepth = _pendingDepthClear;
@@ -1516,19 +1525,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _scissorsDirty = true;
             _blendColorDirty = true;
             ulong asyncFrame = _renderer.AsyncFrame;
+            bool markClearConsumed = !isClearOnlyPass;
             for (int i = 0; i <= lastColor; i++)
             {
                 MetalTexture rt = _colorTargets[i];
                 if (rt != null && rt.NativeHandle != 0)
                 {
                     TrackActiveTexture(rt.NativeHandle);
-                    rt.AsyncState.NoteAsyncPass(asyncFrame);
+                    rt.AsyncState.NoteAsyncPass(asyncFrame, markClearConsumed);
                 }
             }
             if (_depthStencilTarget != null && _depthStencilTarget.NativeHandle != 0)
             {
                 TrackActiveTexture(_depthStencilTarget.NativeHandle);
-                _depthStencilTarget.AsyncState.NoteAsyncPass(asyncFrame);
+                _depthStencilTarget.AsyncState.NoteAsyncPass(asyncFrame, markClearConsumed);
             }
         }
     }
