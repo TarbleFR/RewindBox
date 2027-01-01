@@ -348,6 +348,28 @@ abstract final class HinokiInternalBridge {
     );
   }
 
+  static Future<HinokiInstallResult> installZrif({
+    required String zrif,
+    required String storageRoot,
+    required String vitaRoot,
+    required String cacheRoot,
+  }) async {
+    _ensureHandler();
+    final map = await _channel.invokeMapMethod<String, dynamic>(
+      'installZrif',
+      {
+        'zrif': zrif,
+        'storageRoot': storageRoot,
+        'vitaRoot': vitaRoot,
+        'cacheRoot': cacheRoot,
+      },
+    );
+    return HinokiInstallResult(
+      ok: map?['ok'] == true,
+      message: map?['message']?.toString() ?? '',
+    );
+  }
+
   static Future<Map<String, dynamic>> launch({
     required String titleId,
     required String storageRoot,

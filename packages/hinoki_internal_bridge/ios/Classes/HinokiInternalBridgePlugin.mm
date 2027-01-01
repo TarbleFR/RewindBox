@@ -959,6 +959,34 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
     return;
   }
 
+  if ([method isEqualToString:@"installZrif"]) {
+    NSDictionary* avail = [self availabilityDict];
+    if (![avail[@"state"] isEqualToString:@"ready"]) {
+      result(@{@"ok" : @NO, @"message" : @"HinokiCore is not available"});
+      return;
+    }
+    NSString* zrif = [args[@"zrif"] isKindOfClass:NSString.class] ? args[@"zrif"] : @"";
+    dispatch_async(self.sessionQueue, ^{
+      NSString* err = nil;
+      if (![self ensurePreparedWithArgs:args transaction:gHinokiTransaction.load() error:&err] ||
+          !self.api->install_zrif) {
+        HinokiDiagLog([NSString stringWithFormat:@"installZrif prepare failed: %@", err ?: @"prepare failed"]);
+        dispatch_async(dispatch_get_main_queue(), ^{
+          result(@{@"ok" : @NO, @"message" : err ?: @"prepare failed"});
+        });
+        return;
+      }
+      char msg[512] = {0};
+      int ok = self.api->install_zrif(zrif.UTF8String, msg, sizeof(msg));
+      NSString* nsMsg = msg[0] ? [NSString stringWithUTF8String:msg] : @"";
+      HinokiDiagLog([NSString stringWithFormat:@"installZrif done ok=%d msg=%@", ok, nsMsg]);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        result(@{@"ok" : @(ok != 0), @"message" : nsMsg});
+      });
+    });
+    return;
+  }
+
   if ([method isEqualToString:@"takePreviousLaunchJournal"]) {
     NSString* storage = args[@"storageRoot"] ?: @"";
     NSString* path = [storage stringByAppendingPathComponent:@"launch-journal.txt"];

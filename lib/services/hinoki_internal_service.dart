@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' show Locale, PlatformDispatcher;
 
 import 'package:file_picker/file_picker.dart';
@@ -32,6 +33,32 @@ class HinokiLaunchOutcome {
   final String? detail;
 }
 
+class HinokiPkgLicenseRequest {
+  const HinokiPkgLicenseRequest({
+    required this.fileName,
+    required this.titleId,
+    required this.contentId,
+    required this.kind,
+  });
+
+  final String fileName;
+  final String titleId;
+  final String contentId;
+  final String kind;
+
+  String get displayId => contentId.isNotEmpty ? contentId : titleId;
+}
+
+class HinokiPkgLicenseResolution {
+  const HinokiPkgLicenseResolution.zrif(this.zrif) : importedFromFiles = false;
+  const HinokiPkgLicenseResolution.importedFiles()
+    : zrif = '',
+      importedFromFiles = true;
+
+  final String zrif;
+  final bool importedFromFiles;
+}
+
 /// Storage, import, library sync, and launch for the embedded Hinoki (PS Vita)
 /// engine. Files-visible layout:
 /// - `Documents/Hinoki/Games`: `.psvita` stubs synced from installed titles
@@ -45,6 +72,137 @@ abstract final class HinokiInternalService {
   static const String systemFolder = 'vita';
   static const String sessionExecutable = 'ios_hinoki_internal';
   static const String vitaminDumpErrorCode = 'vitaminDumpUnsupported';
+  static const String licenseRequiredPrefix = 'LICENSE_REQUIRED:';
+  static const String licensesInstalledPrefix = 'LICENSES_INSTALLED:';
+
+  static const Set<String> _licenseExtensions = <String>{
+    '.zrif',
+    '.rif',
+    '.bin',
+    '.txt',
+    '.tsv',
+  };
+
+  static const Set<String> _licensePickerExtensions = <String>{
+    ..._licenseExtensions,
+    '.zip',
+  };
+
+  static const Set<String> _gamePickerExtensions = <String>{
+    '.vpk',
+    '.pkg',
+    '.zip',
+    ..._licenseExtensions,
+  };
+
+  static int? parseLicensesInstalledCount(String message) {
+    if (!message.startsWith(licensesInstalledPrefix)) return null;
+    return int.tryParse(message.substring(licensesInstalledPrefix.length).trim());
+  }
+
+  static HinokiPkgLicenseRequest? parseLicenseRequired(
+    String message,
+    String fileName,
+  ) {
+    if (!message.startsWith(licenseRequiredPrefix)) return null;
+    final parts = message.substring(licenseRequiredPrefix.length).split('|');
+    return HinokiPkgLicenseRequest(
+      fileName: fileName,
+      titleId: parts.isNotEmpty ? parts[0].trim() : '',
+      contentId: parts.length > 1 ? parts[1].trim() : '',
+      kind: parts.length > 2 ? parts[2].trim() : '',
+    );
+  }
+
+  /// Reads the tiny header and optional `param.sfo` of a `.pkg` without
+  /// loading the payload into memory, returning an install priority:
+  /// `2` = base game, `3` = update/patch (`gp`), `4` = DLC, `5` = theme/other.
+  static Future<int> _pkgOrderRank(String pkgPath) async {
+    RandomAccessFile? raf;
+    try {
+      final file = File(pkgPath);
+      final length = await file.length();
+      if (length < 0x80) return 5;
+      raf = await file.open();
+      final header = await raf.read(0x80);
+      if (header.length < 0x80) return 5;
+      final hdr = ByteData.sublistView(header);
+      if (hdr.getUint32(0, Endian.big) != 0x7F504B47) return 5;
+      var infoOffset = hdr.getUint32(8, Endian.big);
+      final infoCount = hdr.getUint32(12, Endian.big).clamp(0, 64);
+      var contentType = 0;
+      var sfoOffset = 0;
+      var sfoSize = 0;
+      for (var i = 0; i < infoCount; i++) {
+        if (infoOffset + 16 > length) break;
+        await raf.setPosition(infoOffset);
+        final block = await raf.read(16);
+        if (block.length < 16) break;
+        final bd = ByteData.sublistView(block);
+        final type = bd.getUint32(0, Endian.big);
+        final size = bd.getUint32(4, Endian.big);
+        if (type == 2) {
+          contentType = bd.getUint32(8, Endian.big);
+        } else if (type == 14) {
+          sfoOffset = bd.getUint32(8, Endian.big);
+          sfoSize = bd.getUint32(12, Endian.big);
+        }
+        infoOffset += 8 + size;
+      }
+      if (contentType == 0x16) return 4; // DLC
+      if (contentType == 0x1F) return 5; // Theme
+      if (contentType != 0x15) return 5;
+      if (sfoSize > 20 && sfoSize < 256 * 1024 && sfoOffset + sfoSize <= length) {
+        await raf.setPosition(sfoOffset);
+        final sfo = await raf.read(sfoSize);
+        if (_sfoCategoryIsPatch(sfo)) return 3; // Update
+      }
+      return 2; // Base game
+    } catch (_) {
+      return 5;
+    } finally {
+      await raf?.close();
+    }
+  }
+
+  static bool _sfoCategoryIsPatch(Uint8List sfo) {
+    if (sfo.length < 20) return false;
+    final bd = ByteData.sublistView(sfo);
+    if (bd.getUint32(0, Endian.big) != 0x00505346) return false;
+    final keyTableOffset = bd.getUint32(8, Endian.little);
+    final dataTableOffset = bd.getUint32(12, Endian.little);
+    final entryCount = bd.getUint32(16, Endian.little).clamp(0, 256);
+    for (var i = 0; i < entryCount; i++) {
+      final entryOff = 20 + i * 16;
+      if (entryOff + 16 > sfo.length) break;
+      final keyOff = keyTableOffset + bd.getUint16(entryOff, Endian.little);
+      final dataLen = bd.getUint32(entryOff + 4, Endian.little);
+      final dataOff = dataTableOffset + bd.getUint32(entryOff + 12, Endian.little);
+      if (keyOff >= sfo.length || dataOff >= sfo.length) continue;
+      var keyEnd = keyOff;
+      while (keyEnd < sfo.length && sfo[keyEnd] != 0) {
+        keyEnd++;
+      }
+      final key = String.fromCharCodes(sfo.sublist(keyOff, keyEnd));
+      if (key == 'CATEGORY') {
+        final end = (dataOff + dataLen).clamp(dataOff, sfo.length);
+        final val = String.fromCharCodes(sfo.sublist(dataOff, end))
+            .replaceAll('\x00', '')
+            .trim()
+            .toLowerCase();
+        return val.startsWith('gp');
+      }
+    }
+    return false;
+  }
+
+  static Future<int> _importRankForPath(String filePath) async {
+    final ext = path.extension(filePath).toLowerCase();
+    if (_licenseExtensions.contains(ext)) return 0;
+    if (ext == '.zip') return 1;
+    if (ext == '.pkg') return _pkgOrderRank(filePath);
+    return 5;
+  }
 
   /// Maps a single [locale] to Sony's PS Vita `SceSystemParamLang` integer
   /// (`vita3k/util/include/util/system.h`), or `null` when PS Vita does not
@@ -424,13 +582,25 @@ abstract final class HinokiInternalService {
         return lastResult;
       });
 
-  static Future<List<HinokiInstallResult>?> importGames({String zrif = ''}) =>
+  /// Registers one or more pasted zRIF license keys (or a pasted TSV snippet).
+  static Future<HinokiInstallResult> installZrif(String zrif) async {
+    await ensureLayout();
+    return HinokiInternalBridge.installZrif(
+      zrif: zrif,
+      storageRoot: (await engineDirectory()).path,
+      vitaRoot: (await vitaDirectory()).path,
+      cacheRoot: (await cacheDirectory()).path,
+    );
+  }
+
+  /// Imports PS Vita license keys from individual files (`.zrif`, `.tsv`,
+  /// `work.bin`, `.rif`, `.txt`) or from a `.zip` folder archive.
+  static Future<List<HinokiInstallResult>?> importLicenses() =>
       StorageImportActivity.run(() async {
         await ensureLayout();
         final picked = await FilePicker.pickFiles(
           allowMultiple: true,
-          type: FileType.custom,
-          allowedExtensions: const <String>['vpk', 'pkg', 'zip'],
+          type: FileType.any,
           withData: false,
           lockParentWindow: true,
         );
@@ -444,40 +614,148 @@ abstract final class HinokiInternalService {
           if (sourcePath == null) continue;
           final file = File(sourcePath);
           final expectedLength = await file.exists() ? await file.length() : -1;
-          final lowerPath = sourcePath.toLowerCase();
-          if ((lowerPath.endsWith('.vpk') || lowerPath.endsWith('.zip')) &&
-              await VitaVitaminDetector.isVitaminArchive(sourcePath)) {
-            _log.w('Blocked Vitamin PS Vita dump on import: $sourcePath');
+          final ext = path.extension(sourcePath).toLowerCase();
+          try {
+            if (!_licensePickerExtensions.contains(ext)) {
+              results.add(
+                HinokiInstallResult(
+                  ok: false,
+                  message: 'UNSUPPORTED_FILE:${path.basename(sourcePath)}',
+                ),
+              );
+              continue;
+            }
+            if (ext == '.zip' &&
+                await VitaVitaminDetector.isVitaminArchive(sourcePath)) {
+              _log.w('Blocked Vitamin PS Vita dump on license import: $sourcePath');
+              results.add(
+                const HinokiInstallResult(
+                  ok: false,
+                  message: vitaminDumpErrorCode,
+                ),
+              );
+              continue;
+            }
+            final res = await HinokiInternalBridge.installContent(
+              path: sourcePath,
+              storageRoot: storageRoot,
+              vitaRoot: vitaRoot,
+              cacheRoot: cacheRoot,
+            );
+            results.add(res);
+          } finally {
             if (expectedLength >= 0) {
               await StoragePickerCopies.discardAfterVerifiedImport(
                 sourcePath,
                 expectedLength: expectedLength,
               );
             }
-            results.add(
-              const HinokiInstallResult(
-                ok: false,
-                message: vitaminDumpErrorCode,
-              ),
-            );
-            continue;
-          }
-          final res = await HinokiInternalBridge.installContent(
-            path: sourcePath,
-            zrif: zrif,
-            storageRoot: storageRoot,
-            vitaRoot: vitaRoot,
-            cacheRoot: cacheRoot,
-          );
-          results.add(res);
-          if (res.ok && expectedLength >= 0) {
-            await StoragePickerCopies.discardAfterVerifiedImport(
-              sourcePath,
-              expectedLength: expectedLength,
-            );
           }
         }
-        if (results.any((r) => r.ok)) await syncInstalledTitles();
+        return results;
+      });
+
+  static Future<List<HinokiInstallResult>?> importGames({
+    String zrif = '',
+    Future<HinokiPkgLicenseResolution?> Function(HinokiPkgLicenseRequest request)?
+        onPkgLicenseNeeded,
+  }) =>
+      StorageImportActivity.run(() async {
+        await ensureLayout();
+        final picked = await FilePicker.pickFiles(
+          allowMultiple: true,
+          type: FileType.any,
+          withData: false,
+          lockParentWindow: true,
+        );
+        if (picked == null) return null;
+
+        final entries = <({String path, int rank, int index})>[];
+        for (var i = 0; i < picked.files.length; i++) {
+          final p = picked.files[i].path;
+          if (p == null) continue;
+          entries.add((path: p, rank: await _importRankForPath(p), index: i));
+        }
+        entries.sort((a, b) {
+          final cmp = a.rank.compareTo(b.rank);
+          return cmp != 0 ? cmp : a.index.compareTo(b.index);
+        });
+
+        final results = <HinokiInstallResult>[];
+        var anyAppContentOk = false;
+        final storageRoot = (await engineDirectory()).path;
+        final vitaRoot = (await vitaDirectory()).path;
+        final cacheRoot = (await cacheDirectory()).path;
+
+        for (final entry in entries) {
+          final sourcePath = entry.path;
+          final file = File(sourcePath);
+          final expectedLength = await file.exists() ? await file.length() : -1;
+          final ext = path.extension(sourcePath).toLowerCase();
+          try {
+            if (!_gamePickerExtensions.contains(ext)) {
+              results.add(
+                HinokiInstallResult(
+                  ok: false,
+                  message: 'UNSUPPORTED_FILE:${path.basename(sourcePath)}',
+                ),
+              );
+              continue;
+            }
+            if ((ext == '.vpk' || ext == '.zip') &&
+                await VitaVitaminDetector.isVitaminArchive(sourcePath)) {
+              _log.w('Blocked Vitamin PS Vita dump on import: $sourcePath');
+              results.add(
+                const HinokiInstallResult(
+                  ok: false,
+                  message: vitaminDumpErrorCode,
+                ),
+              );
+              continue;
+            }
+            var res = await HinokiInternalBridge.installContent(
+              path: sourcePath,
+              zrif: zrif,
+              storageRoot: storageRoot,
+              vitaRoot: vitaRoot,
+              cacheRoot: cacheRoot,
+            );
+
+            if (!res.ok && onPkgLicenseNeeded != null) {
+              var attempts = 0;
+              while (!res.ok && attempts < 2) {
+                final req = parseLicenseRequired(
+                  res.message,
+                  path.basename(sourcePath),
+                );
+                if (req == null) break;
+                final resolution = await onPkgLicenseNeeded(req);
+                if (resolution == null) break;
+                attempts++;
+                res = await HinokiInternalBridge.installContent(
+                  path: sourcePath,
+                  zrif: resolution.zrif,
+                  storageRoot: storageRoot,
+                  vitaRoot: vitaRoot,
+                  cacheRoot: cacheRoot,
+                );
+              }
+            }
+
+            results.add(res);
+            if (res.ok && parseLicensesInstalledCount(res.message) == null) {
+              anyAppContentOk = true;
+            }
+          } finally {
+            if (expectedLength >= 0) {
+              await StoragePickerCopies.discardAfterVerifiedImport(
+                sourcePath,
+                expectedLength: expectedLength,
+              );
+            }
+          }
+        }
+        if (anyAppContentOk) await syncInstalledTitles();
         return results;
       });
 

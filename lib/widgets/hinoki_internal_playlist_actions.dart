@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
+import 'package:hinoki_internal_bridge/hinoki_internal_bridge.dart';
 
 import '../l10n/hinoki_locale.dart';
 import '../screens/hinoki/hinoki_settings_screen.dart';
@@ -39,6 +40,214 @@ class _HinokiInternalPlaylistActionsState
     );
   }
 
+  String _formatFailureReason(String raw) {
+    if (raw.startsWith('UNSUPPORTED_FILE:')) {
+      return _tf('unsupportedFile', {
+        'file': raw.substring('UNSUPPORTED_FILE:'.length),
+      });
+    }
+    if (raw.startsWith(HinokiInternalService.licenseRequiredPrefix)) {
+      return _t('pkgLicenseTitle');
+    }
+    return raw;
+  }
+
+  Future<void> _showVitaminBlockedDialog() async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(_t('vitaminDumpTitle')),
+        content: Text(_t('vitaminDumpUnsupported')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(_t('ok')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<String?> _promptPasteZrif() async {
+    if (!mounted) return null;
+    final controller = TextEditingController();
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(_t('importLicensePaste')),
+          content: TextField(
+            controller: controller,
+            minLines: 2,
+            maxLines: 5,
+            autofocus: true,
+            decoration: InputDecoration(
+              hintText: _t('pasteZrifHint'),
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(_t('cancel')),
+            ),
+            TextButton(
+              onPressed: () =>
+                  Navigator.of(dialogContext).pop(controller.text.trim()),
+              child: Text(_t('installAction')),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      controller.dispose();
+    }
+  }
+
+  Future<HinokiPkgLicenseResolution?> _promptLicenseForPkg(
+    HinokiPkgLicenseRequest req,
+  ) async {
+    if (!mounted) return null;
+    final controller = TextEditingController();
+    try {
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(_t('pkgLicenseTitle')),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _tf('pkgLicensePrompt', {
+                    'file': req.fileName,
+                    'id': req.displayId.isNotEmpty ? req.displayId : 'PS Vita',
+                  }),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: controller,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: InputDecoration(
+                    hintText: _t('pasteZrifHint'),
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('skip'),
+              child: Text(_t('skipAction')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('files'),
+              child: Text(_t('importLicenseFiles')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('zrif'),
+              child: Text(_t('installAction')),
+            ),
+          ],
+        ),
+      );
+      if (choice == 'zrif') {
+        final key = controller.text.trim();
+        if (key.isEmpty) return null;
+        return HinokiPkgLicenseResolution.zrif(key);
+      }
+      if (choice == 'files') {
+        final licResults = await HinokiInternalService.importLicenses();
+        if (licResults != null && licResults.any((r) => r.ok)) {
+          return const HinokiPkgLicenseResolution.importedFiles();
+        }
+      }
+      return null;
+    } finally {
+      controller.dispose();
+    }
+  }
+
+  Future<void> _handleLicenseImportFlow() async {
+    if (!mounted) return;
+    final mode = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(_t('importLicenseTitle')),
+        content: Text(_t('importLicenseBody')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(_t('cancel')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop('paste'),
+            child: Text(_t('importLicensePaste')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop('files'),
+            child: Text(_t('importLicenseFiles')),
+          ),
+        ],
+      ),
+    );
+    if (mode == 'files') {
+      final results = await HinokiInternalService.importLicenses();
+      if (results != null && results.isNotEmpty) {
+        await _reportImportResults(results, refreshLibrary: false);
+      }
+    } else if (mode == 'paste') {
+      final pasted = await _promptPasteZrif();
+      if (pasted != null && pasted.isNotEmpty) {
+        final res = await HinokiInternalService.installZrif(pasted);
+        await _reportImportResults(<HinokiInstallResult>[res], refreshLibrary: false);
+      }
+    }
+  }
+
+  Future<void> _reportImportResults(
+    List<HinokiInstallResult> results, {
+    required bool refreshLibrary,
+  }) async {
+    var contentCount = 0;
+    var licenseCount = 0;
+    for (final r in results) {
+      if (!r.ok) continue;
+      final lic = HinokiInternalService.parseLicensesInstalledCount(r.message);
+      if (lic != null) {
+        licenseCount += lic;
+      } else {
+        contentCount++;
+      }
+    }
+    if (refreshLibrary && contentCount > 0) {
+      await widget.onLibraryChanged();
+    }
+    final hasVitamin = results.any(
+      (r) => !r.ok && r.message == HinokiInternalService.vitaminDumpErrorCode,
+    );
+    if (contentCount > 0 && licenseCount > 0) {
+      _notice(
+        '${_tf('imported', {'count': contentCount})} '
+        '${_tf('licensesImported', {'count': licenseCount})}',
+        duration: const Duration(seconds: 5),
+      );
+    } else if (contentCount > 0) {
+      _notice(_tf('imported', {'count': contentCount}));
+    } else if (licenseCount > 0) {
+      _notice(_tf('licensesImported', {'count': licenseCount}));
+    } else if (!hasVitamin) {
+      _notice(_tf('failed', {'reason': _formatFailureReason(results.first.message)}));
+    }
+    if (hasVitamin) {
+      await _showVitaminBlockedDialog();
+    }
+  }
+
   Future<void> _selected(String action) async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -60,34 +269,14 @@ class _HinokiInternalPlaylistActionsState
           }
         }
       } else if (action == 'games') {
-        final results = await HinokiInternalService.importGames();
+        final results = await HinokiInternalService.importGames(
+          onPkgLicenseNeeded: _promptLicenseForPkg,
+        );
         if (results != null && results.isNotEmpty) {
-          final okCount = results.where((r) => r.ok).length;
-          if (okCount > 0) await widget.onLibraryChanged();
-          final hasVitamin = results.any(
-            (r) => !r.ok && r.message == HinokiInternalService.vitaminDumpErrorCode,
-          );
-          if (okCount > 0) {
-            _notice(_tf('imported', {'count': okCount}));
-          } else if (!hasVitamin) {
-            _notice(_tf('failed', {'reason': results.first.message}));
-          }
-          if (hasVitamin && mounted) {
-            await showDialog<void>(
-              context: context,
-              builder: (dialogContext) => AlertDialog(
-                title: Text(_t('vitaminDumpTitle')),
-                content: Text(_t('vitaminDumpUnsupported')),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.of(dialogContext).pop(),
-                    child: Text(_t('ok')),
-                  ),
-                ],
-              ),
-            );
-          }
+          await _reportImportResults(results, refreshLibrary: true);
         }
+      } else if (action == 'license') {
+        await _handleLicenseImportFlow();
       } else if (action == 'settings') {
         await HinokiSettingsScreen.open(context);
       }
@@ -137,6 +326,11 @@ class _HinokiInternalPlaylistActionsState
             key: const ValueKey('hinoki-import-games'),
             value: 'games',
             child: Text(_t('importGames')),
+          ),
+          PopupMenuItem(
+            key: const ValueKey('hinoki-import-license'),
+            value: 'license',
+            child: Text(_t('importLicense')),
           ),
           PopupMenuItem(
             key: const ValueKey('hinoki-global-settings'),

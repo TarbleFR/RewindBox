@@ -33,8 +33,10 @@
 #include <ime/types.h>
 #include <lang/state.h>
 #include <mem/functions.h>
+#include <miniz.h>
 #include <modules/module_parent.h>
 #include <packages/functions.h>
+#include <packages/license.h>
 #include <packages/pkg.h>
 #include <regmgr/functions.h>
 #include <renderer/functions.h>
@@ -67,10 +69,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -552,17 +557,568 @@ bool parse_bool(const std::string &v, bool fallback) {
     return fallback;
 }
 
+std::string strip_whitespace(std::string s) {
+    s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c) {
+        return std::isspace(c) != 0;
+    }), s.end());
+    return s;
+}
+
+bool is_zrif_base64_char(unsigned char c) {
+    return std::isalnum(c) != 0 || c == '+' || c == '/' || c == '=';
+}
+
+std::vector<std::string> extract_zrif_keys(const std::string &raw) {
+    std::vector<std::string> keys;
+    if (raw.empty())
+        return keys;
+
+    const std::string whole = strip_whitespace(raw);
+    if (whole.size() >= 32 && whole.size() <= 1024 && validate_zrif(whole)) {
+        keys.push_back(whole);
+        return keys;
+    }
+
+    std::unordered_set<std::string> seen;
+    auto try_candidate = [&](const std::string &cand) {
+        if (cand.size() < 32 || cand.size() > 1024)
+            return;
+        if (!seen.count(cand) && validate_zrif(cand)) {
+            seen.insert(cand);
+            keys.push_back(cand);
+        }
+    };
+
+    const size_t n = raw.size();
+    size_t i = 0;
+    while (i < n) {
+        while (i < n && !is_zrif_base64_char(static_cast<unsigned char>(raw[i])))
+            ++i;
+        const size_t start = i;
+        while (i < n && is_zrif_base64_char(static_cast<unsigned char>(raw[i])))
+            ++i;
+        const size_t len = i - start;
+        if (len < 32)
+            continue;
+        std::string token = raw.substr(start, len);
+        const size_t before = keys.size();
+        try_candidate(token);
+        if (keys.size() == before) {
+            // Handle "KEY=KO5if..." assignments where '=' appears before the key.
+            const size_t eq = token.find('=');
+            if (eq != std::string::npos && eq + 32 <= token.size()) {
+                try_candidate(token.substr(eq + 1));
+            }
+        }
+    }
+    return keys;
+}
+
 std::string read_zrif_sidecar(const fs::path &pkg_path) {
     fs::path zrif_path = pkg_path;
     zrif_path.replace_extension(".zrif");
-    std::ifstream in(zrif_path);
+    std::ifstream in(zrif_path, std::ios::binary);
     if (!in)
         return {};
-    std::string line;
-    std::getline(in, line);
-    while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' '))
-        line.pop_back();
-    return line;
+    std::string content((std::istreambuf_iterator<char>(in)),
+                        std::istreambuf_iterator<char>());
+    const auto keys = extract_zrif_keys(content);
+    return keys.empty() ? std::string() : keys.front();
+}
+
+bool is_valid_binary_license_file(const fs::path &license_path) {
+    std::error_code ec;
+    const auto size = fs::file_size(license_path, ec);
+    if (ec || (size != sizeof(SceNpDrmLicense) && size != 1024))
+        return false;
+    std::ifstream in(license_path, std::ios::binary);
+    if (!in)
+        return false;
+    SceNpDrmLicense lic{};
+    if (!in.read(reinterpret_cast<char *>(&lic), sizeof(lic)))
+        return false;
+    const size_t cid_len = strnlen(lic.content_id, sizeof(lic.content_id));
+    if (cid_len < 16 || cid_len >= sizeof(lic.content_id))
+        return false;
+    for (size_t i = 0; i < cid_len; ++i) {
+        const unsigned char c = static_cast<unsigned char>(lic.content_id[i]);
+        if (!(std::isalnum(c) || c == '-' || c == '_'))
+            return false;
+    }
+    return true;
+}
+
+bool install_binary_license_file(EmuEnvState &emuenv, const fs::path &license_path,
+                                 std::string &title_id_out) {
+    if (!is_valid_binary_license_file(license_path))
+        return false;
+    emuenv.license_title_id.clear();
+    emuenv.license_content_id.clear();
+    if (!copy_license(emuenv, license_path) || emuenv.license_title_id.empty())
+        return false;
+    title_id_out = emuenv.license_title_id;
+    return true;
+}
+
+int install_zrif_text(EmuEnvState &emuenv, const std::string &text,
+                      std::string &last_title_id) {
+    const auto keys = extract_zrif_keys(text);
+    int installed = 0;
+    for (const auto &key : keys) {
+        emuenv.license_title_id.clear();
+        emuenv.license_content_id.clear();
+        if (create_license(emuenv, key) && !emuenv.license_title_id.empty()) {
+            ++installed;
+            last_title_id = emuenv.license_title_id;
+            LOG_INFO("Installed PS Vita zRIF license: {} ({})",
+                     emuenv.license_title_id, emuenv.license_content_id);
+        }
+    }
+    return installed;
+}
+
+fs::path license_tsv_dir(const EmuEnvState &emuenv) {
+    const fs::path base = !g_storage_root.empty()
+        ? fs::path(g_storage_root)
+        : emuenv.config_path;
+    return base / "licenses";
+}
+
+std::string sanitize_tsv_filename(const std::string &raw_name) {
+    std::string stem = fs::path(raw_name).stem().string();
+    std::string clean;
+    clean.reserve(stem.size());
+    for (unsigned char c : stem) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.') {
+            clean.push_back(static_cast<char>(c));
+        } else if (c == ' ') {
+            clean.push_back('_');
+        }
+    }
+    while (!clean.empty() && (clean.front() == '.' || clean.front() == '_'))
+        clean.erase(clean.begin());
+    if (clean.empty())
+        clean = "catalog";
+    if (clean.size() > 80)
+        clean.resize(80);
+    return clean + ".tsv";
+}
+
+std::string trim_tsv_cell(std::string cell) {
+    size_t s = 0;
+    while (s < cell.size() && std::isspace(static_cast<unsigned char>(cell[s])))
+        ++s;
+    size_t e = cell.size();
+    while (e > s && std::isspace(static_cast<unsigned char>(cell[e - 1])))
+        --e;
+    if (e - s >= 2 && ((cell[s] == '"' && cell[e - 1] == '"') ||
+                       (cell[s] == '\'' && cell[e - 1] == '\''))) {
+        ++s;
+        --e;
+    }
+    return cell.substr(s, e - s);
+}
+
+int count_valid_tsv_zrifs(const std::string &text) {
+    int count = 0;
+    size_t pos = 0;
+    const size_t n = text.size();
+    while (pos < n) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos)
+            nl = n;
+        const size_t line_len = nl - pos;
+        if (line_len > 32 && text.find('\t', pos) < nl) {
+            size_t col_start = pos;
+            while (col_start < nl) {
+                size_t tab = text.find('\t', col_start);
+                if (tab == std::string::npos || tab > nl)
+                    tab = nl;
+                const size_t col_len = tab - col_start;
+                if (col_len >= 32 && col_len <= 1024) {
+                    const std::string cell = trim_tsv_cell(text.substr(col_start, col_len));
+                    if (cell.size() >= 32 && cell.size() <= 1024 &&
+                        cell.find("://") == std::string::npos &&
+                        validate_zrif(cell)) {
+                        ++count;
+                        break;
+                    }
+                }
+                col_start = (tab < nl) ? (tab + 1) : nl;
+            }
+        }
+        pos = (nl < n) ? (nl + 1) : n;
+    }
+    return count;
+}
+
+int store_license_tsv(const EmuEnvState &emuenv, const std::string &text,
+                      const std::string &source_name) {
+    const int valid_entries = count_valid_tsv_zrifs(text);
+    if (valid_entries <= 0)
+        return 0;
+    const fs::path dir = license_tsv_dir(emuenv);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec)
+        return 0;
+    const fs::path dest = dir / sanitize_tsv_filename(source_name);
+    std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+    if (!out || !out.write(text.data(), static_cast<std::streamsize>(text.size())))
+        return 0;
+    LOG_INFO("Indexed PS Vita license TSV '{}' ({} valid zRIF entries)",
+             dest.string(), valid_entries);
+    return valid_entries;
+}
+
+std::string find_zrif_in_tsv_store(const EmuEnvState &emuenv,
+                                   const std::string &title_id,
+                                   const std::string &content_id,
+                                   const std::string &kind) {
+    if (content_id.empty() && title_id.empty())
+        return {};
+    const fs::path dir = license_tsv_dir(emuenv);
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec))
+        return {};
+
+    const std::string want_cid = to_lower(content_id);
+    const std::string want_tid = to_lower(title_id);
+    const bool allow_title_fallback = (kind == "game" || kind == "update") && !want_tid.empty();
+    std::string fallback_zrif;
+
+    for (const auto &entry : fs::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file(ec))
+            continue;
+        if (to_lower(entry.path().extension().string()) != ".tsv")
+            continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        if (!in)
+            continue;
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.size() < 32 || line.find('\t') == std::string::npos)
+                continue;
+            bool cid_match = false;
+            bool tid_match = false;
+            std::vector<std::string> cells;
+            size_t col_start = 0;
+            while (col_start <= line.size()) {
+                size_t tab = line.find('\t', col_start);
+                if (tab == std::string::npos)
+                    tab = line.size();
+                std::string cell = trim_tsv_cell(line.substr(col_start, tab - col_start));
+                const std::string lower_cell = to_lower(cell);
+                if (!want_cid.empty() && lower_cell == want_cid)
+                    cid_match = true;
+                else if (allow_title_fallback && lower_cell == want_tid)
+                    tid_match = true;
+                if (cell.size() >= 32 && cell.size() <= 1024 &&
+                    cell.find("://") == std::string::npos) {
+                    cells.push_back(std::move(cell));
+                }
+                if (tab == line.size())
+                    break;
+                col_start = tab + 1;
+            }
+            if (!cid_match && !tid_match)
+                continue;
+            for (const auto &cand : cells) {
+                if (validate_zrif(cand)) {
+                    if (cid_match) {
+                        LOG_INFO("Resolved zRIF for {} ({}) from TSV '{}'",
+                                 title_id, content_id, entry.path().filename().string());
+                        return cand;
+                    }
+                    if (fallback_zrif.empty()) {
+                        fallback_zrif = cand;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if (!fallback_zrif.empty()) {
+        LOG_INFO("Resolved fallback title zRIF for {} from TSV store", title_id);
+    }
+    return fallback_zrif;
+}
+
+bool is_text_license_ext(const std::string &ext) {
+    return ext == ".zrif" || ext == ".txt" || ext == ".tsv";
+}
+
+bool is_binary_license_ext(const std::string &ext) {
+    return ext == ".rif" || ext == ".bin";
+}
+
+int install_licenses_from_zip(EmuEnvState &emuenv, const fs::path &zip_path,
+                              bool &has_vita_dump, bool &has_pkgs) {
+    has_vita_dump = false;
+    has_pkgs = false;
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_file(&zip, zip_path.string().c_str(), 0))
+        return 0;
+
+    const mz_uint count = mz_zip_reader_get_num_files(&zip);
+    for (mz_uint i = 0; i < count; ++i) {
+        if (mz_zip_reader_is_file_a_directory(&zip, i))
+            continue;
+        char name_buf[1024] = {};
+        mz_zip_reader_get_filename(&zip, i, name_buf, sizeof(name_buf));
+        std::string lower = to_lower(name_buf);
+        std::replace(lower.begin(), lower.end(), '\\', '/');
+        if (lower.rfind("__macosx/", 0) == 0 || lower.find("/__macosx/") != std::string::npos)
+            continue;
+        const size_t slash = lower.find_last_of('/');
+        const std::string base = (slash == std::string::npos) ? lower : lower.substr(slash + 1);
+        if (base.rfind("._", 0) == 0)
+            continue;
+        if (base == "eboot.bin" || lower.find("sce_sys/param.sfo") != std::string::npos)
+            has_vita_dump = true;
+        if (lower.size() >= 4 && lower.compare(lower.size() - 4, 4, ".pkg") == 0)
+            has_pkgs = true;
+    }
+
+    int installed = 0;
+    std::string last_title;
+    const fs::path temp_dir = emuenv.cache_path / "zip-license";
+    std::error_code ec;
+    bool created_temp = false;
+
+    for (mz_uint i = 0; i < count; ++i) {
+        if (mz_zip_reader_is_file_a_directory(&zip, i))
+            continue;
+        mz_zip_archive_file_stat st{};
+        if (!mz_zip_reader_file_stat(&zip, i, &st) || st.m_uncomp_size == 0)
+            continue;
+        std::string lower = to_lower(st.m_filename);
+        std::replace(lower.begin(), lower.end(), '\\', '/');
+        if (lower.rfind("__macosx/", 0) == 0 || lower.find("/__macosx/") != std::string::npos)
+            continue;
+        const size_t slash = lower.find_last_of('/');
+        const std::string base = (slash == std::string::npos) ? lower : lower.substr(slash + 1);
+        if (base.rfind("._", 0) == 0)
+            continue;
+        if (lower.find("sce_sys/package/") != std::string::npos)
+            continue;
+
+        const std::string ext = to_lower(fs::path(base).extension().string());
+        const bool want_text = (ext == ".zrif" && st.m_uncomp_size <= 2ULL * 1024ULL * 1024ULL) ||
+                               (!has_vita_dump && (ext == ".txt" || ext == ".tsv") &&
+                                st.m_uncomp_size <= 16ULL * 1024ULL * 1024ULL);
+        if (want_text) {
+            std::string text(static_cast<size_t>(st.m_uncomp_size), '\0');
+            if (mz_zip_reader_extract_to_mem(&zip, i, text.data(), text.size(), 0)) {
+                if (ext == ".tsv") {
+                    installed += store_license_tsv(emuenv, text, base);
+                } else {
+                    const int tsv_n = (text.find('\t') != std::string::npos)
+                        ? count_valid_tsv_zrifs(text)
+                        : 0;
+                    if (tsv_n >= 10) {
+                        installed += store_license_tsv(emuenv, text, base);
+                    } else {
+                        installed += install_zrif_text(emuenv, text, last_title);
+                    }
+                }
+            }
+            continue;
+        }
+        if (is_binary_license_ext(ext) &&
+            (st.m_uncomp_size == sizeof(SceNpDrmLicense) || st.m_uncomp_size == 1024)) {
+            if (!created_temp) {
+                fs::create_directories(temp_dir, ec);
+                created_temp = true;
+            }
+            const fs::path temp_file = temp_dir / "license.rif";
+            if (mz_zip_reader_extract_to_file(&zip, i, temp_file.string().c_str(), 0)) {
+                std::string tid;
+                if (install_binary_license_file(emuenv, temp_file, tid)) {
+                    ++installed;
+                    last_title = tid;
+                }
+                fs::remove(temp_file, ec);
+            }
+        }
+    }
+
+    mz_zip_reader_end(&zip);
+    if (created_temp)
+        fs::remove_all(temp_dir, ec);
+    return installed;
+}
+
+int pkg_install_rank(const fs::path &pkg_path) {
+    PkgInfo info;
+    if (!read_pkg_info(pkg_path, info))
+        return 3;
+    if (info.kind == "game")
+        return 0;
+    if (info.kind == "update")
+        return 1;
+    if (info.kind == "dlc")
+        return 2;
+    return 3;
+}
+
+bool install_single_pkg(EmuEnvState &emuenv, const fs::path &pkg_path,
+                        const fs::path &vita_root, const std::string &explicit_zrif,
+                        const std::function<void(float)> &report_float,
+                        std::string &out_msg) {
+    PkgInfo info;
+    const bool have_info = read_pkg_info(pkg_path, info);
+    std::error_code ec;
+    if (have_info && info.kind == "update" && !info.title_id.empty() &&
+        !fs::exists(vita_root / "ux0/app" / info.title_id, ec)) {
+        out_msg = fmt::format("Install the base game ({}) before its update", info.title_id);
+        LOG_ERROR("PKG update '{}' requires installed base game {}", pkg_path.string(), info.title_id);
+        return false;
+    }
+
+    std::string zrif_str;
+    if (!explicit_zrif.empty()) {
+        const int tsv_n = (explicit_zrif.find('\t') != std::string::npos)
+            ? count_valid_tsv_zrifs(explicit_zrif)
+            : 0;
+        if (tsv_n >= 10) {
+            store_license_tsv(emuenv, explicit_zrif, "pasted.tsv");
+        } else {
+            const auto keys = extract_zrif_keys(explicit_zrif);
+            if (keys.empty()) {
+                out_msg = "Invalid zRIF key (expected KO5i...)";
+                LOG_ERROR("Invalid explicit zRIF provided for '{}'", pkg_path.string());
+                return false;
+            }
+            if (keys.size() == 1) {
+                zrif_str = keys.front();
+            } else {
+                std::string last_tid;
+                install_zrif_text(emuenv, explicit_zrif, last_tid);
+            }
+        }
+    }
+    if (zrif_str.empty()) {
+        zrif_str = read_zrif_sidecar(pkg_path);
+        if (zrif_str.empty())
+            zrif_str = find_pkg_zrif(pkg_path, vita_root);
+        if (zrif_str.empty() && have_info)
+            zrif_str = find_zrif_in_tsv_store(emuenv, info.title_id, info.content_id, info.kind);
+        if (zrif_str.empty() && have_info &&
+            (info.kind == "update" || info.kind == "game")) {
+            zrif_str = find_title_zrif(vita_root, info.title_id, info.content_id);
+        }
+    }
+
+    if (zrif_str.empty() && (!have_info || info.kind != "theme")) {
+        out_msg = fmt::format("LICENSE_REQUIRED:{}|{}|{}",
+                              info.title_id, info.content_id, info.kind);
+        LOG_WARN("PKG '{}' requires license (title={} content={} kind={})",
+                 pkg_path.string(), info.title_id, info.content_id, info.kind);
+        return false;
+    }
+    if (!zrif_str.empty() && !validate_zrif(zrif_str)) {
+        out_msg = "Invalid zRIF key (expected KO5i...)";
+        LOG_ERROR("Invalid resolved zRIF for '{}'", pkg_path.string());
+        return false;
+    }
+
+    const bool ok = install_pkg(pkg_path, emuenv, zrif_str, report_float);
+    if (!ok) {
+        out_msg = "PKG install failed (check license/zRIF)";
+        LOG_ERROR("PKG install failed for '{}' (check license/zRIF)", pkg_path.string());
+        return false;
+    }
+    // pkg.cpp returns early before create_license() for DLC packages; persist
+    // the validated license so the installed title can authenticate the DLC.
+    if (have_info && info.kind == "dlc" && !zrif_str.empty()) {
+        create_license(emuenv, zrif_str);
+    }
+    out_msg = "Installed PKG";
+    return true;
+}
+
+int install_pkgs_from_zip(EmuEnvState &emuenv, const fs::path &zip_path,
+                          const fs::path &vita_root, const std::string &explicit_zrif,
+                          const std::function<void(float)> &report_float,
+                          int &failed_count, std::string &first_error) {
+    failed_count = 0;
+    first_error.clear();
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_file(&zip, zip_path.string().c_str(), 0))
+        return 0;
+
+    std::vector<mz_uint> entries;
+    const mz_uint count = mz_zip_reader_get_num_files(&zip);
+    for (mz_uint i = 0; i < count; ++i) {
+        if (mz_zip_reader_is_file_a_directory(&zip, i))
+            continue;
+        char name_buf[1024] = {};
+        mz_zip_reader_get_filename(&zip, i, name_buf, sizeof(name_buf));
+        std::string lower = to_lower(name_buf);
+        std::replace(lower.begin(), lower.end(), '\\', '/');
+        if (lower.rfind("__macosx/", 0) == 0 || lower.find("/__macosx/") != std::string::npos)
+            continue;
+        const size_t slash = lower.find_last_of('/');
+        const std::string base = (slash == std::string::npos) ? lower : lower.substr(slash + 1);
+        if (base.rfind("._", 0) == 0)
+            continue;
+        const std::string ext = to_lower(fs::path(base).extension().string());
+        if (ext == ".pkg" || ext == ".zrif")
+            entries.push_back(i);
+    }
+
+    const fs::path temp_dir = emuenv.cache_path / "zip-pkg";
+    std::error_code ec;
+    fs::remove_all(temp_dir, ec);
+    fs::create_directories(temp_dir, ec);
+
+    std::vector<fs::path> pkgs;
+    for (const mz_uint i : entries) {
+        char name_buf[1024] = {};
+        mz_zip_reader_get_filename(&zip, i, name_buf, sizeof(name_buf));
+        const fs::path base_name = fs::path(name_buf).filename();
+        if (base_name.empty() || base_name == "." || base_name == "..")
+            continue;
+        const fs::path out = temp_dir / base_name;
+        if (mz_zip_reader_extract_to_file(&zip, i, out.string().c_str(), 0) &&
+            to_lower(out.extension().string()) == ".pkg") {
+            pkgs.push_back(out);
+        }
+    }
+    mz_zip_reader_end(&zip);
+
+    std::stable_sort(pkgs.begin(), pkgs.end(), [](const fs::path &a, const fs::path &b) {
+        return pkg_install_rank(a) < pkg_install_rank(b);
+    });
+
+    if (!explicit_zrif.empty()) {
+        const int tsv_n = (explicit_zrif.find('\t') != std::string::npos)
+            ? count_valid_tsv_zrifs(explicit_zrif)
+            : 0;
+        if (tsv_n >= 10) {
+            store_license_tsv(emuenv, explicit_zrif, "pasted.tsv");
+        } else {
+            std::string last_tid;
+            install_zrif_text(emuenv, explicit_zrif, last_tid);
+        }
+    }
+
+    int installed = 0;
+    for (const auto &pkg : pkgs) {
+        std::string msg;
+        LOG_INFO("Installing PKG '{}' from ZIP '{}'", pkg.filename().string(), zip_path.filename().string());
+        const std::string pkg_zrif = (pkgs.size() == 1) ? explicit_zrif : std::string();
+        if (install_single_pkg(emuenv, pkg, vita_root, pkg_zrif, report_float, msg)) {
+            ++installed;
+        } else {
+            ++failed_count;
+            if (first_error.empty())
+                first_error = msg;
+        }
+    }
+    fs::remove_all(temp_dir, ec);
+    return installed;
 }
 
 void remove_stale_pref_path(const fs::path &config_dir) {
@@ -1384,9 +1940,105 @@ int api_install_content(const char *path, const char *zrif,
             copy_str(out_message, capacity, msg);
             return 1;
         }
+        if (is_text_license_ext(ext)) {
+            const auto file_size = fs::file_size(input, ec);
+            if (ec || file_size == 0 || file_size > 16ULL * 1024ULL * 1024ULL) {
+                LOG_ERROR("License text file invalid or too large: '{}'", input.string());
+                flush_vita_log();
+                copy_str(out_message, capacity, "License file is empty or too large");
+                return 0;
+            }
+            std::ifstream in(input, std::ios::binary);
+            std::string content((std::istreambuf_iterator<char>(in)),
+                                std::istreambuf_iterator<char>());
+            int n = 0;
+            if (ext == ".tsv") {
+                n = store_license_tsv(*g_emuenv, content, input.filename().string());
+            } else {
+                const int tsv_n = (content.find('\t') != std::string::npos)
+                    ? count_valid_tsv_zrifs(content)
+                    : 0;
+                if (tsv_n >= 10) {
+                    n = store_license_tsv(*g_emuenv, content, input.filename().string());
+                } else {
+                    std::string last_title;
+                    n = install_zrif_text(*g_emuenv, content, last_title);
+                }
+            }
+            flush_vita_log();
+            if (n <= 0) {
+                copy_str(out_message, capacity, "No valid zRIF key found in file");
+                return 0;
+            }
+            copy_str(out_message, capacity, fmt::format("LICENSES_INSTALLED:{}", n));
+            return 1;
+        }
+        if (is_binary_license_ext(ext)) {
+            std::string tid;
+            if (!install_binary_license_file(*g_emuenv, input, tid)) {
+                LOG_ERROR("Invalid binary license file: '{}'", input.string());
+                flush_vita_log();
+                copy_str(out_message, capacity, "Invalid license file (expected 512-byte work.bin or .rif)");
+                return 0;
+            }
+            LOG_INFO("Installed PS Vita binary license for {} from '{}'", tid, input.string());
+            flush_vita_log();
+            copy_str(out_message, capacity, "LICENSES_INSTALLED:1");
+            return 1;
+        }
         if (ext == ".vpk" || ext == ".zip") {
             LOG_INFO("Installing PS Vita archive: '{}'", input.string());
             flush_vita_log();
+            int licenses_installed = 0;
+            bool has_vita_dump = (ext == ".vpk");
+            bool has_pkgs = false;
+            if (ext == ".zip") {
+                licenses_installed = install_licenses_from_zip(
+                    *g_emuenv, input, has_vita_dump, has_pkgs);
+                if (licenses_installed > 0) {
+                    LOG_INFO("Installed {} license(s) from ZIP '{}'",
+                             licenses_installed, input.string());
+                }
+            }
+
+            int pkgs_installed = 0;
+            int pkgs_failed = 0;
+            std::string pkg_err;
+            if (ext == ".zip" && has_pkgs) {
+                const std::string explicit_zrif = (zrif && zrif[0]) ? std::string(zrif) : std::string();
+                pkgs_installed = install_pkgs_from_zip(
+                    *g_emuenv, input, vita_root, explicit_zrif, report_float,
+                    pkgs_failed, pkg_err);
+            }
+
+            // Pure license ZIP (e.g. folder of .zrif / work.bin / .rif / .tsv).
+            if (ext == ".zip" && licenses_installed > 0 && !has_vita_dump && !has_pkgs) {
+                flush_vita_log();
+                copy_str(out_message, capacity,
+                         fmt::format("LICENSES_INSTALLED:{}", licenses_installed));
+                return 1;
+            }
+
+            // Pure PKG ZIP (no NoNpDrm dump inside).
+            if (ext == ".zip" && has_pkgs && !has_vita_dump) {
+                if (pkgs_installed > 0) {
+                    app::scan_apps(*g_emuenv);
+                    LOG_INFO("Installed {} PKG(s) from ZIP '{}' (failed={})",
+                             pkgs_installed, input.string(), pkgs_failed);
+                    flush_vita_log();
+                    copy_str(out_message, capacity,
+                             fmt::format("Installed {} PKG(s)", pkgs_installed));
+                    return 1;
+                }
+                const std::string err = pkg_err.empty()
+                    ? "PKG install failed (check license/zRIF)"
+                    : pkg_err;
+                LOG_ERROR("ZIP PKG install failed for '{}': {}", input.string(), err);
+                flush_vita_log();
+                copy_str(out_message, capacity, err);
+                return 0;
+            }
+
             const auto reinstall = [](const std::string &, const std::string &) { return true; };
             const auto contents = install_archive(
                 *g_emuenv, input,
@@ -1397,8 +2049,8 @@ int api_install_content(const char *path, const char *zrif,
                 reinstall);
             const bool any_ok = std::any_of(contents.begin(), contents.end(),
                                             [](const auto &c) { return c.state; });
-            if (!any_ok) {
-                std::string err = "Archive install failed";
+            if (!any_ok && pkgs_installed == 0) {
+                std::string err = !pkg_err.empty() ? pkg_err : "Archive install failed";
                 for (const auto &c : contents) {
                     if (!c.error.empty()) {
                         err = c.error;
@@ -1419,20 +2071,18 @@ int api_install_content(const char *path, const char *zrif,
         if (ext == ".pkg") {
             LOG_INFO("Installing PS Vita PKG: '{}'", input.string());
             flush_vita_log();
-            std::string zrif_str = (zrif && zrif[0]) ? std::string(zrif) : read_zrif_sidecar(input);
-            if (zrif_str.empty())
-                zrif_str = find_pkg_zrif(input, vita_root);
-            const bool ok = install_pkg(input, *g_emuenv, zrif_str, report_float);
-            if (!ok) {
-                LOG_ERROR("PKG install failed for '{}' (check license/zRIF)", input.string());
+            const std::string explicit_zrif = (zrif && zrif[0]) ? std::string(zrif) : std::string();
+            std::string pkg_msg;
+            if (!install_single_pkg(*g_emuenv, input, vita_root, explicit_zrif,
+                                    report_float, pkg_msg)) {
                 flush_vita_log();
-                copy_str(out_message, capacity, "PKG install failed (check license/zRIF)");
+                copy_str(out_message, capacity, pkg_msg);
                 return 0;
             }
             app::scan_apps(*g_emuenv);
             LOG_INFO("Installed PKG: '{}'", input.string());
             flush_vita_log();
-            copy_str(out_message, capacity, "Installed PKG");
+            copy_str(out_message, capacity, pkg_msg);
             return 1;
         }
         if (is_dir) {
@@ -1464,8 +2114,37 @@ int api_install_zrif(const char *zrif, char *out_message, size_t capacity) {
         copy_str(out_message, capacity, "Invalid zRIF or core not prepared");
         return 0;
     }
-    copy_str(out_message, capacity, "zRIF registered for PKG installation");
-    return 1;
+    try {
+        const std::string raw(zrif);
+        int n = 0;
+        const int tsv_n = (raw.find('\t') != std::string::npos)
+            ? count_valid_tsv_zrifs(raw)
+            : 0;
+        if (tsv_n >= 10) {
+            n = store_license_tsv(*g_emuenv, raw, "pasted.tsv");
+        } else {
+            std::string last_title;
+            n = install_zrif_text(*g_emuenv, raw, last_title);
+        }
+        flush_vita_log();
+        if (n <= 0) {
+            LOG_ERROR("api_install_zrif: no valid zRIF key provided");
+            copy_str(out_message, capacity, "Invalid zRIF key (expected KO5i...)");
+            return 0;
+        }
+        copy_str(out_message, capacity, fmt::format("LICENSES_INSTALLED:{}", n));
+        return 1;
+    } catch (const std::exception &ex) {
+        LOG_ERROR("api_install_zrif error: {}", ex.what());
+        flush_vita_log();
+        copy_str(out_message, capacity, std::string("zRIF install error: ") + ex.what());
+        return 0;
+    } catch (...) {
+        LOG_ERROR("api_install_zrif error: unknown exception");
+        flush_vita_log();
+        copy_str(out_message, capacity, "zRIF install error: unknown exception");
+        return 0;
+    }
 }
 
 int api_installed_apps_json(char *out_json, size_t capacity) {
