@@ -20,6 +20,8 @@ internal sealed class MetalTextureAsyncState
     private ulong _asyncPassFrame;
     private bool _asyncPassPrevious;
     private ulong _asyncClearFrame;
+    private ulong _lastRejectedClearFrame;
+    private uint _lastRejectedClearCode;
     private int _inBindlessArray;
     private int _hasCpuFullUpload;
 
@@ -49,6 +51,12 @@ internal sealed class MetalTextureAsyncState
         _asyncClearFrame = frame;
     }
 
+    internal void NoteClearRejected(ulong frame, uint reasonCode)
+    {
+        _lastRejectedClearFrame = frame;
+        _lastRejectedClearCode = reasonCode;
+    }
+
     internal bool AsyncPassInPreviousFrame(ulong frame)
     {
         return _asyncPassFrame == frame
@@ -59,6 +67,25 @@ internal sealed class MetalTextureAsyncState
     internal bool AsyncClearedWholeIn(ulong frame)
     {
         return frame != 0 && _asyncClearFrame == frame;
+    }
+
+    internal uint GetClearFrameDelta(ulong frame)
+    {
+        if (_asyncClearFrame == 0) return 9u;
+        if (frame >= _asyncClearFrame)
+        {
+            ulong delta = frame - _asyncClearFrame;
+            return delta <= 7ul ? (uint)delta : 8u;
+        }
+        return 8u;
+    }
+
+    internal uint GetRecentClearRejectCode(ulong frame)
+    {
+        if (_lastRejectedClearFrame == 0) return 0u;
+        return frame >= _lastRejectedClearFrame && (frame - _lastRejectedClearFrame) <= 1ul
+            ? _lastRejectedClearCode
+            : 0u;
     }
 }
 

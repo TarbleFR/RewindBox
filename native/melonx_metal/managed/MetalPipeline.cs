@@ -233,6 +233,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private uint _lastUnclearH;
     private uint _lastUnclearFmt;
     private uint _lastUnclearMeta; // bits 0..3: colorCount, bit 4: hasDepth, bits 5..8: c0 mask, bit 9: c0 blend, bit 10: dTest, bit 11: dWrite, bits 12..15: clamped drawCount (0..15)
+    private uint _lastUnclearDiag; // bits 0..3: c0 clear delta, bits 4..7: depth clear delta, bits 8..11: c0 clear reject code, bits 12..15: depth clear reject code
     private long _drawSubmitSequence;
     private bool _currentPassHadDraw;
     private bool _currentPassHadSkippedDraw;
@@ -278,6 +279,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         uint dTestBit = _depthTest.TestEnable ? 1u : 0u;
         uint dWriteBit = _depthTest.WriteEnable ? 1u : 0u;
         uint clampedCount = Math.Min(15u, drawCount);
+        ulong frame = _renderer.AsyncFrame;
+        uint cDelta = firstRt != null ? firstRt.AsyncState.GetClearFrameDelta(frame) : 15u;
+        uint dDelta = hasDepth ? _depthStencilTarget.AsyncState.GetClearFrameDelta(frame) : 15u;
+        uint cRej = firstRt != null ? firstRt.AsyncState.GetRecentClearRejectCode(frame) : 0u;
+        uint dRej = hasDepth ? _depthStencilTarget.AsyncState.GetRecentClearRejectCode(frame) : 0u;
         Volatile.Write(ref _lastUnclearW, rep?.NativeWidth ?? 0u);
         Volatile.Write(ref _lastUnclearH, rep?.NativeHeight ?? 0u);
         Volatile.Write(ref _lastUnclearFmt, rep != null ? (uint)rep.Format : 0u);
@@ -290,6 +296,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             (dTestBit << 10) |
             (dWriteBit << 11) |
             (clampedCount << 12));
+        Volatile.Write(
+            ref _lastUnclearDiag,
+            (cDelta & 0xFu) |
+            ((dDelta & 0xFu) << 4) |
+            ((cRej & 0xFu) << 8) |
+            ((dRej & 0xFu) << 12));
     }
 
     internal string FormatDrawSkipSummary()
@@ -314,8 +326,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             uint uh = Volatile.Read(ref _lastUnclearH);
             uint uf = Volatile.Read(ref _lastUnclearFmt);
             uint um = Volatile.Read(ref _lastUnclearMeta);
+            uint ud = Volatile.Read(ref _lastUnclearDiag);
             return FormattableString.Invariant(
-                $"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b} held={h} hby={hp}/{hu}/{hs}/{hf}/{hb} lastU={uw}x{uh}:f{uf}:c{um & 0xFu}d{(um >> 4) & 1u}m{(um >> 5) & 0xFu}b{(um >> 9) & 1u}dt{(um >> 10) & 1u}dw{(um >> 11) & 1u}v{(um >> 12) & 0xFu}");
+                $"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b} held={h} hby={hp}/{hu}/{hs}/{hf}/{hb} lastU={uw}x{uh}:f{uf}:c{um & 0xFu}d{(um >> 4) & 1u}m{(um >> 5) & 0xFu}b{(um >> 9) & 1u}dt{(um >> 10) & 1u}dw{(um >> 11) & 1u}v{(um >> 12) & 0xFu}:cd{ud & 0xFu}/{(ud >> 4) & 0xFu}r{(ud >> 8) & 0xFu}/{(ud >> 12) & 0xFu}");
         }
         return FormattableString.Invariant($"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b} held={h} hby={hp}/{hu}/{hs}/{hf}/{hb}");
     }
@@ -1166,6 +1179,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 rt.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
             }
+            else
+            {
+                uint rej = !fullMask ? 1u : ((targetLayer != 0u || layers < maxLayers) ? 3u : 2u);
+                rt.AsyncState.NoteClearRejected(_renderer.AsyncFrame, rej);
+            }
             return;
         }
 
@@ -1185,6 +1203,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 rt.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
             }
+            else
+            {
+                uint rej = !fullMask ? 1u : ((targetLayer != 0u || layers < maxLayers) ? 3u : 2u);
+                rt.AsyncState.NoteClearRejected(_renderer.AsyncFrame, rej);
+            }
             return;
         }
 
@@ -1198,6 +1221,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (clearsWholeSurface)
         {
             rt.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
+        }
+        else
+        {
+            uint rej = !fullMask ? 1u : ((targetLayer != 0u || layers < maxLayers) ? 3u : 2u);
+            rt.AsyncState.NoteClearRejected(_renderer.AsyncFrame, rej);
         }
     }
 
@@ -1220,6 +1248,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         uint targetLayer = (uint)Math.Max(0, layer);
         int layers = Math.Clamp(layerCount, 1, Math.Max(1, maxLayers - (int)targetLayer));
 
+        bool hasDepth = _depthStencilTarget.Format is RbxMetalPixelFormat.D16Unorm or RbxMetalPixelFormat.D32Float
+            or RbxMetalPixelFormat.D24UnormS8 or RbxMetalPixelFormat.D32FloatS8;
         bool hasStencil = _depthStencilTarget.Format is RbxMetalPixelFormat.S8Uint
             or RbxMetalPixelFormat.D24UnormS8 or RbxMetalPixelFormat.D32FloatS8;
         uint sMask8 = (uint)stencilMask & 0xFFu;
@@ -1228,7 +1258,23 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                            _scissors[0].Y == 0u &&
                            _scissors[0].Width >= _depthStencilTarget.NativeWidth &&
                            _scissors[0].Height >= _depthStencilTarget.NativeHeight;
-        if ((!_depthStencilTarget.IsMemoryless || (layers == 1 && _renderPassActive)) && (partialStencilMask || !fullScissor))
+        bool useRectClear = (!_depthStencilTarget.IsMemoryless || (layers == 1 && _renderPassActive)) && (partialStencilMask || !fullScissor);
+        // Clearing 100% of the depth plane (full scissor, DRS >= 50% rect, or memoryless load clear)
+        // regenerates depth for this frame even when a partial stencil mask routes through
+        // CmdClearDepthStencilRect (matches stencilMask == 0 and Vulkan adapt_async_regenerated_targets).
+        bool drsDepthRect = !IsNon2DAttachment(_depthStencilTarget) &&
+                            !IsSmall2DAttachment(_depthStencilTarget) &&
+                            _depthStencilTarget.NativeWidth != _depthStencilTarget.NativeHeight &&
+                            _scissors[0].X == 0u &&
+                            _scissors[0].Y == 0u &&
+                            _scissors[0].Width * 2u >= _depthStencilTarget.NativeWidth &&
+                            _scissors[0].Height * 2u >= _depthStencilTarget.NativeHeight;
+        bool clearsWholeDepth = depthMask &&
+                                hasDepth &&
+                                targetLayer == 0u &&
+                                layers >= maxLayers &&
+                                (fullScissor || drsDepthRect || (_depthStencilTarget.IsMemoryless && !useRectClear));
+        if (useRectClear)
         {
             bool keepPassOpen = layers == 1 && _renderPassActive;
             if (!keepPassOpen)
@@ -1257,25 +1303,18 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 MarkRenderPassClosedForRecovery();
             }
-            bool drsDepthClear = depthMask &&
-                                 !partialStencilMask &&
-                                 targetLayer == 0u &&
-                                 layers >= maxLayers &&
-                                 !IsNon2DAttachment(_depthStencilTarget) &&
-                                 !IsSmall2DAttachment(_depthStencilTarget) &&
-                                 _depthStencilTarget.NativeWidth != _depthStencilTarget.NativeHeight &&
-                                 _scissors[0].X == 0u &&
-                                 _scissors[0].Y == 0u &&
-                                 _scissors[0].Width * 2u >= _depthStencilTarget.NativeWidth &&
-                                 _scissors[0].Height * 2u >= _depthStencilTarget.NativeHeight;
-            if (drsDepthClear)
+            if (clearsWholeDepth)
             {
                 _depthStencilTarget.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
+            }
+            else
+            {
+                uint rej = !(depthMask && hasDepth) ? 4u : ((targetLayer != 0u || layers < maxLayers) ? 6u : 5u);
+                _depthStencilTarget.AsyncState.NoteClearRejected(_renderer.AsyncFrame, rej);
             }
             return;
         }
 
-        bool clearsWholeDepth = depthMask && !partialStencilMask && (fullScissor || _depthStencilTarget.IsMemoryless) && targetLayer == 0u && layers >= maxLayers;
         if (targetLayer > 0u || layers > 1)
         {
             EndActiveRenderPass();
@@ -1298,6 +1337,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 _depthStencilTarget.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
             }
+            else
+            {
+                uint rej = !(depthMask && hasDepth) ? 4u : ((targetLayer != 0u || layers < maxLayers) ? 6u : 5u);
+                _depthStencilTarget.AsyncState.NoteClearRejected(_renderer.AsyncFrame, rej);
+            }
             return;
         }
 
@@ -1319,6 +1363,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (clearsWholeDepth)
         {
             _depthStencilTarget.AsyncState.NoteAsyncFullClear(_renderer.AsyncFrame);
+        }
+        else
+        {
+            uint rej = !(depthMask && hasDepth) ? 4u : ((targetLayer != 0u || layers < maxLayers) ? 6u : 5u);
+            _depthStencilTarget.AsyncState.NoteClearRejected(_renderer.AsyncFrame, rej);
         }
     }
 
