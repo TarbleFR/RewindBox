@@ -2624,13 +2624,16 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
     const bool hasSunMap = ((enh.flags & 1u) != 0u) && !noCastShadowRecv;
     const bool hasKeyShade = (hasSunMap || ((enh.flags & 256u) != 0u)) && !noCastShadowRecv;
     const bool highPrecShadow = (enh.flags & 512u) != 0u;
-    // On full-3D RPG interiors/stairs (DQM Joker), restrict cast shadow-map occlusion to horizontal/sloped
-    // floors, stair treads, desks, and benches so vertical walls, bookshelves, stair risers, and faces stay clean.
-    const half floorRecv = highPrecShadow ? smoothstep(0.32h, 0.62h, upDot) : 1.0h;
+    const bool isActorFrag = ((in.polyFlags >> 24u) & 1u) != 0u;
+    // When staticEnvLighting (bit 10) is enabled (DQM Joker & Theme 3), keep all world/architecture
+    // lighting and shadows strictly static while still receiving dynamic cast shadows of characters/NPCs
+    // onto horizontal floors and steps; actors retain full dynamic smooth lighting and rim shading.
+    const bool staticEnv = ((enh.flags & 1024u) != 0u) && !isActorFrag;
+    const half floorRecv = (highPrecShadow || staticEnv) ? smoothstep(0.32h, 0.62h, upDot) : 1.0h;
     half sunVis = 1.0h;
     if (hasKeyShade) {
         const half ndl = in.sunRim.x;
-        if (ndl <= -0.45h) {
+        if (!staticEnv && ndl <= -0.45h) {
             sunVis = clamp(half(enh.shadowTint.w), 0.55h, 0.98h);
         } else if (shadeScale >= 0.16h) {
             const float2 suv = in.sunUvZ.xy;
@@ -2670,7 +2673,9 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
                 sunVis = mix(1.0h, pcfVis, edgeFade * floorRecv);
             }
             // Gentle back-face terminator so fronts/faces stay bright while trunks/heads round smoothly
-            sunVis = min(sunVis, mix(1.0h, in.sunRim.y, distFade));
+            if (!staticEnv) {
+                sunVis = min(sunVis, mix(1.0h, in.sunRim.y, distFade));
+            }
         }
     }
 
@@ -2687,7 +2692,7 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
 
     // B. Crease-aware Smooth Vertex Normal Shading (VS-hoisted wrap diffuse + hemisphere bounce)
     //    On Racing theme, exclude flat horizontal ground so road asphalt stays uniform with zero white halo.
-    const half normalGroundFade = isRacing ? (1.0h - smoothstep(0.65h, 0.85h, upDot)) : 1.0h;
+    const half normalGroundFade = staticEnv ? 0.0h : (isRacing ? (1.0h - smoothstep(0.65h, 0.85h, upDot)) : 1.0h);
     rgb = clamp(rgb * (half3(1.0h) + in.litTintUp.xyz * (shadeScale * normalGroundFade)), half3(0.0h), half3(1.0h));
 
     // C. Directional Sun Shadow (theme-calibrated cool bounce + subtle sunlit key lift)
@@ -2705,12 +2710,12 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
                                              : half3(enh.shadowTint.xyz);
         const half shFactor = mix(1.0h, sunVis, effShadowStr * shadeScale);
         const half3 shadowedRgb = rgb * effShadowTint;
-        const half sunLift = sunVis * in.sunRim.z * shadeScale;
+        const half sunLift = staticEnv ? 0.0h : (sunVis * in.sunRim.z * shadeScale);
         rgb = clamp(mix(shadowedRgb, rgb, shFactor) * (1.0h + sunLift), half3(0.0h), half3(1.0h));
     }
 
     // D. Subtle Rim Light (VS-hoisted ground suppression and Fresnel base)
-    if (in.sunRim.w > 0.001h) {
+    if (!staticEnv && in.sunRim.w > 0.001h) {
         const half rimAmt = in.sunRim.w * mix(0.35h, 1.0h, sunVis) * shadeScale *
                             (isRacing ? (1.0h - tunnelBoost * 0.60h) : 1.0h);
         const half3 rimCol = mix(half3(0.08h, 0.10h, 0.14h), rgb * 0.48h + half3(0.11h, 0.12h, 0.15h), 0.72h);

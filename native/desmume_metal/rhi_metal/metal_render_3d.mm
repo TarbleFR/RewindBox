@@ -5752,13 +5752,14 @@ private:
         float F[3];
         float R[3];
         float U[3];
-        if (activeVisualTheme_ == 4u) {
+        if (activeVisualTheme_ == 4u || activeVisualTheme_ == 3u) {
             // Static eye-space sun (matches Animal Crossing's locked sun angle):
             // DQM Joker uses a steeper (~60 deg) overhead sun so shadows stay compact, grounded,
-            // and harmonious beneath characters/props on stairs and indoor rooms.
-            const float sx = isDqmJoker ? -0.42f : -0.80f;
-            const float sy = isDqmJoker ? 0.86f : 0.56f;
-            const float sz = isDqmJoker ? -0.28f : -0.22f;
+            // and harmonious beneath characters/props on stairs and indoor rooms; Theme 3 uses
+            // a locked mid-high sun so shadows never drift/tilt on slopes or camera rotations.
+            const float sx = isDqmJoker ? -0.42f : ((activeVisualTheme_ == 3u) ? -0.56f : -0.80f);
+            const float sy = isDqmJoker ?  0.86f : ((activeVisualTheme_ == 3u) ?  0.78f :  0.56f);
+            const float sz = isDqmJoker ? -0.28f : ((activeVisualTheme_ == 3u) ? -0.28f : -0.22f);
             const float sInv = 1.0f / std::sqrt(sx * sx + sy * sy + sz * sz);
             L[0] = sx * sInv; L[1] = sy * sInv; L[2] = sz * sInv;
             F[0] = -L[0]; F[1] = -L[1]; F[2] = -L[2];
@@ -7164,6 +7165,18 @@ private:
             if (activeAoMode_ > 0u || isDqm3DWorld || activeVisualTheme_ == 3u) {
                 classifyActorsForFrame();
             }
+            if (isDqm3DWorld || activeVisualTheme_ == 3u) {
+                // Keep all regular world/environment shadows static (walls, stairs, railings,
+                // doors, furniture, buildings) and cast real-time dynamic 3D shadows strictly
+                // from player characters, NPCs, and monsters so shadows follow actor orientation.
+                sunOffscreenBatches_.clear();
+                sunOffscreenClipPos_.clear();
+                for (DrawBatch& b : batches_) {
+                    b.isShadowCaster =
+                        b.isActorEntity && !b.wireframe && !b.isShadow && !b.isBackdropTile &&
+                        !b.blobShadowCandidate && !b.suppressBlobShadow;
+                }
+            }
 
             float focusMinW = 1e-4f;
             float effFocusMaxW = isRpg3DEnvScene
@@ -7233,7 +7246,7 @@ private:
                                           : (isDqm3DWorld
                                                  ? 1.08f
                                                  : ((isTheme4Exp && !shadowCatcherBatches_.empty()) ? 1.24f : 1.16f));
-                const float minRawSpan = isDqm3DWorld ? (sceneSpan * 0.22f) : (sceneSpan * 0.10f);
+                const float minRawSpan = isDqm3DWorld ? (sceneSpan * 0.14f) : (sceneSpan * 0.10f);
                 const float rawSpan = std::max(std::max(maxX - minX, maxY - minY), minRawSpan) * spanPad;
                 if (isRacingTheme) {
                     const float shrinkRate = 0.18f;
@@ -7442,6 +7455,7 @@ private:
             (activeVisualTheme_ != 4u) && (activeVisualTheme_ != 5u);
         const bool enableSculptedKeyLight =
             (activeVisualTheme_ == 4u) && (activeSmoothedModels_ || activeSunShadows_);
+        const bool staticEnvLighting = isDqm3DWorld || (activeVisualTheme_ == 3u);
         enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) |
                              (activeRimLight_ ? 2u : 0u) |
                              (activeSmoothedModels_ ? 4u : 0u) |
@@ -7451,7 +7465,8 @@ private:
                              (isRpg3DEnvScene ? 64u : 0u) |
                              (useOrthoEye ? 128u : 0u) |
                              (enableSculptedKeyLight ? 256u : 0u) |
-                             (isDqm3DWorld ? 512u : 0u);
+                             (isDqm3DWorld ? 512u : 0u) |
+                             (staticEnvLighting ? 1024u : 0u);
         // Scale-invariant camera-distance falloff: exclude distant sky/hills/backdrop from shadow & lighting tint.
         float farStart = wP50 * 1.85f;
         float farEnd = wP50 * 3.40f;
