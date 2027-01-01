@@ -212,8 +212,23 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private long _skipDrawRpOpen;
     private long _skipDrawNoPso;
     private long _skipDrawSetPso;
+    private enum AsyncHeldReason : byte
+    {
+        None = 0,
+        PresUncleared = 1,
+        OffscreenUncleared = 2,
+        SpecialTarget = 3,
+        FullscreenOrState = 4,
+        BoundedFirstFrame = 5,
+    }
+
     private long _skipDrawRpRetry;
     private long _asyncHeldDraws;
+    private long _asyncHeldPres;
+    private long _asyncHeldUnclear;
+    private long _asyncHeldSpecial;
+    private long _asyncHeldState;
+    private long _asyncHeldBounded;
     private long _drawSubmitSequence;
     private bool _currentPassHadDraw;
     private bool _currentPassHadSkippedDraw;
@@ -221,6 +236,19 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     internal long DrawSubmitSequence => Volatile.Read(ref _drawSubmitSequence);
 
     private void NoteDrawSubmitted() => Volatile.Write(ref _drawSubmitSequence, _drawSubmitSequence + 1);
+
+    private void RecordAsyncHeld(AsyncHeldReason reason)
+    {
+        _asyncHeldDraws++;
+        switch (reason)
+        {
+            case AsyncHeldReason.PresUncleared: _asyncHeldPres++; break;
+            case AsyncHeldReason.OffscreenUncleared: _asyncHeldUnclear++; break;
+            case AsyncHeldReason.SpecialTarget: _asyncHeldSpecial++; break;
+            case AsyncHeldReason.FullscreenOrState: _asyncHeldState++; break;
+            case AsyncHeldReason.BoundedFirstFrame: _asyncHeldBounded++; break;
+        }
+    }
 
     internal string FormatDrawSkipSummary()
     {
@@ -233,7 +261,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         long s = Volatile.Read(ref _skipDrawSetPso);
         long b = Volatile.Read(ref _skipDrawRpRetry);
         long h = Volatile.Read(ref _asyncHeldDraws);
-        return FormattableString.Invariant($"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b} held={h}");
+        long hp = Volatile.Read(ref _asyncHeldPres);
+        long hu = Volatile.Read(ref _asyncHeldUnclear);
+        long hs = Volatile.Read(ref _asyncHeldSpecial);
+        long hf = Volatile.Read(ref _asyncHeldState);
+        long hb = Volatile.Read(ref _asyncHeldBounded);
+        return FormattableString.Invariant($"skip={c}/{p}/{w}/{v}/{r}/{o}/{s}/{b} held={h} hby={hp}/{hu}/{hs}/{hf}/{hb}");
     }
 
     private void CompleteCurrentPassAsyncState()
@@ -269,6 +302,19 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         return rt.NativeWidth <= 256u || rt.NativeHeight <= 256u;
     }
 
+    private bool IsFullTargetRect(MetalTexture rt)
+    {
+        return _scissors[0].X == 0u &&
+               _scissors[0].Y == 0u &&
+               _scissors[0].Width >= rt.NativeWidth &&
+               _scissors[0].Height >= rt.NativeHeight &&
+               _viewportCount > 0 &&
+               _viewports[0].X <= 0.5f &&
+               _viewports[0].Y <= 0.5f &&
+               _viewports[0].Width >= rt.NativeWidth - 0.5f &&
+               _viewports[0].Height >= rt.NativeHeight - 0.5f;
+    }
+
     private bool IsFullscreenCriticalDraw(uint count, uint instanceCount)
     {
         if (count == 0u || count > 6u || instanceCount != 1u)
@@ -279,8 +325,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             return false;
         }
+        // Only hold true fullscreen passes (fullscreen triangle or vertex-ID quad) on already-cleared
+        // targets; uncleared targets are already protected by !anyClearedWhole, and 4/6-vertex opaque
+        // UI cards / billboards on cleared targets do not overwrite the full screen.
+        if (count != 3u && _vertexAttribCount > 0)
+        {
+            return false;
+        }
         int activeColors = 0;
         int singleIdx = -1;
+        MetalTexture singleRt = null;
         for (int i = 0; i < MaxColorTargets; i++)
         {
             MetalTexture rt = _colorTargets[i];
@@ -288,14 +342,60 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 activeColors++;
                 singleIdx = i;
+                singleRt = rt;
             }
         }
-        return activeColors == 1 && !_blends[singleIdx].Enable;
+        return activeColors == 1 &&
+               !_blends[singleIdx].Enable &&
+               (_colorWriteMasks[singleIdx] & 0xFu) == 0xFu &&
+               IsFullTargetRect(singleRt);
     }
 
-    private bool ClassifyOffscreenFramebuffer(out bool isBoundedFirstFrameSceneRt)
+    private void NoteFullscreenOpaqueOverwriteIfApplicable(uint count, uint instanceCount)
+    {
+        if (count == 0u || count > 6u || instanceCount != 1u ||
+            _depthTest.TestEnable || _depthTest.WriteEnable || _stencilTest.TestEnable)
+        {
+            return;
+        }
+        int activeColors = 0;
+        int singleIdx = -1;
+        MetalTexture singleRt = null;
+        for (int i = 0; i < MaxColorTargets; i++)
+        {
+            MetalTexture rt = _colorTargets[i];
+            if (rt != null && rt.NativeHandle != 0)
+            {
+                activeColors++;
+                singleIdx = i;
+                singleRt = rt;
+            }
+        }
+        if (activeColors != 1 ||
+            _blends[singleIdx].Enable ||
+            (_colorWriteMasks[singleIdx] & 0xFu) != 0xFu)
+        {
+            return;
+        }
+        ulong frame = _renderer.AsyncFrame;
+        if (singleRt.AsyncState.AsyncClearedWholeIn(frame) ||
+            IsNon2DAttachment(singleRt) ||
+            IsSmall2DAttachment(singleRt) ||
+            singleRt.NativeWidth == singleRt.NativeHeight ||
+            !IsFullTargetRect(singleRt))
+        {
+            return;
+        }
+        if (count == 3u || _vertexAttribCount == 0 || !_currentPassHadDraw)
+        {
+            singleRt.AsyncState.NoteAsyncFullClear(frame);
+        }
+    }
+
+    private bool ClassifyOffscreenFramebuffer(out bool isBoundedFirstFrameSceneRt, out AsyncHeldReason heldReason)
     {
         isBoundedFirstFrameSceneRt = false;
+        heldReason = AsyncHeldReason.None;
         ulong frame = _renderer.AsyncFrame;
         bool anyAttachment = false;
         bool hasPresentationTarget = false;
@@ -380,55 +480,60 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
         }
 
-        // Presentation (swapchain) target: if NOT cleared whole this frame (e.g. fullscreen
-        // composite/tonemap overwriting an earlier triple-buffered swapchain image), hold
-        // strictly so stale frames never ghost/duplicate behind UI or effects.
+        // Presentation (swapchain) target: if NOT cleared/copied/overwritten whole this frame,
+        // hold strictly so stale triple-buffered frames never ghost behind UI/effects.
         if (hasPresentationTarget)
         {
-            return !anyClearedWhole;
+            if (!anyClearedWhole)
+            {
+                heldReason = AsyncHeldReason.PresUncleared;
+                return true;
+            }
+            return false;
         }
 
         // Attachmentless (UAV/SSBO-only) and non-2D targets (1D LUT, 3D volume, cubemap, array)
         // must always compile synchronously so persistent cached LUTs/volumes never drop.
         if (!anyAttachment || hasNon2D)
         {
+            heldReason = AsyncHeldReason.SpecialTarget;
             return true;
         }
 
-        // Match Vulkan adapt_async_regenerated_targets: any offscreen target NOT cleared whole
-        // in this frame (bloom downsample/upsample, auto-exposure/luminance, tonemap, TAA/motion
-        // feedback, skybox overwrite, composite, persistent atlas/bake) MUST compile synchronously.
-        // Skipping a draw into an uncleared target leaves prior-frame pixels (character/effect
-        // duplication trails) or stale HDR radiance (white blowout progressing across the screen).
+        // Match Vulkan adapt_async_regenerated_targets: any offscreen target NOT cleared/overwritten
+        // whole in this frame (bloom downsample/upsample, auto-exposure, tonemap, TAA/motion feedback,
+        // skybox overwrite, persistent atlas/bake) MUST compile synchronously.
         if (!anyClearedWhole)
         {
+            heldReason = AsyncHeldReason.OffscreenUncleared;
             return true;
         }
 
         // Square targets (reflection/shadow/RVT atlases, including square depth shadow maps),
-        // small 2D targets (<=256px LUTs, bloom/exposure mips, minimaps), and depthless MRTs
-        // stay strictly synchronous unless they already completed a pass, ran on the previous
-        // frame, and cleared cleanly.
+        // incomplete small 2D targets (<=256px LUTs, bloom/exposure mips, minimaps), and depthless MRTs
+        // stay strictly synchronous; whole-cleared complete non-square small 2D VFX targets (e.g.
+        // sporadic explosion/Final Smash half-res buffers) degrade to bounded hold -> async.
         bool isDepthlessColorMrt = colorCount >= 2 && !hasDepthTarget;
         if ((hasSquareAttachment && (incomplete || !allHadPrevPass)) ||
-            (hasSmall2D && (incomplete || !allHadPrevPass)) ||
+            (hasSmall2D && incomplete) ||
             (isDepthlessColorMrt && (incomplete || !allHadPrevPass || !allColorsClearedWhole)))
         {
+            heldReason = AsyncHeldReason.SpecialTarget;
             return true;
         }
 
         // Regenerated every-frame 2D targets (scene GBuffers, HDR SceneColor, character/stage
         // passes, dynamic shadows) that already completed a pass, ran on the previous frame,
-        // and cleared whole in this frame compile misses asynchronously with zero ghosting.
+        // and cleared/copied whole in this frame compile misses asynchronously with zero ghosting.
         if (!incomplete && allHadPrevPass)
         {
             return false;
         }
 
-        // Large (>256x256) non-square whole-cleared 2D scene RTs on their first frame (e.g.
-        // UE4/SSBU level/stage entry GBuffers/HDR RTs): hold within the per-frame budget so
-        // multi-hundred-shader transitions never freeze or trip guest heartbeat watchdogs.
+        // Whole-cleared non-square 2D scene/VFX RTs on their first or sporadic frame: hold within
+        // the bounded per-frame budget so multi-hundred-shader VFX/level bursts never freeze.
         isBoundedFirstFrameSceneRt = true;
+        heldReason = AsyncHeldReason.BoundedFirstFrame;
         return false;
     }
 
@@ -1567,6 +1672,25 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             dstTex.NativeHandle, 0u, 0u,
             dstRegion.X1 / dw, dstRegion.Y1 / dh, dstRegion.X2 / dw, dstRegion.Y2 / dh,
             linearFilter: (sampler is MetalSampler ms && !ms.IsLinear) ? (byte)0 : (byte)1);
+
+        if (!ReferenceEquals(srcTex, dstTex) &&
+            dstTex.Info.Target is Target.Texture2D or Target.Texture2DMultisample &&
+            dstTex.Info.GetLayers() <= 1)
+        {
+            float dMinX = Math.Min(dstRegion.X1, dstRegion.X2);
+            float dMaxX = Math.Max(dstRegion.X1, dstRegion.X2);
+            float dMinY = Math.Min(dstRegion.Y1, dstRegion.Y2);
+            float dMaxY = Math.Max(dstRegion.Y1, dstRegion.Y2);
+            if (dMinX <= 0.5f && dMinY <= 0.5f &&
+                dMaxX >= dstTex.NativeWidth - 0.5f && dMaxY >= dstTex.NativeHeight - 0.5f)
+            {
+                ulong frame = _renderer.AsyncFrame;
+                if (srcTex.AsyncState.AsyncClearedWholeIn(frame) || dstTex.AsyncState.IsPresentationTarget)
+                {
+                    dstTex.AsyncState.NoteAsyncFullClear(frame);
+                }
+            }
+        }
     }
 
     private struct StageBindPlan
@@ -2267,6 +2391,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         bool classified = false;
         bool strictHold = false;
         bool boundedHoldCandidate = false;
+        AsyncHeldReason heldReason = AsyncHeldReason.None;
         void EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync)
         {
             if (!classified)
@@ -2278,10 +2403,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     strictHold = true;
                     boundedHoldCandidate = false;
+                    heldReason = AsyncHeldReason.FullscreenOrState;
                 }
                 else
                 {
-                    strictHold = ClassifyOffscreenFramebuffer(out boundedHoldCandidate);
+                    strictHold = ClassifyOffscreenFramebuffer(out boundedHoldCandidate, out heldReason);
                 }
             }
             useBoundedHold = !strictHold && boundedHoldCandidate && _frameCriticalHoldBudgetMs > 0.5;
@@ -2324,7 +2450,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 else
                 {
                     int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
-                    _asyncHeldDraws++;
+                    RecordAsyncHeld(heldReason);
                     long ht0 = Stopwatch.GetTimestamp();
                     bool ok = _program.TryWaitNativeReady(remMs);
                     double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
@@ -2343,7 +2469,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 if (_program.IsAsyncCompileEnabled)
                 {
-                    _asyncHeldDraws++;
+                    RecordAsyncHeld(heldReason);
                 }
                 FlushPendingGpuWorkBeforeBlockingCompile();
                 if (!_program.EnsureNativeReady(blocking: true))
@@ -2517,7 +2643,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                                 int remMs = _frameCriticalHoldBudgetMs > 0.5
                                     ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
                                     : 0;
-                                _asyncHeldDraws++;
+                                RecordAsyncHeld(heldReason);
                                 long pt0 = Stopwatch.GetTimestamp();
                                 pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in psoKey, remMs);
                                 double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
@@ -2537,7 +2663,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             {
                                 if (_program.IsAsyncCompileEnabled)
                                 {
-                                    _asyncHeldDraws++;
+                                    RecordAsyncHeld(heldReason);
                                 }
                                 bool flushedBeforePso = attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
                                 pso = _program.GetOrCreateGraphicsPipeline(in desc, in psoKey);
@@ -2736,6 +2862,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 if (submittedScissors) _scissorsDirty = false;
                 if ((stageFlags & 4u) != 0u) CommitStageBindPlan(in vsPlan, vsBindings, vsSetOffsets);
                 if ((stageFlags & 8u) != 0u) CommitStageBindPlan(in fsPlan, fsBindings, fsSetOffsets);
+                NoteFullscreenOpaqueOverwriteIfApplicable(count, instanceCount);
                 _currentPassHadDraw = true;
                 NoteDrawSubmitted();
                 return;
@@ -2817,6 +2944,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         bool classified = false;
         bool strictHold = false;
         bool boundedHoldCandidate = false;
+        AsyncHeldReason heldReason = AsyncHeldReason.None;
         void EnsureFramebufferClassified(out bool useBoundedHold, out bool canSkipAsync)
         {
             if (!classified)
@@ -2826,10 +2954,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     strictHold = true;
                     boundedHoldCandidate = false;
+                    heldReason = AsyncHeldReason.FullscreenOrState;
                 }
                 else
                 {
-                    strictHold = ClassifyOffscreenFramebuffer(out boundedHoldCandidate);
+                    strictHold = ClassifyOffscreenFramebuffer(out boundedHoldCandidate, out heldReason);
                 }
             }
             useBoundedHold = !strictHold && boundedHoldCandidate && _frameCriticalHoldBudgetMs > 0.5;
@@ -2870,7 +2999,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 else
                 {
                     int remMs = Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80);
-                    _asyncHeldDraws++;
+                    RecordAsyncHeld(heldReason);
                     long ht0 = Stopwatch.GetTimestamp();
                     bool ok = _program.TryWaitNativeReady(remMs);
                     double hElapsed = (Stopwatch.GetTimestamp() - ht0) * 1000.0 / Stopwatch.Frequency;
@@ -2889,7 +3018,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 if (_program.IsAsyncCompileEnabled)
                 {
-                    _asyncHeldDraws++;
+                    RecordAsyncHeld(heldReason);
                 }
                 FlushPendingGpuWorkBeforeBlockingCompile();
                 if (!_program.EnsureNativeReady(blocking: true))
@@ -3040,7 +3169,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                                 int remMs = _frameCriticalHoldBudgetMs > 0.5
                                     ? Math.Clamp((int)Math.Ceiling(_frameCriticalHoldBudgetMs), 1, 80)
                                     : 0;
-                                _asyncHeldDraws++;
+                                RecordAsyncHeld(heldReason);
                                 long pt0 = Stopwatch.GetTimestamp();
                                 pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, remMs);
                                 double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
@@ -3060,7 +3189,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             {
                                 if (_program.IsAsyncCompileEnabled)
                                 {
-                                    _asyncHeldDraws++;
+                                    RecordAsyncHeld(heldReason);
                                 }
                                 bool flushedBeforePso = attempt < 3 && FlushPendingGpuWorkBeforeBlockingCompile();
                                 pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);

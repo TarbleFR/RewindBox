@@ -171,6 +171,23 @@ internal sealed class MetalTexture : ITexture, IDisposable
         }
     }
 
+    private void NoteWholeSurfaceCopyIfSafe(MetalTexture dstTex, bool coversWholeDst)
+    {
+        if (!coversWholeDst || ReferenceEquals(this, dstTex) || _renderer == null)
+        {
+            return;
+        }
+        if (dstTex.Info.Target is not (Target.Texture2D or Target.Texture2DMultisample))
+        {
+            return;
+        }
+        ulong frame = _renderer.AsyncFrame;
+        if (AsyncState.AsyncClearedWholeIn(frame) || dstTex.AsyncState.IsPresentationTarget)
+        {
+            dstTex.AsyncState.NoteAsyncFullClear(frame);
+        }
+    }
+
     public void CopyTo(ITexture destination, int firstLayer, int firstLevel)
     {
         CopyTo(destination, firstLayer, 0, firstLevel, 0);
@@ -262,6 +279,16 @@ internal sealed class MetalTexture : ITexture, IDisposable
             }
             if (rawCopyOk)
             {
+                int dstTotalLayers = dstIs3D ? Math.Max(1, dstTex.Info.Depth) : Math.Max(1, dstTex.Info.GetLayers());
+                bool coversWhole = !dstIs3D &&
+                                   dstLevel == 0 &&
+                                   dstLayer == 0 &&
+                                   layers >= dstTotalLayers &&
+                                   !Info.IsCompressed &&
+                                   !dstTex.Info.IsCompressed &&
+                                   Math.Max(1, Info.Width >> srcLevel) >= dstTex.Width &&
+                                   Math.Max(1, Info.Height >> srcLevel) >= dstTex.Height;
+                NoteWholeSurfaceCopyIfSafe(dstTex, coversWhole);
                 return;
             }
         }
@@ -281,6 +308,9 @@ internal sealed class MetalTexture : ITexture, IDisposable
                         linearFilter: 0);
                 }
             }
+            int dstTotalLayers = Math.Max(1, dstTex.Info.GetLayers());
+            bool coversWhole = dstLevel == 0 && dstLayer == 0 && layers >= dstTotalLayers;
+            NoteWholeSurfaceCopyIfSafe(dstTex, coversWhole);
         }
     }
 
@@ -405,6 +435,12 @@ internal sealed class MetalTexture : ITexture, IDisposable
                     (uint)copyW, (uint)copyH, 1u);
                 if (st == (int)RbxMetalStatus.Ok)
                 {
+                    bool coversWhole = dstTex.Info.GetLayers() <= 1 &&
+                                       !Info.IsCompressed &&
+                                       !dstTex.Info.IsCompressed &&
+                                       dstX == 0 && dstY == 0 &&
+                                       copyW >= dstTex.Width && copyH >= dstTex.Height;
+                    NoteWholeSurfaceCopyIfSafe(dstTex, coversWhole);
                     return;
                 }
             }
@@ -422,6 +458,14 @@ internal sealed class MetalTexture : ITexture, IDisposable
             dstH, 0, 0,
             dstRegion.X1 / dw, dstRegion.Y1 / dh, dstRegion.X2 / dw, dstRegion.Y2 / dh,
             linearFilter ? (byte)1 : (byte)0);
+        int dstMinX = Math.Min(dstRegion.X1, dstRegion.X2);
+        int dstMaxX = Math.Max(dstRegion.X1, dstRegion.X2);
+        int dstMinY = Math.Min(dstRegion.Y1, dstRegion.Y2);
+        int dstMaxY = Math.Max(dstRegion.Y1, dstRegion.Y2);
+        bool blitCoversWhole = dstTex.Info.GetLayers() <= 1 &&
+                               dstMinX <= 0 && dstMinY <= 0 &&
+                               dstMaxX >= dstTex.Width && dstMaxY >= dstTex.Height;
+        NoteWholeSurfaceCopyIfSafe(dstTex, blitCoversWhole);
     }
 
     public void CopyTo(BufferRange range, int layer, int level, int stride)
@@ -992,6 +1036,23 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         _device = device;
         _info = info;
         _pixelFormat = MetalFormatTable.ToPixelFormat(info.Format);
+    }
+
+    private void NoteWholeSurfaceCopyIfSafe(MetalTexture dstTex, bool coversWholeDst)
+    {
+        if (!coversWholeDst || ReferenceEquals(this, dstTex) || _renderer == null)
+        {
+            return;
+        }
+        if (dstTex.Info.Target is not (Target.Texture2D or Target.Texture2DMultisample))
+        {
+            return;
+        }
+        ulong frame = _renderer.AsyncFrame;
+        if (AsyncState.AsyncClearedWholeIn(frame) || dstTex.AsyncState.IsPresentationTarget)
+        {
+            dstTex.AsyncState.NoteAsyncFullClear(frame);
+        }
     }
 
     public void CopyTo(ITexture destination, int firstLayer, int firstLevel) => throw new NotSupportedException();
