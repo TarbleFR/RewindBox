@@ -2825,6 +2825,9 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
                 const half edgeStart = highPrecShadow ? 0.90h : 0.84h;
                 const half edgeFade = 1.0h - smoothstep(edgeStart, 0.995h, max(sunNdcAbs.x, sunNdcAbs.y));
                 sunVis = mix(1.0h, pcfVis, edgeFade * floorRecv);
+                if (staticEnv && sunVis > 0.96h) {
+                    sunVis = 1.0h;
+                }
             }
             // Gentle back-face terminator so fronts/faces stay bright while trunks/heads round smoothly
             if (!staticEnv) {
