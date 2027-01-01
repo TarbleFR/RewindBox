@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "526c32abd4d723316471396ea44edbe281ab4bf3",
-  "run": 53195238459,
-  "job": 164729656127,
+  "source": "53b4a43ee060623d63b1ce4d8a413167bc79678e",
+  "run": 53213649492,
+  "job": 164788025482,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18424312414,
-  "name": "MeloNX-engine-526c32abd4d723316471396ea44edbe281ab4bf3",
-  "bytes": 105943710,
-  "sha256": "7112c1af5911c957bdec60302b4725e9a8a36b2b8480a5a9acb7756727209c49",
-  "expiresAt": "2027-04-01T20:29:18Z",
+  "artifact": 18430179666,
+  "name": "MeloNX-engine-53b4a43ee060623d63b1ce4d8a413167bc79678e",
+  "bytes": 105945156,
+  "sha256": "2176fcd8246fea297b4d36e33b2fc830cfb4eb04a85417a7a31cc334d4bce2fc",
+  "expiresAt": "2027-04-01T23:05:04Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "a3a084d1791afda74bd80a1bb69f969ce032de60c5c1388c5a3bcbdea8419e72",
+      "sha256": "db632e52c3e066ea556f6c3b63f1eabc6f9551d33cbee097eac6fd34a94fd037",
       "bytes": 43287576
     },
     "iossimulator-arm64": {
-      "sha256": "5066500110b6b9ffaf65f07f10c51ec30a72fe29f2e840f08a28b8afbc22386b",
+      "sha256": "2afed4796b6e7f8a99f752bf9ebb61b44808db8c7edf8987d8ee659e4ec1bb1c",
       "bytes": 43541672
     }
   },
   "identities": {
-    "ios-arm64": "6f20b595341701dc766dba5d46eac6b1551e983e52e112312f2851aab7a99f57",
-    "iossimulator-arm64": "18d5df4c2d1393e8260b56a3319df1c200968d413834c6dbc878e0c251373d27"
+    "ios-arm64": "6c90b1bfdc96c5f2251562d670cd48124ba6919d744b55b6dfcc1fa6475c5961",
+    "iossimulator-arm64": "b2ef4f91ccec392ce714858249e9bdc514342618ed2646079678cb7ee4016445"
   },
-  "contractSha256": "52ea3d132b7b4dc4b176569abb2e53ba3c5dccc53fdf75f7a50561ff1a1355e8",
-  "resultSha256": "dfcef8344b64f149792da2a2cfd834d03022154e9d6fa4e849e5ba672a6c5a7b",
-  "packagedFingerprint": "147972d66b191fe11aa2c26750e9e42550e4abc4026bfb37e5122a04c6e93595",
+  "contractSha256": "45ab52fb6e630d61326675363fe8242c301349d652e1d6f84da722ea283296e6",
+  "resultSha256": "163d51d0fb8d9abdefab2eec4cdd812891b42006b970802199f4584a22c1a26d",
+  "packagedFingerprint": "fc23042d5239b522031442de9c60666da573e42980cc0128f9e1ed4f85ec1ec1",
   "replaces": {
-    "source": "4b13ab1d41f330ed10a8c216248bde694600ab2d",
-    "run": 53145176525,
-    "artifact": 18404302008,
-    "packagedFingerprint": "63c685fcf96f66b10e44011cf91ec3f59156698c38b65581fb3ad2ffbbd0f4c1",
-    "reason": "Segment 110 post-analysis multi-fix lot on SSBU 01006A800016E000 Yoshi's Island Brawl (IPA 1010 4b13ab1d41f3, Async Shaders ON, Kazuya vs Snake + Poke Balls + Starman + Assist Trophies + Smash Ball + 2 Kazuya Final Smashes, th=0 Nominal, P-core med 1.60-1.61 GHz / pc=34-38% light load at 60 FPS cap, active median 59.3-59.4 FPS [new record, +8.7 vs Seg 109, +2.2 above Golden Baseline IPA 991 57.2 FPS in Async ON], p10 44.5-45.9 FPS [+30 vs Seg 109], p90 60.3, pct_ge_target90 73.9%, >50 ms 1.1%, >100 ms 0.2-0.3%, 0 P0 walls, fp_max 2417-2428 MiB, av_min 13-14%, 0 fullBlocking GC, 0 memoryWarning, 0 crash, 0 visual defect across all 3 full MP4s [141.9 s], 5th consecutive Async ON IPA with 0 defects). Seg 109 lot (cf4c7e78f + 473affe) 100% validated & kept: hby.u collapsed 157->6 over 60 s combat (-96%), total GFW collapsed -97.8% (29298.6->641.3 ms, 0.0 ms reads), m4c/f dropped -42% (5.7-6.6->3.48-3.97), m4SlotW=0/0.0. Two remaining P1 structural walls closed in isolated reversible commits with 0 risky barrier weakening: (1) 0dc3c4b8e (MetalTexture.cs + MetalPipeline.cs): Final Smash cut-ins / hitstops / queued double-presents (acq=0) transiently created dDelta==2 (C68 cd8/2, Freezes #8 241.7 ms & #9 604.2 ms, hby.u +9) and wiped _asyncClearPrevious on the next whole clear (C100 cd8/1, Kazuya Final Smash #1/#2 Freezes #10 1441.8+1450.1 ms & #12/#13 316.7+1258.4+466.7 ms, hby.u +26 / 3304 ms RenderThread block); tracks _isPipelinedRegenerated and _clearConsumedFrame (reset on NoteAsyncFullClear, stamped only on real draw passes BeginRenderPassInternal(isClearOnlyPass:false) & CompleteCurrentPassAsyncState, never on FlushPendingClears), allowing AsyncClearedEveryFramePipelined for delta<=2 strictly when proven every-frame regenerated and unconsumed by any prior frame (preserving zero-ghosting strict hold on swapchains, depthless MRTs, square/small/non-2D/one-shot/paused/uncleared targets). (2) 526c32abd (rbx_metal_internal.h + rbx_metal_memory.mm): on Metal 4 (deferInPassShadows=true across render passes), hitting kInPassShadowMaxPerBuffer=64u or kInPassShadowMaxTotalBytes=2 MiB caused non-overlapping BufferSetData writes to skip flushing shadows (hasShadowOverlap==false) and call EnsureM4ComputeEncoderLocked(deferInPassShadows=true), leaving shadows full and cascading 10-33 mid-pass TBDR render-pass splits/f (Autumn cQ 11.1->35.0/f, rqB 10.3->33.0/f, rQ 36.3->55.4/f at constant SetRenderTargets=27.9/f, bar/f 71->109.3, BufferSetData 119->172 ms/5 s); raises kInPassShadowMaxPerBuffer 64u->256u and kInPassShadowMaxTotalBytes 2->4 MiB, replays all deferred shadows into the already-opened computeEnc4 on fallback immediate GPU copy to reset budgets in one shot, and evaluates dstHasPendingGpuWrite before intra-encoder shadow flush to avoid spurious second cQ barriers while keeping exact intra-encoder WAW tracking. Preserves Hogwarts Legacy 1024 MiB TXM arena & 2-worker DemandCompile, SSBU 512 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, and 94 C-ABI exports. Verified CI runs 53195238430 (MeloNX Metal RHI checks, success incl. macOS GPU probe Phases 0-4, iOS/sim archives, .NET 10) and 53195238459 (MeloNX embedded engine, success in 15m18s, job 164729656127, build-smoke, 2/2 sim, 2/2 backing release, 2/2 perfDiag; 609/609 contract checks, pure LF). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "526c32abd4d723316471396ea44edbe281ab4bf3",
+    "run": 53195238459,
+    "artifact": 18424312414,
+    "packagedFingerprint": "147972d66b191fe11aa2c26750e9e42550e4abc4026bfb37e5122a04c6e93595",
+    "reason": "Segment 111 post-analysis multi-fix lot on SSBU 01006A800016E000 Delfino Plaza (IPA 1011 526c32abd4d7, Async Shaders ON, Kazuya vs Roy + Bomberman + Smash Ball + Kazuya Final Smash + Poke Balls/Assist Trophies, th=1 Fair, P-core med 1.63 GHz / pc=35% throttled non-comparable raw to Nominal, active median 58.6 FPS, p10 28.8-34.4, p90 60.2, >50 ms 0.9% [record low], >100 ms 0.4-0.5%, fp_max 2496 MiB, av_min 16%, 0 fullBlocking GC, 0 memoryWarning, loh_frag 51.8 MiB, 0 crash, 0 visual defect across all 3 full MP4s [149.9 s], 6th consecutive Async ON IPA with 0 defects). Audit of Seg 110 lot (0dc3c4b8e + 526c32abd): (A) 526c32abd (inPassShadows TBDR split cascade killer) 100% MASSIVELY VALIDATED & KEPT: even on 413-476 draw/f Delfino Plaza (~2x Yoshi's Island draw density), Metal 4 barriers dropped to median 60.2 / p90 69.3 bar/f (vs 90.1 / 109.0 in Seg 110, -30 to -40 bar/f), cQ 3.6-13.0/f (-63 to -80%), rqB 2.7-11.4/f (-75%), rQ 28.9-36.7/f (-40%). (B) 0dc3c4b8e REGRESSION CAUGHT & REPAIRED: gating delta==1 on _clearConsumedFrame==frame rejected 100% of pipelined SSBU draws (since Frame N+1 clears depth and starts its first opaque pass at AsyncFrame==N before Window.Present(N) increments AsyncFrame to N+1), regressing hby.u from 6->196 (even on C47 cd1/1r0/0) and causing the 4100/3084/1917/1350/1150/717/433 ms shader freezes & GFW cascades. (C) Cross-thread sync commit desync caught in 473affe on Rocky Island (C84..C108, 710 WaitForIdle + 524 NoteGuestFlushWaits): when rbx_metal_sync_wait or waiterNeedFlush committed the compute CB natively, C#'s _hasPendingComputeWriteSync remained true, causing BeginRenderPassInternal to emit redundant tiny Metal 4 commits (m4c/f 3.89->5.44). Two clean isolated commits with 0 Metal 4 barrier weakening & 94 C-ABI exports intact: (1) 1dfa74d29 (MetalTexture.cs): restores delta==1 to (_asyncClearPrevious || _isPipelinedRegenerated) while keeping the strict zero-draw-since-clear (_clearConsumedFrame==0 || ==frame) guard exclusively on delta==2 (queued double-presents), preserving zero-ghosting strict hold on swapchains/MRTs/square/small/non-2D/one-shot/paused targets. (2) 53b4a43ee (rbx_metal_internal.h + rbx_metal_command.mm + MetalRenderer.cs + MetalPipeline.cs + dma-core-contract.json): tracks native ctx->flushBeforeNextRenderPass (cleared atomically in CommitActiveCommandBufferLocked / DiscardActiveMetal4CmdsLocked / TryFastSignalSyncWithoutCmdLocked / backgrounded), adds flush_now=3 in rbx_metal_sync_signal and conditional wait_completed=2 in rbx_metal_cmd_flush so BeginRenderPassInternal skips committing if the compute CB was already flushed cross-thread. Preserves Hogwarts Legacy 1024 MiB arena & 2-worker DemandCompile, SSBU 512 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, and 94 C-ABI exports. Verified CI runs 53213649462 (MeloNX Metal RHI checks, success incl. macOS GPU probe Phases 0-4, iOS/sim archives, .NET 10) and 53213649492 (MeloNX embedded engine, success in 15m23s, job 164788025482, build-smoke, 2/2 sim, 2/2 backing release, 2/2 perfDiag; 609/609 contract checks, LF). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
