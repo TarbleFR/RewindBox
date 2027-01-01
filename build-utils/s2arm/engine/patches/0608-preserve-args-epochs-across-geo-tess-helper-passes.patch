@@ -1,0 +1,205 @@
+0608: preserve argument and memo epochs across geo/tess/helper passes
+
+Seg 118 (IPA 1010, Fire Emblem 04007EF01F8AE000): Saramis (F2700-F3000) introduced geometry compute runs (L2091-L2092) and suffered a 28x explosion in full argument block rebuilds (full=1,393 -> 38,703, first_in_pass=52 -> 8,706, keeps_none_only=0.37/f -> 66.68/f). Root cause: geo_draw, geo_lane, geo_run_flush, vcap_draw, sx_draw (nvn_geometry.inc) and mdx_run, ixc_run, wide_run, rtdup_flush, tf_draw, tess_draw (nvn_mtl.m) called args_dirty_all(), advancing g_rb_other_epoch[0..5] and setting g_rb_args_other[0..5]=1 up to 6 times per geometry draw even though none of them mutate guest S.ubo/S.tex/S.samp/S.img/S.ssbo bindings — invalidating rb_args_s2_can() cross-owner rebuilds plus fb_prepare, se_want, and rb_cont_reads_rt_memo caches across the whole frame. Follow patch 0526 (copy_draw/clear_tex_tri) by calling args_rebind_all() when rb_args_cross_sub_on() is enabled (also resetting g_rb_ft_valid and g_rb_ct_valid in geo_lane() for cross-lane table safety). Opt-out: S2A_RB_ARGS_CROSS_SUB=0.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index 0ccbfa4..8ed9459 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -677,7 +677,8 @@ static void geo_run_flush(void) {
+     gp_lane_end(g_gr.gs, g_gr.gpk, (uint32_t)g_gr.draws); enc_full_barrier_end(g_gr.gs); [g_gr.gs endEncoding]; rec_lane(0);
+     geo_runset_gsr(&g_gr.rs); memset(&g_gr.hz, 0, sizeof g_gr.hz); memset(&g_gr.rs, 0, sizeof g_gr.rs);
+     rec_lane_splice();
+-    g_gr.cap = g_gr.gs = g_gr.cap_pso = nil; g_vt_valid = 0; g_rb_vt_chg = ~0u; args_dirty_all();
++    g_gr.cap = g_gr.gs = g_gr.cap_pso = nil; g_vt_valid = 0; g_rb_vt_chg = ~0u;
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
+     g_rb_ft_valid = g_rb_ct_valid = 0;   // RewindBox (patch 0073): the lanes' writes are in the stream now (rb_tab_skip)
+     if (g_gr.runs == 1 || g_gr.runs % 2000 == 0) MLOG("geometry run: %llu runs, %llu geometry draws in them, barriers before %llu of %llu geometry kernels, %llu runs ended to cut the segment for scratch, %llu ended for a read / write across the run's reordering (a run: captures, geometry kernels and main-pass draws each in one encoder)",
+         (unsigned long long)g_gr.runs, (unsigned long long)g_gr.draws, (unsigned long long)g_gr.barriers, (unsigned long long)g_gr.kernels, (unsigned long long)g_gr.cut, (unsigned long long)g_gr.hazard);
+@@ -711,7 +712,7 @@ static int geo_run_keeps(uint32_t op) {
+         default: return 0;
+     }
+ }
+-static void geo_lane(int k) { rec_lane(k); g_vt_valid = 0; g_rb_vt_chg = ~0u; args_dirty_all(); }
++static void geo_lane(int k) { rec_lane(k); g_vt_valid = 0; g_rb_vt_chg = ~0u; if (rb_args_cross_sub_on()) { g_rb_ft_valid = g_rb_ct_valid = 0; args_rebind_all(); } else args_dirty_all(); }
+ // 几何模拟变体按程序缓存（S2Arm 11-06 能耗线：金刚提交线程 Time Profiler，每笔几何绘制现拼「<键>_bg<n>」「_bgv」再按名字查表，
+ //   shader_get + 拼字符串占翻译时间约 13.5%）。缓存挂在程序对象上（随它销毁），记着当时的几何阶段 geo_base：几何阶段换了整格作废重查；
+ //   读记录的顶点变体按深度模式分两格（shader_get 的顶点阶段按 g_depth_zero 取库）；没查到的不缓存，下一笔照原样再查。
+@@ -908,7 +909,8 @@ static void geo_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+     bind_vbufs(re);
+     p_draw vertex_range = {.first = (int32_t)first, .count = (int32_t)span, .instances = instances, .base_instance = (int32_t)first_instance};
+     vconv_bind(re, vs, 1, &vertex_range, NULL);
+-    args_dirty_all(); encode_args(re, vs, 0, 1); enc_r_vbuf(re, 13, capture_info);
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
++    encode_args(re, vs, 0, 1); enc_r_vbuf(re, 13, capture_info);
+     g_udc_precise = 1;   // RewindBox (patch 0346 review): the capture draws into its own pass with no attachment: no write of the open pass to mark (udc_encode)
+     if (di0) enc_r_draw_indexed(re, MTLPrimitiveTypePoint, unique_count, MTLIndexTypeUInt32, capture_ix, nu * 4, instances, di.base_vertex, first_instance);
+     else enc_r_draw_instanced(re, MTLPrimitiveTypePoint, dw.first, dw.count, instances, first_instance);
+@@ -924,7 +926,8 @@ static void geo_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+         if (!known) g_gr.hz.all = 1; else geo_hz_add(&g_gr.hz, rd, nrd, wr, nwr);
+         g_gr.kernels++;
+     } else ce = enc_c_begin(NULL);
+-    args_dirty_all(); encode_args(ce, gs, 2, 0); enc_c_pso(ce, gs->geo_pso);
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
++    encode_args(ce, gs, 2, 0); enc_c_pso(ce, gs->geo_pso);
+     enc_c_dispatch(ce, MTLSizeMake((np + 31) / 32, instances, gs->geo_invocations), MTLSizeMake(32, 1, 1));
+     // S2Arm 11-05 能耗线（金刚：一帧 790 笔几何绘制，每笔 4 个编码器）：索引压缩读几何核写的记录，同一个计算编码器里隔一道编码器内屏障接着做，
+     //   不再另开一个编码器（少一次编码器切换与入口全量屏障）。参数表在每次派发编码时取当时内容，几何核的绑定不受后面改槽 0 影响（原先两个编码器也共用 g_ct）
+@@ -938,7 +941,8 @@ static void geo_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+         enc_c_dispatch(ce, MTLSizeMake(1, 1, 1), MTLSizeMake(MIN(pack.maxTotalThreadsPerThreadgroup, 1024) / 32 * 32, 1, 1)); enc_c_end(ce);
+     }
+     if (tf && !geo_tf(gs->geo_tf_stride[0] || gs->geo_tf_stride[1] || gs->geo_tf_stride[2] || gs->geo_tf_stride[3] ? gs : base, output, packed, args, packed_size / 4)) nvn_be_bad_draw_feat();   // the capture (see geo_tf)
+-    args_dirty_all(); if (!run) { g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset(); }   // in a run the main pass's encoder state is unchanged (the lane encoders are others)
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
++    if (!run) { g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset(); }   // in a run the main pass's encoder state is unchanged (the lane encoders are others)
+     swrite_note(pr); udc_note_draw(pr); g_wr_epoch++; g_mdx_epoch++;
+     if (S.rast_discard) return;
+     NvProg *raster = pr->geo_raster;
+@@ -950,7 +954,8 @@ static void geo_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+     if (run) { geo_lane(2); if (!g_enc) { g_last_end_relaxed = 0; main_barrier_reset(); } }   // the main pass opened in lane 2 waits for everything before it: the compactions in lane 1 (RewindBox, patch 0353: other work, not a game barrier)
+     draw(&synthetic, NULL);
+     if (run) { geo_lane(0); if (!g_gr.active) MDIE("geometry run ended inside its draw's main-pass draw"); }
+-    g_geo_program = nil; args_dirty_all();
++    g_geo_program = nil;
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
+     static int once; if (!once++) MLOG("geometry compute: vertex %s, geometry %s, %llu input primitives, %d instances", vs->key, gs->key, (unsigned long long)np, instances);
+     if (fast && (g_geo_pt_draws == 1 || g_geo_pt_draws % 20000 == 0)) MLOG("geometry passthrough fast path: %llu draws (kernel %s, main pass reads the vertex capture, no records, no compaction)", (unsigned long long)g_geo_pt_draws, gs->key);
+ }
+@@ -987,10 +992,12 @@ static void vcap_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di, uint64
+     id<MTL4RenderCommandEncoder> re = enc_r_begin(rd); enc_r_pso(re, capture); bind_vbufs(re);
+     p_draw range = {.first = (int32_t)first, .count = (int32_t)span, .instances = instances, .base_instance = (int32_t)first_instance};
+     vconv_bind(re, vs, 1, &range, NULL);
+-    args_dirty_all(); encode_args(re, vs, 0, 1); enc_r_vbuf(re, 13, ib.gpuAddress + io);
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
++    encode_args(re, vs, 0, 1); enc_r_vbuf(re, 13, ib.gpuAddress + io);
+     enc_r_draw_instanced(re, MTLPrimitiveTypePoint, (NSUInteger)first, (NSUInteger)span, (NSUInteger)instances, first_instance);
+     enc_r_end(re);
+-    args_dirty_all(); g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset();
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
++    g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset();
+     mdi_wait();
+     const char *dir = getenv("S2A_DOCS"); snprintf(g_vcap_path, sizeof g_vcap_path, "%s/vcap_f%llu_d%ld.tsv", dir && *dir ? dir : ".", (unsigned long long)frame, n);
+     FILE *f = fopen(g_vcap_path, "w"); if (!f) { MLOG("【红】 DM_NVN_VCAP: cannot write %s", g_vcap_path); return; }
+@@ -1049,11 +1056,12 @@ static int sx_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+     p_draw vertex_range = {.first = (int32_t)first, .count = (int32_t)span, .instances = instances, .base_instance = (int32_t)first_instance};
+     g_draw_binst = first_instance;
+     vconv_bind(re, vs, 1, &vertex_range, NULL);
+-    wd_drop(); args_dirty_all(); encode_args(re, vs, 0, 1); enc_r_vbuf(re, 13, info);   // 宽屏不改写只产出数据的绘制（widen_glue.inc wd_drop）
++    wd_drop(); if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all(); encode_args(re, vs, 0, 1); enc_r_vbuf(re, 13, info);   // 宽屏不改写只产出数据的绘制（widen_glue.inc wd_drop）
+     if (di0) enc_r_draw_indexed(re, MTLPrimitiveTypePoint, nu, MTLIndexTypeUInt32, ix, nu * 4, instances, di.base_vertex, first_instance);
+     else enc_r_draw_instanced(re, MTLPrimitiveTypePoint, dw.first, count, instances, first_instance);
+     enc_r_end(re);
+-    args_dirty_all(); g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset();
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
++    g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset();
+     swrite_note(pr); udc_note_draw(pr); g_wr_epoch++; g_mdx_epoch++;
+     static int once; if (!once++) MLOG("rasterizer discard: vertex shader %s that writes storage run for its writes (%s, %llu vertices, %d instances)", vs->key, di0 ? "indexed" : "array", (unsigned long long)span, instances);
+     return 1;
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 76da439..a8a31b5 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -12619,6 +12619,7 @@ static void pass_dims(MTL4RenderPassDescriptor *pd, NSUInteger nc, NSUInteger *w
+ static inline void args_dirty_all(void);
+ static inline void args_rebind_all(void);
+ static inline void args_rebind_stage(int st);
++static inline int rb_args_cross_sub_on(void);
+ static id<MTLComputeCommandEncoder> own_compute(void) {   // a compute encoder of its own (dispatch_own), after the measurement serializer (ser_gate)
+     ser_gate(); args_rebind_stage(5); return enc_c_begin(NULL);
+ }
+@@ -13126,7 +13127,8 @@ static void rtdup_flush(void) {
+         enc_r_table(en, g_ft, MTLRenderStageFragment); enc_r_end(en);
+         g_rtdup_merged++;
+     }
+-    args_dirty_all(); g_pso_dirty = g_dss_dirty = 1; g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset();
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
++    g_pso_dirty = g_dss_dirty = 1; g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset();
+ }
+ // S2Arm widen (direct third layer, widen_glue.inc wd_widen_rts): a render target the widen core widens gets storage r texels wide, the game's content in its left part. The core maps this target's
+ //   viewports and scissors to r (s2a_widen_map_viewport); on the game's width every full-screen pass stretched its picture by k and cut the right (10-26 Mario Kart 8 Deluxe direct title movie,
+@@ -33665,7 +33667,7 @@ static void ixc_run(const p_draw *dw, const p_draw_idx *di) {
+     }
+     if (na) { tab_addr(at, ag + (uint64_t)n * 32, 0); [ce setComputePipelineState:ps[0]]; enc_c_dispatch(ce, MTLSizeMake((NSUInteger)na, 1, 1), MTLSizeMake(1, 1, 1)); }
+     enc_c_end(ce);
+-    args_dirty_all();
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
+     if (!g_ixc_runs++) MLOG("indirect draw conversion: first time, %d draws (records for quads / fans / 8-bit indices become indexed indirect arguments in a compute pass before the render pass)", n);
+     else if (g_ixc_runs % 3600 == 0) MLOG("indirect draw conversion: %llu times, render pass split %llu times", (unsigned long long)g_ixc_runs, (unsigned long long)g_ixc_splits);
+     // DM_NVN_IXCLOG=<n>: logs the first n conversions (record → arguments) once the GPU has run them
+@@ -33729,7 +33731,7 @@ static void wide_run(const p_draw_idx *di) {
+         e->gpu = ob.gpuAddress + oo;
+     }
+     enc_c_end(ce);
+-    args_dirty_all();
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
+     g_wide_draws += (uint64_t)n;
+     if (!g_wide_runs++) MLOG("8-bit index GPU expansion: first time, %d draws (the indices have GPU-side writes in this submission; a compute pass expands them to 16 bits before the render pass)", n);
+     else if (g_wide_runs % 3600 == 0) MLOG("8-bit index GPU expansion: %llu times, %llu draws, render pass split %llu times", (unsigned long long)g_wide_runs, (unsigned long long)g_wide_draws, (unsigned long long)g_wide_splits);
+@@ -33913,7 +33915,7 @@ static void mdx_run(const p_draw *dw, const p_draw_idx *di) {
+     id ce = enc_c_begin(NULL); enc_c_table(ce, at); tab_buf(at, ab, ao, 0); [ce setComputePipelineState:ps];
+     enc_c_dispatch(ce, MTLSizeMake((NSUInteger)nj / 64, 1, 1), MTLSizeMake(64, 1, 1));
+     enc_c_end(ce);
+-    args_dirty_all();
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
+     g_mdx_draws += (uint64_t)nq;
+     if (!g_mdx_runs++) MLOG("indirect-count multi-draw masking: first time, %d draws (their records are copied on the GPU, zeros past the count, before the render pass)", nq);
+     else if (g_mdx_runs % 3600 == 0) MLOG("indirect-count multi-draw masking: %llu times, %llu draws (%llu encoded alone, mdx_next), render pass split %llu times; waits for the GPU-written count %llu; RewindBox (patch 0072): run before their pass opened %llu times, %llu records looked through for it",
+@@ -34048,7 +34050,7 @@ static void tf_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
+     bind_vbufs(en);
+     p_draw range = {.prim = prim, .first = (int32_t)first, .count = (int32_t)span, .instances = (int32_t)inst, .base_instance = (int32_t)base_inst};
+     vconv_bind(en, vs, 1, &range, NULL);
+-    wd_drop(); args_dirty_all(); encode_args(en, vs, 0, 1);   // 宽屏不改写只产出数据的绘制（widen_glue.inc wd_drop）
++    wd_drop(); if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all(); encode_args(en, vs, 0, 1);   // 宽屏不改写只产出数据的绘制（widen_glue.inc wd_drop）
+     for (uint32_t j = 0; j < inst; j++) {
+         for (int b = 0; b < 4; b++) if (vs->tf_stride[b]) {   // vertex v of instance j stores at v × stride: the pointer starts first × stride before instance j's records
+             uint64_t base = tmp[b] ? tmp[b] + (uint64_t)j * span * vs->tf_stride[b] : gpu[b] + (uint64_t)j * count * vs->tf_stride[b];
+@@ -34074,7 +34076,8 @@ static void tf_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
+     }
+     for (int b = 0; b < 4; b++) if (vs->tf_stride[b]) { uint64_t n = (uint64_t)count * inst * vs->tf_stride[b]; pend_add(S.tf[b].addr + S.tf_off[b], n, 4); S.tf_off[b] += n; }
+     free(order);
+-    args_dirty_all(); g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset();
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
++    g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset();
+     { static int once; if (!once++) MLOG("transform feedback: first capture (vertex %s, %d vertices)", vs->key, count); }
+     { static int once; if ((di || inst > 1) && !once++) MLOG("transform feedback: first %s capture (vertex %s, %d %s × %u instances)", di ? "indexed" : "instanced", vs->key, count, di ? "indices" : "vertices", inst); }
+     PD("T %llu tf capture vs=%s first=%lld count=%d instances=%u indexed=%d written %llu/%llu/%llu/%llu", g_stat_pass, vs->key, (long long)first, count, inst, di != NULL,
+@@ -35486,11 +35489,13 @@ static void tess_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+     id re = enc_r_begin(rd); enc_r_pso(re, capture); bind_vbufs(re);   // id: only the enc_* wrappers touch it (Metal 3 hands back a Metal 3 encoder)
+     p_draw vertex_range = {.first = (int32_t)first, .count = (int32_t)span, .instances = instances, .base_instance = (int32_t)first_instance};
+     vconv_bind(re, vs, 1, &vertex_range, NULL);
+-    args_dirty_all(); encode_args(re, vs, 0, 1); enc_r_vbuf(re, 13, ci_gpu);
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
++    encode_args(re, vs, 0, 1); enc_r_vbuf(re, 13, ci_gpu);
+     if (di0) enc_r_draw_indexed(re, MTLPrimitiveTypePoint, nu, MTLIndexTypeUInt32, ix_gpu, (NSUInteger)nu * 4, instances, di.base_vertex, first_instance);
+     else enc_r_draw_instanced(re, MTLPrimitiveTypePoint, dw.first, Vp, instances, first_instance);
+     enc_r_end(re);
+-    args_dirty_all(); g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset();
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
++    g_enc_pso = nil; g_enc_dss = nil; rb_ed_reset();
+     // 搬运核：捕获记录 → 规范布局控制点（一个线程一个控制点，Vp × instances 个）
+     id ce = enc_c_begin(NULL); enc_c_pso(ce, g_tess_gather);
+     { id tab = tab_new(4, 0, 0, NULL); tab_addr(tab, gp_gpu, 0); tab_addr(tab, cap_gpu, 1); tab_addr(tab, map_gpu, 2); tab_addr(tab, vsout_gpu, 3); enc_c_table(ce, tab); }
+@@ -35508,10 +35513,11 @@ static void tess_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+     // TCS dispatch（nvn_tess_tcs_grid）：最后一组不补满，补出来的线程会越过 Pt × N × 576 写进紧跟着的因子缓冲
+     uint64_t tcs_threads; uint32_t tcs_group; nvn_tess_tcs_grid(N, Pt, &tcs_threads, &tcs_group);
+     enc_c_dep(ce); enc_c_pso(ce, hull_pso); enc_c_table(ce, g_ct);   // 外壳的参数进共享表 g_ct（原先新编码器开头 enc_c_begin 挂上；搬运那步换成了自己的表，这里挂回）
+-    args_dirty_all(); encode_args(ce, hs, 3, 0);   // hull 的常量 / 贴图（参数缓冲进 g_ct 槽 0），接口槽也进 g_ct
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
++    encode_args(ce, hs, 3, 0);   // hull 的常量 / 贴图（参数缓冲进 g_ct 槽 0），接口槽也进 g_ct
+     enc_c_args(ce, vsout_gpu, TESS_BASE + 0); enc_c_args(ce, tcs_out_gpu, TESS_BASE + 1); enc_c_args(ce, patch_gpu, TESS_BASE + 2); enc_c_args(ce, factors_gpu, TESS_BASE + 3); enc_c_args(ce, tp_gpu, TESS_BASE + 4);
+     enc_c_dispatch_threads(ce, MTLSizeMake(tcs_threads, 1, 1), MTLSizeMake(tcs_group, 1, 1));
+-    args_dirty_all();
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
+ 
+     // ③ 固定曲面细分核：count → scan → emit
+     id<MTLBuffer> cnt_buf; size_t cnt_off = arena_alloc(8 * Pt, &cnt_buf);   // uint2×Pt（点数、索引数）
+@@ -35575,7 +35581,8 @@ static void tess_draw(NvProg *pr, const p_draw *dw0, const p_draw_idx *di0) {
+     //   只 tab_new(8) 建表写 20–25 是越界的（上限 8），而且换掉整张顶点表会把槽 0 的参数缓冲一起丢掉。
+     //   槽位照域着色器的 MSL 实际读数绑：buffer(20) = TCS 输出控制点（spvIn）、buffer(22) = 每片属性（spvPatchIn）、
+     //   buffer(24) = 输出控制点数（s2a_ocp）、buffer(25) = 域点（s2a_pts）；21 / 23 三支域着色器都不读，不绑（绑地址 0 在 Metal 3 上每笔报红）
+-    args_dirty_all(); encode_args(en, ds, 4, 1);
++    if (rb_args_cross_sub_on()) args_rebind_all(); else args_dirty_all();
++    encode_args(en, ds, 4, 1);
+     enc_r_vbuf(en, TESS_BASE + 0, tcs_out_gpu);   // IN: TCS 输出控制点（buffer(20)）
+     enc_r_vbuf(en, TESS_BASE + 2, patch_gpu);     // PATCH: 每片属性（buffer(22)，TCS 在 ② 写的那块）
+     enc_r_vbuf(en, TESS_BASE + 3, factors_gpu);   // FACTOR: 曲面因子（hull 侧槽位，域着色器不读）
