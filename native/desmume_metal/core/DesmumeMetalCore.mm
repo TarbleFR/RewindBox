@@ -1340,6 +1340,9 @@ static uint32_t DetectAutoGameProfile(const std::string& ndsPath, const std::str
         if (pfx == "AJR" || pfx == "CJR") {
             return DesmumeMetal::METAL3D_GAME_PROFILE_DQM_JOKER;
         }
+        if (pfx == "AZE" || pfx == "BKI") {
+            return DesmumeMetal::METAL3D_GAME_PROFILE_ZELDA_DS;
+        }
     }
     std::string internalTitle;
     if (FILE* f = std::fopen(ndsPath.c_str(), "rb")) {
@@ -1360,6 +1363,10 @@ static uint32_t DetectAutoGameProfile(const std::string& ndsPath, const std::str
     if (hay.find("dragon quest monsters") != std::string::npos ||
         hay.find("dqm") != std::string::npos) {
         return DesmumeMetal::METAL3D_GAME_PROFILE_DQM_JOKER;
+    }
+    if (hay.find("phantom hourglass") != std::string::npos ||
+        hay.find("spirit tracks") != std::string::npos) {
+        return DesmumeMetal::METAL3D_GAME_PROFILE_ZELDA_DS;
     }
     return DesmumeMetal::METAL3D_GAME_PROFILE_DEFAULT;
 }
