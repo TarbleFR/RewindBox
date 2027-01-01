@@ -78310,7 +78310,7 @@ index 0000000..9d19266
 +}
 +}
 diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
-index 9a1e4c7..a30e8ee 100644
+index 9a1e4c7..c64868d 100644
 --- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
 +++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
 @@ -1,5 +1,12 @@
@@ -80032,7 +80032,29 @@ index 9a1e4c7..a30e8ee 100644
  			// Work on register stores.
  			// 1. Remove stores which are overwritten later.
  			// 2. Sink stores to post-dominating blocks.
-@@ -3723,7 +4686,7 @@ public:
+@@ -3488,7 +4451,8 @@ public:
+ 							auto* cur = work_list[wi];
+ 							if (std::any_of(killers.begin(), killers.end(), [cur](const llvm::BasicBlock* block){ return block == cur; }))
+ 							{
+-								work2_list.emplace_back(cur, bb_to_info[cur] && bb_to_info[cur]->does_gpr_barrier_preceed_first_store(i));
++								const auto cur_it = bb_to_info.find(cur);
++								work2_list.emplace_back(cur, cur_it != bb_to_info.end() && cur_it->second && cur_it->second->does_gpr_barrier_preceed_first_store(i));
+ 								continue;
+ 							}
+ 
+@@ -3530,9 +4494,9 @@ public:
+ 
+ 							if (!found_user && wi >= work_list_tail_blocks_max_index)
+ 							{
+-								if (auto info = bb_to_info[cur])
++								if (const auto cur_it = bb_to_info.find(cur); cur_it != bb_to_info.end() && cur_it->second)
+ 								{
+-									if (info->store_context_ctr[i] != 1)
++									if (cur_it->second->store_context_ctr[i] != 1)
+ 									{
+ 										found_user = true;
+ 									}
+@@ -3723,7 +4687,7 @@ public:
  							{
  								auto ins = &*b2->block->getFirstNonPHIIt();
  
@@ -80041,7 +80063,7 @@ index 9a1e4c7..a30e8ee 100644
  								{
  									if (!dt.dominates(bs->getOperand(0), ins))
  										continue;
-@@ -3810,6 +4773,445 @@ public:
+@@ -3810,6 +4774,460 @@ public:
  								break;
  							}
  						}
@@ -80052,7 +80074,8 @@ index 9a1e4c7..a30e8ee 100644
 +						{
 +							for (auto* succ : llvm::successors(bqbi->block_end))
 +							{
-+								if (succ == bqbi->block || bb_to_info.contains(succ))
++								const auto succ_it = bb_to_info.find(succ);
++								if (succ == bqbi->block || (succ_it != bb_to_info.end() && succ_it->second))
 +									continue;
 +								if (succ->getSinglePredecessor() != bqbi->block_end)
 +									continue;
@@ -80212,7 +80235,8 @@ index 9a1e4c7..a30e8ee 100644
 +						bool all_exits_mapped = true;
 +						for (const auto& [exiting_bb, exit_bb] : exit_edges)
 +						{
-+							if (!end_bb_to_info.contains(exiting_bb))
++							const auto ex_it = end_bb_to_info.find(exiting_bb);
++							if (ex_it == end_bb_to_info.end() || !ex_it->second)
 +							{
 +								all_exits_mapped = false;
 +								break;
@@ -80264,7 +80288,7 @@ index 9a1e4c7..a30e8ee 100644
 +							for (llvm::User* user : reg_addr->users())
 +							{
 +								auto* uinst = llvm::dyn_cast<llvm::Instruction>(user);
-+								if (!uinst || !loop->contains(uinst->getParent()))
++								if (!uinst || !uinst->getParent() || !loop->contains(uinst->getParent()))
 +								{
 +									continue;
 +								}
@@ -80333,12 +80357,12 @@ index 9a1e4c7..a30e8ee 100644
 +								{
 +									continue;
 +								}
-+								if (const auto it = end_bb_to_info.find(sbb); it != end_bb_to_info.end() && it->second->store[i] == si)
++								if (const auto it = end_bb_to_info.find(sbb); it != end_bb_to_info.end() && it->second && it->second->store[i] == si)
 +								{
 +									storing_infos.insert(it->second);
 +									continue;
 +								}
-+								if (const auto it = bb_to_info.find(sbb); it != bb_to_info.end() && it->second->store[i] == si)
++								if (const auto it = bb_to_info.find(sbb); it != bb_to_info.end() && it->second && it->second->store[i] == si)
 +								{
 +									storing_infos.insert(it->second);
 +									continue;
@@ -80408,17 +80432,30 @@ index 9a1e4c7..a30e8ee 100644
 +								continue;
 +							}
 +
++							auto find_cached_split = [&](llvm::BasicBlock* from, llvm::BasicBlock* to) -> llvm::BasicBlock*
++							{
++								if (const auto it1 = split_edges.find(from); it1 != split_edges.end())
++								{
++									if (const auto it2 = it1->second.find(to); it2 != it1->second.end())
++									{
++										return it2->second;
++									}
++								}
++								return nullptr;
++							};
++
 +							// Dry-run validate every exit edge before mutating IR.
 +							bool exits_valid = true;
 +							for (const auto& [exiting_bb, exit_bb] : exit_edges)
 +							{
-+								block_info* const ex_info = end_bb_to_info[exiting_bb];
-+								if (!ex_info || !ex_info->reg[i] || !loop->contains(ex_info->block))
++								const auto ex_it = end_bb_to_info.find(exiting_bb);
++								block_info* const ex_info = (ex_it != end_bb_to_info.end()) ? ex_it->second : nullptr;
++								if (!ex_info || !ex_info->reg[i] || !ex_info->block || !loop->contains(ex_info->block))
 +								{
 +									exits_valid = false;
 +									break;
 +								}
-+								if (!split_edges[exiting_bb][exit_bb] &&
++								if (!find_cached_split(exiting_bb, exit_bb) &&
 +									exit_bb->getSinglePredecessor() != exiting_bb &&
 +									llvm::count(llvm::successors(exiting_bb), exit_bb) != 1)
 +								{
@@ -80440,11 +80477,11 @@ index 9a1e4c7..a30e8ee 100644
 +							// Emit sunk stores on every unique exit edge, then erase all loop-body stores.
 +							for (const auto& [exiting_bb, exit_bb] : exit_edges)
 +							{
-+								block_info* const ex_info = end_bb_to_info[exiting_bb];
++								block_info* const ex_info = end_bb_to_info.at(exiting_bb);
 +								llvm::Value* const val = ex_info->reg[i];
 +
 +								llvm::Instruction* insert_pt = nullptr;
-+								if (auto& cached_split = split_edges[exiting_bb][exit_bb]; cached_split)
++								if (llvm::BasicBlock* const cached_split = find_cached_split(exiting_bb, exit_bb))
 +								{
 +									insert_pt = cached_split->getTerminator();
 +								}
@@ -80455,7 +80492,7 @@ index 9a1e4c7..a30e8ee 100644
 +								else
 +								{
 +									llvm::BasicBlock* const split = llvm::SplitEdge(exiting_bb, exit_bb, &dt, &li);
-+									cached_split = split;
++									split_edges[exiting_bb][exit_bb] = split;
 +									sunk_edge_blocks.insert(split);
 +									end_bb_to_info[split] = ex_info;
 +									insert_pt = split->getTerminator();
@@ -80487,7 +80524,7 @@ index 9a1e4c7..a30e8ee 100644
  					}
  				}
  			}
-@@ -3853,44 +5255,298 @@ public:
+@@ -3853,44 +5271,298 @@ public:
  			m_function_table->eraseFromParent();
  		}
  
@@ -80820,7 +80857,7 @@ index 9a1e4c7..a30e8ee 100644
  		}
  
  		// Clear context (TODO)
-@@ -3904,12 +5560,33 @@ public:
+@@ -3904,12 +5576,33 @@ public:
  		std::string& llvm_log = function_log;
  		raw_string_ostream out(llvm_log);
  
@@ -80859,7 +80896,7 @@ index 9a1e4c7..a30e8ee 100644
  			out.flush();
  			spu_log.error("LLVM: Verification failed at 0x%x:\n%s", func.entry_point, llvm_log);
  
-@@ -3951,22 +5628,39 @@ public:
+@@ -3951,22 +5644,39 @@ public:
  
  			if (recoverable)
  			{
@@ -80910,7 +80947,7 @@ index 9a1e4c7..a30e8ee 100644
  				{
  					added = m_jit.try_add(std::move(_module), llvm_error);
  				}
-@@ -3983,19 +5677,7 @@ public:
+@@ -3983,19 +5693,7 @@ public:
  			}
  			else
  			{
@@ -80931,7 +80968,7 @@ index 9a1e4c7..a30e8ee 100644
  
  				m_jit.fin();
  			}
-@@ -4018,11 +5700,84 @@ public:
+@@ -4018,11 +5716,84 @@ public:
  #endif
  		}
  
@@ -81016,7 +81053,7 @@ index 9a1e4c7..a30e8ee 100644
  
  		// Rebuild trampoline if necessary
  		if (!m_spurt->rebuild_ubertrampoline(func.data[0]))
-@@ -4069,7 +5824,7 @@ public:
+@@ -4069,7 +5840,7 @@ public:
  				cache.add(func);
  			}
  
@@ -81025,7 +81062,7 @@ index 9a1e4c7..a30e8ee 100644
  		}
  
  		return fn;
-@@ -4159,14 +5914,13 @@ public:
+@@ -4159,14 +5930,13 @@ public:
  		// Pinned constant, address of first register
  		m_interp_regs = _ptr(m_thread, get_reg_offset(0));
  
@@ -81044,7 +81081,7 @@ index 9a1e4c7..a30e8ee 100644
  
  		// Decode (shift) and load function pointer
  		const auto first = m_ir->CreateLoad(get_type<u8*>(), m_ir->CreateGEP(get_type<u8*>(), m_interp_table, m_ir->CreateLShr(m_interp_op, 32u - m_interp_magn)));
-@@ -4444,17 +6198,34 @@ public:
+@@ -4444,17 +6214,34 @@ public:
  		for (auto& f : *_module)
  		{
  			run_transforms(f);
@@ -81084,7 +81121,7 @@ index 9a1e4c7..a30e8ee 100644
  			out.flush();
  			spu_log.error("LLVM: Verification failed:\n%s", llvm_log);
  
-@@ -4466,6 +6237,11 @@ public:
+@@ -4466,6 +6253,11 @@ public:
  			fmt::throw_exception("Compilation failed");
  		}
  
@@ -81096,7 +81133,7 @@ index 9a1e4c7..a30e8ee 100644
  		if (g_cfg.core.spu_debug)
  		{
  			// Testing only
-@@ -4479,11 +6255,22 @@ public:
+@@ -4479,11 +6271,22 @@ public:
  		{
  			m_jit.add(std::move(_module));
  		}
@@ -81119,7 +81156,7 @@ index 9a1e4c7..a30e8ee 100644
  
  		for (u32 i = 0; i < spu_runtime::g_interpreter_table.size(); i++)
  		{
-@@ -4507,7 +6294,7 @@ public:
+@@ -4507,7 +6310,7 @@ public:
  
  	static bool exec_check_state(spu_thread* _spu)
  	{
@@ -81128,7 +81165,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	template <spu_intrp_func_t F>
-@@ -4648,6 +6435,247 @@ public:
+@@ -4648,6 +6451,247 @@ public:
  		}
  	}
  
@@ -81376,7 +81413,7 @@ index 9a1e4c7..a30e8ee 100644
  	llvm::Value* get_rdch(spu_opcode_t op, u32 off, bool atomic)
  	{
  		const auto ptr = _ptr(m_thread, off);
-@@ -4671,10 +6699,16 @@ public:
+@@ -4671,10 +6715,16 @@ public:
  		const auto wait = llvm::BasicBlock::Create(m_context, "", m_function);
  		const auto cond = m_ir->CreateICmpSLT(val0, m_ir->getInt64(0));
  		val0 = m_ir->CreateTrunc(val0, get_type<u32>());
@@ -81394,7 +81431,7 @@ index 9a1e4c7..a30e8ee 100644
  		m_ir->CreateBr(done);
  		m_ir->SetInsertPoint(done);
  		const auto rval = m_ir->CreatePHI(get_type<u32>(), 2);
-@@ -4747,7 +6781,15 @@ public:
+@@ -4747,7 +6797,15 @@ public:
  #if defined(ARCH_X64) || defined(ARCH_ARM64)
  			if (utils::get_tsc_freq() && !(g_cfg.core.spu_loop_detection) && (g_cfg.core.clocks_scale == 100))
  			{
@@ -81411,7 +81448,7 @@ index 9a1e4c7..a30e8ee 100644
  				const auto timestamp = m_ir->CreateLoad(get_type<u64>(), spu_ptr(&spu_thread::ch_dec_start_timestamp));
  				const auto dec_value = m_ir->CreateLoad(get_type<u32>(), spu_ptr(&spu_thread::ch_dec_value));
  				const auto tsc = m_ir->CreateCall(get_intrinsic(llvm::Intrinsic::readcyclecounter));
-@@ -4832,23 +6874,52 @@ public:
+@@ -4832,23 +6890,52 @@ public:
  		return m_ir->CreateTrunc(m_ir->CreateXor(shv, inv), get_type<u32>());
  	}
  
@@ -81477,7 +81514,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	void RCHCNT(spu_opcode_t op) //
-@@ -4922,12 +6993,10 @@ public:
+@@ -4922,12 +7009,10 @@ public:
  			}
  			case SPU_RdInMbox:
  			{
@@ -81494,7 +81531,7 @@ index 9a1e4c7..a30e8ee 100644
  				break;
  			}
  			default: break;
-@@ -5099,6 +7168,13 @@ public:
+@@ -5099,6 +7184,13 @@ public:
  		}
  	}
  
@@ -81508,7 +81545,7 @@ index 9a1e4c7..a30e8ee 100644
  	void WRCH(spu_opcode_t op) //
  	{
  		const auto val = eval(extract(get_vr(op.rt), 3));
-@@ -5200,7 +7276,7 @@ public:
+@@ -5200,7 +7292,7 @@ public:
  				}
  			}
  
@@ -81517,7 +81554,7 @@ index 9a1e4c7..a30e8ee 100644
  			//m_ir->CreateStore(val.value, spu_ptr(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::eah));
  			return;
  		}
-@@ -5361,7 +7437,19 @@ public:
+@@ -5361,7 +7453,19 @@ public:
  					}
  
  					m_ir->CreateStore(ci, spu_ptr(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::cmd));
@@ -81537,7 +81574,7 @@ index 9a1e4c7..a30e8ee 100644
  					m_ir->CreateBr(next);
  					m_ir->SetInsertPoint(copy);
  
-@@ -5403,6 +7491,16 @@ public:
+@@ -5403,6 +7507,16 @@ public:
  					}
  					}
  
@@ -81554,7 +81591,7 @@ index 9a1e4c7..a30e8ee 100644
  					// Check if the LS address is constant and 256 bit aligned
  					u64 clsa = umax;
  
-@@ -5411,20 +7509,19 @@ public:
+@@ -5411,20 +7525,19 @@ public:
  						clsa = ci->getZExtValue();
  					}
  
@@ -81577,7 +81614,7 @@ index 9a1e4c7..a30e8ee 100644
  					{
  						// Generate fixed sequence of copy operations
  						for (u32 i = 0; i < csize; i += stride)
-@@ -5443,12 +7540,23 @@ public:
+@@ -5443,12 +7556,23 @@ public:
  					}
  					else if (csize)
  					{
@@ -81606,7 +81643,7 @@ index 9a1e4c7..a30e8ee 100644
  					}
  
  					// Disable certain thing
-@@ -5483,6 +7591,22 @@ public:
+@@ -5483,6 +7607,22 @@ public:
  
  				// Get MFC slot, redirect to invalid memory address
  				const auto slot = m_ir->CreateLoad(get_type<u32>(), spu_ptr(&spu_thread::mfc_size));
@@ -81629,7 +81666,7 @@ index 9a1e4c7..a30e8ee 100644
  				const auto off0 = m_ir->CreateAdd(m_ir->CreateMul(slot, m_ir->getInt32(sizeof(spu_mfc_cmd))), m_ir->getInt32(::offset32(&spu_thread::mfc_queue)));
  				const auto ptr0 = _ptr(m_thread, m_ir->CreateZExt(off0, get_type<u64>()));
  				const auto ptr1 = _ptr(m_memptr, 0xffdeadf0);
-@@ -5540,6 +7664,7 @@ public:
+@@ -5540,6 +7680,7 @@ public:
  				case MFC_EIEIO_CMD:
  				case MFC_SYNC_CMD:
  				{
@@ -81637,7 +81674,7 @@ index 9a1e4c7..a30e8ee 100644
  					m_ir->CreateStore(m_ir->getInt32(-1), pb);
  					m_ir->CreateStore(m_ir->CreateOr(m_ir->CreateLoad(get_type<u32>(), pf), mask), pf);
  					break;
-@@ -5558,7 +7683,7 @@ public:
+@@ -5558,7 +7699,7 @@ public:
  			}
  
  			// Fallback to unoptimized WRCH implementation (TODO)
@@ -81646,7 +81683,7 @@ index 9a1e4c7..a30e8ee 100644
  			break;
  		}
  		case MFC_WrListStallAck:
-@@ -5580,29 +7705,8 @@ public:
+@@ -5580,29 +7721,8 @@ public:
  			return;
  		}
  		case SPU_WrDec:
@@ -81678,7 +81715,7 @@ index 9a1e4c7..a30e8ee 100644
  		case SPU_Set_Bkmk_Tag:
  		case SPU_PM_Start_Ev:
  		case SPU_PM_Stop_Ev:
-@@ -5702,14 +7806,34 @@ public:
+@@ -5702,14 +7822,34 @@ public:
  
  	void ABSDB(spu_opcode_t op)
  	{
@@ -81713,7 +81750,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	void ROTM(spu_opcode_t op)
-@@ -5747,7 +7871,13 @@ public:
+@@ -5747,7 +7887,13 @@ public:
  			return;
  		}
  
@@ -81727,7 +81764,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	void SHL(spu_opcode_t op)
-@@ -5766,7 +7896,13 @@ public:
+@@ -5766,7 +7912,13 @@ public:
  	void ROTH(spu_opcode_t op)
  	{
  		const auto [a, b] = get_vrs<u16[8]>(op.ra, op.rb);
@@ -81741,7 +81778,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	void ROTHM(spu_opcode_t op)
-@@ -5804,7 +7940,13 @@ public:
+@@ -5804,7 +7956,13 @@ public:
  			return;
  		}
  
@@ -81755,7 +81792,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	void SHLH(spu_opcode_t op)
-@@ -6258,13 +8400,12 @@ public:
+@@ -6258,13 +8416,12 @@ public:
  
  	void FSMB(spu_opcode_t op)
  	{
@@ -81773,7 +81810,7 @@ index 9a1e4c7..a30e8ee 100644
  		const auto m = bitcast<bool[16]>(trunc<u16>(v));
  		set_vr(op.rt, sext<s8[16]>(m));
  #endif
-@@ -6273,7 +8414,17 @@ public:
+@@ -6273,7 +8430,17 @@ public:
  	template <typename TA>
  	static auto byteswap(TA&& a)
  	{
@@ -81791,7 +81828,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	static auto rotqby_reverse_base()
-@@ -6334,20 +8485,24 @@ public:
+@@ -6334,20 +8501,24 @@ public:
  				const auto sc = rotqby_reverse_base();
  				const auto sh = sc + (splat_scalar(b) >> 3);
  
@@ -81816,7 +81853,7 @@ index 9a1e4c7..a30e8ee 100644
  
  			return eval(pshufb_for_x86_and_tbl_for_aarch64(a, (sh & 0xf)));
  		});
-@@ -6504,8 +8659,14 @@ public:
+@@ -6504,8 +8675,14 @@ public:
  			}
  		}
  
@@ -81831,7 +81868,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	void ROTQMBI(spu_opcode_t op)
-@@ -6518,15 +8679,27 @@ public:
+@@ -6518,15 +8695,27 @@ public:
  			minusb = eval(x);
  		}
  
@@ -81859,7 +81896,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  #if defined(ARCH_X64)
-@@ -6561,11 +8734,13 @@ public:
+@@ -6561,11 +8750,13 @@ public:
  			const auto sc = rotqby_reverse_base();
  			const auto sh = eval(sc + splat_scalar(b));
  
@@ -81873,7 +81910,7 @@ index 9a1e4c7..a30e8ee 100644
  
  			set_vr(op.rt, pshufb_for_x86_and_tbl_for_aarch64(as, (sh & 0xf)));
  			return;
-@@ -6574,11 +8749,13 @@ public:
+@@ -6574,11 +8765,13 @@ public:
  		const auto sc = rotqby_forward_base();
  		const auto sh = eval(sc - splat_scalar(b));
  
@@ -81887,7 +81924,7 @@ index 9a1e4c7..a30e8ee 100644
  
  		set_vr(op.rt, pshufb_for_x86_and_tbl_for_aarch64(a, (sh & 0xf)));
  	}
-@@ -6724,6 +8901,16 @@ public:
+@@ -6724,6 +8917,16 @@ public:
  	void ROTQBYI(spu_opcode_t op)
  	{
  		const auto a = get_vr<u8[16]>(op.ra);
@@ -81904,7 +81941,7 @@ index 9a1e4c7..a30e8ee 100644
  		const auto sc = rotqby_forward_base();
  		const auto sh = (sc - get_imm<u8[16]>(op.i7, false)) & 0xf;
  		set_vr(op.rt, pshufb_for_x86_and_tbl_for_aarch64(a, sh));
-@@ -6732,6 +8919,16 @@ public:
+@@ -6732,6 +8935,16 @@ public:
  	void ROTQMBYI(spu_opcode_t op)
  	{
  		const auto a = get_vr<u8[16]>(op.ra);
@@ -81921,7 +81958,7 @@ index 9a1e4c7..a30e8ee 100644
  		const auto sc = rotqby_zero_base();
  		const auto sh = sc + (-get_imm<u8[16]>(op.i7, false) & 0x1f);
  		set_vr(op.rt, pshufb_for_x86_and_tbl_for_aarch64(a, sh));
-@@ -6741,6 +8938,16 @@ public:
+@@ -6741,6 +8954,16 @@ public:
  	{
  		if (get_reg_raw(op.ra) && !op.i7) return set_reg_fixed(op.rt, get_reg_raw(op.ra), false); // For expressions matching
  		const auto a = get_vr<u8[16]>(op.ra);
@@ -81938,7 +81975,7 @@ index 9a1e4c7..a30e8ee 100644
  		const auto sc = rotqby_forward_base();
  		const auto sh = sc - (get_imm<u8[16]>(op.i7, false) & 0x1f);
  		set_vr(op.rt, pshufb_for_x86_and_tbl_for_aarch64(a, sh));
-@@ -6773,6 +8980,7 @@ public:
+@@ -6773,6 +8996,7 @@ public:
  
  	void SUMB(spu_opcode_t op)
  	{
@@ -81946,7 +81983,7 @@ index 9a1e4c7..a30e8ee 100644
  		if (m_use_avx512)
  		{
  			const auto [a, b] = get_vrs<u8[16]>(op.ra, op.rb);
-@@ -6789,6 +8997,7 @@ public:
+@@ -6789,6 +9013,7 @@ public:
  			set_vr(op.rt, shuffle2(ax, bx, 0, 9, 2, 11, 4, 13, 6, 15));
  			return;
  		}
@@ -81954,7 +81991,7 @@ index 9a1e4c7..a30e8ee 100644
  
  #ifdef ARCH_ARM64
  		if (m_use_dotprod)
-@@ -6812,6 +9021,17 @@ public:
+@@ -6812,6 +9037,17 @@ public:
  			return;
  		}
  
@@ -81972,7 +82009,7 @@ index 9a1e4c7..a30e8ee 100644
  		const auto [a, b] = get_vrs<u16[8]>(op.ra, op.rb);
  		const auto ahs = eval((a >> 8) + (a & 0xff));
  		const auto bhs = eval((b >> 8) + (b & 0xff));
-@@ -6850,11 +9070,31 @@ public:
+@@ -6850,11 +9086,31 @@ public:
  
  	void XSWD(spu_opcode_t op)
  	{
@@ -82004,7 +82041,7 @@ index 9a1e4c7..a30e8ee 100644
  		set_vr(op.rt, get_vr<s32[4]>(op.ra) << 16 >> 16);
  	}
  
-@@ -6865,6 +9105,16 @@ public:
+@@ -6865,6 +9121,16 @@ public:
  
  	void XSBH(spu_opcode_t op)
  	{
@@ -82021,7 +82058,7 @@ index 9a1e4c7..a30e8ee 100644
  		set_vr(op.rt, get_vr<s16[8]>(op.ra) << 8 >> 8);
  	}
  
-@@ -6925,16 +9175,28 @@ public:
+@@ -6925,16 +9191,28 @@ public:
  	void CGX(spu_opcode_t op)
  	{
  		const auto [a, b] = get_vrs<u32[4]>(op.ra, op.rb);
@@ -82050,7 +82087,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	void MPYHHA(spu_opcode_t op)
-@@ -7417,6 +9679,32 @@ public:
+@@ -7417,6 +9695,32 @@ public:
  			case 2:
  			case 1:
  			{
@@ -82083,7 +82120,7 @@ index 9a1e4c7..a30e8ee 100644
  				set_vr(op.rt4, select(bitcast<s8[16]>(c) != 0, get_vr<u8[16]>(op.rb), get_vr<u8[16]>(op.ra)));
  				return;
  			}
-@@ -7439,7 +9727,15 @@ public:
+@@ -7439,7 +9743,15 @@ public:
  			return;
  		}
  
@@ -82099,7 +82136,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	void SHUFB(spu_opcode_t op) //
-@@ -7451,6 +9747,18 @@ public:
+@@ -7451,6 +9763,18 @@ public:
  			// If the mask comes from a constant generation instruction, replace SHUFB with insert
  			if (auto [ok, i] = match_expr(c, spu_get_insertion_shuffle_mask<VT>(match<u32>())); ok)
  			{
@@ -82118,7 +82155,7 @@ index 9a1e4c7..a30e8ee 100644
  				set_vr(op.rt4, insert(get_vr<VT>(op.rb), i, get_scalar(get_vr<VT>(op.ra))));
  				return true;
  			}
-@@ -7461,6 +9769,21 @@ public:
+@@ -7461,6 +9785,21 @@ public:
  			return;
  		}
  
@@ -82140,7 +82177,7 @@ index 9a1e4c7..a30e8ee 100644
  		const auto c = get_vr<u8[16]>(op.rc);
  
  		if (auto [ok, mask] = get_const_vector(c.value, m_pos); ok)
-@@ -7507,7 +9830,7 @@ public:
+@@ -7507,7 +9846,7 @@ public:
  					{ 0x1011121314151617, 0x000102031c1d1e1f, &cpu_translator::get_type<u32[4]>, 3, 1 },
  					{ 0x1011121314151617, 0x18191a1b00010203, &cpu_translator::get_type<u32[4]>, 3, 0 },
  					{ 0x0001020304050607, 0x18191a1b1c1d1e1f, &cpu_translator::get_type<u64[2]>, 1, 1 },
@@ -82149,7 +82186,7 @@ index 9a1e4c7..a30e8ee 100644
  				};
  
  				// Check important constants from CWD-like constant generation instructions
-@@ -7568,6 +9891,16 @@ public:
+@@ -7568,6 +9907,16 @@ public:
  		[[maybe_unused]] const bool consts_never_msb = known_idx.Zero[5];
  		[[maybe_unused]] const bool consts_never_allones = known_idx.One[5];
  		[[maybe_unused]] const bool idx_selects_single = known_idx.extractBits(1, 4).isConstant();
@@ -82166,7 +82203,7 @@ index 9a1e4c7..a30e8ee 100644
  
  		const auto a = get_vr<u8[16]>(op.ra);
  		const auto b = get_vr<u8[16]>(op.rb);
-@@ -7627,12 +9960,12 @@ public:
+@@ -7627,12 +9976,12 @@ public:
  			cv = eval(c ^ 0xf);
  		}
  
@@ -82184,7 +82221,7 @@ index 9a1e4c7..a30e8ee 100644
  #else
  		const std::optional<value_t<u8[16]>> single_src = (idx_selects_single || (op.ra == op.rb && !m_interp_magn))
  #endif
-@@ -7650,6 +9983,22 @@ public:
+@@ -7650,6 +9999,22 @@ public:
  
  		// NOTE: LLVM doesn't emit BCAX	(llvm-project/issues/200699)
  		//		 Verify if `(x ^ 0x0F) & 0x?F` is reassociated when upstreamed
@@ -82207,7 +82244,7 @@ index 9a1e4c7..a30e8ee 100644
  
  		if (single_src)
  		{
-@@ -7675,8 +10024,15 @@ public:
+@@ -7675,8 +10040,15 @@ public:
  				return;
  			}
  
@@ -82225,7 +82262,7 @@ index 9a1e4c7..a30e8ee 100644
  			const auto cm = eval(cv & 0x8f);
  			set_vr(op.rt4, tbx(xv, only_src, cm));
  			return;
-@@ -7694,6 +10050,15 @@ public:
+@@ -7694,6 +10066,15 @@ public:
  			return;
  		}
  
@@ -82241,7 +82278,7 @@ index 9a1e4c7..a30e8ee 100644
  		if (perm_only)
  		{
  			const auto cm = eval(cv & 0x1f);
-@@ -7701,8 +10066,15 @@ public:
+@@ -7701,8 +10082,15 @@ public:
  			return;
  		}
  
@@ -82259,7 +82296,7 @@ index 9a1e4c7..a30e8ee 100644
  		const auto cm = eval(cv & 0x9f);
  		set_vr(op.rt4, tbx2(idx_base, av, bv, cm));
  		return;
-@@ -7930,7 +10302,7 @@ public:
+@@ -7930,7 +10318,7 @@ public:
  	value_t<f32[4]> clamp_positive_smax(value_t<f32[4]> v, std::optional<llvm::KnownFPClass> known_opt = std::nullopt)
  	{
  		constexpr auto overflow_classes = llvm::FPClassTest::fcNan | llvm::FPClassTest::fcPosInf;
@@ -82268,7 +82305,7 @@ index 9a1e4c7..a30e8ee 100644
  		
  		if (known.isKnownNever(overflow_classes))
  			return v;
-@@ -7941,7 +10313,7 @@ public:
+@@ -7941,7 +10329,7 @@ public:
  	value_t<f32[4]> clamp_negative_smax(value_t<f32[4]> v, std::optional<llvm::KnownFPClass> known_opt = std::nullopt)
  	{
  		constexpr auto overflow_classes = llvm::FPClassTest::fcNan | llvm::FPClassTest::fcNegInf;
@@ -82277,7 +82314,7 @@ index 9a1e4c7..a30e8ee 100644
  
  		if (known.isKnownNever(overflow_classes))
  			return v;
-@@ -7951,8 +10323,9 @@ public:
+@@ -7951,8 +10339,9 @@ public:
  
  	value_t<f32[4]> clamp_smax(value_t<f32[4]> v, std::optional<llvm::KnownFPClass> known_opt = std::nullopt)
  	{
@@ -82288,7 +82325,7 @@ index 9a1e4c7..a30e8ee 100644
  		// Avoid pessimation when full clamping isn't needed
  		if (m_use_avx512 && !(known.isKnownNeverNaN() && (known.isKnownNeverPosInfinity() || known.isKnownNeverNegInfinity())))
  		{
-@@ -7960,6 +10333,7 @@ public:
+@@ -7960,6 +10349,7 @@ public:
  			// Normally doesn't cause issues as SNaN frequently gets quieted beforehand
  			return eval(vrangeps(v, fsplat<f32[4]>(std::bit_cast<f32, u32>(0x7f7fffff)), 0x2, 0xff));
  		}
@@ -82296,7 +82333,7 @@ index 9a1e4c7..a30e8ee 100644
  
  		return eval(clamp_positive_smax(clamp_negative_smax(v, known), known));
  	}
-@@ -7993,6 +10367,7 @@ public:
+@@ -7993,6 +10383,7 @@ public:
  			const auto a_sign = (a & splat<u32[4]>(0x80000000));
  			value_t<u32[4]> final_result = eval(splat<u32[4]>(0));
  
@@ -82304,7 +82341,7 @@ index 9a1e4c7..a30e8ee 100644
  			if (m_use_avx512)
  			{
  				value_t<u32[16]> lo_lut;
-@@ -8003,6 +10378,7 @@ public:
+@@ -8003,6 +10394,7 @@ public:
  				final_result = vperm2d128From512(lo_lut, a_fraction, hi_lut);
  			}
  			else
@@ -82312,7 +82349,7 @@ index 9a1e4c7..a30e8ee 100644
  			{
  				for (u32 i = 0; i < 4; i++)
  				{
-@@ -8058,6 +10434,15 @@ public:
+@@ -8058,6 +10450,15 @@ public:
  	{
  		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
  		{
@@ -82328,7 +82365,7 @@ index 9a1e4c7..a30e8ee 100644
  			set_vr(op.rt, sext<s32[4]>(fcmp_ord(get_vr<f64[4]>(op.ra) > get_vr<f64[4]>(op.rb))));
  			return;
  		}
-@@ -8095,6 +10480,21 @@ public:
+@@ -8095,6 +10496,21 @@ public:
  				}
  			}
  
@@ -82350,7 +82387,7 @@ index 9a1e4c7..a30e8ee 100644
  			if (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra))
  			{
  				safe_finite_compare.set_unsafe(0);
-@@ -8110,6 +10510,11 @@ public:
+@@ -8110,6 +10526,11 @@ public:
  				return eval(sext<s32[4]>(bitcast<s32[4]>(a) > bitcast<s32[4]>(b)));
  			}
  
@@ -82362,7 +82399,7 @@ index 9a1e4c7..a30e8ee 100644
  			if (safe_finite_compare.test(1u))
  			{
  				return eval(sext<s32[4]>(fcmp_uno(clamp_negative_smax(a) > b)));
-@@ -8123,19 +10528,13 @@ public:
+@@ -8123,19 +10544,13 @@ public:
  			const auto ai = eval(bitcast<s32[4]>(a));
  			const auto bi = eval(bitcast<s32[4]>(b));
  
@@ -82388,7 +82425,7 @@ index 9a1e4c7..a30e8ee 100644
  #else
  			return eval(sext<s32[4]>(fcmp_uno(a != b) & select((ai & bi) >= 0, ai > bi, ai < bi)));
  #endif		
-@@ -8154,6 +10553,15 @@ public:
+@@ -8154,6 +10569,15 @@ public:
  	{
  		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
  		{
@@ -82404,7 +82441,7 @@ index 9a1e4c7..a30e8ee 100644
  			set_vr(op.rt, sext<s32[4]>(fcmp_ord(fabs(get_vr<f64[4]>(op.ra)) > fabs(get_vr<f64[4]>(op.rb)))));
  			return;
  		}
-@@ -8211,12 +10619,6 @@ public:
+@@ -8211,12 +10635,6 @@ public:
  		set_vr(op.rt, fcmgt(get_vr<f32[4]>(op.ra), get_vr<f32[4]>(op.rb)));
  	}
  
@@ -82417,7 +82454,7 @@ index 9a1e4c7..a30e8ee 100644
  	void FA(spu_opcode_t op)
  	{
  		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
-@@ -8225,15 +10627,7 @@ public:
+@@ -8225,15 +10643,7 @@ public:
  			return;
  		}
  
@@ -82434,7 +82471,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	void FS(spu_opcode_t op)
-@@ -8279,8 +10673,8 @@ public:
+@@ -8279,8 +10689,8 @@ public:
  			const auto a = value<f32[4]>(ci->getOperand(0));
  			const auto b = value<f32[4]>(ci->getOperand(1));
  
@@ -82445,7 +82482,7 @@ index 9a1e4c7..a30e8ee 100644
  
  			const bool a_notnan = a_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(2))->getZExtValue() != 0;
  			const bool b_notnan = b_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(3))->getZExtValue() != 0;
-@@ -8422,16 +10816,25 @@ public:
+@@ -8422,16 +10832,25 @@ public:
  		set_vr(op.rt, frds(get_vr<f64[2]>(op.ra)));
  	}
  
@@ -82474,7 +82511,7 @@ index 9a1e4c7..a30e8ee 100644
  			set_vr(op.rt, sext<s32[4]>(fcmp_ord(get_vr<f64[4]>(op.ra) == get_vr<f64[4]>(op.rb))));
  			return;
  		}
-@@ -8442,10 +10845,12 @@ public:
+@@ -8442,10 +10861,12 @@ public:
  			const auto b = value<f32[4]>(ci->getOperand(1));
  
  			constexpr auto interested_classes = llvm::FPClassTest::fcNan | spu_zero_fp_classes;
@@ -82490,7 +82527,7 @@ index 9a1e4c7..a30e8ee 100644
  			const bool safe_int_compare = a_known.isKnownNever(spu_zero_fp_classes) && b_known.isKnownNever(spu_zero_fp_classes);
  
  			if (safe_float_compare)
-@@ -8468,19 +10873,30 @@ public:
+@@ -8468,19 +10889,30 @@ public:
  			}
  		});
  
@@ -82525,7 +82562,7 @@ index 9a1e4c7..a30e8ee 100644
  			set_vr(op.rt, sext<s32[4]>(fcmp_ord(fabs(get_vr<f64[4]>(op.ra)) == fabs(get_vr<f64[4]>(op.rb)))));
  			return;
  		}
-@@ -8491,10 +10907,12 @@ public:
+@@ -8491,10 +10923,12 @@ public:
  			const auto b = value<f32[4]>(ci->getOperand(1));
  
  			constexpr auto interested_classes = llvm::FPClassTest::fcNan | spu_zero_fp_classes;
@@ -82541,7 +82578,7 @@ index 9a1e4c7..a30e8ee 100644
  			const bool safe_int_compare = a_known.isKnownNever(spu_zero_fp_classes) && b_known.isKnownNever(spu_zero_fp_classes);
  
  			const auto fa = eval(fabs(a));
-@@ -8520,20 +10938,22 @@ public:
+@@ -8520,20 +10954,22 @@ public:
  			}
  		});
  
@@ -82568,7 +82605,7 @@ index 9a1e4c7..a30e8ee 100644
  
  		// Optimization: Emit only a floating multiply if the addend is zero
  		// This is odd since SPU code could just use the FM instruction, but it seems common enough
-@@ -8565,11 +10985,9 @@ public:
+@@ -8565,11 +11001,9 @@ public:
  	// which changes the sign of a NaN bit pattern that represents an
  	// ordinary extended-range value on the SPU. Preserve that pattern and
  	// negate only ordered values; x86 folds the select away.
@@ -82582,7 +82619,7 @@ index 9a1e4c7..a30e8ee 100644
  		{
  			return eval(-c);
  		}
-@@ -8577,10 +10995,10 @@ public:
+@@ -8577,10 +11011,10 @@ public:
  		return eval(select(fcmp_uno(c != c), c, -c));
  	}
  
@@ -82596,7 +82633,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	void FNMS(spu_opcode_t op)
-@@ -8598,19 +11016,23 @@ public:
+@@ -8598,19 +11032,23 @@ public:
  			const auto a = value<f32[4]>(ci->getOperand(0));
  			const auto b = value<f32[4]>(ci->getOperand(1));
  			const auto c = value<f32[4]>(ci->getOperand(2));
@@ -82623,7 +82660,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	template <typename T, typename U, typename V, typename W = llvm_place_stealer_t<u32>, typename X = llvm_place_stealer_t<u32>>
-@@ -8645,8 +11067,8 @@ public:
+@@ -8645,8 +11083,8 @@ public:
  			constexpr auto interested_classes = llvm::FPClassTest::fcNan | spu_zero_fp_classes;
  
  			// The "mask away with zero multiplier" case is already optimized for in fma32x4
@@ -82634,7 +82671,7 @@ index 9a1e4c7..a30e8ee 100644
  
  			const bool a_notnan = a_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(3))->getZExtValue() != 0;
  			const bool b_notnan = b_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(4))->getZExtValue() != 0;
-@@ -8669,6 +11091,7 @@ public:
+@@ -8669,6 +11107,7 @@ public:
  					return eval(select(fcmp_uno(b != fsplat<f32[4]>(0.)), normal_fma, c));
  				}
  
@@ -82642,7 +82679,7 @@ index 9a1e4c7..a30e8ee 100644
  				// Same number of operations well preventing a serial predicate chain pessimization
  				if (m_use_avx512)
  				{
-@@ -8677,6 +11100,7 @@ public:
+@@ -8677,6 +11116,7 @@ public:
  					const auto cb = vfixupimmps(b, a, splat<u32[4]>(0x00000800u), 0, 0xff);
  					return fma32x4(ca, cb, c, a_known, b_known);
  				}
@@ -82650,7 +82687,7 @@ index 9a1e4c7..a30e8ee 100644
  
  				const auto normal_fma = fma32x4(a, b, c, a_known, b_known);
  				const auto a_cmp = fcmp_uno(a != fsplat<f32[4]>(0.));
-@@ -8689,6 +11113,7 @@ public:
+@@ -8689,6 +11129,7 @@ public:
  			}
  		});
  
@@ -82658,7 +82695,7 @@ index 9a1e4c7..a30e8ee 100644
  		if (m_use_avx512)
  		{
  			register_intrinsic("spu_re_acc", [&](llvm::CallInst* ci)
-@@ -8702,6 +11127,7 @@ public:
+@@ -8702,6 +11143,7 @@ public:
  			});
  		}
  		else
@@ -82666,7 +82703,7 @@ index 9a1e4c7..a30e8ee 100644
  		{
  			register_intrinsic("spu_re_acc", [&](llvm::CallInst* ci)
  			{
-@@ -8910,17 +11336,38 @@ public:
+@@ -8910,17 +11352,38 @@ public:
  
  		if (auto [ok_re, mystery] = match_expr(a, spu_re(MT)); ok_re)
  		{
@@ -82705,7 +82742,7 @@ index 9a1e4c7..a30e8ee 100644
  		}
  
  		if (!m_interp_magn && op.ra == op.rb)
-@@ -8932,10 +11379,10 @@ public:
+@@ -8932,10 +11395,10 @@ public:
  		set_vr(op.rt4, fma(a, b, c, splat<u32>(a_notnan), splat<u32>(b_notnan)));
  	}
  
@@ -82719,7 +82756,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	void FMS(spu_opcode_t op)
-@@ -8953,14 +11400,17 @@ public:
+@@ -8953,14 +11416,17 @@ public:
  			const auto a = value<f32[4]>(ci->getOperand(0));
  			const auto b = value<f32[4]>(ci->getOperand(1));
  			const auto c = value<f32[4]>(ci->getOperand(2));
@@ -82739,7 +82776,7 @@ index 9a1e4c7..a30e8ee 100644
  					return value<f32[4]>(sve_fnmls(c.value, ca.value, cb.value));
  				}
  #endif
-@@ -8969,10 +11419,10 @@ public:
+@@ -8969,10 +11435,10 @@ public:
  				const auto a_known = get_known_fp_class<4>(a, interested_classes);
  				const auto b_known = get_known_fp_class<4>(b, interested_classes);
  
@@ -82753,7 +82790,7 @@ index 9a1e4c7..a30e8ee 100644
  			}
  			else
  			{
-@@ -8983,11 +11433,14 @@ public:
+@@ -8983,11 +11449,14 @@ public:
  				}
  #endif
  
@@ -82770,7 +82807,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	template <typename T, typename U>
-@@ -9046,6 +11499,7 @@ public:
+@@ -9046,6 +11515,7 @@ public:
  				const auto a_sign = (a & splat<u32[4]>(0x80000000));
  				value_t<u32[4]> b = eval(splat<u32[4]>(0));
  
@@ -82778,7 +82815,7 @@ index 9a1e4c7..a30e8ee 100644
  				if (m_use_avx512)
  				{
  					value_t<u32[16]> lo_lut;
-@@ -9056,6 +11510,7 @@ public:
+@@ -9056,6 +11526,7 @@ public:
  					b = vperm2d128From512(lo_lut, a_fraction, hi_lut);
  				}
  				else
@@ -82786,7 +82823,7 @@ index 9a1e4c7..a30e8ee 100644
  				{
  					for (u32 i = 0; i < 4; i++)
  					{
-@@ -9219,6 +11674,7 @@ public:
+@@ -9219,6 +11690,7 @@ public:
  		else
  		{
  			value_t<f32[4]> a = get_vr<f32[4]>(op.ra);
@@ -82794,7 +82831,7 @@ index 9a1e4c7..a30e8ee 100644
  			value_t<f32[4]> s;
  			if (m_interp_magn)
  				s = eval(vsplat<f32[4]>(load_const<f32>(m_scale_float_to, get_imm<u8>(op.i8))));
-@@ -9230,6 +11686,21 @@ public:
+@@ -9230,6 +11702,21 @@ public:
  			value_t<s32[4]> r;
  			r.value = m_ir->CreateFPToSI(a.value, get_type<s32[4]>());
  #if defined(ARCH_ARM64)
@@ -82816,7 +82853,7 @@ index 9a1e4c7..a30e8ee 100644
  			// FCVTZS already saturates on AArch64; the XOR below is an x86
  			// correction for cvttps2dq's integer-indefinite result and
  			// reverses the correct ARM64 high-side saturation.
-@@ -9301,6 +11772,7 @@ public:
+@@ -9301,6 +11788,7 @@ public:
  		else
  		{
  			value_t<f32[4]> a = get_vr<f32[4]>(op.ra);
@@ -82824,7 +82861,7 @@ index 9a1e4c7..a30e8ee 100644
  			value_t<f32[4]> s;
  			if (m_interp_magn)
  				s = eval(vsplat<f32[4]>(load_const<f32>(m_scale_float_to, get_imm<u8>(op.i8))));
-@@ -9311,6 +11783,7 @@ public:
+@@ -9311,6 +11799,7 @@ public:
  
  			value_t<s32[4]> r;
  
@@ -82832,7 +82869,7 @@ index 9a1e4c7..a30e8ee 100644
  			if (m_use_avx512)
  			{
  				const auto sc = eval(bitcast<f32[4]>(max(bitcast<s32[4]>(a),splat<s32[4]>(0x0))));
-@@ -9318,8 +11791,25 @@ public:
+@@ -9318,8 +11807,25 @@ public:
  				set_vr(op.rt, r);
  				return;
  			}
@@ -82858,7 +82895,7 @@ index 9a1e4c7..a30e8ee 100644
  			set_vr(op.rt, select(bitcast<s32[4]>(a) > splat<s32[4]>(((32 + 127) << 23) - 1), splat<s32[4]>(-1), r & ~(bitcast<s32[4]>(a) >> 31)));
  		}
  	}
-@@ -9407,13 +11897,13 @@ public:
+@@ -9407,13 +11913,13 @@ public:
  	void make_store_ls(value_t<u64> addr, value_t<u8[16]> data)
  	{
  		const auto bswapped = byteswap(data);
@@ -82874,7 +82911,7 @@ index 9a1e4c7..a30e8ee 100644
  		return byteswap(data);
  	}
  
-@@ -9493,20 +11983,45 @@ public:
+@@ -9493,20 +11999,45 @@ public:
  		return m_ir->CreateAdd(m_ir->CreateZExt(m_base_pc, get_type<u64>()), m_ir->getInt64(addr - m_base));
  	}
  
@@ -82928,7 +82965,7 @@ index 9a1e4c7..a30e8ee 100644
  	}
  
  	void STQD(spu_opcode_t op)
-@@ -9650,7 +12165,7 @@ public:
+@@ -9650,7 +12181,7 @@ public:
  
  		if (_spu->ch_events.load().count)
  		{
@@ -82937,7 +82974,7 @@ index 9a1e4c7..a30e8ee 100644
  			_spu->srr0 = addr;
  
  			// Test for BR/BRA instructions (they are equivalent at zero pc)
-@@ -9667,6 +12182,13 @@ public:
+@@ -9667,6 +12198,13 @@ public:
  		return addr;
  	}
  
@@ -82951,7 +82988,7 @@ index 9a1e4c7..a30e8ee 100644
  	llvm::BasicBlock* add_block_indirect(spu_opcode_t op, value_t<u32> addr, bool ret = true)
  	{
  		if (m_interp_magn)
-@@ -9690,7 +12212,7 @@ public:
+@@ -9690,7 +12228,7 @@ public:
  			target->addIncoming(e_addr, e_exec);
  			m_ir->CreateCondBr(get_imm<bool>(op.d).value, d_exec, d_done, m_md_unlikely);
  			m_ir->SetInsertPoint(d_exec);
@@ -82960,7 +82997,7 @@ index 9a1e4c7..a30e8ee 100644
  			m_ir->CreateBr(d_done);
  			m_ir->SetInsertPoint(d_done);
  			m_ir->CreateBr(m_interp_bblock);
-@@ -9736,7 +12258,15 @@ public:
+@@ -9736,7 +12274,15 @@ public:
  
  		if (op.e)
  		{
@@ -82977,7 +83014,7 @@ index 9a1e4c7..a30e8ee 100644
  			addr.value = aarch64::spu_check_interrupts(*m_ir, spu_ptr(&spu_thread::ch_events),
  				spu_ptr(&spu_thread::interrupts_enabled), addr.value, SPU_EVENT_INTR_BUSY_CHECK, [&]
  				{
-@@ -9749,7 +12279,7 @@ public:
+@@ -9749,7 +12295,7 @@ public:
  
  		if (op.d)
  		{
@@ -82986,7 +83023,7 @@ index 9a1e4c7..a30e8ee 100644
  		}
  
  		m_ir->CreateStore(addr.value, spu_ptr(&spu_thread::pc));
-@@ -10036,7 +12566,7 @@ public:
+@@ -10036,7 +12582,7 @@ public:
  		if (op.d && tfound != m_targets.end() && tfound->second.size() == 1 && tfound->second[0] == spu_branch_target(m_pos, 1))
  		{
  			// Interrupts-disable pattern
@@ -82995,7 +83032,7 @@ index 9a1e4c7..a30e8ee 100644
  			return;
  		}
  
-@@ -10102,7 +12632,7 @@ public:
+@@ -10102,7 +12648,7 @@ public:
  			{
  				// Can't afford external tail call in true functions
  				m_ir->CreateStore(m_ir->getInt32("BIJT"_u32), _ptr(m_memptr, 0xffdead20));

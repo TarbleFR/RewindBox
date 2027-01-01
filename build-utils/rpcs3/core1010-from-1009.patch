@@ -1,0 +1,127 @@
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index a30e8ee..c64868d 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -4451,7 +4451,8 @@ public:
+ 							auto* cur = work_list[wi];
+ 							if (std::any_of(killers.begin(), killers.end(), [cur](const llvm::BasicBlock* block){ return block == cur; }))
+ 							{
+-								work2_list.emplace_back(cur, bb_to_info[cur] && bb_to_info[cur]->does_gpr_barrier_preceed_first_store(i));
++								const auto cur_it = bb_to_info.find(cur);
++								work2_list.emplace_back(cur, cur_it != bb_to_info.end() && cur_it->second && cur_it->second->does_gpr_barrier_preceed_first_store(i));
+ 								continue;
+ 							}
+ 
+@@ -4493,9 +4494,9 @@ public:
+ 
+ 							if (!found_user && wi >= work_list_tail_blocks_max_index)
+ 							{
+-								if (auto info = bb_to_info[cur])
++								if (const auto cur_it = bb_to_info.find(cur); cur_it != bb_to_info.end() && cur_it->second)
+ 								{
+-									if (info->store_context_ctr[i] != 1)
++									if (cur_it->second->store_context_ctr[i] != 1)
+ 									{
+ 										found_user = true;
+ 									}
+@@ -4780,7 +4781,8 @@ public:
+ 						{
+ 							for (auto* succ : llvm::successors(bqbi->block_end))
+ 							{
+-								if (succ == bqbi->block || bb_to_info.contains(succ))
++								const auto succ_it = bb_to_info.find(succ);
++								if (succ == bqbi->block || (succ_it != bb_to_info.end() && succ_it->second))
+ 									continue;
+ 								if (succ->getSinglePredecessor() != bqbi->block_end)
+ 									continue;
+@@ -4940,7 +4942,8 @@ public:
+ 						bool all_exits_mapped = true;
+ 						for (const auto& [exiting_bb, exit_bb] : exit_edges)
+ 						{
+-							if (!end_bb_to_info.contains(exiting_bb))
++							const auto ex_it = end_bb_to_info.find(exiting_bb);
++							if (ex_it == end_bb_to_info.end() || !ex_it->second)
+ 							{
+ 								all_exits_mapped = false;
+ 								break;
+@@ -4992,7 +4995,7 @@ public:
+ 							for (llvm::User* user : reg_addr->users())
+ 							{
+ 								auto* uinst = llvm::dyn_cast<llvm::Instruction>(user);
+-								if (!uinst || !loop->contains(uinst->getParent()))
++								if (!uinst || !uinst->getParent() || !loop->contains(uinst->getParent()))
+ 								{
+ 									continue;
+ 								}
+@@ -5061,12 +5064,12 @@ public:
+ 								{
+ 									continue;
+ 								}
+-								if (const auto it = end_bb_to_info.find(sbb); it != end_bb_to_info.end() && it->second->store[i] == si)
++								if (const auto it = end_bb_to_info.find(sbb); it != end_bb_to_info.end() && it->second && it->second->store[i] == si)
+ 								{
+ 									storing_infos.insert(it->second);
+ 									continue;
+ 								}
+-								if (const auto it = bb_to_info.find(sbb); it != bb_to_info.end() && it->second->store[i] == si)
++								if (const auto it = bb_to_info.find(sbb); it != bb_to_info.end() && it->second && it->second->store[i] == si)
+ 								{
+ 									storing_infos.insert(it->second);
+ 									continue;
+@@ -5136,17 +5139,30 @@ public:
+ 								continue;
+ 							}
+ 
++							auto find_cached_split = [&](llvm::BasicBlock* from, llvm::BasicBlock* to) -> llvm::BasicBlock*
++							{
++								if (const auto it1 = split_edges.find(from); it1 != split_edges.end())
++								{
++									if (const auto it2 = it1->second.find(to); it2 != it1->second.end())
++									{
++										return it2->second;
++									}
++								}
++								return nullptr;
++							};
++
+ 							// Dry-run validate every exit edge before mutating IR.
+ 							bool exits_valid = true;
+ 							for (const auto& [exiting_bb, exit_bb] : exit_edges)
+ 							{
+-								block_info* const ex_info = end_bb_to_info[exiting_bb];
+-								if (!ex_info || !ex_info->reg[i] || !loop->contains(ex_info->block))
++								const auto ex_it = end_bb_to_info.find(exiting_bb);
++								block_info* const ex_info = (ex_it != end_bb_to_info.end()) ? ex_it->second : nullptr;
++								if (!ex_info || !ex_info->reg[i] || !ex_info->block || !loop->contains(ex_info->block))
+ 								{
+ 									exits_valid = false;
+ 									break;
+ 								}
+-								if (!split_edges[exiting_bb][exit_bb] &&
++								if (!find_cached_split(exiting_bb, exit_bb) &&
+ 									exit_bb->getSinglePredecessor() != exiting_bb &&
+ 									llvm::count(llvm::successors(exiting_bb), exit_bb) != 1)
+ 								{
+@@ -5168,11 +5184,11 @@ public:
+ 							// Emit sunk stores on every unique exit edge, then erase all loop-body stores.
+ 							for (const auto& [exiting_bb, exit_bb] : exit_edges)
+ 							{
+-								block_info* const ex_info = end_bb_to_info[exiting_bb];
++								block_info* const ex_info = end_bb_to_info.at(exiting_bb);
+ 								llvm::Value* const val = ex_info->reg[i];
+ 
+ 								llvm::Instruction* insert_pt = nullptr;
+-								if (auto& cached_split = split_edges[exiting_bb][exit_bb]; cached_split)
++								if (llvm::BasicBlock* const cached_split = find_cached_split(exiting_bb, exit_bb))
+ 								{
+ 									insert_pt = cached_split->getTerminator();
+ 								}
+@@ -5183,7 +5199,7 @@ public:
+ 								else
+ 								{
+ 									llvm::BasicBlock* const split = llvm::SplitEdge(exiting_bb, exit_bb, &dt, &li);
+-									cached_split = split;
++									split_edges[exiting_bb][exit_bb] = split;
+ 									sunk_edge_blocks.insert(split);
+ 									end_bb_to_info[split] = ex_info;
+ 									insert_pt = split->getTerminator();
