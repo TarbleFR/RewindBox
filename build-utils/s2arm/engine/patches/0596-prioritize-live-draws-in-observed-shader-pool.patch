@@ -1,0 +1,267 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 1e80085..d499b10 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -21937,10 +21937,13 @@ int nvn_be_stopping(void) { return atomic_load(&g_shpre_stopping); }   // Rewind
+ #include "rb_observed_pool.h"
+ static rb_observed_pool g_observed = RB_OBSERVED_POOL_INIT;
+ static unsigned rb_obs_pending_now(void) { return rb_observed_pending_count(&g_observed); }
+-int rb_observed_enqueue(dispatch_block_t block) {
++static int rb_observed_enqueue_prio(dispatch_block_t block, int high_prio) {
+     int single = rb_active3d_serious();
+-    if (g_look_try_only) return rb_observed_admit_ex(&g_observed,block,RB_OBSERVED_TRY_LOCK,single);
+-    return rb_observed_admit_ex(&g_observed,block,0,single);
++    if (g_look_try_only) return rb_observed_admit_prio(&g_observed, block, RB_OBSERVED_TRY_LOCK, single, high_prio);
++    return rb_observed_admit_prio(&g_observed, block, 0, single, high_prio);
++}
++int rb_observed_enqueue(dispatch_block_t block) {
++    return rb_observed_enqueue_prio(block, 0);
+ }
+ static void shpre_sync(void) { dispatch_group_t g = dispatch_group_create(); os_unfair_lock_lock(&g_shpre_mu); shq_mark(&g_shpre, g); shq_mark(&g_shurg, g); os_unfair_lock_unlock(&g_shpre_mu); dispatch_group_wait(g, DISPATCH_TIME_FOREVER); }   // unit tests: wait for every queued load
+ // The lookahead (prog_peek) found a stage of a draw later in this submission not loaded: load it now on the urgent lanes, beside the submit thread, instead of when its draw reaches
+@@ -22103,7 +22106,7 @@ static int rb_observed_shader_load_ex(NSString *key, int stage, int depth, int o
+         build();
+         return 1;
+     }
+-    int accepted = rb_observed_enqueue(build);
++    int accepted = rb_observed_enqueue_prio(build, live_draw != 0);
+     BOOL wake_spec = NO;
+     if (!accepted) {
+         [g_rb_observed_shaders removeObject:identity];
+diff --git a/graphics/nvn/gfx/nvn/rb_observed_pool.h b/graphics/nvn/gfx/nvn/rb_observed_pool.h
+index b923666..c3856ee 100644
+--- a/graphics/nvn/gfx/nvn/rb_observed_pool.h
++++ b/graphics/nvn/gfx/nvn/rb_observed_pool.h
+@@ -29,6 +29,17 @@ static inline qos_class_t rb_observed_qos(void) {
+ // RewindBox (patch 0539): raise backlog cap from 128 to 512 (still RB_OBSERVED_LANES = 2)
+ // and expose lock-free pending_total for Fair zone-entry burst pacing.
+ enum { RB_OBSERVED_LANES = 2, RB_OBSERVED_LIMIT = 512 };
++// RewindBox (patch 0596): two-level priority scheduler inside rb_observed_pool so
++// live first-draw skipped shaders (priority=1, bounded by eq_cap=60 frames) immediately
++// jump ahead of speculative bind-ahead/lookahead/warm_task backlog (peak=39 in Seg 114,
++// which expired 56+20 eq_cap windows and triggered 2248/1417 ms synchronous stalls),
++// while preserving strict lane-0 isolation for single_lane items (patch 0588).
++// Opt-out: S2A_RB_OBS_LIVE_QUEUE=0.
++typedef struct {
++    void *job;
++    uint8_t single_lane;
++    uint8_t lane;
++} rb_obs_item;
+ typedef struct {
+     pthread_mutex_t mu;
+     pthread_cond_t room;
+@@ -38,11 +49,118 @@ typedef struct {
+     _Atomic unsigned pending_total;
+     uint64_t accepted, full;
+     int stopped;
++    rb_obs_item live_ring[RB_OBSERVED_LIMIT];
++    unsigned live_head, live_tail, live_count;
++    rb_obs_item spec_ring[RB_OBSERVED_LIMIT];
++    unsigned spec_head, spec_tail, spec_count;
++    unsigned active[RB_OBSERVED_LANES];
++    unsigned pump_armed[RB_OBSERVED_LANES];
+ } rb_observed_pool;
+ #define RB_OBSERVED_POOL_INIT { .mu = PTHREAD_MUTEX_INITIALIZER, .room = PTHREAD_COND_INITIALIZER }
+ 
++static inline int rb_obs_live_queue_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_OBS_LIVE_QUEUE");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++#if __has_feature(objc_arc)
++static inline void *rb_obs_block_retain(dispatch_block_t b) { return (__bridge_retained void *)[b copy]; }
++static inline dispatch_block_t rb_obs_block_take(void *p) { return (__bridge_transfer dispatch_block_t)p; }
++static inline void rb_obs_block_drop(dispatch_block_t b) { (void)b; }
++#else
++static inline void *rb_obs_block_retain(dispatch_block_t b) { return (void *)Block_copy(b); }
++static inline dispatch_block_t rb_obs_block_take(void *p) { return (dispatch_block_t)p; }
++static inline void rb_obs_block_drop(dispatch_block_t b) { if (b) Block_release(b); }
++#endif
++
++static inline int rb_obs_ring_pop_locked(rb_obs_item *ring, unsigned *head, unsigned *tail,
++                                         unsigned *count, unsigned lane, rb_obs_item *out) {
++    unsigned n = *count;
++    if (!n) return 0;
++    unsigned h = *head;
++    if (lane == 0 || !ring[h].single_lane) {
++        *out = ring[h];
++        *head = (h + 1u) % RB_OBSERVED_LIMIT;
++        *count = n - 1u;
++        return 1;
++    }
++    for (unsigned k = 1u; k < n; k++) {
++        unsigned idx = (h + k) % RB_OBSERVED_LIMIT;
++        if (!ring[idx].single_lane) {
++            *out = ring[idx];
++            for (unsigned j = k; j + 1u < n; j++) {
++                unsigned cur = (h + j) % RB_OBSERVED_LIMIT;
++                unsigned nxt = (h + j + 1u) % RB_OBSERVED_LIMIT;
++                ring[cur] = ring[nxt];
++            }
++            *tail = (*tail + RB_OBSERVED_LIMIT - 1u) % RB_OBSERVED_LIMIT;
++            *count = n - 1u;
++            return 1;
++        }
++    }
++    return 0;
++}
++
++static inline int rb_obs_pop_locked(rb_observed_pool *pool, unsigned lane, rb_obs_item *out) {
++    if (rb_obs_ring_pop_locked(pool->live_ring, &pool->live_head, &pool->live_tail, &pool->live_count, lane, out))
++        return 1;
++    return rb_obs_ring_pop_locked(pool->spec_ring, &pool->spec_head, &pool->spec_tail, &pool->spec_count, lane, out);
++}
++
++static inline void rb_obs_arm_lane_locked(rb_observed_pool *pool, unsigned lane) {
++    if (pool->pump_armed[lane]) return;
++    qos_class_t qos = rb_observed_qos();
++    if (!pool->queue[lane])
++        pool->queue[lane] = dispatch_queue_create("s2arm.nvn2.observed",
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, qos, 0));
++    pool->pump_armed[lane] = 1u;
++    dispatch_block_t pump = dispatch_block_create_with_qos_class(
++        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, qos, 0, ^{
++            for (;;) {
++                rb_obs_item it = {0};
++                pthread_mutex_lock(&pool->mu);
++                if (!rb_obs_pop_locked(pool, lane, &it)) {
++                    pool->pump_armed[lane] = 0u;
++                    pthread_mutex_unlock(&pool->mu);
++                    break;
++                }
++                pool->active[lane] = 1u;
++                pthread_mutex_unlock(&pool->mu);
++                int rb_gtag = rb_gcd_tag_enter("obs");
++                @autoreleasepool {
++                    dispatch_block_t fn = rb_obs_block_take(it.job);
++                    if (fn) fn();
++                    rb_obs_block_drop(fn);
++                }
++                rb_gcd_tag_leave(rb_gtag);
++                pthread_mutex_lock(&pool->mu);
++                pool->active[lane] = 0u;
++                pool->outstanding[it.lane]--;
++                atomic_fetch_sub_explicit(&pool->pending_total, 1u, memory_order_relaxed);
++                if (pool->waiters) pthread_cond_signal(&pool->room);
++#ifdef RB_OBSERVED_IDLE
++                int idle = !pool->outstanding[0] && !pool->outstanding[1];
++#endif
++                pthread_mutex_unlock(&pool->mu);
++#ifdef RB_OBSERVED_IDLE
++                if (idle) RB_OBSERVED_IDLE();
++#endif
++            }
++        });
++    dispatch_async(pool->queue[lane], pump);
++#if !__has_feature(objc_arc)
++    Block_release(pump);
++#endif
++}
++
+ enum { RB_OBSERVED_TRY_LOCK = -1 }; // optional submit-thread prediction cannot wait even on admission
+-static inline int rb_observed_admit_ex(rb_observed_pool *pool, dispatch_block_t job, int wait_for_slot, int single_lane) {
++static inline int rb_observed_admit_prio(rb_observed_pool *pool, dispatch_block_t job,
++                                         int wait_for_slot, int single_lane, int high_prio) {
+     if (wait_for_slot==RB_OBSERVED_TRY_LOCK) { if (pthread_mutex_trylock(&pool->mu)) return 0; }
+     else pthread_mutex_lock(&pool->mu);
+     unsigned outstanding = pool->outstanding[0]+pool->outstanding[1];
+@@ -66,37 +184,63 @@ static inline int rb_observed_admit_ex(rb_observed_pool *pool, dispatch_block_t
+         if (pool->outstanding[lane] > pool->outstanding[1-lane]) lane=1-lane;
+         pool->next=1-lane;
+     }
+-    qos_class_t qos = rb_observed_qos();
+-    if (!pool->queue[lane])
+-        pool->queue[lane]=dispatch_queue_create("s2arm.nvn2.observed",
+-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,qos,0));
+-    pool->outstanding[lane]++; pool->accepted++;
+-    atomic_fetch_add_explicit(&pool->pending_total, 1u, memory_order_relaxed);
+-    if (++outstanding > pool->peak) pool->peak=outstanding;
+-    dispatch_block_t rated=dispatch_block_create_with_qos_class(
+-        DISPATCH_BLOCK_ENFORCE_QOS_CLASS,qos,0,^{
+-            int rb_gtag = rb_gcd_tag_enter("obs");
+-            @autoreleasepool { job(); }
+-            rb_gcd_tag_leave(rb_gtag);
+-            pthread_mutex_lock(&pool->mu);
+-            pool->outstanding[lane]--;
+-            atomic_fetch_sub_explicit(&pool->pending_total, 1u, memory_order_relaxed);
+-            if (pool->waiters) pthread_cond_signal(&pool->room);
++    if (!rb_obs_live_queue_on()) {
++        qos_class_t qos = rb_observed_qos();
++        if (!pool->queue[lane])
++            pool->queue[lane]=dispatch_queue_create("s2arm.nvn2.observed",
++                dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,qos,0));
++        pool->outstanding[lane]++; pool->accepted++;
++        atomic_fetch_add_explicit(&pool->pending_total, 1u, memory_order_relaxed);
++        if (++outstanding > pool->peak) pool->peak=outstanding;
++        dispatch_block_t rated=dispatch_block_create_with_qos_class(
++            DISPATCH_BLOCK_ENFORCE_QOS_CLASS,qos,0,^{
++                int rb_gtag = rb_gcd_tag_enter("obs");
++                @autoreleasepool { job(); }
++                rb_gcd_tag_leave(rb_gtag);
++                pthread_mutex_lock(&pool->mu);
++                pool->outstanding[lane]--;
++                atomic_fetch_sub_explicit(&pool->pending_total, 1u, memory_order_relaxed);
++                if (pool->waiters) pthread_cond_signal(&pool->room);
+ #ifdef RB_OBSERVED_IDLE
+-            int idle=!pool->outstanding[0] && !pool->outstanding[1];
++                int idle=!pool->outstanding[0] && !pool->outstanding[1];
+ #endif
+-            pthread_mutex_unlock(&pool->mu);
++                pthread_mutex_unlock(&pool->mu);
+ #ifdef RB_OBSERVED_IDLE
+-            if (idle) RB_OBSERVED_IDLE();
++                if (idle) RB_OBSERVED_IDLE();
+ #endif
+-        });
+-    dispatch_async(pool->queue[lane],rated);
++            });
++        dispatch_async(pool->queue[lane],rated);
+ #if !__has_feature(objc_arc)
+-    Block_release(rated);
++        Block_release(rated);
+ #endif
++        pthread_mutex_unlock(&pool->mu);
++        return 1;
++    }
++    rb_obs_item item = { rb_obs_block_retain(job), (uint8_t)(single_lane != 0), (uint8_t)lane };
++    if (high_prio) {
++        pool->live_ring[pool->live_tail] = item;
++        pool->live_tail = (pool->live_tail + 1u) % RB_OBSERVED_LIMIT;
++        pool->live_count++;
++    } else {
++        pool->spec_ring[pool->spec_tail] = item;
++        pool->spec_tail = (pool->spec_tail + 1u) % RB_OBSERVED_LIMIT;
++        pool->spec_count++;
++    }
++    pool->outstanding[lane]++; pool->accepted++;
++    atomic_fetch_add_explicit(&pool->pending_total, 1u, memory_order_relaxed);
++    if (++outstanding > pool->peak) pool->peak=outstanding;
++    if (single_lane) {
++        rb_obs_arm_lane_locked(pool, 0u);
++    } else {
++        if (!pool->pump_armed[0]) rb_obs_arm_lane_locked(pool, 0u);
++        else if (!pool->pump_armed[1]) rb_obs_arm_lane_locked(pool, 1u);
++    }
+     pthread_mutex_unlock(&pool->mu);
+     return 1;
+ }
++static inline int rb_observed_admit_ex(rb_observed_pool *pool, dispatch_block_t job, int wait_for_slot, int single_lane) {
++    return rb_observed_admit_prio(pool, job, wait_for_slot, single_lane, 0);
++}
+ static inline int rb_observed_admit(rb_observed_pool *pool, dispatch_block_t job, int wait_for_slot) {
+     return rb_observed_admit_ex(pool,job,wait_for_slot,0);
+ }
+@@ -128,6 +272,8 @@ static inline unsigned rb_observed_pending_count(const rb_observed_pool *pool) {
+ static inline void rb_observed_begin(rb_observed_pool *pool) {
+     pthread_mutex_lock(&pool->mu);
+     pool->stopped=0; pool->accepted=pool->full=0; pool->peak=0;
++    pool->live_head=pool->live_tail=pool->live_count=0;
++    pool->spec_head=pool->spec_tail=pool->spec_count=0;
+     atomic_store_explicit(&pool->pending_total, 0u, memory_order_relaxed);
+     pthread_mutex_unlock(&pool->mu);
+ }
