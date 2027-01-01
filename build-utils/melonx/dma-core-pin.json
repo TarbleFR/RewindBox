@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "a9a6146027aec5ba8fa34b9afa7b79a08a687ed4",
-  "run": 53058401241,
-  "job": 164297126894,
+  "source": "3bdebc0d211ac2f76bf3c309e13d3244b7b61c6c",
+  "run": 53106962121,
+  "job": 164452203750,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18369247836,
-  "name": "MeloNX-engine-a9a6146027aec5ba8fa34b9afa7b79a08a687ed4",
-  "bytes": 105923346,
-  "sha256": "633aa8400d83869b54c7f44585abc89b5982b8a165ebe76b74e12bc16be5b370",
-  "expiresAt": "2027-03-31T23:54:41Z",
+  "artifact": 18388058776,
+  "name": "MeloNX-engine-3bdebc0d211ac2f76bf3c309e13d3244b7b61c6c",
+  "bytes": 105927085,
+  "sha256": "646f134341b6fb1e65e1e97fcfd6e856625b14ad8b2f2e6988cce389d3ee2f81",
+  "expiresAt": "2027-04-01T07:28:23Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "8b3dded1f5bb52943e26a7ed92e7bdf57497444b437203d2d721effff969c268",
-      "bytes": 43271160
+      "sha256": "226336e58cd3cd53468c58dc7ec134cf6d4403a929e0ee85f971a8b0f24ead37",
+      "bytes": 43271168
     },
     "iossimulator-arm64": {
-      "sha256": "93c64667a2f7f2db3b082468eb4cf54283bfe2953c3c9ba5badd888331ed50c2",
+      "sha256": "20d21cfc0412c3b7ec5e4ca8e224b71eb7d6ea7b00c229cb33634b8995b1a4e9",
       "bytes": 43525128
     }
   },
   "identities": {
-    "ios-arm64": "0dc186d3b6ea5e6a32f7eeb1625edff3f4f29a29f29d2b84e98ea8137eb9f5f4",
-    "iossimulator-arm64": "a233f94d92ed1d18be29114870ca9cddd2b2db07ffea62f544ba79aa0eac72c2"
+    "ios-arm64": "49b3da6e1cd34a112cad725addf5f9dbd16ca4d5006b3e716c85c42369935d3e",
+    "iossimulator-arm64": "ac35b301ae395f5ba7d244762b44ee2765a823bbd33f92afc4fe889d30616c6a"
   },
-  "contractSha256": "cdaf26154eeaaf0a42ea67000ed548aa6ca81f686561b6ef61baae87db17849f",
-  "resultSha256": "372aaae3c267d44e8c747a8acdac44cf358823f6358eede439cd23b6b80a7c6e",
-  "packagedFingerprint": "e667d898f7de7a841d67481ad4d5acd4682ca1e15c4d8699f6170327a6b50a34",
+  "contractSha256": "46371aebee3181f5bc95aba418527673e9e049d50da471c0f469d5573bca3a1e",
+  "resultSha256": "2a0eab65389687a5d06e9c0d8a52171f03539bd22305e0ff55685d2785fd8c07",
+  "packagedFingerprint": "a6397ed8d690efc8d950b4d0da6979667ffe39feaf399917f6658995f4b9d83b",
   "replaces": {
-    "source": "7a93a6182d86cfbfac7699045fc7862d5c4f0064",
-    "run": 53053021297,
-    "artifact": 18366233169,
-    "packagedFingerprint": "a4826e5a6971db35e46c688a977b1d314bf2eabed812aa271b81f67cbc210dd4",
-    "reason": "Async shader visual-integrity & single-shot PSO drain lot on top of verified 7a93a6182 (Seg 105 lot). Root causes diagnosed from Segments 98-101 async captures (held collapsed 2337->4..19, skip[2]=44789..49936, skip[5]=6762..45424, progressive white blowout + character/effect duplication + gradual one-by-one texture pop-in vs Vulkan adapt_async_regenerated_targets): (1) ClassifyOffscreenFramebuffer skipped draws into UNCLEARED offscreen targets (!anyClearedWhole: bloom/exposure/tonemap/TAA/skybox/composite feedback -> white blowout & duplication trails), skipped uncleared swapchain presentation targets (triple-buffer ghosting), skipped incomplete small/square-depth shadow/LUT targets, and did not protect rasterizerDiscard, active occlusion queries, or single-target opaque fullscreen draws (<=6 verts, no depth test/write); (2) live async graphics shaders double-enqueued into both _normalDemandQueue and _urgentDemandList inflating _activeDemandWork 2x and disabling parallel VS/FS stage compiles; (3) async shader completion exited the worker without hydrating/compiling the demanded PSO, forcing a second full queue round-trip (skip[5]=6762..45424) while TryWaitNativeReady(0) never gave a bounded grace wait for already-running compiles; (4) DemandCompile was capped at 2 workers even on high-headroom titles like SSBU (avail 18-22%, >3.5 GiB free). Three isolated commits: (1) 3389485ad (MetalPipeline.cs) aligns ClassifyOffscreenFramebuffer with Vulkan adapt_async_regenerated_targets (strictly holds !anyClearedWhole offscreen & swapchain targets, incomplete/non-prev-frame square [incl. depth] / small <=256px / depthless MRT targets, _rasterizerDiscard, HasActiveOcclusionQuery, and single-target opaque fullscreen quads, while keeping cleared regenerated 3D scene/GBuffer/character passes pure async and first-frame large cleared scene RTs bounded at 16 ms gameplay / 80 ms boot); (2) c1ad0445b (MetalShaderProgram.cs, MetalPipeline.cs) eliminates duplicate live async enqueue, captures exact live relative RbxMetalRenderPipelineDesc on skipped draws for single-shot VS+FS+PSO worker completion (TryCompletePendingDrawPsoOnWorker, race-free via pending ticket), adds a 3rd high-headroom DemandCompile worker (strictly asleep when avail < 14% or free < 2.5 GiB so Hogwarts Legacy stays 2-worker), enables parallel VS/FS up to EffectiveDemandWorkerCount, and adds a <=2 ms per-frame grace wait for already-in-progress compiles; (3) a9a614602 syncs dma-core-contract.json (cdaf2615..., 401/317, pure LF). Preserves Hogwarts Legacy 1024 MiB TXM arena, SSBU 512 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, Metal 4 barriers untouched (0 barrier risk), and 94 C-ABI exports. Verified CI runs 53058401227 (MeloNX Metal RHI checks, success incl. macOS GPU probe Phases 0-4, iOS/sim archives, .NET 10) and 53058401241 (MeloNX embedded engine, success, job 164297126894, build-smoke, 2/2 sim, 2/2 backing release, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "a9a6146027aec5ba8fa34b9afa7b79a08a687ed4",
+    "run": 53058401241,
+    "artifact": 18369247836,
+    "packagedFingerprint": "e667d898f7de7a841d67481ad4d5acd4682ca1e15c4d8699f6170327a6b50a34",
+    "reason": "Segment 106 post-analysis lot on SSBU 01006A800016E000 Spring Stadium (IPA 1006 a9a6146027ae, Async Shaders ON, Kazuya vs Snake + Poke Balls + Palkia Spatial Rend + Kazuya Devil Beam Final Smash + Kyogre + Starman, th=0 Nominal, P-core med 1.48 GHz / pc=8%, active median 52.3 FPS [steady combat 56.4-59.2 FPS at 9.4 us/DrawIndexed], p10 22.2, p90 59.6, >50 ms 1.3%, >100 ms 0.7%, fp_max 2527 MiB, av_min 14%, 0% GC CPU, 0 fullBlocking GC, 0 memoryWarning, 0 crash, 0 visual defect across all 3 full MP4 clips [141 s] — 0 white blowout, 0 duplication trails, 0 pop-in glitches). Confirmed Seg 105 + Async wins: fbd36e74b eliminated boot/menu AOT scan freezes (0 AotPreload CPU storm, vm decomp 13119->1130/s [-11x]); 6b1ec2d65 grew arch= 158/7844->161/8012 (+168 PSOs) with zero 30 s combat checkpoint stalls; 562a933fe slashed cQ barriers 35.6->12.2-16.5/f (-55%) and rQ 55.6->31.1-38.1/f (-35%); c1ad0445b collapsed async skip[2] 49936->4966 (-90%) and skip[5] 45424->2354 (-95%, only +228 across 2 full minutes of combat). Anti-stagnation audit & root cause of Segment 106 stalls: 3389485ad achieved 0 visual defects in async mode but over-held 274 draws (DrawIndexed 4000.2 ms / 2538.7 ms / 2287.7 ms, +23 s blocking compiles, 21 freezes up to 3917/1800/1000 ms, cascading into ~35 s / 85% of the 40.6 s NoteGuestFlushWaits & dropping P-core residency to 8%) because (1) whole-surface CopyTo and DrawTexture from freshly-cleared SceneColor or onto Swapchain never propagated NoteAsyncFullClear, (2) succeeded fullscreen opaque overwrite draws never marked NoteAsyncFullClear for subsequent VFX/UI draws on that target, (3) IsFullscreenCriticalDraw held small 4/6-vertex opaque quads on already-cleared targets, and (4) complete whole-cleared sporadic non-square small 2D VFX targets were strictly held instead of bounded-hold->async; also 3rd high-headroom demand worker + RenderThread = 4 concurrent M4 capture threads caused m4SlotW=3/35.5 on 3 slots. Three isolated commits: (1) c89511a65 + 3bdebc0d2 (MetalTexture.cs, MetalPipeline.cs) safely propagate NoteAsyncFullClear across whole-surface CopyTo/DrawTexture (from cleared src or onto presentation target) and after succeeded fullscreen opaque overwrites on large non-square 2D RTs, restrict IsFullscreenCriticalDraw on cleared targets to true fullscreen passes (count==3 or _vertexAttribCount==0 with full scissor+viewport), relax complete whole-cleared non-square small 2D targets to bounded-hold->async, and add zero-overhead hby=p/u/s/f/b breakdown on held=; (2) bbcafe510 (rbx_metal_internal.h) expands lazy sharedM4CaptureSlots 3->4 (0 bytes on 2-worker Hogwarts Legacy); (3) 3bdebc0d2 syncs dma-core-contract.json (46371aeb..., 401/317, pure LF). Preserves Hogwarts Legacy 1024 MiB TXM arena & 2-worker DemandCompile, SSBU 512 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, Metal 4 barriers untouched (0 barrier risk), and 94 C-ABI exports. Verified CI runs 53106962091 (MeloNX Metal RHI checks, success incl. macOS GPU probe Phases 0-4, iOS/sim archives, .NET 10) and 53106962121 (MeloNX embedded engine, success in 13m10s, job 164452203750, build-smoke, 2/2 sim, 2/2 backing release, 2/2 perfDiag). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
