@@ -717,6 +717,12 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertNotIn('m_m4_tex_read_count', patch_src)
         # Segment 100 anti-regression revert: remove regressive MTLSamplerMipFilterNotMipmapped (4e615492f)
         self.assertNotIn('MTLSamplerMipFilterNotMipmapped', patch_src)
+        # Segment 100 CLPC P-core isolation: move Dual-Core Video RunGpuLoop, AsyncShaderCompiler
+        # workers, and Metal 4 timeline queue onto E-cores (QOS_CLASS_UTILITY) while keeping
+        # CIR+/JITARM64 CPU thread as the sole P-core tenant (QOS_CLASS_USER_INTERACTIVE).
+        self.assertIn('pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);', patch_src)
+        self.assertIn('pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, -8);', patch_src)
+        self.assertIn('DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);\n      ctx.event_queue4 = dispatch_queue_create("dolphin.metal4.timeline"', modern)
 
 
 if __name__ == '__main__':

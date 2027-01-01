@@ -4457,11 +4457,14 @@ def patch_metal_modernization(root: Path) -> None:
               '  }',
               'expose BlockingLoop::IsSleeping for Dual-Core GatherPipe wakeup coalescing')
 
-    # 0b. Core.cpp: promote Dolphin's primary emulation/CPU thread to QOS_CLASS_USER_INTERACTIVE
-    #     on Apple Silicon iOS/macOS so XNU keeps CIR+/JITARM64 on a Performance Core, while
-    #     keeping the Dual-Core Video thread at QOS_CLASS_USER_INITIATED (~1.3 ms/frame actual
-    #     work) so two simultaneous USER_INTERACTIVE threads + 4x GPU do not trip A18 Pro CLPC
-    #     P-core cluster throttling under Th=1 (Segment 47).
+    # 0b. Core.cpp + AsyncShaderCompiler.cpp: keep Dolphin's primary emulation/CPU thread as the
+    #     sole P-core (perflevel0) tenant at QOS_CLASS_USER_INTERACTIVE on Apple Silicon iOS/macOS.
+    #     On A18 Pro under sustained load (Dolphin Seg 67 probe.seg66 + S2Arm/RPCS3 CLPC proofs),
+    #     running a 2nd P-core thread alongside 4x GPU drops perflevel0 to 1.26 GHz and throttles
+    #     the GPU by ~1.6x while E-cores (perflevel1) stay at 1.61-2.42 GHz. Keep the Dual-Core
+    #     Video thread at QOS_CLASS_USER_INITIATED during init_video() for fast boot, then move
+    #     RunGpuLoop() (~25-35% CPU, ~1.5 ms encode) to QOS_CLASS_UTILITY (rel 0, E-cores) and
+    #     AsyncShaderCompiler workers to QOS_CLASS_UTILITY (rel -8, E-cores below Video thread).
     core_cpp = root / 'Source/Core/Core/Core.cpp'
     if core_cpp.is_file():
         patch(core_cpp,
@@ -4500,7 +4503,41 @@ def patch_metal_modernization(root: Path) -> None:
               '#ifdef __APPLE__\n'
               '      pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);\n'
               '#endif',
-              'set QOS_CLASS_USER_INITIATED on Dual-Core Video thread in Core.cpp')
+              'set QOS_CLASS_USER_INITIATED on Dual-Core Video thread boot init in Core.cpp')
+        patch(core_cpp,
+              '      if (!is_init)\n'
+              '        return;\n\n'
+              '      system.GetFifo().RunGpuLoop();',
+              '      if (!is_init)\n'
+              '        return;\n\n'
+              '#ifdef __APPLE__\n'
+              '      // Keep CIR+/JITARM64 as the sole P-core tenant during gameplay to avoid A18 Pro\n'
+              '      // CLPC dual-P-core + GPU throttling; RunGpuLoop (~5 ms/f) fits on E-cores.\n'
+              '      pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);\n'
+              '#endif\n'
+              '      system.GetFifo().RunGpuLoop();',
+              'move Dual-Core Video thread RunGpuLoop to E-core QOS_CLASS_UTILITY in Core.cpp')
+
+    asc_cpp = root / 'Source/Core/VideoCommon/AsyncShaderCompiler.cpp'
+    if asc_cpp.is_file():
+        patch(asc_cpp,
+              '#include <thread>\n\n'
+              '#include "Common/Assert.h"',
+              '#include <thread>\n'
+              '#ifdef __APPLE__\n'
+              '#include <pthread/qos.h>\n'
+              '#endif\n\n'
+              '#include "Common/Assert.h"',
+              'include pthread/qos.h on Apple in AsyncShaderCompiler.cpp')
+        patch(asc_cpp,
+              '  Common::SetCurrentThreadName("AsyncShaderCompiler Worker");',
+              '  Common::SetCurrentThreadName("AsyncShaderCompiler Worker");\n'
+              '#ifdef __APPLE__\n'
+              '  // Keep async shader compiles on E-cores below Video thread (rel -8 vs 0) so\n'
+              '  // background compiles never steal P-cores from CIR+ or trip CLPC throttling.\n'
+              '  pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, -8);\n'
+              '#endif',
+              'set E-core QOS_CLASS_UTILITY (-8) on AsyncShaderCompiler workers in AsyncShaderCompiler.cpp')
 
     # 0c. DriverDetails + ShaderCache: backport upstream Dolphin 98ca653774 Apple HSR fix.
     #     Apple fixed BUG_BROKEN_DISCARD_WITH_EARLY_Z in macOS 14.0 / iOS 17.0 (version 1400 / 1700).
