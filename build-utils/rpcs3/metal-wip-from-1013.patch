@@ -1,0 +1,1834 @@
+diff --git a/rpcs3/Emu/CMakeLists.txt b/rpcs3/Emu/CMakeLists.txt
+index 5679131..66a1e95 100644
+--- a/rpcs3/Emu/CMakeLists.txt
++++ b/rpcs3/Emu/CMakeLists.txt
+@@ -46,6 +46,9 @@ if(RPCS3_FRONTEND STREQUAL "IOS")
+         Cell/PPUThread.h
+         Cell/PPUFunction.h
+         Cell/PPUOpcodes.h
++        Cell/SPUARM64Lowering.h
++        Cell/SPUARM64ConstantTable.h
++        Cell/SPUARM64CompareLowering.h
+         CPU/CPUTranslator.cpp
+         CPU/CPUTranslator.h
+         CPU/Backends/AArch64/CellVectorLowering.h
+diff --git a/rpcs3/Emu/Cell/PPUThread.cpp b/rpcs3/Emu/Cell/PPUThread.cpp
+index d1ec42d..8505cf3 100644
+--- a/rpcs3/Emu/Cell/PPUThread.cpp
++++ b/rpcs3/Emu/Cell/PPUThread.cpp
+@@ -83,6 +83,11 @@
+ #endif
+ 
+ #include "PPUTranslator.h"
++#if defined(RPCS3_IOS) && defined(ARCH_ARM64)
++#include "SPUARM64Lowering.h"
++#include "SPUARM64ConstantTable.h"
++#include "SPUARM64CompareLowering.h"
++#endif
+ #endif
+ 
+ #include <cfenv>
+@@ -6712,6 +6717,14 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 		fpm_pre_inline.addPass(DSEPass());
+ 		FunctionPassManager fpm_post_devirt;
+ 		fpm_post_devirt.addPass(ADCEPass());
++#ifdef ARCH_ARM64
++		FunctionPassManager fpm_arm64_post;
++		fpm_arm64_post.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()), /*UseMemorySSA=*/true));
++		fpm_arm64_post.addPass(EarlyCSEPass(true));
++		fpm_arm64_post.addPass(InstCombinePass());
++		fpm_arm64_post.addPass(DSEPass());
++		fpm_arm64_post.addPass(ADCEPass());
++#endif
+ 		FunctionPassManager& fpm_selected = ppu_pipeline == ppu_llvm_pipeline_type::extended ? fpm_extended : fpm;
+ #endif
+ 
+@@ -6788,8 +6801,8 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ #ifdef RPCS3_IOS
+ 		if (defer_ppu_extended)
+ 		{
+-			// Core 1012: lower pseudo-intrinsics (x86_pshufb / any_select_by_bit4) and run lightweight pre-inline
+-			// cleanup on small candidate callees so real VMX/math/getter leaf helpers qualify for bounded inlining.
++			// Core 1012 + Core 1014: lower pseudo-intrinsics, fold ARM64 AltiVec byte-reversals/tables/word-lanes,
++			// and run lightweight pre-inline cleanup on small candidate callees so real VMX/math/getter helpers qualify.
+ 			for (const auto& [func, func_size] : translated_funcs)
+ 			{
+ 				if (Emu.IsStopped())
+@@ -6798,16 +6811,24 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 					return;
+ 				}
+ 				translator.RunTransforms(*func);
+-				if (func->size() <= 8 && func->getInstructionCount() <= 192)
++#ifdef ARCH_ARM64
++				spu_llvm::arm64::fold_byte_reversals(*func);
++				spu_llvm::arm64::fold_single_source_tables(*func);
++				spu_llvm::arm64::fold_constant_tables(*func);
++				spu_llvm::arm64::fold_wide_comparison_reversals(*func);
++				spu_llvm::arm64::fold_word_lane_reversals(*func);
++#endif
++				if (func->size() <= 10 && func->getInstructionCount() <= 224)
+ 				{
+ 					const u64 pre_started = utils::get_tsc();
+ 					fpm_pre_inline.run(*func, fam);
++					fam.invalidate(*func, llvm::PreservedAnalyses::none());
+ 					jit_phase::g_counters.add(jit_phase::ppu_opt, utils::get_tsc() - pre_started, func_size);
+ 				}
+ 			}
+ 
+-			// Core 998 / Core 1012: bounded intra-module inlining of small direct GHC leaf/thunk targets before
+-			// GHC_frame_preservation_pass. All __0x... symbols retain external linkage for __resolve_symbols.
++			// Core 998 / Core 1012 / Core 1014: 2-pass bounded intra-module inlining of direct GHC leaf/thunk targets
++			// before GHC_frame_preservation_pass. All __0x... symbols retain external linkage for __resolve_symbols.
+ 			auto is_inline_safe_ppu = [&](const llvm::Function* caller, const llvm::Function* callee, const llvm::CallInst* ci) -> bool
+ 			{
+ 				if (!callee || callee == caller || callee->isDeclaration())
+@@ -6825,9 +6846,9 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 					return false;
+ 				if (callee->isVarArg() || callee->getFunctionType() != caller->getFunctionType())
+ 					return false;
+-				if (callee->size() > 6 || callee->getInstructionCount() > 64)
++				if (callee->size() > 8 || callee->getInstructionCount() > 96)
+ 					return false;
+-				if (caller->getInstructionCount() + callee->getInstructionCount() > 384)
++				if (caller->getInstructionCount() + callee->getInstructionCount() > 512)
+ 					return false;
+ 				for (const auto& bb : *callee)
+ 				{
+@@ -6899,39 +6920,51 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 			};
+ 
+ 			std::unordered_set<const llvm::Function*> mutated_callers;
+-			for (const auto& [caller, _] : translated_funcs)
++			for (u32 inline_pass = 0; inline_pass < 2; ++inline_pass)
+ 			{
+-				if (!caller || caller->isDeclaration() || caller->getCallingConv() != CallingConv::GHC)
+-					continue;
+-				std::vector<llvm::CallInst*> sites;
+-				for (auto& bb : *caller)
++				std::unordered_set<llvm::Function*> mutated_this_pass;
++				for (const auto& [caller, _] : translated_funcs)
+ 				{
+-					for (auto& inst : bb)
++					if (!caller || caller->isDeclaration() || caller->getCallingConv() != CallingConv::GHC)
++						continue;
++					std::vector<llvm::CallInst*> sites;
++					for (auto& bb : *caller)
++					{
++						for (auto& inst : bb)
++						{
++							auto* ci = dyn_cast<CallInst>(&inst);
++							if (!ci)
++								continue;
++							llvm::Function* callee = ci->getCalledFunction();
++							if (!mutated_this_pass.contains(callee) && is_inline_safe_ppu(caller, callee, ci))
++							{
++								sites.push_back(ci);
++								if (sites.size() >= 6)
++									break;
++							}
++						}
++						if (sites.size() >= 6)
++							break;
++					}
++					for (llvm::CallInst* ci : sites)
+ 					{
+-						auto* ci = dyn_cast<CallInst>(&inst);
+-						if (!ci)
++						llvm::Function* callee = ci->getCalledFunction();
++						if (!callee || mutated_this_pass.contains(callee) || !is_inline_safe_ppu(caller, callee, ci))
+ 							continue;
+-						const llvm::Function* callee = ci->getCalledFunction();
+-						if (!mutated_callers.contains(callee) && is_inline_safe_ppu(caller, callee, ci))
++						InlineFunctionInfo ifi;
++						if (InlineFunction(*ci, ifi).isSuccess())
+ 						{
+-							sites.push_back(ci);
+-							if (sites.size() >= 4)
+-								break;
++							mutated_this_pass.insert(caller);
++							mutated_callers.insert(caller);
+ 						}
+ 					}
+-					if (sites.size() >= 4)
+-						break;
+ 				}
+-				for (llvm::CallInst* ci : sites)
++				if (mutated_this_pass.empty())
++					break;
++				for (llvm::Function* fn : mutated_this_pass)
+ 				{
+-					const llvm::Function* callee = ci->getCalledFunction();
+-					if (!callee || mutated_callers.contains(callee) || !is_inline_safe_ppu(caller, callee, ci))
+-						continue;
+-					InlineFunctionInfo ifi;
+-					if (InlineFunction(*ci, ifi).isSuccess())
+-					{
+-						mutated_callers.insert(caller);
+-					}
++					restore_ghc_tail_returns(*fn);
++					fam.invalidate(*fn, llvm::PreservedAnalyses::none());
+ 				}
+ 			}
+ 
+@@ -6947,13 +6980,21 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
+ 					return;
+ 				}
+ 				const bool was_mutated = mutated_callers.contains(func);
+-				if (was_mutated)
++				const u64 opt_started = utils::get_tsc();
++				fpm_selected.run(*func, fam);
++#ifdef ARCH_ARM64
++				const unsigned post_folded =
++					spu_llvm::arm64::fold_byte_reversals(*func) +
++					spu_llvm::arm64::fold_single_source_tables(*func) +
++					spu_llvm::arm64::fold_constant_tables(*func) +
++					spu_llvm::arm64::fold_wide_comparison_reversals(*func) +
++					spu_llvm::arm64::fold_word_lane_reversals(*func);
++				if (post_folded > 0)
+ 				{
+-					restore_ghc_tail_returns(*func);
+ 					fam.invalidate(*func, llvm::PreservedAnalyses::none());
++					fpm_arm64_post.run(*func, fam);
+ 				}
+-				const u64 opt_started = utils::get_tsc();
+-				fpm_selected.run(*func, fam);
++#endif
+ 				if (was_mutated && can_devirt_const_lr)
+ 				{
+ 					// Core 1012: devirtualize constant-LR BCLR returns exposed by BL+leaf inlining
+diff --git a/rpcs3/Emu/Cell/SPUARM64Lowering.h b/rpcs3/Emu/Cell/SPUARM64Lowering.h
+index af86664..90cbcde 100644
+--- a/rpcs3/Emu/Cell/SPUARM64Lowering.h
++++ b/rpcs3/Emu/Cell/SPUARM64Lowering.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <llvm/IR/CFG.h>
+ #include <llvm/IR/Constants.h>
+ #include <llvm/IR/IRBuilder.h>
+ #include <llvm/IR/Instructions.h>
+@@ -1252,376 +1253,588 @@ inline bool is_word4_lane_intrinsic(const CallInst* call, bool& has_trailing_i1)
+ 	}
+ }
+ 
+-// Core 1013: push 32-bit word-lane reversal across single-owner <4 x float> / <4 x i32> SIMD chains
+-// between LQD/LQX/LQA/LQR and STQD/STQX/STQA/STQR, replacing 16-byte TBL1 (needs 16B constant register)
+-// with 1-cycle 4-wide ARM64 REV32 (llvm.bswap.v4i32). 100% bit-exact for all IEEE-754 floats & ints.
++// Core 1013 + Core 1014: push 32-bit word-lane reversal across closed cross-BB / loop-carried PHI /
++// ExtractElement / multi-sink <4 x float> & <4 x i32> SIMD components between LQD/LVX and STQD/STVX/ExtractElement,
++// replacing 16-byte TBL1 (needs 16B constant register) with 1-cycle 4-wide ARM64 REV32 (llvm.bswap.v4i32).
++// 100% bit-exact for all IEEE-754 floats & ints, with zero duplicated computation.
+ inline unsigned fold_word_lane_reversals(Function& function)
+ {
+-	SmallVector<WeakTrackingVH, 32> outputs;
+-	for (auto& block : function)
+-		for (auto& instruction : block)
++	if (function.empty())
++		return 0;
++
++	// Compute reachable blocks in Reverse Post-Order so non-PHI reconstruction preserves SSA dominance.
++	SmallVector<BasicBlock*, 32> postorder;
++	SmallPtrSet<BasicBlock*, 32> reachable;
++	{
++		SmallVector<std::pair<BasicBlock*, succ_iterator>, 32> stack;
++		BasicBlock* entry = &function.getEntryBlock();
++		reachable.insert(entry);
++		stack.emplace_back(entry, succ_begin(entry));
++		while (!stack.empty())
++		{
++			auto& [bb, it] = stack.back();
++			if (it != succ_end(bb))
++			{
++				BasicBlock* next = *it++;
++				if (reachable.insert(next).second)
++					stack.emplace_back(next, succ_begin(next));
++			}
++			else
++			{
++				postorder.push_back(bb);
++				stack.pop_back();
++			}
++		}
++	}
++	SmallVector<BasicBlock*, 32> rpo_blocks(postorder.rbegin(), postorder.rend());
++
++	SmallVector<WeakTrackingVH, 32> seeds;
++	for (BasicBlock* bb : rpo_blocks)
++		for (auto& instruction : *bb)
+ 			if (byte_reversal_source(&instruction))
+-				outputs.push_back(&instruction);
++				seeds.push_back(&instruction);
+ 
+ 	unsigned changed = 0;
+-	for (const auto& handle : outputs)
++	for (const auto& handle : seeds)
+ 	{
+-		auto* rev_out = dyn_cast_or_null<Instruction>(static_cast<Value*>(handle));
+-		if (!rev_out || rev_out->use_empty())
+-			continue;
+-		Value* root_val = byte_reversal_source(rev_out);
+-		auto* root_inst = dyn_cast_or_null<Instruction>(root_val);
+-		if (!root_inst || root_inst->getParent() != rev_out->getParent())
++		auto* seed_rev = dyn_cast_or_null<Instruction>(static_cast<Value*>(handle));
++		if (!seed_rev || seed_rev->use_empty() || !reachable.contains(seed_rev->getParent()))
+ 			continue;
+ 
+-		BasicBlock* const root_bb = rev_out->getParent();
+-		SmallPtrSet<Instruction*, 32> nodes;
+-		SmallPtrSet<Instruction*, 32> in_progress;
+-		SmallVector<Instruction*, 48> order;
+-		SmallVector<std::pair<Instruction*, Value*>, 8> rev_leaves;
+-		SmallPtrSet<Instruction*, 8> rev_leaf_set;
+-		bool saw_32bit_op = false;
++		Value* seed_src = byte_reversal_source(seed_rev);
++		if (!seed_src)
++			continue;
+ 
+-		auto inspect = [&](auto&& self, Value* v) -> bool
++		// Try seeding as a rev_out (when seed_src is a reachable non-rev Instruction) first,
++		// then as a rev_in (e.g. LQD/LVX -> word4 math -> ExtractElement sinks with 0 rev_out).
++		for (unsigned mode = 0; mode < 2; ++mode)
+ 		{
+-			if (!v)
+-				return false;
+-			if (auto* c = dyn_cast<Constant>(v))
+-				return word_reverse_constant(c) != nullptr;
+-
+-			Instruction* rev_in = nullptr;
+-			if (Value* raw = byte_reversal_source(v, rev_in))
++			const bool seed_as_out = (mode == 0);
++			if (seed_as_out)
+ 			{
+-				if (rev_in == rev_out)
+-					return false;
+-				if (rev_leaf_set.insert(rev_in).second)
+-					rev_leaves.emplace_back(rev_in, raw);
+-				return true;
++				auto* root_inst = dyn_cast<Instruction>(seed_src);
++				if (!root_inst || !reachable.contains(root_inst->getParent()) || byte_reversal_source(root_inst))
++					continue;
+ 			}
+-
+-			auto* inst = dyn_cast<Instruction>(v);
+-			if (!inst)
+-				return false;
+-			if (nodes.contains(inst))
+-				return true;
+-			if (in_progress.contains(inst))
+-				return false;
+-			if (inst->getParent() != root_bb || isa<PHINode>(inst))
++			else
+ 			{
+-				return is_word_invariant_splat(inst);
++				if (byte_reversal_source(seed_src))
++					continue;
+ 			}
+-			if (nodes.size() + in_progress.size() >= 48)
+-				return false;
+ 
+-			// Try recursing into ShuffleVectorInst first so splats of rev_in fold rev_in -> REV32;
+-			// if its input is not transformable, fall back to treating a splat as an invariant leaf.
+-			if (auto* shuf = dyn_cast<ShuffleVectorInst>(inst))
++			SmallPtrSet<Instruction*, 32> nodes;
++			SmallPtrSet<Instruction*, 32> rev_leaf_set;
++			SmallVector<std::pair<Instruction*, Value*>, 8> rev_leaves;
++			SmallPtrSet<Instruction*, 16> rev_out_set;
++			SmallVector<Instruction*, 8> rev_outs;
++			SmallPtrSet<ExtractElementInst*, 16> extract_sink_set;
++			SmallVector<ExtractElementInst*, 8> extract_sinks;
++			SmallVector<Instruction*, 64> worklist;
++			bool saw_32bit_op = false;
++			bool ok = true;
++
++			auto enqueue_node = [&](Instruction* inst) -> bool
++			{
++				if (!inst || !reachable.contains(inst->getParent()))
++					return false;
++				if (nodes.contains(inst))
++					return true;
++				if (nodes.size() >= 64)
++					return false;
++				nodes.insert(inst);
++				worklist.push_back(inst);
++				return true;
++			};
++
++			auto is_transformable_op = [&](Instruction* inst, SmallVectorImpl<Value*>& req_operands, bool& marks_32bit) -> bool
+ 			{
+-				if (is_word4_vec(shuf->getType()) &&
+-					shuf->getOperand(0)->getType() == shuf->getType() &&
+-					shuf->getOperand(1)->getType() == shuf->getType())
++				marks_32bit = false;
++				if (!inst || !reachable.contains(inst->getParent()))
++					return false;
++				if (auto* phi = dyn_cast<PHINode>(inst))
+ 				{
+-					bool uses0 = false, uses1 = false;
+-					bool mask_valid = (shuf->getShuffleMask().size() == 4);
+-					for (int m : shuf->getShuffleMask())
++					if ((!is_128bit_vec(phi->getType()) && !is_i1x4_vec(phi->getType())) || phi->getNumIncomingValues() == 0)
++						return false;
++					for (unsigned i = 0; i < phi->getNumIncomingValues(); ++i)
+ 					{
+-						if (m >= 0 && m < 4) uses0 = true;
+-						else if (m >= 4 && m < 8) uses1 = true;
+-						else if (m >= 8) mask_valid = false;
++						if (!reachable.contains(phi->getIncomingBlock(i)))
++							return false;
++						req_operands.push_back(phi->getIncomingValue(i));
+ 					}
+-					if (!mask_valid)
+-						return false;
+-					const size_t saved_nodes = order.size();
+-					const size_t saved_leaves = rev_leaves.size();
+-					const bool saved_saw = saw_32bit_op;
+-					in_progress.insert(inst);
+-					bool ok = (!uses0 || self(self, shuf->getOperand(0))) &&
+-						(!uses1 || self(self, shuf->getOperand(1)));
+-					in_progress.erase(inst);
+-					if (ok)
++					return true;
++				}
++				if (auto* bc = dyn_cast<BitCastInst>(inst))
++				{
++					if (is_128bit_vec(bc->getType()) && is_128bit_vec(bc->getOperand(0)->getType()))
+ 					{
+-						saw_32bit_op = true;
+-						nodes.insert(inst);
+-						order.push_back(inst);
++						req_operands.push_back(bc->getOperand(0));
++						return true;
++					}
++					return false;
++				}
++				if (auto* uop = dyn_cast<UnaryOperator>(inst))
++				{
++					if (uop->getOpcode() == Instruction::FNeg && is_word4_vec(uop->getType()) &&
++						uop->getType()->getScalarType()->isFloatTy())
++					{
++						marks_32bit = true;
++						req_operands.push_back(uop->getOperand(0));
+ 						return true;
+ 					}
+-					// Roll back partial traversal before checking splat fallback.
+-					saw_32bit_op = saved_saw;
+-					while (order.size() > saved_nodes)
++					return false;
++				}
++				if (auto* bin = dyn_cast<BinaryOperator>(inst))
++				{
++					if (bin->isBitwiseLogicOp() && (is_128bit_int_vec(bin->getType()) || is_i1x4_vec(bin->getType())))
+ 					{
+-						nodes.erase(order.back());
+-						order.pop_back();
++						req_operands.push_back(bin->getOperand(0));
++						req_operands.push_back(bin->getOperand(1));
++						return true;
+ 					}
+-					while (rev_leaves.size() > saved_leaves)
++					if (is_word4_vec(bin->getType()))
+ 					{
+-						rev_leaf_set.erase(rev_leaves.back().first);
+-						rev_leaves.pop_back();
++						marks_32bit = true;
++						req_operands.push_back(bin->getOperand(0));
++						req_operands.push_back(bin->getOperand(1));
++						return true;
+ 					}
++					return false;
+ 				}
+-				return is_word_invariant_splat(shuf);
+-			}
+-
+-			in_progress.insert(inst);
+-			bool ok = false;
+-			if (auto* bc = dyn_cast<BitCastInst>(inst))
+-			{
+-				if (is_128bit_vec(bc->getType()) && is_128bit_vec(bc->getOperand(0)->getType()))
+-					ok = self(self, bc->getOperand(0));
+-			}
+-			else if (auto* uop = dyn_cast<UnaryOperator>(inst))
+-			{
+-				if (uop->getOpcode() == Instruction::FNeg && is_word4_vec(uop->getType()) &&
+-					uop->getType()->getScalarType()->isFloatTy())
++				if (auto* cast_inst = dyn_cast<CastInst>(inst))
+ 				{
+-					saw_32bit_op = true;
+-					ok = self(self, uop->getOperand(0));
++					const auto opc = cast_inst->getOpcode();
++					if ((opc == Instruction::FPToSI || opc == Instruction::FPToUI ||
++						 opc == Instruction::SIToFP || opc == Instruction::UIToFP) &&
++						is_word4_vec(cast_inst->getType()) && is_word4_vec(cast_inst->getOperand(0)->getType()))
++					{
++						marks_32bit = true;
++						req_operands.push_back(cast_inst->getOperand(0));
++						return true;
++					}
++					if ((opc == Instruction::SExt || opc == Instruction::ZExt) &&
++						is_word4_vec(cast_inst->getType()) && is_i1x4_vec(cast_inst->getOperand(0)->getType()))
++					{
++						marks_32bit = true;
++						req_operands.push_back(cast_inst->getOperand(0));
++						return true;
++					}
++					return false;
+ 				}
+-			}
+-			else if (auto* bin = dyn_cast<BinaryOperator>(inst))
+-			{
+-				if (bin->isBitwiseLogicOp() && (is_128bit_int_vec(bin->getType()) || is_i1x4_vec(bin->getType())))
++				if (auto* fcmp = dyn_cast<FCmpInst>(inst))
+ 				{
+-					ok = self(self, bin->getOperand(0)) && self(self, bin->getOperand(1));
++					if (is_i1x4_vec(fcmp->getType()) && is_word4_vec(fcmp->getOperand(0)->getType()))
++					{
++						marks_32bit = true;
++						req_operands.push_back(fcmp->getOperand(0));
++						req_operands.push_back(fcmp->getOperand(1));
++						return true;
++					}
++					return false;
+ 				}
+-				else if (is_word4_vec(bin->getType()))
++				if (auto* icmp = dyn_cast<ICmpInst>(inst))
+ 				{
+-					saw_32bit_op = true;
+-					ok = self(self, bin->getOperand(0)) && self(self, bin->getOperand(1));
++					if (is_i1x4_vec(icmp->getType()) && is_word4_vec(icmp->getOperand(0)->getType()))
++					{
++						marks_32bit = true;
++						req_operands.push_back(icmp->getOperand(0));
++						req_operands.push_back(icmp->getOperand(1));
++						return true;
++					}
++					return false;
+ 				}
+-			}
+-			else if (auto* cast_inst = dyn_cast<CastInst>(inst))
+-			{
+-				const auto opc = cast_inst->getOpcode();
+-				if ((opc == Instruction::FPToSI || opc == Instruction::FPToUI ||
+-					 opc == Instruction::SIToFP || opc == Instruction::UIToFP) &&
+-					is_word4_vec(cast_inst->getType()) && is_word4_vec(cast_inst->getOperand(0)->getType()))
++				if (auto* sel = dyn_cast<SelectInst>(inst))
+ 				{
+-					saw_32bit_op = true;
+-					ok = self(self, cast_inst->getOperand(0));
++					if (is_word4_vec(sel->getType()) || is_i1x4_vec(sel->getType()))
++					{
++						Value* cond = sel->getCondition();
++						if (cond->getType()->isIntegerTy(1))
++						{
++							marks_32bit = true;
++							req_operands.push_back(sel->getTrueValue());
++							req_operands.push_back(sel->getFalseValue());
++							return true;
++						}
++						if (is_i1x4_vec(cond->getType()))
++						{
++							marks_32bit = true;
++							req_operands.push_back(cond);
++							req_operands.push_back(sel->getTrueValue());
++							req_operands.push_back(sel->getFalseValue());
++							return true;
++						}
++					}
++					return false;
+ 				}
+-				else if ((opc == Instruction::SExt || opc == Instruction::ZExt) &&
+-					is_word4_vec(cast_inst->getType()) && is_i1x4_vec(cast_inst->getOperand(0)->getType()))
++				if (auto* call = dyn_cast<CallInst>(inst))
+ 				{
+-					saw_32bit_op = true;
+-					ok = self(self, cast_inst->getOperand(0));
++					bool has_trailing_i1 = false;
++					if (is_word4_lane_intrinsic(call, has_trailing_i1))
++					{
++						marks_32bit = true;
++						const unsigned vec_args = has_trailing_i1 ? 1u : call->arg_size();
++						for (unsigned a = 0; a < vec_args; ++a)
++							req_operands.push_back(call->getArgOperand(a));
++						return true;
++					}
++					return false;
+ 				}
+-			}
+-			else if (auto* fcmp = dyn_cast<FCmpInst>(inst))
+-			{
+-				if (is_i1x4_vec(fcmp->getType()) && is_word4_vec(fcmp->getOperand(0)->getType()))
++				if (auto* shuf = dyn_cast<ShuffleVectorInst>(inst))
+ 				{
+-					saw_32bit_op = true;
+-					ok = self(self, fcmp->getOperand(0)) && self(self, fcmp->getOperand(1));
++					if (is_word4_vec(shuf->getType()) &&
++						shuf->getOperand(0)->getType() == shuf->getType() &&
++						shuf->getOperand(1)->getType() == shuf->getType() &&
++						shuf->getShuffleMask().size() == 4)
++					{
++						bool uses0 = false, uses1 = false;
++						for (int m : shuf->getShuffleMask())
++						{
++							if (m >= 0 && m < 4) uses0 = true;
++							else if (m >= 4 && m < 8) uses1 = true;
++							else if (m >= 8) return false;
++						}
++						marks_32bit = true;
++						if (uses0) req_operands.push_back(shuf->getOperand(0));
++						if (uses1) req_operands.push_back(shuf->getOperand(1));
++						return true;
++					}
++					return false;
+ 				}
+-			}
+-			else if (auto* icmp = dyn_cast<ICmpInst>(inst))
++				return false;
++			};
++
++			auto accept_operand = [&](Value* v) -> bool
+ 			{
+-				if (is_i1x4_vec(icmp->getType()) && is_word4_vec(icmp->getOperand(0)->getType()))
++				if (!v)
++					return false;
++				if (auto* c = dyn_cast<Constant>(v))
++					return word_reverse_constant(c) != nullptr;
++				Instruction* rev_in = nullptr;
++				if (Value* raw = byte_reversal_source(v, rev_in))
+ 				{
+-					saw_32bit_op = true;
+-					ok = self(self, icmp->getOperand(0)) && self(self, icmp->getOperand(1));
++					if (rev_out_set.contains(rev_in) || !reachable.contains(rev_in->getParent()))
++						return false;
++					if (rev_leaf_set.insert(rev_in).second)
++					{
++						rev_leaves.emplace_back(rev_in, raw);
++						worklist.push_back(rev_in);
++					}
++					return true;
+ 				}
+-			}
+-			else if (auto* sel = dyn_cast<SelectInst>(inst))
++				auto* inst = dyn_cast<Instruction>(v);
++				if (!inst)
++					return false;
++				if (nodes.contains(inst))
++					return true;
++				// Treat external splats (e.g. scalar->vector broadcast) as invariant leaves unless
++				// they shuffle a rev_in/node directly (so splat(rev_in) still converts rev_in -> REV32).
++				if (is_word_invariant_splat(inst))
++				{
++					auto* shuf = cast<ShuffleVectorInst>(inst);
++					Value* s0 = shuf->getOperand(0);
++					auto* bc = dyn_cast<BitCastInst>(s0);
++					const bool feeds_from_rev = byte_reversal_source(s0) != nullptr ||
++						(bc && byte_reversal_source(bc->getOperand(0)) != nullptr);
++					if (!feeds_from_rev)
++						return true;
++				}
++				return enqueue_node(inst);
++			};
++
++			auto accept_user = [&](Instruction* producer, User* u) -> bool
+ 			{
+-				if (is_word4_vec(sel->getType()) || is_i1x4_vec(sel->getType()))
++				auto* ui = dyn_cast<Instruction>(u);
++				if (!ui || !reachable.contains(ui->getParent()))
++					return false;
++				if (nodes.contains(ui) || rev_out_set.contains(ui))
++					return true;
++				if (auto* ee = dyn_cast<ExtractElementInst>(ui))
+ 				{
+-					Value* cond = sel->getCondition();
+-					const bool cond_ok = cond->getType()->isIntegerTy(1) ||
+-						(is_i1x4_vec(cond->getType()) && self(self, cond));
+-					if (cond_ok)
+-					{
+-						saw_32bit_op = true;
+-						ok = self(self, sel->getTrueValue()) && self(self, sel->getFalseValue());
+-					}
++					if (ee->getVectorOperand() != producer)
++						return false;
++					if (!is_word4_vec(ee->getVectorOperandType()) && !is_i1x4_vec(ee->getVectorOperandType()))
++						return false;
++					auto* idx_ci = dyn_cast<ConstantInt>(ee->getIndexOperand());
++					if (!idx_ci || idx_ci->getZExtValue() >= 4)
++						return false;
++					if (extract_sink_set.insert(ee).second)
++						extract_sinks.push_back(ee);
++					return true;
+ 				}
++				if (Value* rsrc = byte_reversal_source(ui); rsrc == producer)
++				{
++					// Do not fold direct rev(rev(x)) here; fold_byte_reversals cancels it completely.
++					if (rev_leaf_set.contains(producer))
++						return false;
++					if (rev_out_set.insert(ui).second)
++						rev_outs.push_back(ui);
++					return true;
++				}
++				return enqueue_node(ui);
++			};
++
++			if (seed_as_out)
++			{
++				rev_out_set.insert(seed_rev);
++				rev_outs.push_back(seed_rev);
++				ok = enqueue_node(cast<Instruction>(seed_src));
++			}
++			else
++			{
++				rev_leaf_set.insert(seed_rev);
++				rev_leaves.emplace_back(seed_rev, seed_src);
++				worklist.push_back(seed_rev);
+ 			}
+-			else if (auto* call = dyn_cast<CallInst>(inst))
++
++			size_t wi = 0;
++			while (ok && wi < worklist.size())
+ 			{
+-				bool has_trailing_i1 = false;
+-				if (is_word4_lane_intrinsic(call, has_trailing_i1))
++				Instruction* cur = worklist[wi++];
++				const bool is_leaf = rev_leaf_set.contains(cur);
++				if (!is_leaf)
+ 				{
+-					const unsigned vec_args = has_trailing_i1 ? 1u : call->arg_size();
+-					ok = true;
+-					for (unsigned a = 0; a < vec_args; ++a)
++					SmallVector<Value*, 4> ops;
++					bool marks_32bit = false;
++					if (!is_transformable_op(cur, ops, marks_32bit))
++					{
++						ok = false;
++						break;
++					}
++					if (marks_32bit)
++						saw_32bit_op = true;
++					for (Value* op : ops)
+ 					{
+-						if (!self(self, call->getArgOperand(a)))
++						if (!accept_operand(op))
+ 						{
+ 							ok = false;
+ 							break;
+ 						}
+ 					}
+-					if (ok)
+-						saw_32bit_op = true;
++					if (!ok)
++						break;
+ 				}
+-			}
+-			in_progress.erase(inst);
+ 
+-			if (ok)
+-			{
+-				nodes.insert(inst);
+-				order.push_back(inst);
++				for (User* u : cur->users())
++				{
++					if (!accept_user(cur, u))
++					{
++						ok = false;
++						break;
++					}
++				}
+ 			}
+-			return ok;
+-		};
+ 
+-		if (!inspect(inspect, root_val) || !saw_32bit_op || rev_leaves.empty())
+-			continue;
++			if (!ok || !saw_32bit_op || rev_leaves.empty() || (rev_outs.empty() && extract_sinks.empty()))
++				continue;
+ 
+-		// Require closed ownership: every user of every internal node and every rev_in leaf must lie
+-		// within {nodes, rev_out} so zero work is ever duplicated and every input TBL1 dies cleanly.
+-		bool closed = true;
+-		for (Instruction* n : nodes)
+-		{
+-			for (User* u : n->users())
++			// Verify strict closed ownership: zero external uses of any node or rev_in leaf.
++			bool closed = true;
++			auto check_users_closed = [&](Instruction* producer) -> bool
+ 			{
+-				auto* ui = dyn_cast<Instruction>(u);
+-				if (!ui || (ui != rev_out && !nodes.contains(ui)))
++				for (User* u : producer->users())
++				{
++					auto* ui = dyn_cast<Instruction>(u);
++					if (!ui)
++						return false;
++					if (!nodes.contains(ui) && !rev_out_set.contains(ui))
++					{
++						auto* ee = dyn_cast<ExtractElementInst>(ui);
++						if (!ee || !extract_sink_set.contains(ee))
++							return false;
++					}
++				}
++				return true;
++			};
++			for (Instruction* n : nodes)
++			{
++				if (!check_users_closed(n))
+ 				{
+ 					closed = false;
+ 					break;
+ 				}
+ 			}
+-			if (!closed)
+-				break;
+-		}
+-		for (const auto& [rev_in, raw] : rev_leaves)
+-		{
+-			if (!closed)
+-				break;
+-			for (User* u : rev_in->users())
++			for (const auto& [rev_in, raw] : rev_leaves)
+ 			{
+-				auto* ui = dyn_cast<Instruction>(u);
+-				if (!ui || (ui != rev_out && !nodes.contains(ui)))
++				if (!closed || !check_users_closed(rev_in))
+ 				{
+ 					closed = false;
+ 					break;
+ 				}
+ 			}
+-		}
+-		if (!closed)
+-			continue;
+-
+-		auto* v4i32 = FixedVectorType::get(Type::getInt32Ty(function.getContext()), 4);
+-		auto* bswap_v4i32 = Intrinsic::getOrInsertDeclaration(function.getParent(), Intrinsic::bswap, {v4i32});
+-		DenseMap<Value*, Value*> mapped;
++			if (!closed)
++				continue;
+ 
+-		for (const auto& [rev_in, raw] : rev_leaves)
+-		{
+-			IRBuilder<> leaf_ir(rev_in);
+-			Value* swapped = leaf_ir.CreateCall(bswap_v4i32, {leaf_ir.CreateBitCast(raw, v4i32)});
+-			mapped[rev_in] = leaf_ir.CreateBitCast(swapped, rev_in->getType());
+-		}
++			auto* v4i32 = FixedVectorType::get(Type::getInt32Ty(function.getContext()), 4);
++			auto* bswap_v4i32 = Intrinsic::getOrInsertDeclaration(function.getParent(), Intrinsic::bswap, {v4i32});
++			DenseMap<Value*, Value*> mapped;
+ 
+-		auto get_mapped = [&](Value* v) -> Value*
+-		{
+-			if (const auto it = mapped.find(v); it != mapped.end())
+-				return it->second;
+-			if (auto* c = dyn_cast<Constant>(v))
+-				return word_reverse_constant(c);
+-			return v;
+-		};
+-
+-		for (Instruction* inst : order)
+-		{
+-			IRBuilder<> ir(inst);
+-			Value* rebuilt = nullptr;
+-			if (auto* bc = dyn_cast<BitCastInst>(inst))
+-			{
+-				rebuilt = ir.CreateBitCast(get_mapped(bc->getOperand(0)), bc->getType());
+-			}
+-			else if (auto* uop = dyn_cast<UnaryOperator>(inst))
+-			{
+-				rebuilt = ir.CreateFNeg(get_mapped(uop->getOperand(0)));
+-				if (auto* ri = dyn_cast<Instruction>(rebuilt))
+-					ri->copyIRFlags(uop);
+-			}
+-			else if (auto* bin = dyn_cast<BinaryOperator>(inst))
+-			{
+-				rebuilt = ir.CreateBinOp(bin->getOpcode(), get_mapped(bin->getOperand(0)), get_mapped(bin->getOperand(1)));
+-				if (auto* ri = dyn_cast<Instruction>(rebuilt))
+-					ri->copyIRFlags(bin);
+-			}
+-			else if (auto* cast_inst = dyn_cast<CastInst>(inst))
+-			{
+-				rebuilt = ir.CreateCast(cast_inst->getOpcode(), get_mapped(cast_inst->getOperand(0)), cast_inst->getType());
+-			}
+-			else if (auto* fcmp = dyn_cast<FCmpInst>(inst))
++			// Step 1: emit 1-cycle REV32 (bswap.v4i32) at each rev_in leaf.
++			for (const auto& [rev_in, raw] : rev_leaves)
+ 			{
+-				rebuilt = ir.CreateFCmp(fcmp->getPredicate(), get_mapped(fcmp->getOperand(0)), get_mapped(fcmp->getOperand(1)));
+-				if (auto* ri = dyn_cast<Instruction>(rebuilt))
+-					ri->copyIRFlags(fcmp);
++				IRBuilder<> leaf_ir(rev_in);
++				Value* swapped = leaf_ir.CreateCall(bswap_v4i32, {leaf_ir.CreateBitCast(raw, v4i32)});
++				mapped[rev_in] = leaf_ir.CreateBitCast(swapped, rev_in->getType());
+ 			}
+-			else if (auto* icmp = dyn_cast<ICmpInst>(inst))
+-			{
+-				rebuilt = ir.CreateICmp(icmp->getPredicate(), get_mapped(icmp->getOperand(0)), get_mapped(icmp->getOperand(1)));
+-			}
+-			else if (auto* sel = dyn_cast<SelectInst>(inst))
++
++			// Step 2: create placeholder PHINodes first so cyclic loop dependencies resolve cleanly.
++			SmallVector<std::pair<PHINode*, PHINode*>, 8> phi_pairs;
++			for (BasicBlock* bb : rpo_blocks)
+ 			{
+-				Value* cond = sel->getCondition();
+-				Value* new_cond = cond->getType()->isIntegerTy(1) ? cond : get_mapped(cond);
+-				rebuilt = ir.CreateSelect(new_cond, get_mapped(sel->getTrueValue()), get_mapped(sel->getFalseValue()));
+-				if (auto* ri = dyn_cast<Instruction>(rebuilt))
+-					ri->copyIRFlags(sel);
++				for (Instruction& inst : *bb)
++				{
++					auto* phi = dyn_cast<PHINode>(&inst);
++					if (!phi)
++						break;
++					if (!nodes.contains(phi))
++						continue;
++					IRBuilder<> phi_ir(phi);
++					PHINode* new_phi = phi_ir.CreatePHI(phi->getType(), phi->getNumIncomingValues());
++					mapped[phi] = new_phi;
++					phi_pairs.emplace_back(phi, new_phi);
++				}
+ 			}
+-			else if (auto* call = dyn_cast<CallInst>(inst))
++
++			auto get_mapped = [&](Value* v) -> Value*
+ 			{
+-				bool has_trailing_i1 = false;
+-				(void)is_word4_lane_intrinsic(call, has_trailing_i1);
+-				SmallVector<Value*, 4> args;
+-				const unsigned vec_args = has_trailing_i1 ? 1u : call->arg_size();
+-				for (unsigned a = 0; a < vec_args; ++a)
+-					args.push_back(get_mapped(call->getArgOperand(a)));
+-				if (has_trailing_i1)
+-					args.push_back(call->getArgOperand(1));
+-				auto* new_call = ir.CreateCall(call->getCalledFunction(), args);
+-				new_call->copyIRFlags(call);
+-				rebuilt = new_call;
+-			}
+-			else if (auto* shuf = dyn_cast<ShuffleVectorInst>(inst))
++				if (const auto it = mapped.find(v); it != mapped.end())
++					return it->second;
++				if (auto* c = dyn_cast<Constant>(v))
++					return word_reverse_constant(c);
++				return v;
++			};
++
++			// Step 3: rebuild non-PHI internal nodes in RPO/BB order (guaranteed SSA dominance).
++			for (BasicBlock* bb : rpo_blocks)
+ 			{
+-				const auto orig_mask = shuf->getShuffleMask();
+-				SmallVector<int, 4> new_mask(4, -1);
+-				bool uses0 = false, uses1 = false;
+-				for (unsigned i = 0; i < 4; ++i)
++				for (Instruction& inst_ref : *bb)
+ 				{
+-					const int m = orig_mask[3u - i];
+-					if (m < 0)
+-						new_mask[i] = -1;
+-					else if (m < 4)
++					Instruction* inst = &inst_ref;
++					if (!nodes.contains(inst) || isa<PHINode>(inst))
++						continue;
++					IRBuilder<> ir(inst);
++					Value* rebuilt = nullptr;
++					if (auto* bc = dyn_cast<BitCastInst>(inst))
++					{
++						rebuilt = ir.CreateBitCast(get_mapped(bc->getOperand(0)), bc->getType());
++					}
++					else if (auto* uop = dyn_cast<UnaryOperator>(inst))
++					{
++						rebuilt = ir.CreateFNeg(get_mapped(uop->getOperand(0)));
++						if (auto* ri = dyn_cast<Instruction>(rebuilt))
++							ri->copyIRFlags(uop);
++					}
++					else if (auto* bin = dyn_cast<BinaryOperator>(inst))
++					{
++						rebuilt = ir.CreateBinOp(bin->getOpcode(), get_mapped(bin->getOperand(0)), get_mapped(bin->getOperand(1)));
++						if (auto* ri = dyn_cast<Instruction>(rebuilt))
++							ri->copyIRFlags(bin);
++					}
++					else if (auto* cast_inst = dyn_cast<CastInst>(inst))
+ 					{
+-						new_mask[i] = 3 - m;
+-						uses0 = true;
++						rebuilt = ir.CreateCast(cast_inst->getOpcode(), get_mapped(cast_inst->getOperand(0)), cast_inst->getType());
+ 					}
+-					else
++					else if (auto* fcmp = dyn_cast<FCmpInst>(inst))
+ 					{
+-						new_mask[i] = 11 - m;
+-						uses1 = true;
++						rebuilt = ir.CreateFCmp(fcmp->getPredicate(), get_mapped(fcmp->getOperand(0)), get_mapped(fcmp->getOperand(1)));
++						if (auto* ri = dyn_cast<Instruction>(rebuilt))
++							ri->copyIRFlags(fcmp);
+ 					}
++					else if (auto* icmp = dyn_cast<ICmpInst>(inst))
++					{
++						rebuilt = ir.CreateICmp(icmp->getPredicate(), get_mapped(icmp->getOperand(0)), get_mapped(icmp->getOperand(1)));
++					}
++					else if (auto* sel = dyn_cast<SelectInst>(inst))
++					{
++						Value* cond = sel->getCondition();
++						Value* new_cond = cond->getType()->isIntegerTy(1) ? cond : get_mapped(cond);
++						rebuilt = ir.CreateSelect(new_cond, get_mapped(sel->getTrueValue()), get_mapped(sel->getFalseValue()));
++						if (auto* ri = dyn_cast<Instruction>(rebuilt))
++							ri->copyIRFlags(sel);
++					}
++					else if (auto* call = dyn_cast<CallInst>(inst))
++					{
++						bool has_trailing_i1 = false;
++						(void)is_word4_lane_intrinsic(call, has_trailing_i1);
++						SmallVector<Value*, 4> args;
++						const unsigned vec_args = has_trailing_i1 ? 1u : call->arg_size();
++						for (unsigned a = 0; a < vec_args; ++a)
++							args.push_back(get_mapped(call->getArgOperand(a)));
++						if (has_trailing_i1)
++							args.push_back(call->getArgOperand(1));
++						auto* new_call = ir.CreateCall(call->getCalledFunction(), args);
++						new_call->copyIRFlags(call);
++						rebuilt = new_call;
++					}
++					else if (auto* shuf = dyn_cast<ShuffleVectorInst>(inst))
++					{
++						const auto orig_mask = shuf->getShuffleMask();
++						SmallVector<int, 4> new_mask(4, -1);
++						bool uses0 = false, uses1 = false;
++						for (unsigned i = 0; i < 4; ++i)
++						{
++							const int m = orig_mask[3u - i];
++							if (m < 0)
++								new_mask[i] = -1;
++							else if (m < 4)
++							{
++								new_mask[i] = 3 - m;
++								uses0 = true;
++							}
++							else
++							{
++								new_mask[i] = 11 - m;
++								uses1 = true;
++							}
++						}
++						Value* op0 = uses0 ? get_mapped(shuf->getOperand(0)) : PoisonValue::get(shuf->getType());
++						Value* op1 = uses1 ? get_mapped(shuf->getOperand(1)) : PoisonValue::get(shuf->getType());
++						rebuilt = ir.CreateShuffleVector(op0, op1, new_mask);
++					}
++					mapped[inst] = rebuilt;
+ 				}
+-				Value* op0 = uses0 ? get_mapped(shuf->getOperand(0)) : PoisonValue::get(shuf->getType());
+-				Value* op1 = uses1 ? get_mapped(shuf->getOperand(1)) : PoisonValue::get(shuf->getType());
+-				rebuilt = ir.CreateShuffleVector(op0, op1, new_mask);
+ 			}
+-			mapped[inst] = rebuilt;
+-		}
+ 
+-		IRBuilder<> out_ir(rev_out);
+-		Value* swapped_out = out_ir.CreateCall(bswap_v4i32, {out_ir.CreateBitCast(get_mapped(root_val), v4i32)});
+-		rev_out->replaceAllUsesWith(out_ir.CreateBitCast(swapped_out, rev_out->getType()));
+-		rev_out->eraseFromParent();
++			// Step 4: wire incoming operands on all cloned PHINodes.
++			for (const auto& [orig_phi, new_phi] : phi_pairs)
++			{
++				for (unsigned i = 0; i < orig_phi->getNumIncomingValues(); ++i)
++				{
++					new_phi->addIncoming(get_mapped(orig_phi->getIncomingValue(i)), orig_phi->getIncomingBlock(i));
++				}
++			}
+ 
+-		for (auto it = order.rbegin(); it != order.rend(); ++it)
+-		{
+-			if ((*it)->use_empty())
+-				(*it)->eraseFromParent();
+-		}
+-		for (const auto& leaf : rev_leaves)
+-		{
+-			if (leaf.first->use_empty())
+-				leaf.first->eraseFromParent();
++			// Step 5: rewrite all rev_out sinks (TBL1 -> REV32) and ExtractElement sinks (lane k -> 3 - k).
++			for (Instruction* rev_out : rev_outs)
++			{
++				Value* rsrc = byte_reversal_source(rev_out);
++				IRBuilder<> out_ir(rev_out);
++				Value* swapped_out = out_ir.CreateCall(bswap_v4i32, {out_ir.CreateBitCast(get_mapped(rsrc), v4i32)});
++				rev_out->replaceAllUsesWith(out_ir.CreateBitCast(swapped_out, rev_out->getType()));
++				rev_out->eraseFromParent();
++			}
++			for (ExtractElementInst* ee : extract_sinks)
++			{
++				const uint64_t lane = cast<ConstantInt>(ee->getIndexOperand())->getZExtValue();
++				IRBuilder<> ee_ir(ee);
++				Value* new_idx = ConstantInt::get(ee->getIndexOperand()->getType(), 3u - lane);
++				Value* new_ee = ee_ir.CreateExtractElement(get_mapped(ee->getVectorOperand()), new_idx);
++				ee->replaceAllUsesWith(new_ee);
++				ee->eraseFromParent();
++			}
++
++			// Step 6: safely erase closed dead component (including cyclic loop PHINodes).
++			SmallVector<Instruction*, 64> dead_insts;
++			for (Instruction* n : nodes)
++				dead_insts.push_back(n);
++			for (const auto& [rev_in, raw] : rev_leaves)
++				dead_insts.push_back(rev_in);
++			for (Instruction* d : dead_insts)
++				d->dropAllReferences();
++			for (Instruction* d : dead_insts)
++				d->eraseFromParent();
++
++			++changed;
++			break;
+ 		}
+-		++changed;
+ 	}
+ 	return changed;
+ }
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index d28b678..4ba5c79 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -5003,8 +5003,10 @@ public:
+ 
+ #ifdef ARCH_ARM64
+ 			FunctionPassManager fpm_arm64_post;
++			fpm_arm64_post.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()), /*UseMemorySSA=*/true));
+ 			fpm_arm64_post.addPass(EarlyCSEPass(true));
+ 			fpm_arm64_post.addPass(InstCombinePass());
++			fpm_arm64_post.addPass(DSEPass());
+ 			fpm_arm64_post.addPass(ADCEPass());
+ #endif
+ 
+@@ -5065,10 +5067,10 @@ public:
+ 						return false;
+ 					if (callee->isVarArg() || callee->getFunctionType() != caller->getFunctionType())
+ 						return false;
+-					// Core 1002 + Core 1013: cover medium FP/vector hot-loop helper chunks post-lowering.
+-					if (callee->size() > 10 || callee->getInstructionCount() > 128)
++					// Core 1002 + Core 1013 + Core 1014: cover medium FP/vector/loop helper chunks post-lowering.
++					if (callee->size() > 12 || callee->getInstructionCount() > 160)
+ 						return false;
+-					if (caller->getInstructionCount() + callee->getInstructionCount() > 640)
++					if (caller->getInstructionCount() + callee->getInstructionCount() > 768)
+ 						return false;
+ 					for (const auto& bb : *callee)
+ 					{
+@@ -5083,7 +5085,12 @@ public:
+ 								const llvm::Function* sub_fn = sub_ci->getCalledFunction();
+ 								if (!sub_fn || !sub_fn->isIntrinsic())
+ 								{
+-									if (!sub_ci->getNextNode() || !llvm::isa<llvm::ReturnInst>(sub_ci->getNextNode()))
++									// Core 1014: non-tail PreserveAll/PreserveMost helpers (m_test_state, m_spu_memcpy_pa, cold DMA/channel)
++									// are valid mid-block inside GHC callers, unblocking inlining of loop/DMA __spu-cx chunks.
++									const bool preserve_helper = sub_fn && !sub_ci->isTailCall() &&
++										(sub_ci->getCallingConv() == llvm::CallingConv::PreserveAll ||
++										 sub_ci->getCallingConv() == llvm::CallingConv::PreserveMost);
++									if (!preserve_helper && (!sub_ci->getNextNode() || !llvm::isa<llvm::ReturnInst>(sub_ci->getNextNode())))
+ 										return false;
+ 								}
+ 							}
+@@ -5137,55 +5144,61 @@ public:
+ 					}
+ 				};
+ 
+-				std::unordered_set<llvm::Function*> mutated_callers;
+ 				u32 spu_inlines = 0;
+-				constexpr u32 max_spu_inlines = 96;
+-				for (const auto& func : m_functions)
++				constexpr u32 max_spu_inlines = 128;
++				for (u32 inline_pass = 0; inline_pass < 2 && spu_inlines < max_spu_inlines; ++inline_pass)
+ 				{
+-					if (spu_inlines >= max_spu_inlines)
+-						break;
+-					llvm::Function* caller = func.second.fn ? func.second.fn : func.second.chunk;
+-					if (!caller || caller->isDeclaration() || caller->getCallingConv() != llvm::CallingConv::GHC)
+-						continue;
+-					std::vector<llvm::CallInst*> sites;
+-					for (auto& bb : *caller)
++					std::unordered_set<llvm::Function*> mutated_this_pass;
++					for (const auto& func : m_functions)
+ 					{
+-						for (auto& inst : bb)
++						if (spu_inlines >= max_spu_inlines)
++							break;
++						llvm::Function* caller = func.second.fn ? func.second.fn : func.second.chunk;
++						if (!caller || caller->isDeclaration() || caller->getCallingConv() != llvm::CallingConv::GHC)
++							continue;
++						std::vector<llvm::CallInst*> sites;
++						for (auto& bb : *caller)
+ 						{
+-							auto* ci = llvm::dyn_cast<llvm::CallInst>(&inst);
+-							if (!ci)
+-								continue;
+-							llvm::Function* callee = ci->getCalledFunction();
+-							if (!mutated_callers.contains(callee) && is_inline_safe_chunk(caller, callee, ci))
++							for (auto& inst : bb)
+ 							{
+-								sites.push_back(ci);
+-								if (sites.size() >= 4)
+-									break;
++								auto* ci = llvm::dyn_cast<llvm::CallInst>(&inst);
++								if (!ci)
++									continue;
++								llvm::Function* callee = ci->getCalledFunction();
++								if (!mutated_this_pass.contains(callee) && is_inline_safe_chunk(caller, callee, ci))
++								{
++									sites.push_back(ci);
++									if (sites.size() >= 6)
++										break;
++								}
+ 							}
++							if (sites.size() >= 6)
++								break;
+ 						}
+-						if (sites.size() >= 4)
+-							break;
+-					}
+-					for (llvm::CallInst* ci : sites)
+-					{
+-						if (spu_inlines >= max_spu_inlines)
+-							break;
+-						llvm::Function* callee = ci->getCalledFunction();
+-						if (!callee || mutated_callers.contains(callee) || !is_inline_safe_chunk(caller, callee, ci))
+-							continue;
+-						llvm::InlineFunctionInfo ifi;
+-						if (llvm::InlineFunction(*ci, ifi).isSuccess())
++						for (llvm::CallInst* ci : sites)
+ 						{
+-							mutated_callers.insert(caller);
+-							++spu_inlines;
++							if (spu_inlines >= max_spu_inlines)
++								break;
++							llvm::Function* callee = ci->getCalledFunction();
++							if (!callee || mutated_this_pass.contains(callee) || !is_inline_safe_chunk(caller, callee, ci))
++								continue;
++							llvm::InlineFunctionInfo ifi;
++							if (llvm::InlineFunction(*ci, ifi).isSuccess())
++							{
++								mutated_this_pass.insert(caller);
++								++spu_inlines;
++							}
+ 						}
+ 					}
+-				}
+ 
+-				for (llvm::Function* fn : mutated_callers)
+-				{
+-					restore_ghc_tail_returns(*fn);
+-					fam.invalidate(*fn, llvm::PreservedAnalyses::none());
++					if (mutated_this_pass.empty())
++						break;
++
++					for (llvm::Function* fn : mutated_this_pass)
++					{
++						restore_ghc_tail_returns(*fn);
++						fam.invalidate(*fn, llvm::PreservedAnalyses::none());
++					}
+ 				}
+ 			}
+ 
+@@ -10050,6 +10063,54 @@ public:
+ 		return {"spu_frest", {std::forward<T>(a)}};
+ 	}
+ 
++#ifdef ARCH_ARM64
++	// Core 1014: bit-exact ARM64 NEON tbl4+tbx4 32-entry u32 LUT lookup (0 scalar umov/ins, 0 memory loads).
++	value_t<u32[4]> arm64_lut32_u32(const u32 (&lut)[32], value_t<u32[4]> idx)
++	{
++		auto make_u8x16 = [&](u32 base) -> llvm::Constant*
++		{
++			std::array<u8, 16> bytes{};
++			for (u32 k = 0; k < 4; ++k)
++			{
++				const u32 v = lut[base + k];
++				bytes[k * 4 + 0] = static_cast<u8>(v & 0xFFu);
++				bytes[k * 4 + 1] = static_cast<u8>((v >> 8) & 0xFFu);
++				bytes[k * 4 + 2] = static_cast<u8>((v >> 16) & 0xFFu);
++				bytes[k * 4 + 3] = static_cast<u8>((v >> 24) & 0xFFu);
++			}
++			return llvm::ConstantDataVector::get(m_context, llvm::ArrayRef<u8>(bytes));
++		};
++
++		const auto idx_bytes = eval(bitcast<u8[16]>((idx * splat<u32[4]>(0x04040404u)) + splat<u32[4]>(0x03020100u)));
++		const auto hi_bytes = eval(idx_bytes ^ splat<u8[16]>(0x40));
++		llvm::Value* lo = m_ir->CreateCall(
++			get_intrinsic<u8[16]>(llvm::Intrinsic::aarch64_neon_tbl4),
++			{make_u8x16(0), make_u8x16(4), make_u8x16(8), make_u8x16(12), idx_bytes.value});
++		llvm::Value* res = m_ir->CreateCall(
++			get_intrinsic<u8[16]>(llvm::Intrinsic::aarch64_neon_tbx4),
++			{lo, make_u8x16(16), make_u8x16(20), make_u8x16(24), make_u8x16(28), hi_bytes.value});
++		value_t<u8[16]> out;
++		out.value = res;
++		return eval(bitcast<u32[4]>(out));
++	}
++
++	// Core 1014: bit-exact ARM64 NEON LUT for 64-entry spu_frsqest_fraction_lut (60/64 entries share even pairs;
++	// only odd indices 1, 33, 35 differ and are patched via 3 vector selects).
++	value_t<u32[4]> arm64_frsqest_lut(value_t<u32[4]> a_fraction)
++	{
++		u32 even_lut[32];
++		for (u32 k = 0; k < 32; ++k)
++		{
++			even_lut[k] = spu_frsqest_fraction_lut[k * 2];
++		}
++		auto res = arm64_lut32_u32(even_lut, eval(a_fraction >> splat<u32[4]>(1)));
++		res = eval(select(a_fraction == 1u, splat<u32[4]>(spu_frsqest_fraction_lut[1]), res));
++		res = eval(select(a_fraction == 33u, splat<u32[4]>(spu_frsqest_fraction_lut[33]), res));
++		res = eval(select(a_fraction == 35u, splat<u32[4]>(spu_frsqest_fraction_lut[35]), res));
++		return res;
++	}
++#endif
++
+ 	void FREST(spu_opcode_t op)
+ 	{
+ 		register_intrinsic("spu_frest", [&](llvm::CallInst* ci)
+@@ -10074,7 +10135,6 @@ public:
+ 				final_result = vperm2d128From512(lo_lut, a_fraction, hi_lut);
+ 			}
+ 			else
+-#endif
+ 			{
+ 				for (u32 i = 0; i < 4; i++)
+ 				{
+@@ -10083,6 +10143,16 @@ public:
+ 					final_result = eval(insert(final_result, i, r_fraction));
+ 				}
+ 			}
++#elif defined(ARCH_ARM64)
++			final_result = arm64_lut32_u32(spu_frest_fraction_lut, eval(a_fraction));
++#else
++			for (u32 i = 0; i < 4; i++)
++			{
++				const auto eval_fraction = eval(extract(a_fraction, i));
++				value_t<u32> r_fraction = load_const<u32>(m_spu_frest_fraction_lut, eval_fraction);
++				final_result = eval(insert(final_result, i, r_fraction));
++			}
++#endif
+ 
+ 			//final_result = eval(select(final_result != (0), final_result, bitcast<u32[4]>(pshufb(splat<u8[16]>(0), bitcast<u8[16]>(final_result)))));
+ 
+@@ -10113,12 +10183,16 @@ public:
+ 			const auto a_fraction = (a >> splat<u32[4]>(18)) & splat<u32[4]>(0x3F);
+ 			value_t<u32[4]> final_fraction = eval(splat<u32[4]>(0));
+ 
++#ifdef ARCH_ARM64
++			final_fraction = arm64_frsqest_lut(eval(a_fraction));
++#else
+ 			for (u32 i = 0; i < 4; i++)
+ 			{
+ 				const auto eval_fraction = eval(extract(a_fraction, i));
+ 				value_t<u32> r_fraction = load_const<u32>(m_spu_frsqest_fraction_lut, eval_fraction);
+ 				final_fraction = eval(insert(final_fraction, i, r_fraction));
+ 			}
++#endif
+ 
+ 			return bitcast<f32[4]>(final_fraction | final_exponent);
+ 		});
+@@ -11206,7 +11280,6 @@ public:
+ 					b = vperm2d128From512(lo_lut, a_fraction, hi_lut);
+ 				}
+ 				else
+-#endif
+ 				{
+ 					for (u32 i = 0; i < 4; i++)
+ 					{
+@@ -11215,6 +11288,16 @@ public:
+ 						b = eval(insert(b, i, r_fraction));
+ 					}
+ 				}
++#elif defined(ARCH_ARM64)
++				b = arm64_lut32_u32(spu_frest_fraction_lut, eval(a_fraction));
++#else
++				for (u32 i = 0; i < 4; i++)
++				{
++					const auto eval_fraction = eval(extract(a_fraction, i));
++					value_t<u32> r_fraction = load_const<u32>(m_spu_frest_fraction_lut, eval_fraction);
++					b = eval(insert(b, i, r_fraction));
++				}
++#endif
+ 
+ 				const auto base = (b & 0x007ffc00u) << 9; // Base fraction
+ 				const auto ymul = (b & 0x3ff) * (a & 0x7ffff); // Step fraction * Y fraction (fixed point at 2^-32)
+@@ -11238,12 +11321,16 @@ public:
+ 				const auto a_fraction = (a >> splat<u32[4]>(18)) & splat<u32[4]>(0x3F);
+ 				value_t<u32[4]> final_fraction = eval(splat<u32[4]>(0));
+ 
++#ifdef ARCH_ARM64
++				final_fraction = arm64_frsqest_lut(eval(a_fraction));
++#else
+ 				for (u32 i = 0; i < 4; i++)
+ 				{
+ 					const auto eval_fraction = eval(extract(a_fraction, i));
+ 					value_t<u32> r_fraction = load_const<u32>(m_spu_frsqest_fraction_lut, eval_fraction);
+ 					final_fraction = eval(insert(final_fraction, i, r_fraction));
+ 				}
++#endif
+ 
+ 				const auto b = final_fraction;
+ 
+diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+index a2d0349..845af14 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+@@ -299,18 +299,13 @@ void MTLFragmentDecompilerThread::insertConstants(std::stringstream & OS)
+ 		}
+ 	}
+ 
+-	// Draw params are always provided by vertex program. Instead of pointer chasing, they're provided as varyings.
+-	if (!(m_prog.ctrl & RSX_SHADER_CONTROL_INTERPRETER_MODEL))
+-	{
+-		OS <<
+-			"layout(location=" << mtl::get_varying_register_location("usr") << ") in flat uvec4 draw_params_payload;\n\n";
+-	}
+-
++	// Core 1014: Metal 4 binds every uniform/storage ring directly at this draw's element offset (MTLDraw.cpp).
++	// Constant-zero offsets eliminate the 16-byte flat varying draw_params_payload and unlock AGX constant preloading.
+ 	OS <<
+-		"#define _fs_constants_offset draw_params_payload.x\n"
+-		"#define _fs_context_offset draw_params_payload.y\n"
+-		"#define _fs_texture_base_index draw_params_payload.z\n"
+-		"#define _fs_stipple_pattern_array_offset draw_params_payload.w\n\n";
++		"#define _fs_constants_offset 0u\n"
++		"#define _fs_context_offset 0u\n"
++		"#define _fs_texture_base_index 0u\n"
++		"#define _fs_stipple_pattern_array_offset 0u\n\n";
+ 
+ 	if (!properties.constant_offsets.empty())
+ 	{
+diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+index 1c1ca1c..806f7b4 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+@@ -44,7 +44,7 @@ namespace mtl::pipeline_cache
+ 	// -----------------------------------------------------------------------------------------------------------------
+ 	// Archive identity
+ 
+-	constexpr u32 archive_format_version = 13;  // Core 1013: bump to rebuild RSX fragment pipelines with Relaxed + Fast SFU math (reverts Core 1012 081338a)
++	constexpr u32 archive_format_version = 14;  // Core 1014: constant-0 VS/FS ring offsets & drop draw_params_payload varying (AGX constant preloader)
+ 	constexpr std::string_view archive_prefix = "pipelines-";
+ 	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
+ 	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTexture.h b/rpcs3/Emu/RSX/Metal/MTLTexture.h
+index d460519..b92acf7 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTexture.h
++++ b/rpcs3/Emu/RSX/Metal/MTLTexture.h
+@@ -121,6 +121,29 @@ namespace mtl
+ 		u64 m_key = 0;
+ 	};
+ 
++	struct single_copy_stamp
++	{
++		u64 src_uid = 0;
++		u64 src_gen = 0;
++		pixel_format src_format = pixel_format::invalid;
++		rsx::format_class src_class = rsx::RSX_FORMAT_CLASS_COLOR;
++		component_map src_layout = default_component_map;
++		u16 src_x = 0;
++		u16 src_y = 0;
++		u16 src_w = 0;
++		u16 src_h = 0;
++		u16 dst_x = 0;
++		u16 dst_y = 0;
++		u16 dst_w = 0;
++		u16 dst_h = 0;
++		u16 dst_z = 0;
++		u8 level = 0;
++		u32 xform = 0;
++		bool valid = false;
++
++		bool operator==(const single_copy_stamp&) const = default;
++	};
++
+ 	class image
+ 	{
+ 	public:
+@@ -158,7 +181,16 @@ namespace mtl
+ 		storage_mode storage() const noexcept { return m_storage; }
+ 		u64 uid() const noexcept { return m_uid; }
+ 		u64 write_generation() const noexcept { return m_write_generation; }
+-		void mark_modified() const noexcept { ++m_write_generation; }
++		void mark_modified() const noexcept
++		{
++			++m_write_generation;
++			m_copy_stamp.valid = false;
++		}
++		void set_copy_stamp(const single_copy_stamp& stamp) const noexcept { m_copy_stamp = stamp; }
++		bool matches_copy_stamp(const single_copy_stamp& stamp) const noexcept
++		{
++			return stamp.valid && m_copy_stamp.valid && m_copy_stamp == stamp;
++		}
+ 		u64 estimated_byte_size() const noexcept { return m_estimated_bytes; }
+ 		bool matches_descriptor(const texture_descriptor& d) const noexcept;
+ 		u32 aspect() const;
+@@ -186,6 +218,7 @@ namespace mtl
+ 		u64 m_last_view_key = 0;
+ 		u64 m_uid = 0;
+ 		mutable u64 m_write_generation = 1;
++		mutable single_copy_stamp m_copy_stamp{};
+ 		storage_mode m_storage = storage_mode::private_;
+ 		u64 m_estimated_bytes = 0;
+ 	};
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+index 997f005..e430b87 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+@@ -728,6 +728,7 @@ namespace mtl
+ 	{
+ 		std::deque<std::pair<u64, std::unique_ptr<mtl::image>>> discarded_in_flight;
+ 		std::vector<std::unique_ptr<mtl::image>> discarded_ready;
++		std::vector<dynamic_subresource_entry> discarded_dynamic = std::move(m_dynamic_subresource_pool);
+ 		{
+ 			std::lock_guard lock(m_recycle_mutex);
+ 			discarded_in_flight = std::move(m_in_flight_recycled);
+@@ -735,6 +736,7 @@ namespace mtl
+ 			m_recycled_bytes = 0;
+ 		}
+ 		// Destroy outside m_recycle_mutex so ~image() -> m_commands.dispose(...) never runs under it.
++		discarded_dynamic.clear();
+ 		discarded_in_flight.clear();
+ 		discarded_ready.clear();
+ 		baseclass::clear();
+@@ -1047,6 +1049,46 @@ namespace mtl
+ 		return transferred;
+ 	}
+ 
++	namespace
++	{
++		single_copy_stamp make_single_copy_stamp(const texture_cache::copy_region_descriptor& section, const mtl::image* dst)
++		{
++			single_copy_stamp stamp{};
++			if (!section.src || (dst && (section.src == dst || dst->samples() > 1)) || section.src->samples() > 1)
++			{
++				return stamp;
++			}
++			if (const auto* rtt = try_as_rtt(section.src))
++			{
++				if (rtt->has_pending_clear() ||
++					(rtt->state_flags & rsx::surface_state_flags::erase_bkgnd) ||
++					!rtt->old_contents.empty() ||
++					(rtt->msaa_flags & rsx::surface_state_flags::require_resolve))
++				{
++					return stamp;
++				}
++			}
++			stamp.src_uid = section.src->uid();
++			stamp.src_gen = section.src->write_generation();
++			stamp.src_format = section.src->format();
++			stamp.src_class = section.src->format_class();
++			stamp.src_layout = section.src->native_component_map;
++			stamp.src_x = section.src_x;
++			stamp.src_y = section.src_y;
++			stamp.src_w = section.src_w;
++			stamp.src_h = section.src_h;
++			stamp.dst_x = section.dst_x;
++			stamp.dst_y = section.dst_y;
++			stamp.dst_w = section.dst_w;
++			stamp.dst_h = section.dst_h;
++			stamp.dst_z = section.dst_z;
++			stamp.level = section.level;
++			stamp.xform = static_cast<u32>(section.xform);
++			stamp.valid = true;
++			return stamp;
++		}
++	}
++
+ 	image_view* texture_cache::create_temporary_subresource_view_impl(command_context& cmd, mtl::image* source, texture_type type,
+ 		u32 gcm_format, u16 w, u16 h, u16 d, u8 mips, const rsx::texture_channel_remap_t& remap_vector, const copy_region_descriptor* copy)
+ 	{
+@@ -1088,11 +1130,19 @@ namespace mtl
+ 			}
+ 
+ 			rsx::simple_array<copy_region_descriptor> region = { *copy };
+-			if (!copy_transfer_regions_impl(cmd, image.get(), region) && covers)
++			const u32 copied = copy_transfer_regions_impl(cmd, image.get(), region);
++			if (!copied && covers)
+ 			{
+ 				// Nothing was copied (counted where it was refused): zeros rather than uninitialised memory.
+ 				clear_image(cmd, *m_upload_heap, image.get());
+ 			}
++			else if (copied == 1)
++			{
++				if (const auto stamp = make_single_copy_stamp(*copy, image.get()); stamp.valid)
++				{
++					image->set_copy_stamp(stamp);
++				}
++			}
+ 		}
+ 
+ 		auto view = image->get_view(remap_vector);
+@@ -1110,6 +1160,129 @@ namespace mtl
+ 	{
+ 		ensure(desc.sections_to_copy.size() == 1);
+ 		const auto& section = desc.sections_to_copy.front();
++
++		// Core 1014: pool do_not_cache dynamic subresources keyed by (src_uid, write_generation, rect, format, layout)
++		// so consecutive draws sampling an unchanged cyclic FBO avoid closing the active TBDR pass and re-copying.
++		if (desc.do_not_cache)
++		{
++			const auto stamp = make_single_copy_stamp(section, nullptr);
++			if (stamp.valid)
++			{
++				for (auto& entry : m_dynamic_subresource_pool)
++				{
++					if (!entry.image)
++					{
++						continue;
++					}
++					if (entry.gcm_format == desc.gcm_format && entry.width == desc.width && entry.height == desc.height &&
++						entry.image->matches_copy_stamp(stamp))
++					{
++						if (auto* view = entry.image->get_view(desc.remap))
++						{
++							entry.in_draw_refs++;
++							entry.last_used = ++m_dynamic_subresource_clock;
++							return view;
++						}
++					}
++				}
++
++				constexpr usz max_dynamic_pool = 16;
++				usz matched_idx = umax;
++				u64 oldest_match = umax;
++				usz evict_idx = umax;
++				u64 oldest_any = umax;
++				for (usz idx = 0; idx < m_dynamic_subresource_pool.size(); ++idx)
++				{
++					const auto& entry = m_dynamic_subresource_pool[idx];
++					if (entry.in_draw_refs != 0 || !entry.image)
++					{
++						continue;
++					}
++					if (entry.gcm_format == desc.gcm_format && entry.width == desc.width && entry.height == desc.height &&
++						entry.last_used < oldest_match)
++					{
++						oldest_match = entry.last_used;
++						matched_idx = idx;
++					}
++					if (entry.last_used < oldest_any)
++					{
++						oldest_any = entry.last_used;
++						evict_idx = idx;
++					}
++				}
++
++				if (matched_idx == umax && (m_dynamic_subresource_pool.size() < max_dynamic_pool || evict_idx != umax))
++				{
++					auto acquired = acquire_recycled_image(cmd, desc.gcm_format, texture_type::type_2d, desc.width, desc.height, 1, 1);
++					if (!acquired)
++					{
++						return nullptr;
++					}
++					if (m_dynamic_subresource_pool.size() < max_dynamic_pool)
++					{
++						matched_idx = m_dynamic_subresource_pool.size();
++						m_dynamic_subresource_pool.push_back({});
++					}
++					else
++					{
++						matched_idx = evict_idx;
++					}
++					auto& entry = m_dynamic_subresource_pool[matched_idx];
++					entry.image = std::move(acquired);
++					entry.gcm_format = desc.gcm_format;
++					entry.width = desc.width;
++					entry.height = desc.height;
++					entry.in_draw_refs = 0;
++				}
++
++				if (matched_idx != umax)
++				{
++					auto& entry = m_dynamic_subresource_pool[matched_idx];
++					mtl::image* dst = entry.image.get();
++					component_map swizzle = default_component_map;
++					if (!section.src || dst->format() != section.src->format())
++					{
++						argb_map remap{};
++						if (get_component_mapping(desc.gcm_format, remap))
++						{
++							swizzle = { remap[1], remap[2], remap[3], remap[0] };
++						}
++					}
++					else
++					{
++						swizzle = section.src->native_component_map;
++					}
++					dst->set_name(fmt::format("Dynamic temp view, fmt=0x%x", desc.gcm_format));
++					dst->set_native_component_layout(swizzle);
++
++					const bool covers = section.dst_x == 0 && section.dst_y == 0 && section.dst_w == dst->width() && section.dst_h == dst->height() &&
++						dst->mipmaps() == 1 && dst->layers() == 1;
++					if (!covers)
++					{
++						clear_image(cmd, *m_upload_heap, dst);
++					}
++					rsx::simple_array<copy_region_descriptor> region = { section };
++					const u32 copied = copy_transfer_regions_impl(cmd, dst, region);
++					if (!copied && covers)
++					{
++						clear_image(cmd, *m_upload_heap, dst);
++					}
++					else if (copied == 1)
++					{
++						dst->set_copy_stamp(stamp);
++					}
++
++					if (auto* view = dst->get_view(desc.remap))
++					{
++						entry.in_draw_refs++;
++						entry.last_used = ++m_dynamic_subresource_clock;
++						return view;
++					}
++					return nullptr;
++				}
++			}
++		}
++
+ 		return create_temporary_subresource_view_impl(cmd, section.src, texture_type::type_2d,
+ 			desc.gcm_format, desc.width, desc.height, 1, 1, desc.remap, &section);
+ 	}
+@@ -1311,7 +1484,19 @@ namespace mtl
+ 		{
+ 			return;
+ 		}
+-		std::unique_ptr<mtl::image> image(view->image());
++		mtl::image* const target = view->image();
++		for (auto& entry : m_dynamic_subresource_pool)
++		{
++			if (entry.image.get() == target)
++			{
++				if (entry.in_draw_refs > 0)
++				{
++					--entry.in_draw_refs;
++				}
++				return;
++			}
++		}
++		std::unique_ptr<mtl::image> image(target);
+ 		if (command_context* ctx = get_command_context(); ctx &&
+ 			image->texture &&
+ 			image->storage() == storage_mode::private_ &&
+@@ -1336,7 +1521,28 @@ namespace mtl
+ 
+ 	void texture_cache::update_image_contents(command_context& cmd, image_view* dst_view, const deferred_subresource& desc)
+ 	{
+-		copy_transfer_regions_impl(cmd, dst_view->image(), desc.sections_to_copy);
++		mtl::image* const dst = dst_view ? dst_view->image() : nullptr;
++		if (!dst)
++		{
++			return;
++		}
++		// Core 1014: skip redundant copy_image_dynamic copies when the single source image's write_generation
++		// and copy descriptor match the last copy stamped into dst, keeping the active TBDR render pass open.
++		if (desc.sections_to_copy.size() == 1)
++		{
++			const auto stamp = make_single_copy_stamp(desc.sections_to_copy.front(), dst);
++			if (dst->matches_copy_stamp(stamp))
++			{
++				return;
++			}
++			const u32 copied = copy_transfer_regions_impl(cmd, dst, desc.sections_to_copy);
++			if (copied == 1 && stamp.valid)
++			{
++				dst->set_copy_stamp(stamp);
++			}
++			return;
++		}
++		copy_transfer_regions_impl(cmd, dst, desc.sections_to_copy);
+ 	}
+ 
+ 	cached_texture_section* texture_cache::create_new_texture(command_context& cmd, const utils::address_range32& rsx_range, u16 width, u16 height, u16 depth, u16 mipmaps, u32 pitch,
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+index c49d66f..fb3bae5 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+@@ -195,8 +195,20 @@ namespace mtl
+ 		u32 m_dma_batch_depth = 0;   // inside prepare_for_dma_transfers .. cleanup_after_dma_transfers (lock held)
+ 		std::atomic<u64> m_live_texture_bytes{0};
+ 		std::mutex m_recycle_mutex;
++		struct dynamic_subresource_entry
++		{
++			std::unique_ptr<mtl::image> image;
++			u32 gcm_format = 0;
++			u16 width = 0;
++			u16 height = 0;
++			u64 last_used = 0;
++			u32 in_draw_refs = 0;
++		};
++
+ 		std::deque<std::pair<u64, std::unique_ptr<mtl::image>>> m_in_flight_recycled;
+ 		std::vector<std::unique_ptr<mtl::image>> m_recycled_images;
++		std::vector<dynamic_subresource_entry> m_dynamic_subresource_pool;
++		u64 m_dynamic_subresource_clock = 0;
+ 		u64 m_recycled_bytes = 0;
+ 
+ 		void clear();
+diff --git a/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp
+index 7dfd155..ff02ae9 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp
+@@ -90,9 +90,10 @@ void MTLVertexDecompilerThread::insertHeader(std::stringstream& OS)
+ 	glsl::insert_subheader_block(OS);
+ 
+ 	OS <<
+-		// Variable redirection
++		// Core 1014: Metal 4 binds every uniform/storage ring directly at this draw's element offset (MTLDraw.cpp).
++		// Literal 0u unlocks Apple AGX constant-buffer preloading and removes dynamic offset loads from DrawParametersBuffer.
+ 		"#define get_draw_params() draw_parameters[draw_parameters_offset]\n"
+-		"#define vs_context_offset get_draw_params().vs_context_offset\n\n"
++		"#define vs_context_offset 0u\n\n"
+ 		// Helpers
+ 		"#define get_vertex_context() vertex_contexts[vs_context_offset]\n"
+ 		"#define get_user_clip_config() get_vertex_context().user_clip_configuration_bits\n\n";
+@@ -278,22 +279,12 @@ void MTLVertexDecompilerThread::insertOutputs(std::stringstream& OS, const std::
+ 		}
+ 	}
+ 
+-	if (!(m_prog.ctrl & RSX_SHADER_CONTROL_INTERPRETER_MODEL))
+-	{
+-		OS << "layout(location=" << mtl::get_varying_register_location("usr") << ") out flat uvec4 draw_params_payload;\n";
+-	}
++	// Core 1014: draw_params_payload is omitted on Metal 4 because all four FS ring offsets are bound per-draw (0u).
+ }
+ 
+-void MTLVertexDecompilerThread::insertFSExport(std::stringstream& OS)
++void MTLVertexDecompilerThread::insertFSExport(std::stringstream& /*OS*/)
+ {
+-	OS <<
+-		"void write_fs_payload()\n"
+-		"{\n"
+-		"	draw_params_payload.x = get_draw_params().fs_constants_offset;\n"
+-		"	draw_params_payload.y = get_draw_params().fs_context_offset;\n"
+-		"	draw_params_payload.z = get_draw_params().fs_texture_base_index;\n"
+-		"	draw_params_payload.w = get_draw_params().fs_stipple_pattern_offset;\n"
+-		"}\n\n";
++	// Core 1014: no flat uvec4 varying payload needed when FS ring offsets are compile-time 0u.
+ }
+ 
+ void MTLVertexDecompilerThread::insertMainStart(std::stringstream& OS)
+@@ -393,7 +384,7 @@ void MTLVertexDecompilerThread::insertMainStart(std::stringstream& OS)
+ 		}
+ 	}
+ 
+-	OS << "\nuint xform_constants_offset = get_draw_params().xform_constants_offset;\n\n";
++	OS << "\nconst uint xform_constants_offset = 0u;\n\n";
+ }
+ 
+ void MTLVertexDecompilerThread::insertMainEnd(std::stringstream& OS)
+@@ -414,9 +405,6 @@ void MTLVertexDecompilerThread::insertMainEnd(std::stringstream& OS)
+ 
+ 	OS << "	vs_main();\n\n";
+ 
+-	// FS payload
+-	OS << "write_fs_payload();\n\n";
+-
+ 	for (auto &i : reg_table)
+ 	{
+ 		if (!i.check_mask || i.test(rsx_vertex_program.output_mask))
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+index 7f99dc9..e396eae 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+@@ -552,8 +552,8 @@ namespace
+ 			"\tr0 = hdr_color;\n"
+ 			"}\n", true, false) == (1u << 1),
+ 			"condition-code writes rc0/hc0 do not fail-close to 0xF");
+-		// Archive format version bumped for Core 1013.
+-		check(archive_format_version == 13, "archive format version bumped to 13 for Core 1013");
++		// Archive format version bumped for Core 1014.
++		check(archive_format_version == 14, "archive format version bumped to 14 for Core 1014");
+ 	}
+ }
+ 
