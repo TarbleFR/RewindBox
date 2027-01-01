@@ -1,0 +1,130 @@
+0605: allow dedicated placement-heap targets in clear-only MRT batching
+
+Seg 118 (IPA 1010, Fire Emblem 04007EF01F8AE000): patch 0603 eliminated 100% of shape rejections in town/upper-town (shape=0), exposing layout=6,611/7,045 (93.8%) as the sole blocker keeping projected_clear_pairs=0 across 7.00-10.32 clear-only passes/frame (39.6-48.2 MB/f). Root cause: rh_place() allocates every private Metal 4 render target on a dedicated 1-texture non-aliasable MTLHeapTypePlacement heap (0 makeAliasable calls in repo), while rb_clear_include() rejected any native.heap != nil. Allow placement-heap private targets when non-aliasable and non-sparse under S2A_RB_CLEAR_BATCH_RELAX (default 1), verify no two planes in RBClearPlan share an MTLHeap pointer, and add layout_sub (0=other 1=heap 2=dim 3=fmt/ds 4=add) telemetry to [tbdr] MRT cumulative. Opt-out: S2A_RB_CLEAR_BATCH_RELAX=0.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8321f2c..7f4bf8e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2495,6 +2495,7 @@ static _Atomic uint64_t g_rb_vbytes_gen;
+ enum { RB_BATCH_SHAPE, RB_BATCH_EXPOSURE, RB_BATCH_BACKING, RB_BATCH_LAYOUT, RB_BATCH_REASON_COUNT };
+ static _Atomic uint64_t g_rb_mrt_reason[RB_BATCH_REASON_COUNT];
+ static _Atomic uint64_t g_rb_mrt_shape_why[5];   // 0=other 1=proj 2=view 3=tex 4=virt
++static _Atomic uint64_t g_rb_mrt_layout_why[5];  // 0=other 1=heap 2=dim 3=fmt/ds 4=add
+ static _Atomic uint64_t g_rb_mrt_cut, g_rb_mrt_no_landing, g_rb_mrt_batch, g_rb_mrt_no_plan;
+ static _Atomic uint64_t g_rb_mrt_no_descriptor, g_rb_mrt_private_loads, g_rb_mrt_private_barriers;
+ static _Atomic uint64_t g_rb_live_classes[3], g_rb_live_stores, g_rb_live_bytes, g_rb_plane_load_bytes, g_rb_clear_barriers;
+@@ -12283,7 +12284,7 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+              (unsigned long long)atomic_load(&g_rb_live_bytes), (unsigned long long)atomic_load(&g_rb_plane_load_bytes),
+              (unsigned long long)atomic_load(&g_rb_clear_barriers));
+         if (rb_tile_enabled(RB_TILE_MRT))
+-            MLOG("[tbdr] MRT cumulative frame=%llu segment_cut=%llu no_adjacent_landing=%llu projected_clear_pairs=%llu rejected_plan=%llu rejected_encoder=%llu shape=%llu shape_sub=%llu/%llu/%llu/%llu/%llu exposure=%llu backing=%llu layout=%llu private_sibling_load=%llu private_sibling_entry_saved=%llu",
++            MLOG("[tbdr] MRT cumulative frame=%llu segment_cut=%llu no_adjacent_landing=%llu projected_clear_pairs=%llu rejected_plan=%llu rejected_encoder=%llu shape=%llu shape_sub=%llu/%llu/%llu/%llu/%llu exposure=%llu backing=%llu layout=%llu layout_sub=%llu/%llu/%llu/%llu/%llu private_sibling_load=%llu private_sibling_entry_saved=%llu",
+                  frame,(unsigned long long)atomic_load(&g_rb_mrt_cut),(unsigned long long)atomic_load(&g_rb_mrt_no_landing),
+                  (unsigned long long)atomic_load(&g_rb_mrt_batch),(unsigned long long)atomic_load(&g_rb_mrt_no_plan),
+                  (unsigned long long)atomic_load(&g_rb_mrt_no_descriptor),(unsigned long long)atomic_load(&g_rb_mrt_reason[RB_BATCH_SHAPE]),
+@@ -12291,7 +12292,11 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+                  (unsigned long long)atomic_load(&g_rb_mrt_shape_why[2]),(unsigned long long)atomic_load(&g_rb_mrt_shape_why[3]),
+                  (unsigned long long)atomic_load(&g_rb_mrt_shape_why[4]),
+                  (unsigned long long)atomic_load(&g_rb_mrt_reason[RB_BATCH_EXPOSURE]),(unsigned long long)atomic_load(&g_rb_mrt_reason[RB_BATCH_BACKING]),
+-                 (unsigned long long)atomic_load(&g_rb_mrt_reason[RB_BATCH_LAYOUT]),(unsigned long long)atomic_load(&g_rb_mrt_private_loads),
++                 (unsigned long long)atomic_load(&g_rb_mrt_reason[RB_BATCH_LAYOUT]),
++                 (unsigned long long)atomic_load(&g_rb_mrt_layout_why[0]),(unsigned long long)atomic_load(&g_rb_mrt_layout_why[1]),
++                 (unsigned long long)atomic_load(&g_rb_mrt_layout_why[2]),(unsigned long long)atomic_load(&g_rb_mrt_layout_why[3]),
++                 (unsigned long long)atomic_load(&g_rb_mrt_layout_why[4]),
++                 (unsigned long long)atomic_load(&g_rb_mrt_private_loads),
+                  (unsigned long long)atomic_load(&g_rb_mrt_private_barriers));
+     }
+     pthread_mutex_lock(&g_mu);
+@@ -34244,8 +34249,9 @@ typedef struct {
+     const pool_t *pool;
+     int reject;
+     id<MTLTexture> native[9];
++    uintptr_t heap[9];
+     uint16_t level[9], slice[9];
+-    uint8_t stencil, shape_sub;
++    uint8_t stencil, shape_sub, layout_sub;
+ } RBClearPlan;
+ static int rb_clear_reject(RBClearPlan *plan, int reason) {
+     plan->reject = reason;
+@@ -34255,6 +34261,11 @@ static int rb_clear_shape_fail(RBClearPlan *plan, uint8_t sub) {
+     if (!plan->shape_sub) plan->shape_sub = sub;
+     return 0;
+ }
++static int rb_clear_layout_fail(RBClearPlan *plan, uint8_t sub) {
++    plan->reject = RB_BATCH_LAYOUT;
++    if (!plan->layout_sub) plan->layout_sub = sub;
++    return 0;
++}
+ // RewindBox (patch 0603): relax clear-only MRT batch shape checks for fields attach() never
+ // reads (t->set_swz, t->stencil on combined DS clears, v->set_swizzle, v->set_dsmode, identity
+ // v->set_target, single-layer 2D_ARRAY) and allow non-adjacent disjoint same-size batching in
+@@ -34317,24 +34328,38 @@ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots
+         id<MTLTexture> native=obj;
+         if ((native.textureType!=MTLTextureType2D && native.textureType!=MTLTextureType2DArray) ||
+             native.sampleCount!=1 || lv >= native.mipmapLevelCount || sl >= native.arrayLength ||
+-            native.parentTexture || native.buffer || native.heap ||
++            native.parentTexture || native.buffer ||
+             native.iosurface || native.framebufferOnly || native.isSparse ||
+-            native.storageMode!=MTLStorageModePrivate || !(native.usage & MTLTextureUsageRenderTarget)) return rb_clear_reject(plan,RB_BATCH_LAYOUT);
++            native.storageMode!=MTLStorageModePrivate || !(native.usage & MTLTextureUsageRenderTarget)) return rb_clear_layout_fail(plan, 0);
++        // RewindBox (patch 0605): rh_place() allocates each private Metal 4 render target on its
++        // own non-aliasable MTLHeapTypePlacement heap (Seg 118: layout=6,611/7,045 = 93.8% of MRT
++        // clear-batch rejections). Allow placement-heap targets when non-aliasable and no two
++        // planes in the combined pass share the same MTLHeap.
++        id<MTLHeap> heap = native.heap;
++        uintptr_t heap_ptr = 0;
++        if (heap) {
++            if (!relax_shape || heap.type != MTLHeapTypePlacement || [native isAliasable])
++                return rb_clear_layout_fail(plan, 1);
++            heap_ptr = (uintptr_t)(__bridge void *)heap;
++            for (unsigned k = 0; k < plan->planes.count; k++)
++                if (plan->heap[k] == heap_ptr) return rb_clear_layout_fail(plan, 1);
++        }
+         const uint32_t nw = (uint32_t)mip_extent(native.width, lv), nh = (uint32_t)mip_extent(native.height, lv);
+         const uint32_t tw = (uint32_t)mip_extent(t->d.width, lv), th = (uint32_t)mip_extent(t->d.height, lv);
+-        if (nw != tw || nh != th) return rb_clear_reject(plan,RB_BATCH_LAYOUT);
++        if (nw != tw || nh != th) return rb_clear_layout_fail(plan, 2);
+         unsigned bytes = 0; uint8_t want_st = 0;
+         if (depth) {
+             MTLPixelFormat pf = native.pixelFormat;
+-            if (pf == MTLPixelFormatDepth32Float) { if (!g->clear_d || g->clear_s) return rb_clear_reject(plan,RB_BATCH_LAYOUT); bytes = 4; }
+-            else if (pf == MTLPixelFormatDepth16Unorm) { if (!g->clear_d || g->clear_s) return rb_clear_reject(plan,RB_BATCH_LAYOUT); bytes = 2; }
+-            else if (pf == MTLPixelFormatDepth32Float_Stencil8) { if (!g->clear_d || !g->clear_s) return rb_clear_reject(plan,RB_BATCH_LAYOUT); bytes = 5; want_st = 1; }
+-            else return rb_clear_reject(plan,RB_BATCH_LAYOUT);
++            if (pf == MTLPixelFormatDepth32Float) { if (!g->clear_d || g->clear_s) return rb_clear_layout_fail(plan, 3); bytes = 4; }
++            else if (pf == MTLPixelFormatDepth16Unorm) { if (!g->clear_d || g->clear_s) return rb_clear_layout_fail(plan, 3); bytes = 2; }
++            else if (pf == MTLPixelFormatDepth32Float_Stencil8) { if (!g->clear_d || !g->clear_s) return rb_clear_layout_fail(plan, 3); bytes = 5; want_st = 1; }
++            else return rb_clear_layout_fail(plan, 3);
+         } else {
+             bytes = rb_clear_color_bytes(native.pixelFormat);
+         }
+         rb_clear_plane p={(uintptr_t)t->mem,t->L.size,(uintptr_t)(__bridge void *)native,tw,th,bytes,depth};
+-        if (!rb_clear_batch_add(&plan->planes,p)) return rb_clear_reject(plan,RB_BATCH_LAYOUT);
++        if (!rb_clear_batch_add(&plan->planes,p)) return rb_clear_layout_fail(plan, 4);
++        plan->heap[plan->planes.count - 1] = heap_ptr;
+         if (depth) {
+             plan->group.rt.depth=t; plan->group.rt.has_dview=view; plan->group.rt.dview=*v;
+             plan->group.clear_d=g->clear_d; plan->group.clear_s=g->clear_s; plan->group.cd=g->cd; plan->group.cs=g->cs;
+@@ -34499,6 +34524,8 @@ static int rb_clear_combine_run(const lc_group *groups, int start, int count) {
+             atomic_fetch_add_explicit(&g_rb_mrt_reason[partial.reject],1,memory_order_relaxed);
+             if (partial.reject == RB_BATCH_SHAPE && partial.shape_sub < 5)
+                 atomic_fetch_add_explicit(&g_rb_mrt_shape_why[partial.shape_sub],1,memory_order_relaxed);
++            else if (partial.reject == RB_BATCH_LAYOUT && partial.layout_sub < 5)
++                atomic_fetch_add_explicit(&g_rb_mrt_layout_why[partial.layout_sub],1,memory_order_relaxed);
+         }
+     }
+     if (!accepted) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 56fe81f..378f636 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -246,7 +246,7 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_rb_mrt_no_descriptor, 0); atomic_store(&g_rb_mrt_private_loads, 0);
+     atomic_store(&g_rb_mrt_private_barriers, 0);
+     for (int i=0; i<RB_BATCH_REASON_COUNT; ++i) atomic_store(&g_rb_mrt_reason[i], 0);
+-    for (int i=0; i<5; ++i) atomic_store(&g_rb_mrt_shape_why[i], 0);
++    for (int i=0; i<5; ++i) { atomic_store(&g_rb_mrt_shape_why[i], 0); atomic_store(&g_rb_mrt_layout_why[i], 0); }
+     atomic_store(&g_rb_tile_options, 0);
+     atomic_store(&g_rb_fair_native_tiles, 0);
+     atomic_store(&g_rb_producer_mode, 0);
