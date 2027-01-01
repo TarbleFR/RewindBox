@@ -86,6 +86,7 @@ struct DrawBatch {
     bool blobShadowCandidate = false;
     bool suppressBlobShadow = false;
     bool isBackdropTile = false;
+    bool isActorEntity = false;
     uint32_t texLumaStats = 0xFF0000FFu;
 };
 
@@ -736,6 +737,7 @@ public:
         fusedIdleFrames_ = 0;
         postTexFusedIdleFrames_ = 0;
         hasSunShadowThisFrame_ = false;
+        hasActorAoMaskThisFrame_ = false;
         shadowCatcherBatches_.clear();
         shadowCatcherClipPos_.clear();
         smoothGroundUp_[0] = 0.0f;
@@ -1035,6 +1037,7 @@ public:
         shadowCatcherClipPos_.clear();
         hasSunShadowThisFrame_ = false;
         hasEnhVertsThisFrame_ = false;
+        hasActorAoMaskThisFrame_ = false;
         hasShadowVolumeThisFrame_ = false;
         allShadowVolumesDarkAchromatic_ = true;
         has3DGroundFloor_ = false;
@@ -1052,7 +1055,8 @@ public:
         }
 
         const bool wantEnhLighting = (activeSunShadows_ || activeSmoothedModels_ ||
-                                      activeBillboardModels_ || activeRimLight_) &&
+                                      activeBillboardModels_ || activeRimLight_ ||
+                                      activeAoMode_ > 0u) &&
                                      (activeMsaaSamples_ == 1u || activeSmaaPreset_ > 0u);
         const bool wantOffscreenSunCasters =
             wantEnhLighting && activeSunShadows_ &&
@@ -1648,7 +1652,8 @@ public:
                     shadowIdleFrames_++;
                 }
                 if (shadowIdleFrames_ > 180u &&
-                    (shadowTexA_[0] != nil || shadowTexA_[1] != nil || shadowTexB_ != nil || (!wantSunShadows && sunShadowTex_ != nil))) {
+                    (shadowTexA_[0] != nil || shadowTexA_[1] != nil || shadowTexB_ != nil ||
+                     aoMaskTex_ != nil || (!wantSunShadows && sunShadowTex_ != nil))) {
                     ReleaseShadowTargetsIfIdle();
                     if (!wantSunShadows) {
                         const bool keepNormals = activeSmoothedModels_ || activeBillboardModels_ || activeRimLight_;
@@ -1814,6 +1819,14 @@ public:
             Nds3DShadowParams shParams{};
             UniformSlice shSlice{};
             const uint32_t themeBits = (activeVisualTheme_ & 7u) << 3u;
+            const bool needShadowComputeGlobal =
+                runTexPostChain && (postTex || fusedEnhanceThisFrame) && (gpuPostStages > 0u) &&
+                needShadows && (activeShadowTexA != nil) && (shadowTexB_ != nil);
+            const bool useActorAoMask =
+                needShadowComputeGlobal && hasActorAoMaskThisFrame_ &&
+                (aoMaskTex_ != nil) && (aoMaskDepthTex_ != nil) &&
+                (aoMaskOpaquePso_ != nil) && (aoMaskAlphaPso_ != nil) &&
+                (dssAoMask_ != nil) && (vBuf != nil) && !batches_.empty();
             if (needEnhance) {
                 shParams.fbWidth = uint32_t(_framebufferWidth);
                 shParams.fbHeight = uint32_t(_framebufferHeight);
@@ -1826,6 +1839,7 @@ public:
                 shParams.clearDepth = uniforms_.clearDepth;
                 shParams.aoDistance = activeAoDistance_;
                 shParams.aoMode = needShadows ? activeAoMode_ : 0u;
+                shParams.pad0 = useActorAoMask ? 1u : 0u;
                 shSlice = gRuntime->Alloc3DUniform(slot, sizeof(shParams));
                 if (shSlice.cpuPtr) {
                     std::memcpy(shSlice.cpuPtr, &shParams, sizeof(shParams));
@@ -1986,6 +2000,26 @@ public:
                 mv.originY = y;
                 mv.width = std::min(w, double(_framebufferWidth) - mv.originX);
                 mv.height = std::min(h, double(_framebufferHeight) - mv.originY);
+                mv.znear = 0.0;
+                mv.zfar = 1.0;
+                return mv;
+            };
+
+            auto makeShViewport = [&](uint32_t vpVal, uint32_t dstW, uint32_t dstH) -> MTLViewport {
+                VIEWPORT vp{};
+                vp.decode(vpVal);
+                const double sx = double(dstW) / double(GPU_FRAMEBUFFER_NATIVE_WIDTH);
+                const double sy = double(dstH) / double(GPU_FRAMEBUFFER_NATIVE_HEIGHT);
+                const double w = std::max(1.0, double(vp.width) * sx);
+                const double h = std::max(1.0, double(vp.height) * sy);
+                const double x = double(vp.x) * sx;
+                const double topDs = double(GPU_FRAMEBUFFER_NATIVE_HEIGHT) - double(vp.y + vp.height);
+                const double y = std::clamp(topDs * sy, 0.0, double(dstH) - 1.0);
+                MTLViewport mv{};
+                mv.originX = std::clamp(x, 0.0, double(dstW) - 1.0);
+                mv.originY = y;
+                mv.width = std::min(w, double(dstW) - mv.originX);
+                mv.height = std::min(h, double(dstH) - mv.originY);
                 mv.znear = 0.0;
                 mv.zfar = 1.0;
                 return mv;
@@ -2407,6 +2441,66 @@ public:
                     }
                     gRuntime->End3DGpuPass(pkt, geomTsTok);
 
+                    if (useActorAoMask) {
+                        const int aoMaskTsTok = gRuntime->Begin3DGpuPass(pkt, Gpu3DPassStage::ShadowMxao);
+                        MTL4RenderPassDescriptor* arp = [MTL4RenderPassDescriptor new];
+                        arp.colorAttachments[0].texture = aoMaskTex_;
+                        arp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                        arp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                        arp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+                        arp.depthAttachment.texture = aoMaskDepthTex_;
+                        arp.depthAttachment.loadAction = MTLLoadActionClear;
+                        arp.depthAttachment.storeAction = MTLStoreActionDontCare;
+                        arp.depthAttachment.clearDepth = 1.0;
+                        id<MTL4RenderCommandEncoder> aenc = [cb4 renderCommandEncoderWithDescriptor:arp];
+                        if (aenc) {
+                            aenc.label = @"DesmumeMetal.3D.AoMask4";
+                            [aenc setFrontFacingWinding:MTLWindingCounterClockwise];
+                            [aenc setDepthStencilState:dssAoMask_];
+                            id<MTL4ArgumentTable> tv = pkt.m4ArgTableV;
+                            id<MTL4ArgumentTable> tf = pkt.m4ArgTableF;
+                            [aenc setArgumentTable:tv atStages:MTLRenderStageVertex];
+                            [aenc setArgumentTable:tf atStages:MTLRenderStageFragment];
+                            [tv setAddress:vBuf.gpuAddress atIndex:0];
+                            [tf setAddress:uSlice.gpuAddress atIndex:0];
+                            id<MTLRenderPipelineState> lastAoPso = nil;
+                            id<MTLTexture> lastAoTex = nil;
+                            uint32_t lastAoVp = UINT32_MAX;
+                            uint8_t lastAoCull = 255u;
+                            const uint32_t aoW = uint32_t(aoMaskTex_.width);
+                            const uint32_t aoH = uint32_t(aoMaskTex_.height);
+                            for (const DrawBatch& b : batches_) {
+                                if (b.isShadow || b.wireframe || b.blobShadowCandidate ||
+                                    (b.isTranslucent && !b.depthWrite) || b.vertexCount < 3u) {
+                                    continue;
+                                }
+                                if (b.viewportVal != lastAoVp) {
+                                    [aenc setViewport:makeShViewport(b.viewportVal, aoW, aoH)];
+                                    lastAoVp = b.viewportVal;
+                                }
+                                if (b.cullMode != lastAoCull) {
+                                    [aenc setCullMode:selectCull(b.cullMode)];
+                                    lastAoCull = b.cullMode;
+                                }
+                                id<MTLRenderPipelineState> apso = b.noDiscard ? aoMaskOpaquePso_ : aoMaskAlphaPso_;
+                                if (apso != lastAoPso) {
+                                    [aenc setRenderPipelineState:apso];
+                                    lastAoPso = apso;
+                                }
+                                if (!b.noDiscard) {
+                                    id<MTLTexture> t = b.texture ?: whiteTex_;
+                                    if (t && t != lastAoTex) {
+                                        [tf setTexture:t.gpuResourceID atIndex:0];
+                                        lastAoTex = t;
+                                    }
+                                }
+                                [aenc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                            }
+                            [aenc endEncoding];
+                        }
+                        gRuntime->End3DGpuPass(pkt, aoMaskTsTok);
+                    }
+
                     // Post-3D chain:
                     //   - GPU-Direct & zero post stages: ZERO compute pass (-39.3 MiB/frame DRAM!)
                     //   - useRenderEnhance: EdgeMark/Fog & quarter-res shadow compute -> compressed fullscreen
@@ -2464,11 +2558,13 @@ public:
                                     }
                                     const MTLSize shGroups = MTLSizeMake((shParams.shWidth + 15u) / 16u,
                                                                          (shParams.shHeight + 15u) / 16u, 1);
+                                    id<MTLTexture> aoMaskBind = useActorAoMask ? aoMaskTex_ : whiteTex_;
 
                                     [cenc setComputePipelineState:shadowDepthDownPso_];
                                     [tc setTexture:curTex.gpuResourceID atIndex:0];
                                     [tc setTexture:activeDepthTex.gpuResourceID atIndex:1];
                                     [tc setTexture:shadowTexB_.gpuResourceID atIndex:2];
+                                    [tc setTexture:aoMaskBind.gpuResourceID atIndex:3];
                                     [tc setAddress:shSlice.gpuAddress atIndex:0];
                                     [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
 
@@ -2496,6 +2592,7 @@ public:
                                     [cenc setComputePipelineState:shadowBlurVPso_];
                                     [tc setTexture:shadowTexB_.gpuResourceID atIndex:0];
                                     [tc setTexture:activeShadowTexA.gpuResourceID atIndex:1];
+                                    [tc setTexture:aoMaskBind.gpuResourceID atIndex:2];
                                     [tc setAddress:shSlice.gpuAddress atIndex:0];
                                     [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
                                     didCompute = true;
@@ -2594,11 +2691,13 @@ public:
                                     }
                                     const MTLSize shGroups = MTLSizeMake((shParams.shWidth + 15u) / 16u,
                                                                          (shParams.shHeight + 15u) / 16u, 1);
+                                    id<MTLTexture> aoMaskBind = useActorAoMask ? aoMaskTex_ : whiteTex_;
 
                                     [cenc setComputePipelineState:shadowDepthDownPso_];
                                     [tc setTexture:curTex.gpuResourceID atIndex:0];
                                     [tc setTexture:activeDepthTex.gpuResourceID atIndex:1];
                                     [tc setTexture:shadowTexB_.gpuResourceID atIndex:2];
+                                    [tc setTexture:aoMaskBind.gpuResourceID atIndex:3];
                                     [tc setAddress:shSlice.gpuAddress atIndex:0];
                                     [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
 
@@ -2626,6 +2725,7 @@ public:
                                     [cenc setComputePipelineState:shadowBlurVPso_];
                                     [tc setTexture:shadowTexB_.gpuResourceID atIndex:0];
                                     [tc setTexture:activeShadowTexA.gpuResourceID atIndex:1];
+                                    [tc setTexture:aoMaskBind.gpuResourceID atIndex:2];
                                     [tc setAddress:shSlice.gpuAddress atIndex:0];
                                     [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
                                     didDispatch = true;
@@ -3107,6 +3207,60 @@ public:
                     [enc endEncoding];
                 }
 
+                if (useActorAoMask) {
+                    MTLRenderPassDescriptor* arp = [MTLRenderPassDescriptor renderPassDescriptor];
+                    arp.colorAttachments[0].texture = aoMaskTex_;
+                    arp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                    arp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                    arp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+                    arp.depthAttachment.texture = aoMaskDepthTex_;
+                    arp.depthAttachment.loadAction = MTLLoadActionClear;
+                    arp.depthAttachment.storeAction = MTLStoreActionDontCare;
+                    arp.depthAttachment.clearDepth = 1.0;
+                    id<MTLRenderCommandEncoder> aenc = [pkt.m3CmdBuf renderCommandEncoderWithDescriptor:arp];
+                    if (aenc) {
+                        aenc.label = @"DesmumeMetal.3D.AoMask3";
+                        [aenc setFrontFacingWinding:MTLWindingCounterClockwise];
+                        [aenc setDepthStencilState:dssAoMask_];
+                        [aenc setVertexBuffer:vBuf offset:0 atIndex:0];
+                        [aenc setFragmentBytes:&uniforms_ length:sizeof(uniforms_) atIndex:0];
+                        id<MTLRenderPipelineState> lastAoPso = nil;
+                        id<MTLTexture> lastAoTex = nil;
+                        uint32_t lastAoVp = UINT32_MAX;
+                        uint8_t lastAoCull = 255u;
+                        const uint32_t aoW = uint32_t(aoMaskTex_.width);
+                        const uint32_t aoH = uint32_t(aoMaskTex_.height);
+                        for (const DrawBatch& b : batches_) {
+                            if (b.isShadow || b.wireframe || b.blobShadowCandidate ||
+                                (b.isTranslucent && !b.depthWrite) || b.vertexCount < 3u) {
+                                continue;
+                            }
+                            if (b.viewportVal != lastAoVp) {
+                                [aenc setViewport:makeShViewport(b.viewportVal, aoW, aoH)];
+                                lastAoVp = b.viewportVal;
+                            }
+                            if (b.cullMode != lastAoCull) {
+                                [aenc setCullMode:selectCull(b.cullMode)];
+                                lastAoCull = b.cullMode;
+                            }
+                            id<MTLRenderPipelineState> apso = b.noDiscard ? aoMaskOpaquePso_ : aoMaskAlphaPso_;
+                            if (apso != lastAoPso) {
+                                [aenc setRenderPipelineState:apso];
+                                lastAoPso = apso;
+                            }
+                            if (!b.noDiscard) {
+                                id<MTLTexture> t = b.texture ?: whiteTex_;
+                                if (t && t != lastAoTex) {
+                                    [aenc setFragmentTexture:t atIndex:0];
+                                    lastAoTex = t;
+                                }
+                            }
+                            [aenc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:b.firstVertex vertexCount:b.vertexCount];
+                        }
+                        [aenc endEncoding];
+                    }
+                }
+
                 bool usedPostTexThisFrame = false;
                 bool didIndoorProbe = false;
                 if (runTexPostChain && (postTex || fusedEnhanceThisFrame) && gpuPostStages > 0u && useRenderEnhance) {
@@ -3145,11 +3299,13 @@ public:
                             if (needShadowCompute) {
                                 const MTLSize shGroups = MTLSizeMake((shParams.shWidth + 15u) / 16u,
                                                                      (shParams.shHeight + 15u) / 16u, 1);
+                                id<MTLTexture> aoMaskBind = useActorAoMask ? aoMaskTex_ : whiteTex_;
 
                                 [cenc setComputePipelineState:shadowDepthDownPso_];
                                 [cenc setTexture:curTex atIndex:0];
                                 [cenc setTexture:activeDepthTex atIndex:1];
                                 [cenc setTexture:shadowTexB_ atIndex:2];
+                                [cenc setTexture:aoMaskBind atIndex:3];
                                 [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
                                 [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
 
@@ -3168,6 +3324,7 @@ public:
                                 [cenc setComputePipelineState:shadowBlurVPso_];
                                 [cenc setTexture:shadowTexB_ atIndex:0];
                                 [cenc setTexture:activeShadowTexA atIndex:1];
+                                [cenc setTexture:aoMaskBind atIndex:2];
                                 [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
                                 [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
                             }
@@ -3239,11 +3396,13 @@ public:
                             if (needShadows && activeShadowTexA && shadowTexB_) {
                                 const MTLSize shGroups = MTLSizeMake((shParams.shWidth + 15u) / 16u,
                                                                      (shParams.shHeight + 15u) / 16u, 1);
+                                id<MTLTexture> aoMaskBind = useActorAoMask ? aoMaskTex_ : whiteTex_;
 
                                 [cenc setComputePipelineState:shadowDepthDownPso_];
                                 [cenc setTexture:curTex atIndex:0];
                                 [cenc setTexture:activeDepthTex atIndex:1];
                                 [cenc setTexture:shadowTexB_ atIndex:2];
+                                [cenc setTexture:aoMaskBind atIndex:3];
                                 [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
                                 [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
 
@@ -3262,6 +3421,7 @@ public:
                                 [cenc setComputePipelineState:shadowBlurVPso_];
                                 [cenc setTexture:shadowTexB_ atIndex:0];
                                 [cenc setTexture:activeShadowTexA atIndex:1];
+                                [cenc setTexture:aoMaskBind atIndex:2];
                                 [cenc setBytes:&shParams length:sizeof(shParams) atIndex:0];
                                 [cenc dispatchThreadgroups:shGroups threadsPerThreadgroup:tg16];
                             }
@@ -3472,6 +3632,8 @@ private:
         id<MTLFunction> cShadowMap = [gLibrary newFunctionWithName:@"nds3d_shadow_map"];
         id<MTLFunction> cShadowBlurH = [gLibrary newFunctionWithName:@"nds3d_shadow_blur_h"];
         id<MTLFunction> cShadowBlurV = [gLibrary newFunctionWithName:@"nds3d_shadow_blur_v"];
+        id<MTLFunction> fAoMaskOpq = [gLibrary newFunctionWithName:@"nds3d_ao_mask_opaque_fragment"];
+        id<MTLFunction> fAoMaskAlp = [gLibrary newFunctionWithName:@"nds3d_ao_mask_alpha_fragment"];
         id<MTLFunction> cPostEnhance = [gLibrary newFunctionWithName:@"nds3d_post_enhance"];
         id<MTLFunction> fPostEnhance = [gLibrary newFunctionWithName:@"nds3d_post_enhance_fragment"];
         if (!vGeom || !fGeom || !fShdw || !vFull || !fClr || !cPost) return false;
@@ -3592,6 +3754,22 @@ private:
             peDesc.fragmentFunction = fPostEnhance;
             peDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
             postEnhanceRenderPso_ = gRuntime->NewRenderPSO(peDesc, gArchive, &err);
+        }
+        if (fAoMaskOpq && fAoMaskAlp) {
+            MTLRenderPipelineDescriptor* amDesc = [MTLRenderPipelineDescriptor new];
+            amDesc.vertexFunction = vGeom;
+            amDesc.fragmentFunction = fAoMaskOpq;
+            amDesc.colorAttachments[0].pixelFormat = MTLPixelFormatR8Unorm;
+            amDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth16Unorm;
+            aoMaskOpaquePso_ = gRuntime->NewRenderPSO(amDesc, gArchive, &err);
+
+            amDesc.fragmentFunction = fAoMaskAlp;
+            aoMaskAlphaPso_ = gRuntime->NewRenderPSO(amDesc, gArchive, &err);
+
+            MTLDepthStencilDescriptor* amDd = [MTLDepthStencilDescriptor new];
+            amDd.depthCompareFunction = MTLCompareFunctionLessEqual;
+            amDd.depthWriteEnabled = YES;
+            dssAoMask_ = [dev newDepthStencilStateWithDescriptor:amDd];
         }
 
         auto makeDss = [&](MTLCompareFunction depthCmp, bool depthWrite,
@@ -3889,6 +4067,8 @@ private:
         shadowTexA_[0] = nil;
         shadowTexA_[1] = nil;
         shadowTexB_ = nil;
+        aoMaskTex_ = nil;
+        aoMaskDepthTex_ = nil;
         pendingFinish_ = false;
         displayDeferred_ = false;
         hasValidDisp_ = false;
@@ -4003,12 +4183,43 @@ private:
             }
             return t;
         };
+        auto makeAoMask = [&]() -> bool {
+            if (!aoMaskTex_) {
+                MTLTextureDescriptor* td =
+                    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+                                                                       width:shW
+                                                                      height:shH
+                                                                   mipmapped:NO];
+                td.storageMode = MTLStorageModePrivate;
+                td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+                aoMaskTex_ = [gRuntime->Device() newTextureWithDescriptor:td];
+                if (aoMaskTex_) {
+                    aoMaskTex_.label = @"DesmumeMetal.3D.AoMask";
+                    gRuntime->TrackResource(aoMaskTex_);
+                }
+            }
+            if (!aoMaskDepthTex_) {
+                MTLTextureDescriptor* td =
+                    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth16Unorm
+                                                                       width:shW
+                                                                      height:shH
+                                                                   mipmapped:NO];
+                td.storageMode = MTLStorageModeMemoryless;
+                td.usage = MTLTextureUsageRenderTarget;
+                aoMaskDepthTex_ = [gRuntime->Device() newTextureWithDescriptor:td];
+                if (aoMaskDepthTex_) {
+                    aoMaskDepthTex_.label = @"DesmumeMetal.3D.AoMaskDepth.Tile";
+                }
+            }
+            return (aoMaskTex_ != nil) && (aoMaskDepthTex_ != nil);
+        };
         if (shadowTexA_[0] && shadowTexB_ &&
             shadowTexA_[0].width == shW && shadowTexA_[0].height == shH) {
             if (needDualSlot && !shadowTexA_[1]) {
                 shadowTexA_[1] = makeSh(MTLPixelFormatRG16Float, @"DesmumeMetal.3D.Shadow.A1");
                 if (!shadowTexA_[1]) return false;
             }
+            makeAoMask();
             return true;
         }
         ReleaseShadowTargets();
@@ -4022,6 +4233,7 @@ private:
             ReleaseShadowTargets();
             return false;
         }
+        makeAoMask();
         return true;
     }
 
@@ -4085,13 +4297,16 @@ private:
         if (shadowTexA_[0] && gRuntime) gRuntime->UntrackAndDeferRelease(shadowTexA_[0]);
         if (shadowTexA_[1] && gRuntime) gRuntime->UntrackAndDeferRelease(shadowTexA_[1]);
         if (shadowTexB_ && gRuntime) gRuntime->UntrackAndDeferRelease(shadowTexB_);
+        if (aoMaskTex_ && gRuntime) gRuntime->UntrackAndDeferRelease(aoMaskTex_);
         shadowTexA_[0] = nil;
         shadowTexA_[1] = nil;
         shadowTexB_ = nil;
+        aoMaskTex_ = nil;
+        aoMaskDepthTex_ = nil;
     }
 
     void ReleaseShadowTargetsIfIdle() {
-        if ((!shadowTexA_[0] && !shadowTexA_[1] && !shadowTexB_) || !gRuntime) return;
+        if ((!shadowTexA_[0] && !shadowTexA_[1] && !shadowTexB_ && !aoMaskTex_) || !gRuntime) return;
         if ((slotSeq_[0] == 0 || gRuntime->Is3DComplete(slotSeq_[0])) &&
             (slotSeq_[1] == 0 || gRuntime->Is3DComplete(slotSeq_[1]))) {
             ReleaseShadowTargets();
@@ -5598,6 +5813,325 @@ private:
         const uint32_t sunMapSz = ActiveSunShadowMapSize();
         bool isRpg3DEnvScene = false;
         bool isDqm3DWorld = false;
+        bool didClassifyActors = false;
+        auto classifyActorsForFrame = [&]() {
+            if (didClassifyActors || !dstVerts) return;
+            didClassifyActors = true;
+            for (DrawBatch& b : batches_) {
+                b.isActorEntity = false;
+            }
+            if (activeVisualTheme_ == 4u && !has3DGroundFloor_) {
+                // Case A: Pre-rendered 2D RPG exploration (e.g. Suikoden Tierkreis towns/dungeons):
+                // every non-backdrop, non-shadow, non-blob 3D mesh is a character or NPC.
+                for (DrawBatch& b : batches_) {
+                    if (b.wireframe || b.isShadow || b.isBackdropTile ||
+                        b.blobShadowCandidate || b.suppressBlobShadow ||
+                        (b.isTranslucent && !b.depthWrite) || b.vertexCount < 3u) {
+                        continue;
+                    }
+                    b.isActorEntity = true;
+                    const uint32_t end = b.firstVertex + b.vertexCount;
+                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                        dstVerts[vi].polyFlags |= (1u << 24u);
+                    }
+                }
+            } else if (isRpg3DEnvScene) {
+                // Case B: 3D RPG combat arena (Suikoden Tierkreis battles):
+                // surviving caster batches after floor/wall/ceiling stripping are party members & monsters.
+                for (DrawBatch& b : batches_) {
+                    if (!b.isShadowCaster || b.wireframe || b.isShadow || b.isBackdropTile ||
+                        b.blobShadowCandidate || b.suppressBlobShadow ||
+                        (b.isTranslucent && !b.depthWrite) || b.vertexCount < 3u) {
+                        continue;
+                    }
+                    bool anyTagged = false;
+                    const uint32_t end = b.firstVertex + b.vertexCount;
+                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                        if (((dstVerts[vi].polyFlags >> 19u) & 1u) != 0u) continue;
+                        dstVerts[vi].polyFlags |= (1u << 24u);
+                        anyTagged = true;
+                    }
+                    b.isActorEntity = anyTagged;
+                }
+            } else {
+                // Case C: Full continuous 3D worlds (DQM Joker, Animal Crossing, 3D Adventure, Racing):
+                // build tight vertical Actor Columns from per-actor shadow blobs and spatially clustered
+                // DS hardware shadow volumes (POLYGON_MODE_SHADOW), then match compact character/NPC/monster
+                // meshes while excluding floors, ceilings, walls, stairs, railings, and buildings.
+                struct ActorCol {
+                    float minR, maxR;
+                    float minUp, maxUp;
+                    float minF, maxF;
+                    float minNx, maxNx;
+                    float minNy, maxNy;
+                    float cR, cF, rHoriz;
+                };
+                std::vector<ActorCol> cols;
+                cols.reserve(24u);
+
+                auto addColumnFromBatch = [&](const DrawBatch& b) {
+                    if (b.vertexCount < 3u) return;
+                    ActorCol c{1e30f, -1e30f, 1e30f, -1e30f, 1e30f, -1e30f,
+                               1e30f, -1e30f, 1e30f, -1e30f, 0.0f, 0.0f, 0.0f};
+                    const uint32_t end = b.firstVertex + b.vertexCount;
+                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                        const float w = std::max(clipPos[vi].w, 1e-4f);
+                        const float iw = 1.0f / w;
+                        const float nx = clipPos[vi].x * iw;
+                        const float ny = clipPos[vi].y * iw;
+                        c.minNx = std::min(c.minNx, nx); c.maxNx = std::max(c.maxNx, nx);
+                        c.minNy = std::min(c.minNy, ny); c.maxNy = std::max(c.maxNy, ny);
+                        float ev[3];
+                        toEye(clipPos[vi], ev);
+                        const float r = ev[0] * W_right[0] + ev[1] * W_right[1] + ev[2] * W_right[2];
+                        const float u = ev[0] * W_up[0]    + ev[1] * W_up[1]    + ev[2] * W_up[2];
+                        const float f = ev[0] * W_fwd[0]   + ev[1] * W_fwd[1]   + ev[2] * W_fwd[2];
+                        c.minR = std::min(c.minR, r); c.maxR = std::max(c.maxR, r);
+                        c.minUp = std::min(c.minUp, u); c.maxUp = std::max(c.maxUp, u);
+                        c.minF = std::min(c.minF, f); c.maxF = std::max(c.maxF, f);
+                    }
+                    const float ndcDx = c.maxNx - c.minNx;
+                    const float ndcDy = c.maxNy - c.minNy;
+                    if (std::sqrt(ndcDx * ndcDx + ndcDy * ndcDy) > 0.65f) return;
+                    const float dR = c.maxR - c.minR;
+                    const float dF = c.maxF - c.minF;
+                    c.cR = 0.5f * (c.minR + c.maxR);
+                    c.cF = 0.5f * (c.minF + c.maxF);
+                    c.rHoriz = std::max(0.5f * std::sqrt(dR * dR + dF * dF), sceneSpan * 0.012f);
+                    cols.push_back(c);
+                };
+
+                // Spatial clustering for POLYGON_MODE_SHADOW volumes (handles multiple actors sharing a polyID batch)
+                std::vector<ActorCol> svClusters;
+                svClusters.reserve(16u);
+                const float svMergePad = std::max(sceneSpan * 0.018f, wP50 * 0.04f);
+                for (const DrawBatch& b : batches_) {
+                    if (b.blobShadowCandidate) {
+                        addColumnFromBatch(b);
+                    } else if (b.isShadow && b.polyID != 0u && b.vertexCount >= 3u && (b.vertexCount % 3u) == 0u) {
+                        const uint32_t end = b.firstVertex + b.vertexCount;
+                        for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
+                            float tMinR = 1e30f, tMaxR = -1e30f;
+                            float tMinUp = 1e30f, tMaxUp = -1e30f;
+                            float tMinF = 1e30f, tMaxF = -1e30f;
+                            float tMinNx = 1e30f, tMaxNx = -1e30f;
+                            float tMinNy = 1e30f, tMaxNy = -1e30f;
+                            for (uint32_t k = 0u; k < 3u; ++k) {
+                                const uint32_t idx = vi + k;
+                                const float w = std::max(clipPos[idx].w, 1e-4f);
+                                const float iw = 1.0f / w;
+                                const float nx = clipPos[idx].x * iw;
+                                const float ny = clipPos[idx].y * iw;
+                                tMinNx = std::min(tMinNx, nx); tMaxNx = std::max(tMaxNx, nx);
+                                tMinNy = std::min(tMinNy, ny); tMaxNy = std::max(tMaxNy, ny);
+                                float ev[3];
+                                toEye(clipPos[idx], ev);
+                                const float r = ev[0] * W_right[0] + ev[1] * W_right[1] + ev[2] * W_right[2];
+                                const float u = ev[0] * W_up[0]    + ev[1] * W_up[1]    + ev[2] * W_up[2];
+                                const float f = ev[0] * W_fwd[0]   + ev[1] * W_fwd[1]   + ev[2] * W_fwd[2];
+                                tMinR = std::min(tMinR, r); tMaxR = std::max(tMaxR, r);
+                                tMinUp = std::min(tMinUp, u); tMaxUp = std::max(tMaxUp, u);
+                                tMinF = std::min(tMinF, f); tMaxF = std::max(tMaxF, f);
+                            }
+                            int hitIdx = -1;
+                            for (size_t ci = 0u; ci < svClusters.size(); ++ci) {
+                                const ActorCol& cl = svClusters[ci];
+                                if (tMaxR >= cl.minR - svMergePad && tMinR <= cl.maxR + svMergePad &&
+                                    tMaxF >= cl.minF - svMergePad && tMinF <= cl.maxF + svMergePad &&
+                                    tMaxUp >= cl.minUp - svMergePad * 2.0f && tMinUp <= cl.maxUp + svMergePad * 2.0f) {
+                                    hitIdx = int(ci);
+                                    break;
+                                }
+                            }
+                            if (hitIdx >= 0) {
+                                ActorCol& cl = svClusters[size_t(hitIdx)];
+                                cl.minR = std::min(cl.minR, tMinR); cl.maxR = std::max(cl.maxR, tMaxR);
+                                cl.minUp = std::min(cl.minUp, tMinUp); cl.maxUp = std::max(cl.maxUp, tMaxUp);
+                                cl.minF = std::min(cl.minF, tMinF); cl.maxF = std::max(cl.maxF, tMaxF);
+                                cl.minNx = std::min(cl.minNx, tMinNx); cl.maxNx = std::max(cl.maxNx, tMaxNx);
+                                cl.minNy = std::min(cl.minNy, tMinNy); cl.maxNy = std::max(cl.maxNy, tMaxNy);
+                            } else if (svClusters.size() < 48u) {
+                                svClusters.push_back({tMinR, tMaxR, tMinUp, tMaxUp, tMinF, tMaxF,
+                                                      tMinNx, tMaxNx, tMinNy, tMaxNy, 0.0f, 0.0f, 0.0f});
+                            }
+                        }
+                    }
+                }
+                // Merge any clusters that grew into each other
+                for (size_t i = 0u; i < svClusters.size(); ++i) {
+                    for (size_t j = i + 1u; j < svClusters.size(); ) {
+                        ActorCol& a = svClusters[i];
+                        const ActorCol& b = svClusters[j];
+                        if (b.maxR >= a.minR - svMergePad && b.minR <= a.maxR + svMergePad &&
+                            b.maxF >= a.minF - svMergePad && b.minF <= a.maxF + svMergePad &&
+                            b.maxUp >= a.minUp - svMergePad * 2.0f && b.minUp <= a.maxUp + svMergePad * 2.0f) {
+                            a.minR = std::min(a.minR, b.minR); a.maxR = std::max(a.maxR, b.maxR);
+                            a.minUp = std::min(a.minUp, b.minUp); a.maxUp = std::max(a.maxUp, b.maxUp);
+                            a.minF = std::min(a.minF, b.minF); a.maxF = std::max(a.maxF, b.maxF);
+                            a.minNx = std::min(a.minNx, b.minNx); a.maxNx = std::max(a.maxNx, b.maxNx);
+                            a.minNy = std::min(a.minNy, b.minNy); a.maxNy = std::max(a.maxNy, b.maxNy);
+                            svClusters.erase(svClusters.begin() + ptrdiff_t(j));
+                        } else {
+                            ++j;
+                        }
+                    }
+                }
+                for (ActorCol& cl : svClusters) {
+                    const float ndcDx = cl.maxNx - cl.minNx;
+                    const float ndcDy = cl.maxNy - cl.minNy;
+                    if (std::sqrt(ndcDx * ndcDx + ndcDy * ndcDy) > 0.65f) continue;
+                    const float dR = cl.maxR - cl.minR;
+                    const float dF = cl.maxF - cl.minF;
+                    cl.cR = 0.5f * (cl.minR + cl.maxR);
+                    cl.cF = 0.5f * (cl.minF + cl.maxF);
+                    cl.rHoriz = std::max(0.5f * std::sqrt(dR * dR + dF * dF), sceneSpan * 0.012f);
+                    cols.push_back(cl);
+                }
+
+                for (DrawBatch& b : batches_) {
+                    if (b.wireframe || b.isShadow || b.isBackdropTile ||
+                        b.blobShadowCandidate || b.suppressBlobShadow ||
+                        (b.isTranslucent && !b.depthWrite) || b.vertexCount < 3u ||
+                        (b.vertexCount % 3u) != 0u) {
+                        continue;
+                    }
+                    const uint32_t end = b.firstVertex + b.vertexCount;
+                    float bMinR = 1e30f, bMaxR = -1e30f;
+                    float bMinUp = 1e30f, bMaxUp = -1e30f;
+                    float bMinF = 1e30f, bMaxF = -1e30f;
+                    float bMinW = 1e30f;
+                    uint32_t totalTris = 0u;
+                    uint32_t floorTris = 0u;
+                    uint32_t ceilTris = 0u;
+                    float ceilNdcArea = 0.0f;
+                    float largeWallNdcArea = 0.0f;
+                    float maxTriNdcArea = 0.0f;
+                    float sumTriNdcArea = 0.0f;
+
+                    for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
+                        if (((dstVerts[vi].polyFlags >> 19u) & 1u) != 0u) continue;
+                        totalTris++;
+                        float e0[3], e1[3], e2[3];
+                        toEye(clipPos[vi], e0);
+                        toEye(clipPos[vi + 1u], e1);
+                        toEye(clipPos[vi + 2u], e2);
+                        const float* ep[3] = {e0, e1, e2};
+                        for (int k = 0; k < 3; ++k) {
+                            const float r = ep[k][0] * W_right[0] + ep[k][1] * W_right[1] + ep[k][2] * W_right[2];
+                            const float u = ep[k][0] * W_up[0]    + ep[k][1] * W_up[1]    + ep[k][2] * W_up[2];
+                            const float f = ep[k][0] * W_fwd[0]   + ep[k][1] * W_fwd[1]   + ep[k][2] * W_fwd[2];
+                            bMinR = std::min(bMinR, r); bMaxR = std::max(bMaxR, r);
+                            bMinUp = std::min(bMinUp, u); bMaxUp = std::max(bMaxUp, u);
+                            bMinF = std::min(bMinF, f); bMaxF = std::max(bMaxF, f);
+                        }
+                        const float w0 = std::max(clipPos[vi].w, 1e-4f);
+                        const float w1 = std::max(clipPos[vi + 1u].w, 1e-4f);
+                        const float w2 = std::max(clipPos[vi + 2u].w, 1e-4f);
+                        bMinW = std::min(bMinW, std::min(w0, std::min(w1, w2)));
+                        const float nx0 = clipPos[vi].x / w0, ny0 = clipPos[vi].y / w0;
+                        const float nx1 = clipPos[vi + 1u].x / w1, ny1 = clipPos[vi + 1u].y / w1;
+                        const float nx2 = clipPos[vi + 2u].x / w2, ny2 = clipPos[vi + 2u].y / w2;
+                        const float triNdcArea = 0.5f * std::fabs((nx1 - nx0) * (ny2 - ny0) - (nx2 - nx0) * (ny1 - ny0));
+                        maxTriNdcArea = std::max(maxTriNdcArea, triNdcArea);
+                        sumTriNdcArea += triNdcArea;
+
+                        const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
+                        const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
+                        float fnx = d1y * d2z - d1z * d2y;
+                        float fny = d1z * d2x - d1x * d2z;
+                        float fnz = d1x * d2y - d1y * d2x;
+                        const float area2 = fnx * fnx + fny * fny + fnz * fnz;
+                        if (area2 > 1e-12f) {
+                            const float triArea = std::sqrt(area2);
+                            if (b.cullMode == 1u) {
+                                fnx = -fnx; fny = -fny; fnz = -fnz;
+                            } else if (b.cullMode == 3u) {
+                                const float tcx = (e0[0] + e1[0] + e2[0]) * (1.0f / 3.0f);
+                                const float tcy = (e0[1] + e1[1] + e2[1]) * (1.0f / 3.0f);
+                                const float tcz = (e0[2] + e1[2] + e2[2]) * (1.0f / 3.0f);
+                                if (-(fnx * tcx + fny * tcy + fnz * tcz) < 0.0f) {
+                                    fnx = -fnx; fny = -fny; fnz = -fnz;
+                                }
+                            }
+                            const float triUpDot = (fnx * W_up[0] + fny * W_up[1] + fnz * W_up[2]) / triArea;
+                            if (triUpDot >= 0.65f) {
+                                floorTris++;
+                            } else if (triUpDot <= -0.25f) {
+                                ceilTris++;
+                                ceilNdcArea += triNdcArea;
+                            } else if (triNdcArea >= 0.014f) {
+                                largeWallNdcArea += triNdcArea;
+                            }
+                        }
+                    }
+                    if (totalTris == 0u) continue;
+
+                    const float dR = bMaxR - bMinR;
+                    const float heightSpan = bMaxUp - bMinUp;
+                    const float dF = bMaxF - bMinF;
+                    const float horizSpan = std::sqrt(dR * dR + dF * dF);
+                    const float batchSpan = std::sqrt(dR * dR + heightSpan * heightSpan + dF * dF);
+                    const float floorFrac = float(floorTris) / float(totalTris);
+                    const float ceilFrac = float(ceilTris) / float(totalTris);
+                    const float avgTriNdcArea = sumTriNdcArea / float(totalTris);
+
+                    const bool isFlatFloor =
+                        (floorFrac >= 0.65f) && (heightSpan <= std::max(batchSpan * 0.14f, sceneSpan * 0.010f));
+                    const bool isCeiling = (ceilFrac >= 0.45f) || (ceilNdcArea >= 0.020f);
+                    const bool isLargeWall = (largeWallNdcArea >= 0.06f) || (maxTriNdcArea >= 0.028f);
+                    const bool isHugeWorld = (batchSpan > sceneSpan * 0.50f);
+                    if (isFlatFloor || isCeiling || isLargeWall || isHugeWorld) continue;
+
+                    bool matched = false;
+                    if (!cols.empty()) {
+                        const float bMidR = 0.5f * (bMinR + bMaxR);
+                        const float bMidF = 0.5f * (bMinF + bMaxF);
+                        const float bHalfRF = 0.5f * horizSpan;
+                        for (const ActorCol& col : cols) {
+                            const float maxH = std::max(7.5f * col.rHoriz, sceneSpan * 0.24f);
+                            const float maxV = std::max(8.5f * col.rHoriz, sceneSpan * 0.28f);
+                            if (horizSpan > maxH || heightSpan > maxV) continue;
+                            const float hPad = 1.85f * col.rHoriz;
+                            if (bMaxR < col.cR - hPad || bMinR > col.cR + hPad ||
+                                bMaxF < col.cF - hPad || bMinF > col.cF + hPad) {
+                                continue;
+                            }
+                            if (bMaxUp < col.minUp - 0.5f * col.rHoriz ||
+                                bMinUp > col.maxUp + 7.5f * col.rHoriz ||
+                                bMaxUp > col.minUp + 8.5f * col.rHoriz) {
+                                continue;
+                            }
+                            const float drC = bMidR - col.cR;
+                            const float dfC = bMidF - col.cF;
+                            const float distRF = std::sqrt(drC * drC + dfC * dfC);
+                            if (distRF <= 2.15f * col.rHoriz + 0.35f * bHalfRF) {
+                                matched = true;
+                                break;
+                            }
+                        }
+                    } else {
+                        // Close-up cutscene fallback (feet/shadow volume clipped below screen):
+                        // match fine foreground multi-triangle character geometry, excluding walls/furniture.
+                        matched = (totalTris >= 8u) &&
+                                  (avgTriNdcArea <= 0.0045f) &&
+                                  (largeWallNdcArea < 0.04f) &&
+                                  (maxTriNdcArea < 0.015f) &&
+                                  (batchSpan <= sceneSpan * 0.38f) &&
+                                  (bMinW <= wP50 * 1.35f);
+                    }
+                    if (matched) {
+                        bool anyTagged = false;
+                        for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                            if (((dstVerts[vi].polyFlags >> 19u) & 1u) != 0u) continue;
+                            dstVerts[vi].polyFlags |= (1u << 24u);
+                            anyTagged = true;
+                        }
+                        b.isActorEntity = anyTagged;
+                    }
+                }
+            }
+            hasActorAoMaskThisFrame_ = (activeAoMode_ > 0u);
+        };
         float maxSpan = sceneSpan;
         float texelWorld = maxSpan / float(sunMapSz);
         float racingFocusMaxW = wP50 * 1.5f;
@@ -6627,6 +7161,10 @@ private:
                 }
             }
 
+            if (activeAoMode_ > 0u || isDqm3DWorld || activeVisualTheme_ == 3u) {
+                classifyActorsForFrame();
+            }
+
             float focusMinW = 1e-4f;
             float effFocusMaxW = isRpg3DEnvScene
                                      ? std::min(focusMaxW, rpgActorCastMaxW)
@@ -6877,6 +7415,9 @@ private:
                     m[12] = -cx * invHalf;   m[13] = -cy * invHalf;   m[14] = -minZ * invSpanZ; m[15] = 1.0f;
                 }
             }
+        }
+        if (!didClassifyActors && activeAoMode_ > 0u) {
+            classifyActorsForFrame();
         }
 
         const float modeScale = (activeShadowMode_ >= 2u || activeShadowMode_ == 0u) ? 1.0f : 0.82f;
@@ -7672,6 +8213,9 @@ private:
     id<MTLComputePipelineState> shadowMapPso_ = nil;
     id<MTLComputePipelineState> shadowBlurHPso_ = nil;
     id<MTLComputePipelineState> shadowBlurVPso_ = nil;
+    id<MTLRenderPipelineState> aoMaskOpaquePso_ = nil;
+    id<MTLRenderPipelineState> aoMaskAlphaPso_ = nil;
+    id<MTLDepthStencilState> dssAoMask_ = nil;
     id<MTLComputePipelineState> postEnhancePso_ = nil;
     id<MTLRenderPipelineState> postEnhanceRenderPso_ = nil;
     bool enhPipelinesAttempted_ = false;
@@ -7715,6 +8259,8 @@ private:
     id<MTLTexture> postScratchTex_ = nil;
     id<MTLTexture> shadowTexA_[2] = {nil, nil};
     id<MTLTexture> shadowTexB_ = nil;
+    id<MTLTexture> aoMaskTex_ = nil;
+    id<MTLTexture> aoMaskDepthTex_ = nil;
     id<MTLTexture> sunShadowTex_ = nil;
     uint32_t sunShadowTexSize_ = 0u;
     id<MTLTexture> polyInfoTex_ = nil;
@@ -7815,6 +8361,7 @@ private:
     Nds3DEnhanceUniforms enhUniforms_{};
     bool hasSunShadowThisFrame_ = false;
     bool hasEnhVertsThisFrame_ = false;
+    bool hasActorAoMaskThisFrame_ = false;
     bool hasShadowVolumeThisFrame_ = false;
     bool allShadowVolumesDarkAchromatic_ = true;
     bool has3DGroundFloor_ = false;

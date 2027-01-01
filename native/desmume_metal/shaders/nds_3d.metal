@@ -37,6 +37,7 @@ struct Nds3DVertex {
                         //   21    : doubleSided (two-sided lighting normal flip)
                         //   22    : isBillboard (volumetric billboard normal)
                         //   23    : noCastShadowRecv (skip cast sun shadow/tint on backdrop)
+                        //   24    : isActor (character/NPC/monster target for MXAO & dynamic shadows)
 };
 
 struct Nds3DFrameUniforms {
@@ -1315,6 +1316,42 @@ kernel void nds3d_anime4k_4x(
     anime4k_upscale<4u>(srcBuf, p, outTex, sRaw, gid, lid, tgid);
 }
 
+struct Nds3DAoMaskOut {
+    half4 mask     [[color(0)]];
+    float depthOut [[depth(any)]];
+};
+
+// Quarter-res actor visibility mask pass (R8Unorm + Memoryless Depth16Unorm):
+// writes 1.0 on visible character/NPC/monster fragments (polyFlags bit 24) and 0.0 on
+// architecture/floors/walls/backdrops so MXAO strictly shades characters & monsters.
+fragment Nds3DAoMaskOut nds3d_ao_mask_opaque_fragment(
+    Nds3DVOut in [[stage_in]],
+    constant Nds3DFrameUniforms& u [[buffer(0)]]) {
+    const half isActor = (((in.polyFlags >> 24u) & 1u) != 0u) ? 1.0h : 0.0h;
+    Nds3DAoMaskOut out;
+    out.mask = half4(isActor, 0.0h, 0.0h, 1.0h);
+    out.depthOut = compute_nds3d_depth(in, u);
+    return out;
+}
+
+fragment Nds3DAoMaskOut nds3d_ao_mask_alpha_fragment(
+    Nds3DVOut in [[stage_in]],
+    texture2d<half, access::sample> tex [[texture(0)]],
+    constant Nds3DFrameUniforms& u [[buffer(0)]]) {
+    const half4 outCol = shade_nds3d_color(in, tex, u);
+    if (outCol.a < 0.05h) {
+        discard_fragment();
+    }
+    if (u.enableAlphaTest != 0u && (float(outCol.a) + 1e-3f) < u.alphaTestRef) {
+        discard_fragment();
+    }
+    const half isActor = (((in.polyFlags >> 24u) & 1u) != 0u) ? 1.0h : 0.0h;
+    Nds3DAoMaskOut out;
+    out.mask = half4(isActor, 0.0h, 0.0h, 1.0h);
+    out.depthOut = compute_nds3d_depth(in, u);
+    return out;
+}
+
 // ============================================================================
 // Ultra-Fast Realistic 3D Shadows (Quarter-Res Directional Sun Contact Shadows
 // SSCS + Contact AO + Cached-Depth Bilateral Blur) & Fused Single-Pass Subpixel
@@ -1382,6 +1419,7 @@ kernel void nds3d_shadow_depth_down(
     texture2d<half,  access::read>  inColor     [[texture(0)]],
     texture2d<float, access::read>  inDepth     [[texture(1)]],
     texture2d<half,  access::write> outLinDepth [[texture(2)]],
+    texture2d<half,  access::read>  inAoMask    [[texture(3)]],
     constant Nds3DShadowParams&     p           [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.shWidth || gid.y >= p.shHeight) return;
@@ -1411,9 +1449,10 @@ kernel void nds3d_shadow_depth_down(
         : ((themeId == 1u) ? (1.0f - smoothstep(0.972f, 0.994f, dC))
                            : ((themeId == 4u) ? (1.0f - smoothstep(0.962f, 0.986f, dC))
                                               : (1.0f - smoothstep(0.975f, 0.995f, dC))));
+    const float actorMask = ((p.pad0 & 1u) != 0u) ? float(inAoMask.read(gid).r) : 1.0f;
     const float nearFade = ((p.useWBuffer != 0u)
         ? smoothstep(0.00004f, 0.00025f, dC)
-        : smoothstep(0.0015f, 0.015f, dC)) * farFade;
+        : smoothstep(0.0015f, 0.015f, dC)) * farFade * actorMask;
     outLinDepth.write(half4(half(nearFade), half(zC), 0.0h, 1.0h), gid);
 }
 
@@ -1749,8 +1788,17 @@ kernel void nds3d_shadow_blur_h(
 kernel void nds3d_shadow_blur_v(
     texture2d<half, access::sample> inShDepth  [[texture(0)]],
     texture2d<half, access::write>  outShDepth [[texture(1)]],
+    texture2d<half, access::read>   inAoMask   [[texture(2)]],
     constant Nds3DShadowParams&     p          [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.shWidth || gid.y >= p.shHeight) return;
+    if ((p.pad0 & 1u) != 0u && inAoMask.read(gid).r < 0.5h) {
+        constexpr sampler sShNear(coord::normalized, address::clamp_to_edge, filter::nearest);
+        const float2 uvC = (float2(gid) + 0.5f) / float2(float(p.shWidth), float(p.shHeight));
+        const half zC = inShDepth.sample(sShNear, uvC).g;
+        outShDepth.write(half4(1.0h, zC, 0.0h, 1.0h), gid);
+        return;
+    }
     shadow_bilateral_blur_axis(inShDepth, outShDepth, p, gid, int2(0, 1));
 }
 
