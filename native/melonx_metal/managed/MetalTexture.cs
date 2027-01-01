@@ -1038,23 +1038,6 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         _pixelFormat = MetalFormatTable.ToPixelFormat(info.Format);
     }
 
-    private void NoteWholeSurfaceCopyIfSafe(MetalTexture dstTex, bool coversWholeDst)
-    {
-        if (!coversWholeDst || ReferenceEquals(this, dstTex) || _renderer == null)
-        {
-            return;
-        }
-        if (dstTex.Info.Target is not (Target.Texture2D or Target.Texture2DMultisample))
-        {
-            return;
-        }
-        ulong frame = _renderer.AsyncFrame;
-        if (AsyncState.AsyncClearedWholeIn(frame) || dstTex.AsyncState.IsPresentationTarget)
-        {
-            dstTex.AsyncState.NoteAsyncFullClear(frame);
-        }
-    }
-
     public void CopyTo(ITexture destination, int firstLayer, int firstLevel) => throw new NotSupportedException();
     public void CopyTo(ITexture destination, int srcLayer, int dstLayer, int srcLevel, int dstLevel) => throw new NotSupportedException();
     public void CopyTo(ITexture destination, Extents2D srcRegion, Extents2D dstRegion, bool linearFilter) => throw new NotSupportedException();
