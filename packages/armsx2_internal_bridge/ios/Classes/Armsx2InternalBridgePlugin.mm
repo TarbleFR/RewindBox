@@ -194,6 +194,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
 @property(nonatomic, assign) float upscaleMultiplier;
 @property(nonatomic, assign) uint32_t aspectRatio;
 @property(nonatomic, assign) BOOL cheatsEnabled;
+@property(nonatomic, assign) BOOL jitActive;
 @property(nonatomic, assign) uint32_t saveStateMask;
 @property(nonatomic, assign) BOOL closing;
 @property(nonatomic, copy) NSString* uiLocale;
@@ -219,6 +220,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
     self.modalPresentationStyle = UIModalPresentationFullScreen;
     self.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
     self.touchControlsVisible = YES;
+    self.jitActive = YES;
     self.upscaleMultiplier = 1.0f;
     self.aspectRatio = 0;
   }
@@ -611,7 +613,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
     snap.p99Ms = (std::isfinite(stats.p99_ms) && stats.p99_ms > 0.0f) ? (double)stats.p99_ms : -1.0;
   } else {
     snap.fps = -1.0;
-    snap.cpuModeText = @"JIT";
+    snap.cpuModeText = self.jitActive ? @"JIT" : @"INT";
     snap.graphicsApiText = @"MTL";
   }
   [self.perfHudView updateWithSnapshot:snap];
@@ -837,27 +839,33 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   return bundle.resourcePath ?: frameworkPath;
 }
 
-- (BOOL)loadCore:(NSString**)error {
+- (BOOL)loadCore:(BOOL)requireJitHandshake error:(NSString**)error {
   const BOOL coreAlreadyLoaded = self.api != NULL;
 
   // iOS 26+ requires a fresh nonce-bound debugger proof for EVERY JIT
   // transaction, not only the first dlopen. ARMSX2Core intentionally remains
-  // process-lifetime; therefore the second and later launches enter here with
-  // self.api already populated. Returning before this handshake left the new
-  // StikJIT session attached but unproven and broke Core re-initialization.
-  if (@available(iOS 26.0, *)) {
-    if (!ARMSX2JitConfirmCoreLoadHandoff()) {
-      if (error) {
-        *error = coreAlreadyLoaded
-            ? @"ARMSX2 debugger nonce proof failed at the Core reuse boundary."
-            : @"ARMSX2 debugger nonce proof failed at the Core load boundary.";
+  // process-lifetime; therefore the second and later JIT launches enter here
+  // with self.api already populated. Interpreter sessions allocate no
+  // executable memory and skip this debugger handshake cleanly.
+  if (requireJitHandshake) {
+    if (@available(iOS 26.0, *)) {
+      if (!ARMSX2JitConfirmCoreLoadHandoff()) {
+        if (error) {
+          *error = coreAlreadyLoaded
+              ? @"ARMSX2 debugger nonce proof failed at the Core reuse boundary."
+              : @"ARMSX2 debugger nonce proof failed at the Core load boundary.";
+        }
+        return NO;
       }
-      return NO;
     }
   }
 
   if (coreAlreadyLoaded) {
-    NSLog(@"[ARMSX2] Reusing process-lifetime Core after fresh JIT nonce proof.");
+    if (requireJitHandshake) {
+      NSLog(@"[ARMSX2] Reusing process-lifetime Core after fresh JIT nonce proof.");
+    } else {
+      NSLog(@"[ARMSX2] Reusing process-lifetime Core in interpreter mode.");
+    }
     return YES;
   }
   NSString* path = [self corePath];
@@ -1869,6 +1877,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   NSString* dataPath = [args[@"dataPath"] isKindOfClass:NSString.class] ? args[@"dataPath"] : @"";
   NSString* biosDirectory = [args[@"biosDirectory"] isKindOfClass:NSString.class] ? args[@"biosDirectory"] : @"";
   NSString* biosFilename = [args[@"biosFilename"] isKindOfClass:NSString.class] ? args[@"biosFilename"] : @"";
+  BOOL useJit = [args[@"useJit"] isKindOfClass:NSNumber.class] ? [args[@"useJit"] boolValue] : YES;
   NSString* uiLocale = [args[@"uiLocale"] isKindOfClass:NSString.class]
       ? ARMSX2CanonicalLocale(args[@"uiLocale"]) : @"en";
   if (!transactionNumber || transactionNumber.unsignedLongLongValue == 0 ||
@@ -1890,7 +1899,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   dispatch_async(_runtimeQueue, ^{
     ARMSX2RelieveHostMemory("before_launch");
     NSString* loadError = nil;
-    if (![self loadCore:&loadError]) {
+    if (![self loadCore:useJit error:&loadError]) {
       [self failTransaction:loadError result:result];
       return;
     }
@@ -1901,6 +1910,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
       if (!root || root.view.window == nil) return;
       controller = [Armsx2GameViewController new];
       controller.api = self.api;
+      controller.jitActive = useJit;
       controller.uiLocale = uiLocale;
       controller.title = biosBoot ? [controller en:@"PS2 BIOS" fr:@"BIOS PS2"] :
           (gamePath.lastPathComponent.stringByDeletingPathExtension ?: @"ARMSX2");
@@ -1977,30 +1987,33 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
     ra.username = raUsername.UTF8String;
     ra.token = raToken.UTF8String;
     config.achievements = &ra;
+    config.jit_mode = useJit ? NEO_ARMSX2_JIT_MODE_REQUIRED : NEO_ARMSX2_JIT_MODE_INTERPRETER;
 
     if (!self.api->prepare(&config, 120000, error, sizeof(error))) {
       NSString* message = error[0] ? [NSString stringWithUTF8String:error] : @"ARMSX2 Core preparation failed.";
       [self failTransaction:message result:result];
       return;
     }
-    memset(error, 0, sizeof(error));
-    if (!self.api->request_jit_detach(error, sizeof(error))) {
-      NSString* message = error[0] ? [NSString stringWithUTF8String:error] : @"ARMSX2 debugger detach request failed.";
-      [self failTransaction:message result:result];
-      return;
-    }
+    if (useJit) {
+      memset(error, 0, sizeof(error));
+      if (!self.api->request_jit_detach(error, sizeof(error))) {
+        NSString* message = error[0] ? [NSString stringWithUTF8String:error] : @"ARMSX2 debugger detach request failed.";
+        [self failTransaction:message result:result];
+        return;
+      }
 
-    NSString* detachMessage = nil;
-    if (!ARMSX2JitWaitForDetach(120.0, &detachMessage)) {
-      [self failTransaction:detachMessage ?: @"ARMSX2 helper did not confirm debugger detach." result:result];
-      return;
-    }
+      NSString* detachMessage = nil;
+      if (!ARMSX2JitWaitForDetach(120.0, &detachMessage)) {
+        [self failTransaction:detachMessage ?: @"ARMSX2 helper did not confirm debugger detach." result:result];
+        return;
+      }
 
-    memset(error, 0, sizeof(error));
-    if (!self.api->validate_jit(error, sizeof(error))) {
-      NSString* message = error[0] ? [NSString stringWithUTF8String:error] : @"ARMSX2 post-detach JIT validation failed.";
-      [self failTransaction:message result:result];
-      return;
+      memset(error, 0, sizeof(error));
+      if (!self.api->validate_jit(error, sizeof(error))) {
+        NSString* message = error[0] ? [NSString stringWithUTF8String:error] : @"ARMSX2 post-detach JIT validation failed.";
+        [self failTransaction:message result:result];
+        return;
+      }
     }
 
     NSString* ext = gamePath.pathExtension.lowercaseString;
@@ -2041,7 +2054,9 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
       }
     }
     [self publishMenuStateForController:controller message:
-        [controller en:@"ARMSX2 ready." fr:@"ARMSX2 prêt."]];
+        useJit
+            ? [controller en:@"ARMSX2 ready." fr:@"ARMSX2 prêt."]
+            : [controller en:@"ARMSX2 ready (Interpreter)." fr:@"ARMSX2 prêt (interpréteur)."]];
     NSString* revision = self.api->source_revision
         ? [NSString stringWithUTF8String:self.api->source_revision] : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -2057,6 +2072,8 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
         @"transaction": transactionNumber,
         @"bootKind": kind == NEO_ARMSX2_BOOT_BIOS ? @"bios" :
             (kind == NEO_ARMSX2_BOOT_ELF ? @"elf" : @"disc"),
+        @"cpuMode": useJit ? @"jit" : @"interpreter",
+        @"jitActive": @(useJit),
         @"sourceRevision": revision ?: @"",
         @"message": @"ARMSX2 entered Running.",
       });

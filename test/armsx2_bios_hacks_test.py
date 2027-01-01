@@ -149,7 +149,13 @@ int main() {
   const auto* mfx_spec = NeoARMSX2FindMetalSetting("MetalFXQuality");
   require(mfx_spec && !mfx_spec->boot_only && mfx_spec->default_int == 1 && NeoARMSX2ValidateMetalSettingValue(*mfx_spec, "0", &parsed_int, nullptr, nullptr, nullptr) && parsed_int == 0, "MetalFXQuality rejected");
   require(!NeoARMSX2FindMetalSetting("NotAGSSetting"), "Unknown setting accepted");
-  std::cout<<"PASS: BIOS/disc/ELF parameters; path rejection; 13-key whitelist; inherit/on/off validation; five iPhone blending levels; 75-key Metal/Vulkan ABI 11 whitelist\n";
+  static_assert(NEO_ARMSX2_JIT_MODE_REQUIRED == 0u && NEO_ARMSX2_JIT_MODE_INTERPRETER == 1u, "JIT mode constants changed");
+  NeoARMSX2Configuration cfg = {};
+  cfg.size = sizeof(cfg);
+  cfg.jit_mode = NEO_ARMSX2_JIT_MODE_INTERPRETER;
+  require(cfg.size >= offsetof(NeoARMSX2Configuration, jit_mode) + sizeof(cfg.jit_mode), "jit_mode layout invalid");
+  require(cfg.jit_mode == NEO_ARMSX2_JIT_MODE_INTERPRETER, "jit_mode value mismatch");
+  std::cout<<"PASS: BIOS/disc/ELF parameters; path rejection; 13-key whitelist; inherit/on/off validation; five iPhone blending levels; 75-key Metal/Vulkan ABI 11 whitelist; interpreter mode ABI\n";
 }
 '''
     with tempfile.TemporaryDirectory(prefix='armsx2-bios-hacks-') as directory:
@@ -182,6 +188,13 @@ int main() {
     assert textures.count('Host::RunOnCPUThread')==3 and textures.count('MTGS::WaitGS(false);')==2
     assert 'apply_texture_boot_preference();\n      VMManager::SetState(VMState::Running);' in core
     assert 'void apply_texture_boot_preference();' in core.split('void vm_worker()')[0]
-    print('PASS: per-game-only writes on the owned CPU thread (graphics hacks, blending, HD textures)')
+    # Interpreter fallback guards: set iPSX2_FORCE_EE_INTERP before
+    # ARMSX2RepairIOSARM64JITSettings (never poisoning s_jit_mode_detected),
+    # skip IsJITAvailable() when forcing interpreter, and reset on teardown.
+    assert core.index('DarwinMisc::iPSX2_FORCE_EE_INTERP = r.force_interpreter ? 1 : 0;') < core.index('ARMSX2RepairIOSARM64JITSettings(&si,"neostation");')
+    assert 'if (!r.force_interpreter && !DarwinMisc::IsJITAvailable())' in core
+    assert 'NEO_ARMSX2_JIT_MODE_INTERPRETER' in abi and 'NEO_ARMSX2_JIT_MODE_INTERPRETER' in core
+    assert 'DarwinMisc::iPSX2_FORCE_EE_INTERP = 0;' in core.split('VMManager::Internal::CPUThreadShutdown();')[1]
+    print('PASS: per-game-only writes on the owned CPU thread (graphics hacks, blending, HD textures) and interpreter fallback guards')
 
 if __name__=='__main__': main()

@@ -22,6 +22,11 @@ extern "C" {
 #define NEO_ARMSX2_RENDERER_SOFTWARE 13
 #define NEO_ARMSX2_RENDERER_VULKAN 14
 #define NEO_ARMSX2_RENDERER_METAL 17
+// CPU execution mode requested by the host for this transaction.
+// 0 keeps the strict JIT + StikJIT detach/validation path; 1 skips executable
+// code allocation and runs EE/IOP/VU0/VU1 on ARMSX2's built-in interpreters.
+#define NEO_ARMSX2_JIT_MODE_REQUIRED 0u
+#define NEO_ARMSX2_JIT_MODE_INTERPRETER 1u
 
 typedef void (*NeoARMSX2Event)(void* context, uint64_t transaction,
                              const char* event, const char* message);
@@ -47,6 +52,7 @@ typedef struct NeoARMSX2Configuration {
   NeoARMSX2Event event;
   void* context;
   const NeoARMSX2RALaunchConfiguration* achievements;
+  uint32_t jit_mode;
 } NeoARMSX2Configuration;
 
 typedef struct NeoARMSX2API {

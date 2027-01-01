@@ -1,10 +1,8 @@
 import 'dart:io';
 
 import 'package:armsx2_internal_bridge/armsx2_internal_bridge.dart';
-import 'package:flutter/material.dart';
 import 'package:neostation/l10n/armsx2_ui_locale.dart';
 import 'package:neostation/l10n/launch_prerequisite_locale.dart';
-import 'package:neostation/l10n/pairing_file_locale.dart';
 import 'package:neostation/main.dart' show rootNavigatorKey;
 import 'package:neostation/services/armsx2_bios_service.dart';
 import 'package:neostation/widgets/armsx2_bios_picker.dart';
@@ -23,7 +21,10 @@ import 'retro_achievements_session_service.dart';
 ///
 /// This path targets NeoStation's own PID. It never launches an ARMSX2 app,
 /// Shortcut, custom URL, or VPN. LocalDevVPN is only probed as the existing
-/// RemotePairing transport and is never toggled here.
+/// RemotePairing transport when a pairing file is already stored, and is never
+/// toggled here. When no pairing file is stored, LocalDevVPN is off, or StikJIT
+/// preparation fails, ARMSX2 automatically falls back to its built-in
+/// interpreter mode without blocking the launch.
 class StikJitArmsx2Service {
   StikJitArmsx2Service._();
 
@@ -90,7 +91,6 @@ class StikJitArmsx2Service {
         (DateTime.now().microsecondsSinceEpoch << 8) | ((_transactionSeed++) & 0xff);
 
     var nativeTransactionStarted = false;
-    var routeVerified = false;
     var jitPrepared = false;
     Map<String, Object?> raLaunch = const {};
     try {
@@ -125,13 +125,6 @@ class StikJitArmsx2Service {
       await biosStore.validate(biosFilename);
       await _appendDiagnostic('BIOS: $biosFilename\n');
 
-      final pairingFile = await _ensurePairingFile();
-      if (pairingFile == null) {
-        _lastError = 'Pairing file selection was cancelled.';
-        _lastErrorKey = LaunchPrerequisite.pairingFile.key;
-        return false;
-      }
-
       // Embedded ARMSX2 owns a Files-visible NeoStation/Documents root.
       // Games, BIOS and live saves all remain inside this canonical layout.
       final root = await Armsx2InternalService.rootDirectory();
@@ -149,43 +142,94 @@ class StikJitArmsx2Service {
       final biosDirectory = bios.path;
       final dataPath = root.path;
 
-      // TCP reachability is a proof only. It has no side effect on either VPN.
-      final route = await StikjitBridge.probeLocalDevVpnRoute();
-      routeVerified = true;
-      await _appendDiagnostic(
-        'STATE: ROUTE_READY\n'
-        'Route: ${route.host}:${route.port}\n'
-        'ElapsedMs: ${route.elapsedMs}\n',
-      );
-
-      nativeTransactionStarted = true;
-      final jit = await Armsx2InternalBridge.prepareJit(
-        pairingFilePath: pairingFile.path,
-      );
-      final jitLogs = jit['logs'];
-      if (jitLogs is List && jitLogs.isNotEmpty) {
+      // Attempt JIT silently when a pairing file is already stored and
+      // LocalDevVPN is reachable. Otherwise fall back directly to ARMSX2's
+      // built-in interpreter without prompting for LocalDevVPN or pairing.
+      final hasPairing = await PairingFileService.hasStoredPairingFile();
+      final pairingFile = hasPairing ? await PairingFileService.storedFile() : null;
+      if (pairingFile == null) {
         await _appendDiagnostic(
-          'JIT preparation detail:\n${jitLogs.join('\n')}\n',
+          'STATE: INTERPRETER_FALLBACK\n'
+          'Reason: pairing_file_missing\n',
         );
+        _log.i('No pairing file stored; launching ARMSX2 in interpreter mode.');
+      } else {
+        var routeReady = false;
+        try {
+          // TCP reachability is a proof only. It has no side effect on either VPN.
+          final route = await StikjitBridge.probeLocalDevVpnRoute();
+          routeReady = true;
+          await _appendDiagnostic(
+            'STATE: ROUTE_READY\n'
+            'Route: ${route.host}:${route.port}\n'
+            'ElapsedMs: ${route.elapsedMs}\n',
+          );
+        } catch (routeError) {
+          await _appendDiagnostic(
+            'STATE: INTERPRETER_FALLBACK\n'
+            'Reason: localdevvpn_unavailable\n'
+            'Detail: $routeError\n',
+          );
+          _log.i(
+            'LocalDevVPN route unavailable; launching ARMSX2 in interpreter mode ($routeError).',
+          );
+        }
+
+        if (routeReady) {
+          try {
+            final jit = await Armsx2InternalBridge.prepareJit(
+              pairingFilePath: pairingFile.path,
+            );
+            final jitLogs = jit['logs'];
+            if (jitLogs is List && jitLogs.isNotEmpty) {
+              await _appendDiagnostic(
+                'JIT preparation detail:\n${jitLogs.join('\n')}\n',
+              );
+            }
+            if (jit['success'] == true &&
+                jit['helperConnected'] == true &&
+                jit['pidAttached'] == true &&
+                jit['debugged'] == true) {
+              jitPrepared = true;
+              nativeTransactionStarted = true;
+              await _appendDiagnostic(
+                'STATE: JIT_ATTACHED\n'
+                'PID: ${jit['pid']}\n'
+                'Message: ${jit['message']}\n',
+              );
+            } else {
+              final detail = jit['message']?.toString() ?? 'ARMSX2 JIT attachment failed.';
+              if (jit['success'] == true) {
+                try {
+                  await Armsx2InternalBridge.stop();
+                } catch (_) {}
+              }
+              await _appendDiagnostic(
+                'STATE: INTERPRETER_FALLBACK\n'
+                'Reason: jit_prepare_failed\n'
+                'Detail: $detail\n',
+              );
+              _log.w(
+                'ARMSX2 JIT unavailable ($detail); falling back to interpreter mode.',
+              );
+            }
+          } catch (jitError) {
+            await _appendDiagnostic(
+              'STATE: INTERPRETER_FALLBACK\n'
+              'Reason: jit_prepare_exception\n'
+              'Detail: $jitError\n',
+            );
+            _log.w(
+              'ARMSX2 JIT preparation failed ($jitError); falling back to interpreter mode.',
+            );
+          }
+        }
       }
-      if (jit['success'] != true ||
-          jit['helperConnected'] != true ||
-          jit['pidAttached'] != true ||
-          jit['debugged'] != true) {
-        throw StateError(
-          jit['message']?.toString() ?? 'ARMSX2 JIT attachment failed.',
-        );
-      }
-      jitPrepared = true;
-      await _appendDiagnostic(
-        'STATE: JIT_ATTACHED\n'
-        'PID: ${jit['pid']}\n'
-        'Message: ${jit['message']}\n',
-      );
 
       raLaunch = await RetroAchievementsSessionService.shared.prepareLaunch(
         engine: 'armsx2', system: 'ps2', language: uiLocale, systemMenu: bootBios,
         contentPath: bootBios ? null : gamePath);
+      nativeTransactionStarted = true;
       final launch = await Armsx2InternalBridge.launch(
         transaction: transaction,
         gamePath: normalized,
@@ -195,6 +239,7 @@ class StikJitArmsx2Service {
         dataPath: dataPath,
         biosDirectory: biosDirectory,
         raSessionId: raLaunch['raSessionId'] as String?,
+        useJit: jitPrepared,
       );
       if (launch['success'] != true) {
         throw StateError(
@@ -202,24 +247,22 @@ class StikJitArmsx2Service {
         );
       }
 
+      final cpuMode = launch['cpuMode']?.toString() ?? (jitPrepared ? 'jit' : 'interpreter');
       await _appendDiagnostic(
         'STATE: RUNNING\n'
         'BootKind: ${launch['bootKind']}\n'
+        'CpuMode: $cpuMode\n'
         'Source: ${launch['sourceRevision']}\n',
       );
       _log.i(
         'ARMSX2 embedded Core running transaction=$transaction '
-        'mode=${bootBios ? 'bios' : 'game'} game=$normalized.',
+        'mode=${bootBios ? 'bios' : 'game'} cpu=$cpuMode game=$normalized.',
       );
       return true;
     } catch (error, stackTrace) {
       await RetroAchievementsSessionService.shared.finishLaunch(raLaunch);
       _lastError = error.toString();
-      // LocalDevVPN off, pairing file refused/expired, installation without JIT…:
-      // the display names it; anything else keeps the technical text only.
-      _lastErrorKey = (routeVerified && !jitPrepared)
-          ? LaunchPrerequisites.classifyPostRouteFailure(error.toString())?.key
-          : LaunchPrerequisites.classify(error)?.key;
+      _lastErrorKey = LaunchPrerequisites.classify(error)?.key;
       _log.e(
         'Embedded ARMSX2 launch failed: $error',
         error: error,
@@ -237,55 +280,6 @@ class StikJitArmsx2Service {
     } finally {
       _busy = false;
     }
-  }
-
-  static Future<File?> _ensurePairingFile() async {
-    if (await PairingFileService.hasStoredPairingFile()) {
-      return PairingFileService.storedFile();
-    }
-
-    final context = rootNavigatorKey.currentContext;
-    if (context != null && context.mounted) {
-      final accepted = await showDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) => AlertDialog(
-          title: Text(
-            PairingFileLocale.get(dialogContext, PairingFileLocale.setupTitle),
-          ),
-          content: Text(
-            PairingFileLocale.get(dialogContext, PairingFileLocale.setupBody),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: Text(
-                PairingFileLocale.get(dialogContext, PairingFileLocale.later),
-              ),
-            ),
-            FilledButton.icon(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              icon: const Icon(Icons.folder_open),
-              label: Text(
-                PairingFileLocale.get(
-                  dialogContext,
-                  PairingFileLocale.chooseFile,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-      if (accepted != true) return null;
-    }
-
-    final dialogTitle = context != null && context.mounted
-        ? PairingFileLocale.get(context, PairingFileLocale.pickerTitle)
-        : 'Select your pairing file';
-    final imported = await PairingFileService.importFromPicker(
-      dialogTitle: dialogTitle,
-    );
-    return imported?.file;
   }
 
   static Future<File> _diagnosticFile() async {

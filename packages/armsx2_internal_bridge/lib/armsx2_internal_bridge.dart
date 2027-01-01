@@ -74,6 +74,7 @@ class Armsx2InternalBridge {
     bool bootBios = false,
     String uiLocale = 'en',
     String? raSessionId,
+    bool useJit = true,
   }) async {
     _ensureEventHandler();
     return Map<String, dynamic>.from(
@@ -84,6 +85,7 @@ class Armsx2InternalBridge {
             'dataPath': dataPath,
             'biosDirectory': biosDirectory,
             'uiLocale': uiLocale,
+            'useJit': useJit,
             'raSessionId': ?raSessionId,
             'biosFilename': ?biosFilename,
           }) ??

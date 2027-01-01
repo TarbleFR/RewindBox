@@ -285,6 +285,63 @@ void main() {
     );
   });
 
+  test('ARMSX2 falls back to interpreter when pairing, LocalDevVPN, or JIT is unavailable', () {
+    final service = File(
+      'lib/services/stikjit_armsx2_service.dart',
+    ).readAsStringSync();
+    final dartBridge = File(
+      'packages/armsx2_internal_bridge/lib/armsx2_internal_bridge.dart',
+    ).readAsStringSync();
+    final plugin = File(
+      'packages/armsx2_internal_bridge/ios/Classes/Armsx2InternalBridgePlugin.mm',
+    ).readAsStringSync();
+    final core = File(
+      'packages/armsx2_internal_bridge/core/ARMSX2Core.mm',
+    ).readAsStringSync();
+    final abi = File(
+      'packages/armsx2_internal_bridge/ios/Classes/ARMSX2CoreABI.h',
+    ).readAsStringSync();
+    final localization = File(
+      'packages/armsx2_internal_bridge/ios/Classes/ARMSX2InGameLocalization.mm',
+    ).readAsStringSync();
+
+    // Launcher never blocks with a pairing modal dialog and forwards useJit.
+    expect(service, isNot(contains('_ensurePairingFile')));
+    expect(service, isNot(contains('PairingFileService.importFromPicker')));
+    expect(service, contains('Reason: pairing_file_missing'));
+    expect(service, contains('Reason: localdevvpn_unavailable'));
+    expect(service, contains('Reason: jit_prepare_failed'));
+    expect(service, contains('useJit: jitPrepared'));
+    expect(dartBridge, contains('bool useJit = true'));
+    expect(dartBridge, contains("'useJit': useJit"));
+
+    // Bridge keeps iOS 26+ nonce proof and detach/validate when useJit==YES,
+    // while skipping them and selecting NEO_ARMSX2_JIT_MODE_INTERPRETER when NO.
+    expect(abi, contains('NEO_ARMSX2_JIT_MODE_REQUIRED 0u'));
+    expect(abi, contains('NEO_ARMSX2_JIT_MODE_INTERPRETER 1u'));
+    expect(abi, contains('uint32_t jit_mode;'));
+    expect(plugin, contains('- (BOOL)loadCore:(BOOL)requireJitHandshake error:(NSString**)error'));
+    expect(plugin, contains('if (requireJitHandshake)'));
+    expect(plugin, contains('config.jit_mode = useJit ? NEO_ARMSX2_JIT_MODE_REQUIRED : NEO_ARMSX2_JIT_MODE_INTERPRETER'));
+    expect(plugin, contains('if (useJit) {'));
+    expect(plugin, contains('self.jitActive ? @"JIT" : @"INT"'));
+    expect(plugin, contains('ARMSX2 ready (Interpreter).'));
+
+    // Core avoids IsJITAvailable() when forcing interpreter so iOS 26
+    // JIT-mode detection is not poisoned for subsequent JIT launches.
+    expect(core, contains('DarwinMisc::iPSX2_FORCE_EE_INTERP = r.force_interpreter ? 1 : 0;'));
+    expect(core, contains('if (!r.force_interpreter && !DarwinMisc::IsJITAvailable())'));
+    expect(core, contains('EmuConfig.Cpu.Recompiler.EnableEE = false;'));
+    expect(core, contains('EmuConfig.Speedhacks.vuThread = false;'));
+    expect(core, contains('DarwinMisc::iPSX2_FORCE_EE_INTERP = 0;'));
+
+    // Interpreter status string is localized in all 11 non-English dictionaries.
+    expect(
+      RegExp(r'@"ARMSX2 ready \(Interpreter\)\.":').allMatches(localization).length,
+      11,
+    );
+  });
+
   test('ARMSX2 in-game UI follows all 12 NeoStation locales', () {
     final dartBridge = File(
       'packages/armsx2_internal_bridge/lib/armsx2_internal_bridge.dart',

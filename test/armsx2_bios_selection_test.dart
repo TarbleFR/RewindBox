@@ -73,11 +73,13 @@ void main() {
           biosDirectory: '/ARMSX2/BIOS',
           biosFilename: await store.resolve(),
           bootBios: biosBoot,
+          useJit: !biosBoot,
         );
       }
       expect(calls.map((call) => call.arguments['biosFilename']),
           ['B-Europe.bin', 'B-Europe.bin']);
       expect(calls.map((call) => call.arguments['bootBios']), [false, true]);
+      expect(calls.map((call) => call.arguments['useJit']), [true, false]);
       expect(calls.last.arguments['gamePath'], '');
     } finally {
       messenger.setMockMethodCallHandler(channel, null);

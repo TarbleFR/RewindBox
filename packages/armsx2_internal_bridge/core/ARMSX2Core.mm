@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // NeoStation host adapter for ARMSX2 iOS 2.7.0 (962e9eb242). No application/scene delegate,
-// URL, shortcut, VPN, interpreter fallback or detached VM worker is used.
+// URL, shortcut, VPN or detached VM worker is used. Optional interpreter mode is supported
+// when LocalDevVPN / StikJIT is unavailable.
 #define SDL_MAIN_HANDLED
 #include "ARMSX2CoreABI.h"
 #include "ARMSX2GraphicsHacks.h"
@@ -74,6 +75,7 @@ struct Runtime {
   bool stop = false;
   bool boot_requested = false;
   bool initialized = false;
+  bool force_interpreter = false;
   // SDL is process-lifetime in the embedded host. ARMSX2Core itself is never
   // dlclosed, so tearing down UIKit's SDL event subsystem between sessions can
   // race controller/render callbacks owned by the loaded core.
@@ -208,12 +210,17 @@ void initialize_settings() {
   si.SetBoolValue("PINE","Enabled",false);
   si.SetBoolValue("UI","EnableDiscordPresence",false);
   si.SetStringValue("ARMSX2iOS/JIT","ScriptProtocol","universal");
+  // Set iPSX2_FORCE_EE_INTERP BEFORE ARMSX2RepairIOSARM64JITSettings so
+  // interpreter launches never probe DarwinMisc::IsJITAvailable() (which
+  // caches s_jit_mode_detected=true on iOS when CS_DEBUGGED==0) and never
+  // overwrite the user's saved recompiler settings in PCSX2.ini.
+  DarwinMisc::iPSX2_FORCE_EE_INTERP = r.force_interpreter ? 1 : 0;
+  if (!r.force_interpreter)
+    setenv("ARMSX2_JIT_PROTOCOL","universal",1);
   ARMSX2EnsureIOSSpeedhackDefaults(&si);
   ARMSX2RepairIOSARM64JITSettings(&si,"neostation");
   ARMSX2ApplyIOSMultitapConfig("neostation");
   ARMSX2SanitizeFrameLimiterConfig("neostation");
-  DarwinMisc::iPSX2_FORCE_EE_INTERP = 0;
-  setenv("ARMSX2_JIT_PROTOCOL","universal",1);
 
   std::vector<std::string> candidates;
   if (!r.bios_name.empty()) candidates.push_back(r.bios_name);
@@ -254,15 +261,20 @@ void vm_worker() {
     try {
       initialize_settings();
       if (stopped()) throw std::runtime_error("ARMSX2 preparation cancelled.");
-      if (!DarwinMisc::IsJITAvailable()) throw std::runtime_error("ARMSX2 JIT is unavailable; interpreter fallback is disabled.");
+      if (!r.force_interpreter && !DarwinMisc::IsJITAvailable())
+        throw std::runtime_error("ARMSX2 JIT is unavailable.");
       // SysMemory installs its page-fault handlers. Restore the previous engine's
       // handlers only after every ARMSX2 CPU/GS worker has terminated.
       r.signal_snapshot=(sigaction(SIGBUS,nullptr,&r.old_bus)==0 && sigaction(SIGSEGV,nullptr,&r.old_segv)==0);
       cpu_initialized=VMManager::Internal::CPUThreadInitialize();
       if (!cpu_initialized) throw std::runtime_error("ARMSX2 CPUThreadInitialize failed.");
-      if (DarwinMisc::iPSX2_FORCE_EE_INTERP || !SysMemory::HasCodeMemory() ||
-          DarwinMisc::g_code_rw_base==0 || DarwinMisc::g_code_rw_size==0)
-        throw std::runtime_error("ARMSX2 did not allocate executable JIT memory.");
+      if (!r.force_interpreter) {
+        if (DarwinMisc::iPSX2_FORCE_EE_INTERP || !SysMemory::HasCodeMemory() ||
+            DarwinMisc::g_code_rw_base==0 || DarwinMisc::g_code_rw_size==0)
+          throw std::runtime_error("ARMSX2 did not allocate executable JIT memory.");
+      } else if (SysMemory::HasCodeMemory()) {
+        throw std::runtime_error("ARMSX2 interpreter mode unexpectedly allocated JIT code memory.");
+      }
       {
         std::unique_lock lock(r.mutex);
         r.initialized=true;
@@ -291,6 +303,16 @@ void vm_worker() {
         parameters.source_type=CDVD_SourceType::Iso;
       }
       if (vtlb_FastmemAreaUnavailable()) EmuConfig.Cpu.Recompiler.EnableFastmem=false;
+      if (r.force_interpreter || DarwinMisc::iPSX2_FORCE_EE_INTERP) {
+        // Runtime-only interpreter clamp: keep PCSX2.ini recompiler defaults
+        // intact so a later session with LocalDevVPN/StikJIT resumes in JIT.
+        EmuConfig.Cpu.Recompiler.EnableEE = false;
+        EmuConfig.Cpu.Recompiler.EnableIOP = false;
+        EmuConfig.Cpu.Recompiler.EnableVU0 = false;
+        EmuConfig.Cpu.Recompiler.EnableVU1 = false;
+        EmuConfig.Cpu.Recompiler.EnableFastmem = false;
+        EmuConfig.Speedhacks.vuThread = false;
+      }
       Error boot_error;
       if (VMManager::Initialize(parameters,&boot_error)!=VMBootResult::StartupSuccess)
         throw std::runtime_error("ARMSX2 boot failed: "+boot_error.GetDescription());
@@ -339,6 +361,7 @@ void vm_worker() {
     DarwinMisc::WaitForJITValidation();
     if (cpu_initialized) VMManager::Internal::CPUThreadShutdown();
     else SysMemory::Release(); // Allocation failure must not retain a half-arena.
+    DarwinMisc::iPSX2_FORCE_EE_INTERP = 0;
     if (r.signal_snapshot) {
       sigaction(SIGBUS,&r.old_bus,nullptr); sigaction(SIGSEGV,&r.old_segv,nullptr);
       r.signal_snapshot=false;
@@ -403,13 +426,22 @@ void release_view() {
   memset(g_touchPadState,0,sizeof(g_touchPadState));
 }
 int prepare(const NeoARMSX2Configuration* config,uint32_t timeout,char* error,size_t capacity) {
-  if (!config || config->size<sizeof(*config) || !config->transaction ||
+  const size_t min_config_size = offsetof(NeoARMSX2Configuration, jit_mode);
+  if (!config || config->size<min_config_size || !config->transaction ||
       !config->data_directory || !config->resource_directory || !config->bios_directory ||
       config->data_directory[0]!='/' || config->resource_directory[0]!='/' || config->bios_directory[0]!='/')
     return error_out("Invalid ARMSX2 configuration.",error,capacity);
+  const uint32_t requested_jit_mode =
+      (config->size >= offsetof(NeoARMSX2Configuration, jit_mode) + sizeof(config->jit_mode))
+          ? config->jit_mode
+          : NEO_ARMSX2_JIT_MODE_REQUIRED;
+  if (requested_jit_mode != NEO_ARMSX2_JIT_MODE_REQUIRED &&
+      requested_jit_mode != NEO_ARMSX2_JIT_MODE_INTERPRETER)
+    return error_out("Invalid ARMSX2 JIT mode configuration.",error,capacity);
   auto& r=runtime(); std::unique_lock lock(r.mutex);
   if(r.phase!=Phase::Empty || r.worker_owned) return error_out("ARMSX2 still owns a transaction.",error,capacity);
-  r.stop=false; r.boot_requested=false; r.failure.clear(); r.game.clear(); r.kind=0;
+  r.stop=false; r.boot_requested=false; r.force_interpreter=(requested_jit_mode==NEO_ARMSX2_JIT_MODE_INTERPRETER);
+  r.failure.clear(); r.game.clear(); r.kind=0;
   r.data=config->data_directory; r.resources=config->resource_directory;
   r.bios_directory=config->bios_directory; r.bios_name=config->bios_filename?config->bios_filename:"";
   r.transaction=config->transaction; r.event=config->event; r.context=config->context;
@@ -445,6 +477,8 @@ int request_jit_detach(char* error,size_t capacity) {
     std::lock_guard lock(r.mutex);
     if(r.phase!=Phase::Prepared || !r.initialized || r.stop)
       return error_out("ARMSX2 cannot detach JIT outside Prepared state.",error,capacity);
+    if(r.force_interpreter)
+      return 1;
   }
 #if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR && defined(__arm64__)
   if (DarwinMisc::GetJitMode() == DarwinMisc::JitMode::Legacy)
@@ -469,8 +503,13 @@ int request_jit_detach(char* error,size_t capacity) {
 }
 int validate_jit(char* error,size_t capacity) {
   auto& r=runtime(); std::lock_guard lock(r.mutex);
-  if(r.phase!=Phase::Prepared || !r.initialized || r.stop ||
-      !SysMemory::HasCodeMemory() || !DarwinMisc::g_code_rw_base || !DarwinMisc::g_code_rw_size ||
+  if(r.phase!=Phase::Prepared || !r.initialized || r.stop)
+    return error_out("ARMSX2 post-detach JIT canary failed.",error,capacity);
+  if(r.force_interpreter)
+    return SysMemory::HasCodeMemory()
+        ? error_out("ARMSX2 interpreter mode unexpectedly allocated JIT code memory.",error,capacity)
+        : 1;
+  if(!SysMemory::HasCodeMemory() || !DarwinMisc::g_code_rw_base || !DarwinMisc::g_code_rw_size ||
       DarwinMisc::iPSX2_FORCE_EE_INTERP || !DarwinMisc::ValidateJITAlive())
     return error_out("ARMSX2 post-detach JIT canary failed.",error,capacity);
   return 1;
@@ -510,7 +549,7 @@ int shutdown(uint32_t timeout,char* error,size_t capacity) {
     return error_out("ARMSX2 cleanup pending: the old worker must terminate before another launch.",error,capacity);
   lock.unlock(); if(r.worker_owned) pthread_join(r.worker,nullptr); lock.lock();
   r.worker_owned=false;
-  r.phase=Phase::Empty; r.initialized=false; r.context=nullptr; r.event=nullptr;
+  r.phase=Phase::Empty; r.initialized=false; r.force_interpreter=false; r.context=nullptr; r.event=nullptr;
   r.transaction=0; r.failure.clear(); r.stop=false; r.boot_requested=false;
   r.achievements.Clear();
   return 1;
