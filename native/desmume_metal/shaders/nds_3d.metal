@@ -2083,7 +2083,7 @@ kernel void nds3d_post_enhance(
     //    inDepth read on unoccluded/non-actor pixels).
     if ((p.shadowMode & 3u) > 0u) {
         const bool actorOnlyAo = ((p.pad0 & 1u) != 0u);
-        const half aoMask = actorOnlyAo ? smoothstep(0.08h, 0.62h, inAoMask.sample(sLin, uv).r) : 1.0h;
+        const half aoMask = actorOnlyAo ? smoothstep(0.28h, 0.72h, inAoMask.sample(sLin, uv).r) : 1.0h;
         if (aoMask > 0.004h) {
             const float2 shSize = float2(float(max(p.shWidth, 1u)), float(max(p.shHeight, 1u)));
             const int2 shMax = int2(int(max(p.shWidth, 1u)) - 1, int(max(p.shHeight, 1u)) - 1);
@@ -2337,7 +2337,7 @@ fragment half4 nds3d_post_enhance_fragment(
     //    L2 mask fast-skip skips shadow & 19.66 MiB depth reads on ~90% non-actor pixels)
     if ((p.shadowMode & 3u) > 0u) {
         const bool actorOnlyAo = ((p.pad0 & 1u) != 0u);
-        const half aoMask = actorOnlyAo ? smoothstep(0.08h, 0.62h, inAoMask.sample(sLin, uv).r) : 1.0h;
+        const half aoMask = actorOnlyAo ? smoothstep(0.28h, 0.72h, inAoMask.sample(sLin, uv).r) : 1.0h;
         if (aoMask > 0.004h) {
             const float2 shSize = float2(float(max(p.shWidth, 1u)), float(max(p.shHeight, 1u)));
             const int2 shMax = int2(int(max(p.shWidth, 1u)) - 1, int(max(p.shHeight, 1u)) - 1);
@@ -2865,7 +2865,9 @@ static inline half4 apply_nds3d_enhanced_lighting(half4 baseCol,
     // lighting and shadows strictly static while still receiving dynamic cast shadows of characters/NPCs
     // onto horizontal floors and steps; actors retain full dynamic smooth lighting and rim shading.
     const bool staticEnv = ((enh.flags & 1024u) != 0u) && !isActorFrag;
-    const half floorRecv = (highPrecShadow || staticEnv) ? smoothstep(0.32h, 0.62h, upDot) : 1.0h;
+    const half floorRecv = staticEnv
+        ? smoothstep(0.62h, 0.84h, upDot)
+        : (highPrecShadow ? smoothstep(0.32h, 0.62h, upDot) : 1.0h);
     half sunVis = 1.0h;
     if (hasKeyShade) {
         const half ndl = in.sunRim.x;
