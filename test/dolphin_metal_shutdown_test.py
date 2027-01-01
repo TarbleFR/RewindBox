@@ -593,8 +593,9 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('if (half_lib)', patch_src)
         self.assertNotIn('if (half_lib && !half_err)', patch_src)
         self.assertIn('Metal4RecordHalfTexShaderCompile', modern)
-        self.assertIn('-m4shv7', patch_src)
-        self.assertIn('Metal-BinArchive-v8-', modern)
+        self.assertIn('Metal4RecordHalfOutShaderCompile', modern)
+        self.assertIn('-m4shv8', patch_src)
+        self.assertIn('Metal-BinArchive-v9-', modern)
         self.assertIn('kMaxShards = 16', modern)
         self.assertIn('kShardBatchCount = 128', modern)
         self.assertIn('kMaxPendingAdds = 512', modern)
@@ -711,6 +712,13 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('if (!host_config.backend_sampler_lod_bias && !no_lod_bias)', patch_src)
         self.assertIn('bpmem.tex.GetUnit(m).texMode0.mipmap_filter != MipMode::None', patch_src)
         self.assertIn('MTLSamplerMipFilterNotMipmapped', patch_src)
+        # Segment 98 GPU fix #3: native half4 color(0) output for bit-exact RGB8 Metal shaders + v8/v9 epoch
+        self.assertIn('NEOSTATION_HALF_COLOR0', patch_src)
+        self.assertIn('ocol0 = float4(f16vec4(prev) * float16_t(1.0 / 255.0));', patch_src)
+        self.assertIn('auto rewrite_half_color0 = [](const std::string& src, std::string* dst) -> bool', patch_src)
+        self.assertIn('halfOut[ok=%llu fail=%llu]', modern)
+        self.assertIn('for (u32 ver = 1; ver <= 8; ++ver)', modern)
+        self.assertIn('if (ver >= 7)', modern)
 
 
 if __name__ == '__main__':
