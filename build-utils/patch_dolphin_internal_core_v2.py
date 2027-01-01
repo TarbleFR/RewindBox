@@ -3144,6 +3144,7 @@ def patch_metal_modernization(root: Path) -> None:
               '      {\n'
               '        g_vertex_manager->Flush();\n'
               '        g_vertex_manager->SetVertexShaderUidChanged();\n'
+              '        g_vertex_manager->SetPixelShaderUidChanged();\n'
               '      }\n'
               '      xf_state_manager.SetTexMatrixInfoChanged(-1);\n'
               '      break;',
@@ -3195,8 +3196,10 @@ def patch_metal_modernization(root: Path) -> None:
               '      if (((u32*)&xfmem)[address] != value)\n'
               '      {\n'
               '        g_vertex_manager->SetVertexShaderUidChanged();\n'
-              '        if (xfmem.texMtxInfo[address - XFMEM_SETTEXMTXINFO].projection !=\n'
-              '            TexMtxInfo{.hex = value}.projection)\n'
+              '        const auto& old_tmi = xfmem.texMtxInfo[address - XFMEM_SETTEXMTXINFO];\n'
+              '        const TexMtxInfo new_tmi{.hex = value};\n'
+              '        if (old_tmi.projection != new_tmi.projection ||\n'
+              '            old_tmi.texgentype != new_tmi.texgentype)\n'
               '        {\n'
               '          g_vertex_manager->SetPixelShaderUidChanged();\n'
               '        }\n'
@@ -17093,6 +17096,64 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '              "0);\\n\\n");  // tev combiner inputs\n'
         '  }',
         'declare 16-bit TEV registers in WriteFragmentBody on Metal',
+    )
+
+    patch(
+        psgen_cpp,
+        '  if (uid_data->genMode_numtexgens > 0)\n'
+        '  {\n'
+        '    for (unsigned int i = 0; i < uid_data->genMode_numtexgens; ++i)\n'
+        '    {\n'
+        '      // optional perspective divides\n'
+        '      uid_data->texMtxInfo_n_projection |= static_cast<u32>(xfmem.texMtxInfo[i].projection.Value())\n'
+        '                                           << i;\n'
+        '    }\n'
+        '  }',
+        '  if (uid_data->genMode_numtexgens > 0)\n'
+        '  {\n'
+        '    const bool dual_tex = xfmem.dualTexTrans.enabled != 0;\n'
+        '    for (unsigned int i = 0; i < uid_data->genMode_numtexgens; ++i)\n'
+        '    {\n'
+        '      // Optional perspective divides: bit i == 0 guarantees VS/UberVS wrote tex{i}.z == 1.0f\n'
+        '      // verbatim (TexGenType::Regular && TexSize::ST && !dualTexTrans.enabled).\n'
+        '      const bool needs_proj = dual_tex ||\n'
+        '                              xfmem.texMtxInfo[i].texgentype != TexGenType::Regular ||\n'
+        '                              xfmem.texMtxInfo[i].projection == TexSize::STQ;\n'
+        '      if (needs_proj)\n'
+        '        uid_data->texMtxInfo_n_projection |= 1u << i;\n'
+        '    }\n'
+        '  }',
+        'encode exact non-projective texgen guarantee (Regular + ST + !dualTexTrans) into texMtxInfo_n_projection',
+    )
+
+    patch(
+        psgen_cpp,
+        '    for (u32 i = 0; i < uid_data->genMode_numtexgens; ++i)\n'
+        '    {\n'
+        '      out.Write("\\tint2 fixpoint_uv{} = int2(", i);\n'
+        '      out.Write("(frag_input.tex{}.z == 0.0 ? frag_input.tex{}.xy : frag_input.tex{}.xy / "\n'
+        '                "frag_input.tex{}.z)",\n'
+        '                i, i, i, i);\n'
+        '      out.Write(" * float2(" I_TEXDIMS "[{}].zw * 128));\\n", i);\n'
+        '      // TODO: S24 overflows here?\n'
+        '    }',
+        '    for (u32 i = 0; i < uid_data->genMode_numtexgens; ++i)\n'
+        '    {\n'
+        '      out.Write("\\tint2 fixpoint_uv{} = int2(", i);\n'
+        '      if (use_16bit && (uid_data->texMtxInfo_n_projection & (1u << i)) == 0)\n'
+        '      {\n'
+        '        out.Write("frag_input.tex{}.xy", i);\n'
+        '      }\n'
+        '      else\n'
+        '      {\n'
+        '        out.Write("(frag_input.tex{}.z == 0.0 ? frag_input.tex{}.xy : frag_input.tex{}.xy / "\n'
+        '                  "frag_input.tex{}.z)",\n'
+        '                  i, i, i, i);\n'
+        '      }\n'
+        '      out.Write(" * float2(" I_TEXDIMS "[{}].zw * 128));\\n", i);\n'
+        '      // TODO: S24 overflows here?\n'
+        '    }',
+        'skip per-pixel tex.z SFU divide and varying z interpolation for non-projective ST regular texgens on Metal',
     )
 
     patch(

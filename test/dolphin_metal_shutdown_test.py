@@ -701,6 +701,10 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         # Segment 97 GPU fix #2: separate sub-rect (< full) vs full-EFB extent buckets in LookupOrAllocEfbSlot
         self.assertIn('(req_r < fb_w) ? 2u : 3u', patch_src)
         self.assertIn('(req_b < fb_h) ? 2u : 3u', patch_src)
+        # Segment 98 GPU fix #1: skip per-pixel tex.z divide & z varying on non-projective ST regular texgens
+        self.assertIn('old_tmi.texgentype != new_tmi.texgentype', patch_src)
+        self.assertIn('xfmem.texMtxInfo[i].texgentype != TexGenType::Regular', patch_src)
+        self.assertIn('if (use_16bit && (uid_data->texMtxInfo_n_projection & (1u << i)) == 0)', patch_src)
 
 
 if __name__ == '__main__':
