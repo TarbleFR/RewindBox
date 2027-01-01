@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 53196515985,
-  "job": 164733688573,
+  "run": 53213294949,
+  "job": 164786893996,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18425055840,
-  "name": "DesmumeMetalCore-d930c28aca8aaef817bac9a0ac5d623a433ee75f",
-  "bytes": 1851192,
-  "sha256": "2cb98da302f6167fb1bf68b061dce15f4a7c4ee8e9cd3b6cfb7e4b3ba7c4f206",
-  "expiresAt": "2027-01-15T20:43:50Z",
+  "artifact": 18430953263,
+  "name": "DesmumeMetalCore-916da08a32519fd95caf378edf8dca1772824c96",
+  "bytes": 1851229,
+  "sha256": "79c5db5dd56a898bea4b6e837e0954640add31b5d80d9c555f6110889bd9ab6c",
+  "expiresAt": "2027-01-15T23:06:15Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "bbfd2534534dee9f9217b123b4c7ae4e0fc81336cbf233bef280ebd86c2138b0",
+      "sha256": "3b6f0afb08faf5259d68fddeccf76578d0b98a4d48e05a8f61b1eed4ba9646ab",
       "bytes": 5265664
     }
   },
   "metallib": {
-    "sha256": "042195d00711a718e5db2b53ce18f1a4038bbb564d27d01d43e6da555c1fd2ff",
-    "bytes": 748687
+    "sha256": "1e2c550991d792b9c61ec88b67386e86d7fd093402e60675efff903016ad9917",
+    "bytes": 749359
   },
-  "packagedFingerprint": "7a6dcc71630b9b49382a7a89568d03daaeae80c34094cfed692f518ecf386e62",
+  "packagedFingerprint": "75fea6efa787bf06eb0c1718ffdf67d0567714b9f4fbcb7c1da86a2f2741e5e0",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 53144641929,
-    "artifact": 18403414552,
-    "packagedFingerprint": "2675047b8efb1eb0661f66643d303be49db51897fcda9f77859a0ee04e7e3293",
-    "reason": "Add Zelda DS profile (AZE/BKI) fixing steep top-down 3D floor detection (fl0->fl1), palm/pine tree and off-screen shadows, static ground-frame sun, 2048px 5-tap PCF, and harmonized Suikoden/DQM Joker lighting with actor-only MXAO"
+    "run": 53196515985,
+    "artifact": 18425055840,
+    "packagedFingerprint": "7a6dcc71630b9b49382a7a89568d03daaeae80c34094cfed692f518ecf386e62",
+    "reason": "Prevent emissiveKeep from attenuating or skipping sunShadowMap on sunlit Zelda DS green grass, dirt paths, beach sand, and actors; calibrate Zelda static island sun (~35.5 deg lower-right) and shadow strength/tint (0.78 / 0.35,0.40,0.52) for crisp character and tree shadows"
   }
 }
