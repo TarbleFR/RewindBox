@@ -1,0 +1,76 @@
+0606: repair Metal 4 batch GPU-idle wakeup for light queued batches
+
+Anti-stagnation audit of patch 0600 across Seg 117-118 (IPA 1009-1010): rec_m4_wake_on_gpu_idle() recorded idle_wake=1 then idle_wake=0 across 24,009 CBs while timeout=159 stalled dm-encode up to 4 ms whenever the GPU went idle with a light queued batch (< 256 draws). Root cause: rec_m4_wake_on_gpu_idle() and rec_thread()'s empty-queue wait gated on g_rb_m4_batch_ready (draws >= 256), even though heavy batches already flushed on RO_COMMIT_BATCH/drain while light batches slept until timeout. Wake and flush any queued batch whenever dm-encode has drained its queue (!g_rb_head) and the GPU is idle (g_rb_m4_batch_pending > 0), keeping the 256-draw coalescing threshold active inside RO_COMMIT_BATCH and after rec_exec blocks, and remove dead g_rb_m4_batch_ready. Opt-out: S2A_RB_M4_BATCH_WAKE=0.
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index 65ac813..af77c6c 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -297,7 +297,6 @@ static uint64_t g_m4_batch_fence, g_m4_batch_draws;
+ static unsigned g_m4_batch_n;
+ static _Atomic int g_rb_q4_inflight;
+ static _Atomic int g_rb_m4_dlss_inflight;
+-static _Atomic int g_rb_m4_batch_ready;
+ static _Atomic int g_rb_m4_batch_pending;
+ static _Atomic uint64_t g_rb_m4_committed_fence;
+ static _Atomic uint64_t g_rb_m4_flush_req_fence;
+@@ -312,7 +311,7 @@ static inline int rb_m4_gpu_idle_now(void) {
+ }
+ static void rec_m4_wake_on_gpu_idle(void) {
+     if (!rb_m4_batch_wake_on()) return;
+-    if (!atomic_load_explicit(&g_rb_m4_batch_ready, memory_order_seq_cst)) return;
++    if (atomic_load_explicit(&g_rb_m4_batch_pending, memory_order_seq_cst) <= 0) return;
+     if (!rb_m4_gpu_idle_now()) return;
+     pthread_mutex_lock(&g_rb_mu);
+     if (g_rb_sleeping) pthread_cond_signal(&g_rb_work);
+@@ -347,7 +346,6 @@ static void rec_m4_batch_flush(int why) {
+     g_m4_batch_fb = nil;
+     g_m4_batch_fence = 0;
+     g_m4_batch_draws = 0;
+-    atomic_store_explicit(&g_rb_m4_batch_ready, 0, memory_order_release);
+     atomic_fetch_sub_explicit(&g_rb_m4_batch_pending, (int)n, memory_order_acq_rel);
+     if (gpu_go()) {
+         MTL4CommitOptions *opt = [MTL4CommitOptions new];
+@@ -421,7 +419,6 @@ static void rec_exec(const rec_t *r) {
+             if (a[1] > g_m4_batch_fence) g_m4_batch_fence = a[1];
+             g_m4_batch_draws += a[3];
+             int ready = g_m4_batch_draws >= RB_M4_BATCH_IDLE_DRAWS;
+-            if (ready) atomic_store_explicit(&g_rb_m4_batch_ready, 1, memory_order_seq_cst);
+             uint64_t req = atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire);
+             if (mtl_gpu_halted()) rec_m4_batch_flush(1);
+             else if (req >= g_m4_batch_fence && g_m4_batch_fence) rec_m4_batch_flush(3);
+@@ -696,8 +693,10 @@ static void *rec_thread(void *arg) {
+             if (g_m4_batch_n > 0) {
+                 uint64_t req = atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire);
+                 int want_wait = req > atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_relaxed);
+-                int want_idle = !want_wait && rb_m4_batch_wake_on() &&
+-                                g_m4_batch_draws >= RB_M4_BATCH_IDLE_DRAWS && rb_m4_gpu_idle_now();
++                // RewindBox (patch 0606): once dm-encode has drained its queue (!g_rb_head) and the
++                // GPU is completely idle, flush any queued batch immediately (even < 256 draws) instead
++                // of sleeping 4 ms into timeout (Seg 118: idle_wake=0 on 24,009 CBs, timeout=159).
++                int want_idle = !want_wait && rb_m4_batch_wake_on() && rb_m4_gpu_idle_now();
+                 if (want_wait || want_idle) {
+                     g_rb_busy = 1;
+                     pthread_mutex_unlock(&g_rb_mu);
+@@ -714,8 +713,7 @@ static void *rec_thread(void *arg) {
+                 if (!g_rb_head && g_m4_batch_n > 0) {
+                     int wake_wait = atomic_load_explicit(&g_rb_m4_flush_req_fence, memory_order_acquire) >
+                                     atomic_load_explicit(&g_rb_m4_committed_fence, memory_order_relaxed);
+-                    int wake_idle = !wake_wait && rc != ETIMEDOUT && rb_m4_batch_wake_on() &&
+-                                    g_m4_batch_draws >= RB_M4_BATCH_IDLE_DRAWS && rb_m4_gpu_idle_now();
++                    int wake_idle = !wake_wait && rc != ETIMEDOUT && rb_m4_batch_wake_on() && rb_m4_gpu_idle_now();
+                     if (rc == ETIMEDOUT || wake_wait || wake_idle) {
+                         if (wake_idle) g_rb_m4_idle_wakes++;
+                         g_rb_busy = 1;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 378f636..e5ae95f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -381,7 +381,6 @@ int nvn_be_shutdown_session(void) {
+     if (g_rb_cur) { free(g_rb_cur); g_rb_cur = NULL; }
+     g_rx_cb = g_rx_enc = nil;
+     g_rec_cur_ren = g_rec_cur_cmp = nil;
+-    atomic_store_explicit(&g_rb_m4_batch_ready, 0, memory_order_relaxed);
+     pthread_mutex_unlock(&g_rb_mu);
+     // Native widening holds copied uniform buffers and per-shader core ids.
+     for (int s = 0; s < 6; s++) for (int b = 0; b < 16; b++) { free(g_wd_cbv[s][b]); g_wd_cbv[s][b] = NULL; g_wd_cbq[s][b] = 0; }
