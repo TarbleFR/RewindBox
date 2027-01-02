@@ -593,8 +593,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('if (half_lib)', patch_src)
         self.assertNotIn('if (half_lib && !half_err)', patch_src)
         self.assertIn('Metal4RecordHalfTexShaderCompile', modern)
-        self.assertIn('-m4shv9', patch_src)
-        self.assertIn('Metal-BinArchive-v10-', modern)
+        self.assertIn('-m4shv10', patch_src)
+        self.assertIn('Metal-BinArchive-v11-', modern)
         self.assertIn('metal_rcp_texdims[8]', patch_src)
         self.assertIn('metal_uv_scale[4]', patch_src)
         self.assertIn('metal_lod_bias[2]', patch_src)
@@ -715,12 +715,26 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         # Segment 97 GPU fix #2: separate sub-rect (< full) vs full-EFB extent buckets in LookupOrAllocEfbSlot
         self.assertIn('(req_r < fb_w) ? 2u : 3u', patch_src)
         self.assertIn('(req_b < fb_h) ? 2u : 3u', patch_src)
-        # Segment 99 anti-regression revert: 51580a66e PS-UID fragmentation & half4 color(0) reverted to v8 baseline
+        # Segment 99 anti-regression guard: keep 51580a66e PS-UID fragmentation permanently out (0 new PS-UID bits).
         self.assertNotIn('u32 no_lod_bias : 1;', patch_src)
-        self.assertNotIn('NEOSTATION_HALF_COLOR0', patch_src)
         self.assertNotIn('old_tmi.texgentype != new_tmi.texgentype', patch_src)
-        self.assertIn('for (u32 ver = 1; ver <= 11; ++ver)', modern)
-        self.assertIn('if (ver == 10)', modern)
+        # Segment 104 GPU v11: native half4 [[color(0)]] output & fbfetch input (0 new PS-UID bits,
+        # RGBA6/RGB565/RGB5A3 kept FP32) + TEV [0,255] u8 mask pruning across multi-stage shaders.
+        self.assertIn('for (u32 ver = 1; ver <= 12; ++ver)', modern)
+        self.assertIn('if (ver == 11)', modern)
+        self.assertIn('Metal4RecordHalfColorShaderCompile', modern)
+        self.assertIn('Metal4RecordHalfFbfetchShaderCompile', modern)
+        self.assertIn('halfCol[ok=%llu skip=%llu fail=%llu] halfFbf[ok=%llu fail=%llu]', modern)
+        self.assertIn('rewrite_half_color0', patch_src)
+        self.assertIn('rewrite_half_fbfetch_in', patch_src)
+        self.assertIn('NEOSTATION_HALF_COLOR0', patch_src)
+        self.assertIn('NEOSTATION_HALF_FBFETCH_IN', patch_src)
+        self.assertIn('ocol0 = float4(f16vec4(prev) * float16_t(1.0 / 255.0));', patch_src)
+        self.assertIn('u8* reg_c_u8_mask = nullptr, u8* reg_a_u8_mask = nullptr', patch_src)
+        self.assertIn('uid_data->dst_format != EFBCopyFormat::RGB565', patch_src)
+        self.assertIn('uid_data->dst_format != EFBCopyFormat::RGB5A3', patch_src)
+        self.assertIn('if (convtype == EFBReinterpretType::RGBA6ToRGB8)', patch_src)
+        self.assertNotIn('std::strlen(cast_fn)', patch_src)
         # Segment 99 GPU fix #1: independent FS/CS Metal 4 hazard tables (cap 256) + completed-tick pruning
         self.assertIn('static constexpr size_t kM4HazardTableCap = 256;', patch_src)
         self.assertIn('M4TexWriteFsHazard m_m4_tex_writes_fs[kM4HazardTableCap]{};', patch_src)
