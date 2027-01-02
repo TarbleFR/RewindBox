@@ -290,7 +290,7 @@ namespace
 			check(msl.entry_point == "main0", label + " entry point is main0 (" + msl.entry_point + ")");
 			check(contains(msl.msl, "vertex "), label + " MSL has a vertex function");
 			check(contains(msl.msl, "texture_buffer<uint>"), label + " streams are native texture buffers");
-			check(contains(msl.msl, "[[buffer(30)]]"), label + " push constants at buffer 30");
+			check(!contains(msl.msl, "[[buffer(30)]]"), label + " has no vertex push constants at buffer 30");
 			check(contains(msl.msl, "[[point_size]]") == points, label + " point size only for points");
 
 			const auto* persistent = find_slot(msl, "persistent_input_stream");
@@ -301,10 +301,11 @@ namespace
 			const auto* push = find_slot(msl, "push_constants_block");
 			check(persistent && persistent->texture == 0 && persistent->used, label + " persistent stream at texture 0");
 			check(volatile_stream && volatile_stream->texture == 1, label + " volatile stream at texture 1");
-			check(draw_params && draw_params->buffer == 2 && draw_params->used, label + " draw parameters at buffer 2");
+			check(draw_params && draw_params->type == mtl::glsl::input_type_uniform_buffer && draw_params->buffer == 2 && draw_params->used,
+				label + " draw parameters uniform buffer at buffer 2");
 			check(context && context->buffer == 3 && context->used, label + " vertex context at buffer 3");
 			check(constants && constants->buffer == 4 && constants->used, label + " vertex constants at buffer 4");
-			check(push && push->buffer == mtl::push_constant_buffer_slot && push->used && msl.uses_push_constants, label + " push constants used");
+			check(!push && !msl.uses_push_constants, label + " vertex stage does not use push constants");
 			check(contains(msl.msl, "[[texture(0)]]") && contains(msl.msl, "[[buffer(2)]]") && contains(msl.msl, "[[buffer(3)]]") && contains(msl.msl, "[[buffer(4)]]"),
 				label + " MSL slots match the slot table");
 
