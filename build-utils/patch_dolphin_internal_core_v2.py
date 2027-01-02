@@ -16715,8 +16715,8 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '    "int16_t(0)",    // ZERO\n'
         '};\n\n'
         'constexpr Common::EnumMap<const char*, RasColorChan::Zero> tev_ras_table16{\n'
-        '    "i16vec4(round(f16vec4(col0) * float16_t(255.0)))",\n'
-        '    "i16vec4(round(f16vec4(col1) * float16_t(255.0)))",\n'
+        '    "ras_col0",\n'
+        '    "ras_col1",\n'
         '    "ERROR13",                                        // 2\n'
         '    "ERROR14",                                        // 3\n'
         '    "ERROR15",                                        // 4\n'
@@ -16993,6 +16993,49 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '  WriteFragmentDefinitions(api_type, host_config, uid_data, out, use_metal_16bit_tev);\n'
         '  WriteEmulatedFragmentBodyHeader(api_type, host_config, uid_data, out, use_metal_16bit_tev);',
         'thread use_metal_16bit_tev into fragment definitions and emulated fragment body',
+    )
+
+    patch(
+        psgen_cpp,
+        '    // Let\'s set up attributes\n'
+        '    u32 counter = 0;\n'
+        '    out.Write("VARYING_LOCATION({}) {} in float4 colors_0;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa));\n'
+        '    out.Write("VARYING_LOCATION({}) {} in float4 colors_1;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa));',
+        '    // Let\'s set up attributes\n'
+        '    u32 counter = 0;\n'
+        '    const bool use_half_color_varyings =\n'
+        '        (api_type == APIType::Metal && !host_config.per_pixel_lighting &&\n'
+        '         !host_config.backend_geometry_shaders);\n'
+        '    const char* const color_varying_type = use_half_color_varyings ? "f16vec4" : "float4";\n'
+        '    out.Write("VARYING_LOCATION({}) {} in {} colors_0;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa), color_varying_type);\n'
+        '    out.Write("VARYING_LOCATION({}) {} in {} colors_1;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa), color_varying_type);',
+        'use f16vec4 colors_0/colors_1 fragment varyings on Metal when per-pixel lighting is off',
+    )
+
+    patch(
+        psgen_cpp,
+        '  out.Write("\\tDolphinFragmentInput frag_input;\\n");\n'
+        '  out.Write("\\tfrag_input.color_0 = colors_0;\\n");\n'
+        '  out.Write("\\tfrag_input.color_1 = colors_1;\\n");',
+        '  const bool use_half_color_varyings =\n'
+        '      (api_type == APIType::Metal && !host_config.per_pixel_lighting &&\n'
+        '       !host_config.backend_geometry_shaders);\n'
+        '  out.Write("\\tDolphinFragmentInput frag_input;\\n");\n'
+        '  if (use_half_color_varyings && !use_metal_16bit_tev)\n'
+        '  {\n'
+        '    out.Write("\\tfrag_input.color_0 = vec4(colors_0);\\n");\n'
+        '    out.Write("\\tfrag_input.color_1 = vec4(colors_1);\\n");\n'
+        '  }\n'
+        '  else\n'
+        '  {\n'
+        '    out.Write("\\tfrag_input.color_0 = colors_0;\\n");\n'
+        '    out.Write("\\tfrag_input.color_1 = colors_1;\\n");\n'
+        '  }',
+        'preserve native f16vec4 color inputs in DolphinFragmentInput on Metal 16-bit TEV',
     )
 
     patch(
@@ -18396,9 +18439,20 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '{\n'
         '  const bool per_pixel_lighting = host_config.per_pixel_lighting;\n'
         '  const bool stereo = host_config.stereo;\n'
-        '  const u32 numStages = uid_data->genMode_numtevstages + 1;\n\n'
-        '  out.Write("\\tvec4 col0 = frag_input.color_0;\\n");\n'
-        '  out.Write("\\tvec4 col1 = frag_input.color_1;\\n");\n'
+        '  const u32 numStages = uid_data->genMode_numtevstages + 1;\n'
+        '  const bool use_half_col_input =\n'
+        '      (use_16bit && api_type == APIType::Metal && !per_pixel_lighting &&\n'
+        '       !host_config.backend_geometry_shaders);\n\n'
+        '  if (use_half_col_input)\n'
+        '  {\n'
+        '    out.Write("\\tf16vec4 col0 = frag_input.color_0;\\n");\n'
+        '    out.Write("\\tf16vec4 col1 = frag_input.color_1;\\n");\n'
+        '  }\n'
+        '  else\n'
+        '  {\n'
+        '    out.Write("\\tvec4 col0 = frag_input.color_0;\\n");\n'
+        '    out.Write("\\tvec4 col1 = frag_input.color_1;\\n");\n'
+        '  }\n'
         '  out.Write("\\tint layer = frag_input.layer;\\n");\n\n'
         '  if (use_16bit)\n'
         '  {\n'
@@ -18534,6 +18588,40 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '    // Build the equation for this stage\n'
         '    WriteStage(out, uid_data, i, api_type, stereo);\n'
         '  }',
+        '  if (use_16bit)\n'
+        '  {\n'
+        '    bool reads_ras_col0 = false;\n'
+        '    bool reads_ras_col1 = false;\n'
+        '    for (u32 s = 0; s < numStages; ++s)\n'
+        '    {\n'
+        '      const auto& st = uid_data->stagehash[s];\n'
+        '      TevStageCombiner::ColorCombiner scc;\n'
+        '      TevStageCombiner::AlphaCombiner sac;\n'
+        '      scc.hex = st.cc;\n'
+        '      sac.hex = st.ac;\n'
+        '      const bool stage_reads_ras =\n'
+        '          scc.a == TevColorArg::RasAlpha || scc.a == TevColorArg::RasColor ||\n'
+        '          scc.b == TevColorArg::RasAlpha || scc.b == TevColorArg::RasColor ||\n'
+        '          scc.c == TevColorArg::RasAlpha || scc.c == TevColorArg::RasColor ||\n'
+        '          scc.d == TevColorArg::RasAlpha || scc.d == TevColorArg::RasColor ||\n'
+        '          sac.a == TevAlphaArg::RasAlpha || sac.b == TevAlphaArg::RasAlpha ||\n'
+        '          sac.c == TevAlphaArg::RasAlpha || sac.d == TevAlphaArg::RasAlpha;\n'
+        '      if (!stage_reads_ras)\n'
+        '        continue;\n'
+        '      if (st.tevorders_colorchan == RasColorChan::Color0)\n'
+        '        reads_ras_col0 = true;\n'
+        '      else if (st.tevorders_colorchan == RasColorChan::Color1)\n'
+        '        reads_ras_col1 = true;\n'
+        '    }\n'
+        '    if (reads_ras_col0)\n'
+        '      out.Write(use_half_col_input ?\n'
+        '                    "\\ti16vec4 ras_col0 = i16vec4(round(col0 * float16_t(255.0)));\\n" :\n'
+        '                    "\\ti16vec4 ras_col0 = i16vec4(round(f16vec4(col0) * float16_t(255.0)));\\n");\n'
+        '    if (reads_ras_col1)\n'
+        '      out.Write(use_half_col_input ?\n'
+        '                    "\\ti16vec4 ras_col1 = i16vec4(round(col1 * float16_t(255.0)));\\n" :\n'
+        '                    "\\ti16vec4 ras_col1 = i16vec4(round(f16vec4(col1) * float16_t(255.0)));\\n");\n'
+        '  }\n'
         '  u8 reg_c_u8_mask = 0u;\n'
         '  u8 reg_a_u8_mask = 0u;\n'
         '  for (u32 i = 0; i < numStages; i++)\n'
@@ -18541,7 +18629,23 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '    // Build the equation for this stage\n'
         '    WriteStage(out, uid_data, i, api_type, stereo, use_16bit, &reg_c_u8_mask, &reg_a_u8_mask);\n'
         '  }',
-        'pass use_16bit and u8 range masks to WriteStage',
+        'pass use_16bit and u8 range masks to WriteStage and hoist ras_col0/ras_col1 once per shader',
+    )
+
+    patch(
+        psgen_cpp,
+        '  out.Write("struct DolphinFragmentInput\\n");\n'
+        '  out.Write("{{\\n");\n'
+        '  out.Write("\\tvec4 color_0;\\n");\n'
+        '  out.Write("\\tvec4 color_1;\\n");',
+        '  const bool use_half_col_input =\n'
+        '      (use_16bit && api_type == APIType::Metal && !host_config.per_pixel_lighting &&\n'
+        '       !host_config.backend_geometry_shaders);\n'
+        '  out.Write("struct DolphinFragmentInput\\n");\n'
+        '  out.Write("{{\\n");\n'
+        '  out.Write(use_half_col_input ? "\\tf16vec4 color_0;\\n" : "\\tvec4 color_0;\\n");\n'
+        '  out.Write(use_half_col_input ? "\\tf16vec4 color_1;\\n" : "\\tvec4 color_1;\\n");',
+        'use native f16vec4 color fields in DolphinFragmentInput on Metal 16-bit TEV',
     )
 
     patch(
@@ -18603,6 +18707,157 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '  out.Write("}}\\n");\n'
         '}',
         'thread use_16bit through WriteEmulatedFragmentBodyHeader',
+    )
+
+    # Matching f16vec4 color_0/color_1 varyings in VertexShaderGen, UberShaderVertex, and
+    # UberShaderPixel so all Specialized/Uber VS+PS pairings share identical Metal stage types
+    # when per_pixel_lighting is off (halving TBDR color varying traffic & interpolation cost).
+    vsgen_cpp = root / 'Source/Core/VideoCommon/VertexShaderGen.cpp'
+    patch(
+        vsgen_cpp,
+        '    // Let\'s set up attributes\n'
+        '    u32 counter = 0;\n'
+        '    out.Write("VARYING_LOCATION({}) {} out float4 colors_0;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa));\n'
+        '    out.Write("VARYING_LOCATION({}) {} out float4 colors_1;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa));',
+        '    // Let\'s set up attributes\n'
+        '    u32 counter = 0;\n'
+        '    const bool use_half_color_varyings =\n'
+        '        (api_type == APIType::Metal && !host_config.per_pixel_lighting &&\n'
+        '         !host_config.backend_geometry_shaders);\n'
+        '    const char* const color_varying_type = use_half_color_varyings ? "f16vec4" : "float4";\n'
+        '    out.Write("VARYING_LOCATION({}) {} out {} colors_0;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa), color_varying_type);\n'
+        '    out.Write("VARYING_LOCATION({}) {} out {} colors_1;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa), color_varying_type);',
+        'use f16vec4 colors_0/colors_1 vertex output varyings on Metal in VertexShaderGen.cpp',
+    )
+    patch(
+        vsgen_cpp,
+        '    out.Write("colors_0 = o.colors_0;\\n"\n'
+        '              "colors_1 = o.colors_1;\\n");',
+        '    if (api_type == APIType::Metal && !host_config.per_pixel_lighting &&\n'
+        '        !host_config.backend_geometry_shaders)\n'
+        '    {\n'
+        '      out.Write("colors_0 = f16vec4(o.colors_0);\\n"\n'
+        '                "colors_1 = f16vec4(o.colors_1);\\n");\n'
+        '    }\n'
+        '    else\n'
+        '    {\n'
+        '      out.Write("colors_0 = o.colors_0;\\n"\n'
+        '                "colors_1 = o.colors_1;\\n");\n'
+        '    }',
+        'cast o.colors_0/o.colors_1 to f16vec4 on Metal in VertexShaderGen.cpp',
+    )
+
+    uber_vs_cpp = root / 'Source/Core/VideoCommon/UberShaderVertex.cpp'
+    patch(
+        uber_vs_cpp,
+        '    // Let\'s set up attributes\n'
+        '    u32 counter = 0;\n'
+        '    out.Write("VARYING_LOCATION({}) {} out float4 colors_0;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa));\n'
+        '    out.Write("VARYING_LOCATION({}) {} out float4 colors_1;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa));',
+        '    // Let\'s set up attributes\n'
+        '    u32 counter = 0;\n'
+        '    const bool use_half_color_varyings =\n'
+        '        (api_type == APIType::Metal && !host_config.per_pixel_lighting &&\n'
+        '         !host_config.backend_geometry_shaders);\n'
+        '    const char* const color_varying_type = use_half_color_varyings ? "f16vec4" : "float4";\n'
+        '    out.Write("VARYING_LOCATION({}) {} out {} colors_0;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa), color_varying_type);\n'
+        '    out.Write("VARYING_LOCATION({}) {} out {} colors_1;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa), color_varying_type);',
+        'use f16vec4 colors_0/colors_1 vertex output varyings on Metal in UberShaderVertex.cpp',
+    )
+    patch(
+        uber_vs_cpp,
+        '    out.Write("colors_0 = o.colors_0;\\n"\n'
+        '              "colors_1 = o.colors_1;\\n");',
+        '    if (api_type == APIType::Metal && !host_config.per_pixel_lighting &&\n'
+        '        !host_config.backend_geometry_shaders)\n'
+        '    {\n'
+        '      out.Write("colors_0 = f16vec4(o.colors_0);\\n"\n'
+        '                "colors_1 = f16vec4(o.colors_1);\\n");\n'
+        '    }\n'
+        '    else\n'
+        '    {\n'
+        '      out.Write("colors_0 = o.colors_0;\\n"\n'
+        '                "colors_1 = o.colors_1;\\n");\n'
+        '    }',
+        'cast o.colors_0/o.colors_1 to f16vec4 on Metal in UberShaderVertex.cpp',
+    )
+
+    uber_ps_cpp = root / 'Source/Core/VideoCommon/UberShaderPixel.cpp'
+    patch(
+        uber_ps_cpp,
+        '    // Let\'s set up attributes\n'
+        '    u32 counter = 0;\n'
+        '    out.Write("VARYING_LOCATION({}) {} in float4 colors_0;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa));\n'
+        '    out.Write("VARYING_LOCATION({}) {} in float4 colors_1;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa));',
+        '    // Let\'s set up attributes\n'
+        '    u32 counter = 0;\n'
+        '    const bool use_half_color_varyings =\n'
+        '        (api_type == APIType::Metal && !host_config.per_pixel_lighting &&\n'
+        '         !host_config.backend_geometry_shaders);\n'
+        '    const char* const color_varying_type = use_half_color_varyings ? "f16vec4" : "float4";\n'
+        '    out.Write("VARYING_LOCATION({}) {} in {} colors_0;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa), color_varying_type);\n'
+        '    out.Write("VARYING_LOCATION({}) {} in {} colors_1;\\n", counter++,\n'
+        '              GetInterpolationQualifier(msaa, ssaa), color_varying_type);',
+        'use f16vec4 colors_0/colors_1 fragment input varyings on Metal in UberShaderPixel.cpp',
+    )
+    patch(
+        uber_ps_cpp,
+        '  const char* color_input_prefix = "";\n'
+        '  if (per_pixel_lighting)\n'
+        '  {\n'
+        '    out.Write("  float4 lit_colors_0 = colors_0;\\n"\n'
+        '              "  float4 lit_colors_1 = colors_1;\\n"\n'
+        '              "  float3 lit_normal = normalize(Normal.xyz);\\n"\n'
+        '              "  float3 lit_pos = WorldPos.xyz;\\n");\n'
+        '    WriteVertexLighting(out, api_type, "lit_pos", "lit_normal", "colors_0", "colors_1",\n'
+        '                        "lit_colors_0", "lit_colors_1");\n'
+        '    color_input_prefix = "lit_";\n'
+        '    out.Write("  // The number of colors available to TEV is determined by numColorChans.\\n"\n'
+        '              "  // Normally this is performed in the vertex shader after lighting,\\n"\n'
+        '              "  // but with per-pixel lighting, we need to perform it here.\\n"\n'
+        '              "  // TODO: Actually implement this for ubershaders\\n"\n'
+        '              "  // if (xfmem_numColorChans == 0u)\\n"\n'
+        '              "  //   o.colors_0 = float4(0.0, 0.0, 0.0, 0.0);\\n"\n'
+        '              "  // if (xfmem_numColorChans <= 1u)\\n"\n'
+        '              "  //   o.colors_1 = float4(0.0, 0.0, 0.0, 0.0);\\n");\n'
+        '  }',
+        '  const char* color_input_prefix = "";\n'
+        '  if (per_pixel_lighting)\n'
+        '  {\n'
+        '    out.Write("  float4 lit_colors_0 = colors_0;\\n"\n'
+        '              "  float4 lit_colors_1 = colors_1;\\n"\n'
+        '              "  float3 lit_normal = normalize(Normal.xyz);\\n"\n'
+        '              "  float3 lit_pos = WorldPos.xyz;\\n");\n'
+        '    WriteVertexLighting(out, api_type, "lit_pos", "lit_normal", "colors_0", "colors_1",\n'
+        '                        "lit_colors_0", "lit_colors_1");\n'
+        '    color_input_prefix = "lit_";\n'
+        '    out.Write("  // The number of colors available to TEV is determined by numColorChans.\\n"\n'
+        '              "  // Normally this is performed in the vertex shader after lighting,\\n"\n'
+        '              "  // but with per-pixel lighting, we need to perform it here.\\n"\n'
+        '              "  // TODO: Actually implement this for ubershaders\\n"\n'
+        '              "  // if (xfmem_numColorChans == 0u)\\n"\n'
+        '              "  //   o.colors_0 = float4(0.0, 0.0, 0.0, 0.0);\\n"\n'
+        '              "  // if (xfmem_numColorChans <= 1u)\\n"\n'
+        '              "  //   o.colors_1 = float4(0.0, 0.0, 0.0, 0.0);\\n");\n'
+        '  }\n'
+        '  else if (api_type == APIType::Metal && !host_config.backend_geometry_shaders)\n'
+        '  {\n'
+        '    out.Write("  float4 lit_colors_0 = float4(colors_0);\\n"\n'
+        '              "  float4 lit_colors_1 = float4(colors_1);\\n");\n'
+        '    color_input_prefix = "lit_";\n'
+        '  }',
+        'widen f16vec4 colors_0/colors_1 to float4 inside UberShaderPixel.cpp on Metal',
     )
 
 
