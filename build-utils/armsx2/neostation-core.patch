@@ -778,6 +778,1687 @@ index e1ed8e1..ae6c518 100644
  	}
  
  	const float scale = ImGuiManager::GetGlobalScale();
+diff --git a/pcsx2/Interpreter.cpp b/pcsx2/Interpreter.cpp
+index 61ec67e..d1452aa 100644
+--- a/pcsx2/Interpreter.cpp
++++ b/pcsx2/Interpreter.cpp
+@@ -28,7 +28,7 @@ using namespace R5900;		// for OPCODE and OpcodeImpl
+ extern int vu0branch, vu1branch;
+ 
+ static int branch2 = 0;
+-static u32 cpuBlockCycles = 0;		// 3 bit fixed point version of cycle count
++u32 cpuBlockCycles = 0;		// 3 bit fixed point version of cycle count
+ 
+ // The issue model's state for the path being executed. Every instruction is
+ // charged what it adds to the path (R5900::Issue::Step) as it runs; where the
+@@ -50,7 +50,14 @@ static __fi void intIssueStep(u32 pc, u32 code)
+ static void intIssueEndPath(R5900::Issue::Exit exit)
+ {
+ 	cpuBlockCycles += R5900::Issue::EndCost(s_issue, exit) * intIssueEighths();
+-	R5900::Issue::Reset(s_issue);
++	if (s_issue.steps != 0)
++		R5900::Issue::Reset(s_issue);
++}
++
++void intFlushIssuePathIfActive()
++{
++	if (s_issue.steps != 0)
++		intIssueEndPath(R5900::Issue::Exit::None);
+ }
+ 
+ void intIssueLikelyNotTaken()
+@@ -67,7 +74,7 @@ static std::string disOut;
+ // thread, and taken on the CPU thread by intEventTest after the next branch.
+ static std::atomic<bool> intExitRequested{false};
+ static fastjmp_buf intJmpBuf;
+-static u32 intLastBranchTo;
++u32 intLastBranchTo;
+ 
+ void intEventTest();
+ [[noreturn]] static void intExitExecution();
+@@ -379,7 +386,7 @@ static void execI()
+ #endif
+ }
+ 
+-static bool execCachedI(u32 pc, u32 code, const OPCODE& opcode)
++[[maybe_unused]] static bool execCachedI(u32 pc, u32 code, const OPCODE& opcode)
+ {
+ 	// A previous instruction can redirect execution without using an opcode
+ 	// marked as a branch (for example, an exception). Stop at that boundary.
+@@ -399,6 +406,37 @@ static bool execCachedI(u32 pc, u32 code, const OPCODE& opcode)
+ 	return (opcode.flags & IS_BRANCH) == 0 && cpuRegs.pc == (pc + 4);
+ }
+ 
++void intCheckWaitLoop(u32 tar, u32 slot_next_pc)
++{
++	intUpdateCPUCycles();
++	bool can_skip = true;
++	if (tar != 0x81fc0)
++	{
++		if ((slot_next_pc - tar) < (4 * 10))
++		{
++			for (u32 i = tar; i < slot_next_pc; i += 4)
++			{
++				if (PSM(i) != 0)
++				{
++					can_skip = false;
++					break;
++				}
++			}
++		}
++		else
++			can_skip = false;
++	}
++
++	if (can_skip)
++	{
++		if (static_cast<s64>(cpuRegs.nextEventCycle - cpuRegs.cycle) > 0)
++			cpuRegs.cycle = cpuRegs.nextEventCycle;
++		else
++			cpuRegs.nextEventCycle = cpuRegs.cycle;
++		eeFastForwardKind |= IopThread::FastForward::Interpreter;
++	}
++}
++
+ static __fi void _doBranch_shared(u32 tar)
+ {
+ #ifdef ENABLE_PINE_DEBUGGER
+@@ -930,7 +968,7 @@ static void intRun()
+ 			{
+ 				if constexpr (guarded)
+ 					execI<true>();
+-				else if (!NoJITImprovements::ExecuteEEBlock(cpuRegs.pc, execCachedI))
++				else if (!NoJITImprovements::ExecuteEEBlockLoop())
+ 					execI();
+ 			}
+ 		}
+@@ -977,7 +1015,7 @@ static void intClear(u32 Addr, u32 Size)
+ }
+ 
+ static void intShutdown() {
+-	NoJITImprovements::ResetEEBlockCache();
++	NoJITImprovements::ResetEEBlockCache(true);
+ }
+ 
+ R5900cpu intCpu =
+diff --git a/pcsx2/no-jit-improvements.cpp b/pcsx2/no-jit-improvements.cpp
+index 3e74095..9137f7f 100644
+--- a/pcsx2/no-jit-improvements.cpp
++++ b/pcsx2/no-jit-improvements.cpp
+@@ -4,139 +4,1358 @@
+ #include "no-jit-improvements.h"
+ 
+ #include "Config.h"
++#include "EECycleRate.h"
++#include "Memory.h"
++#include "R5900.h"
++#include "R5900IssueModel.h"
+ #include "R5900OpcodeTables.h"
++#include "VUmicro.h"
+ #include "vtlb.h"
+ 
+-#include <array>
++#include <algorithm>
++#include <cstring>
+ #include <limits>
++#include <memory>
++
++// Hooks exported by Interpreter.cpp so the fast block loop stays in exact sync
++// with the interpreter's cycle accumulator, wait-loop detector, and event test.
++extern u32 cpuBlockCycles;
++extern u32 intLastBranchTo;
++extern void intFlushIssuePathIfActive();
++extern void intCheckWaitLoop(u32 tar, u32 slot_next_pc);
++extern void intEventTest();
+ 
+ namespace NoJITImprovements
+ {
++	u32 g_ee_tlb_gen = 1;
++
+ 	namespace
+ 	{
+-		// Short fixed blocks avoid runtime allocation on the EE execution path.
+-		// Branch delay slots remain on the original interpreter path because the
+-		// branch handlers execute them directly.
+-		static constexpr u32 BLOCK_INSTRUCTION_CAPACITY = 16;
+-		static constexpr u32 BLOCK_CACHE_SIZE = 4096;
++		static constexpr u32 MAX_BLOCK_OPS = 64;
++		static constexpr u32 BLOCK_CACHE_SIZE = 32768; // Direct-mapped (power of 2)
++		static constexpr u32 ARENA_OP_CAPACITY = 262144;
+ 		static constexpr u32 INVALID_PC = std::numeric_limits<u32>::max();
++		static constexpr u32 FPU_FLAG_C = 0x00800000u;
++
++		enum FastOpKind : u8
++		{
++			OP_FALLBACK = 0,
++			OP_NOP,
++
++			// Immediate ALU (dst = rt != 0)
++			OP_ADDIU,
++			OP_DADDIU,
++			OP_ANDI,
++			OP_ORI,
++			OP_XORI,
++			OP_SLTI,
++			OP_SLTIU,
++			OP_LUI,
++
++			// Register ALU (dst = rd != 0)
++			OP_ADDU,
++			OP_DADDU,
++			OP_SUBU,
++			OP_DSUBU,
++			OP_AND,
++			OP_OR,
++			OP_XOR,
++			OP_NOR,
++			OP_SLT,
++			OP_SLTU,
++			OP_MOVZ,
++			OP_MOVN,
++
++			// Constant & variable shifts (dst = rd != 0)
++			OP_SLL,
++			OP_SRL,
++			OP_SRA,
++			OP_SLLV,
++			OP_SRLV,
++			OP_SRAV,
++			OP_DSLL,
++			OP_DSRL,
++			OP_DSRA,
++			OP_DSLL32,
++			OP_DSRL32,
++			OP_DSRA32,
++			OP_DSLLV,
++			OP_DSRLV,
++			OP_DSRAV,
+ 
+-		struct alignas(64) EEBlock
++			// HI/LO & multiply
++			OP_MFHI,
++			OP_MFLO,
++			OP_MTHI,
++			OP_MTLO,
++			OP_MULT,
++			OP_MULTU,
++
++			// Direct-RAM loads & stores (fall back on handler/unaligned)
++			OP_LB,
++			OP_LBU,
++			OP_LH,
++			OP_LHU,
++			OP_LW,
++			OP_LWU,
++			OP_LD,
++			OP_LQ,
++			OP_LWC1,
++			OP_LQC2,
++			OP_SB,
++			OP_SH,
++			OP_SW,
++			OP_SD,
++			OP_SQ,
++			OP_SWC1,
++			OP_SQC2,
++		};
++
++		enum BranchKind : u8
++		{
++			BR_NONE = 0,
++			BR_J,
++			BR_JAL,
++			BR_JR,
++			BR_JALR,
++			BR_BEQ,
++			BR_BNE,
++			BR_BGEZ,
++			BR_BGEZAL,
++			BR_BGTZ,
++			BR_BLEZ,
++			BR_BLTZ,
++			BR_BLTZAL,
++			BR_BEQL,
++			BR_BNEL,
++			BR_BGEZL,
++			BR_BGEZALL,
++			BR_BGTZL,
++			BR_BLEZL,
++			BR_BLTZL,
++			BR_BLTZALL,
++			BR_BC1F,
++			BR_BC1T,
++			BR_BC1FL,
++			BR_BC1TL,
++		};
++
++		enum BlockFlags : u8
++		{
++			BLOCK_IMMUTABLE = 1u << 0,      // Resides in ROM/ROM1/ROM2 (skip RAM word compare)
++			BLOCK_SLOT_CAN_TRAP = 1u << 1,  // Fused delay slot is load/store/fallback (needs cpuRegs.branch=1)
++			BLOCK_UNTKN_EVENT = 1u << 2,    // Untaken non-likely branch tests events before delay slot (BEQ/BNE)
++			BLOCK_CHECK_CONFIG = 1u << 3,   // Block contains COP0 op that may toggle CHECK_CACHE
++		};
++
++		struct FastOp
++		{
++			u8 kind = OP_FALLBACK;
++			u8 rs = 0;
++			u8 rt = 0;
++			u8 rd = 0;
++			s32 imm = 0;
++			const R5900::OPCODE* fallback = nullptr;
++		};
++		static_assert(sizeof(FastOp) == 16);
++
++		struct EEBlock
+ 		{
+ 			u32 start_pc = INVALID_PC;
+-			u8 instruction_count = 0;
+-			std::array<u32, BLOCK_INSTRUCTION_CAPACITY> code{};
+-			std::array<const R5900::OPCODE*, BLOCK_INSTRUCTION_CAPACITY> opcodes{};
++			u32 tlb_gen = 0;
++			const u32* host_ptr = nullptr;
++			u32 ops_offset = 0;
++			u32 branch_target = 0;
++			u16 op_count = 0;
++			u16 cyc_to_branch = 0;
++			u16 cyc_taken = 0;
++			u16 cyc_not_taken = 0;
++			u16 cyc_likely_nt = 0;
++			u16 cyc_linear = 0;
++			u8 branch_kind = BR_NONE;
++			u8 br_rs = 0;
++			u8 br_rt = 0;
++			u8 flags = 0;
+ 		};
+ 
+-		static std::array<EEBlock, BLOCK_CACHE_SIZE> s_ee_blocks;
++		// Dynamically allocated on first interpreter execution and released on VM shutdown
++		// so JIT sessions pay zero memory overhead.
++		static std::unique_ptr<EEBlock[]> s_blocks;
++		static std::unique_ptr<FastOp[]> s_ops_arena;
++		static std::unique_ptr<u32[]> s_words_arena;
++		static std::unique_ptr<u8[]> s_step_cyc_arena;
++		static u32 s_arena_used = 0;
+ 
+ 		static __fi u32 GetCacheIndex(u32 pc)
+ 		{
+-			const u32 instruction_address = pc >> 2;
+-			return (instruction_address ^ (instruction_address >> 11) ^ (instruction_address >> 19)) &
+-				   (BLOCK_CACHE_SIZE - 1);
++			const u32 word_addr = pc >> 2;
++			return (word_addr ^ (word_addr >> 15) ^ (word_addr >> 23)) & (BLOCK_CACHE_SIZE - 1);
++		}
++
++		static bool IsCacheEnabled()
++		{
++#if defined(PCSX2_DEVBUILD) || defined(PCSX2_RECOMPILER_TESTS)
++			// Debug stepping and the interpreter oracle require the original
++			// one-instruction fetch path.
++			return false;
++#else
++			// EE cache emulation can intentionally expose instruction bytes
++			// which differ from RAM, so direct RAM decoding cannot be used
++			// while that compatibility option is active.
++			return !CHECK_EEREC && !CHECK_CACHE;
++#endif
++		}
++
++		static bool EnsureAllocated()
++		{
++			if (s_blocks) [[likely]]
++				return true;
++
++			s_blocks = std::make_unique<EEBlock[]>(BLOCK_CACHE_SIZE);
++			s_ops_arena = std::make_unique<FastOp[]>(ARENA_OP_CAPACITY);
++			s_words_arena = std::make_unique<u32[]>(ARENA_OP_CAPACITY);
++			s_step_cyc_arena = std::make_unique<u8[]>(ARENA_OP_CAPACITY);
++			s_arena_used = 0;
++			return true;
++		}
++
++		static void ClearBlockHeaders()
++		{
++			if (!s_blocks)
++				return;
++			for (u32 i = 0; i < BLOCK_CACHE_SIZE; ++i)
++			{
++				s_blocks[i].start_pc = INVALID_PC;
++				s_blocks[i].op_count = 0;
++			}
++			s_arena_used = 0;
+ 		}
+ 
+-		static bool IsBlockCurrent(const EEBlock& block)
++		static __fi bool IsImmutableHostPtr(uptr host_addr)
+ 		{
+-			if (block.instruction_count == 0)
++			if (!eeMem)
+ 				return false;
++			const uptr rom_start = reinterpret_cast<uptr>(eeMem->ROM);
++			const uptr rom_size = Ps2MemSize::Rom + Ps2MemSize::Rom1 + Ps2MemSize::Rom2;
++			return (host_addr - rom_start) < rom_size;
++		}
+ 
+-			const u32 byte_count = static_cast<u32>(block.instruction_count) * sizeof(u32);
+-			return vtlb_memSafeCmpBytes(block.start_pc, block.code.data(), byte_count) == 0;
++		static __fi bool WordsMatch(const u32* host_words, const u32* cached_words, u32 count)
++		{
++			u32 i = 0;
++			for (; i + 2 <= count; i += 2)
++			{
++				u64 a, b;
++				std::memcpy(&a, host_words + i, sizeof(a));
++				std::memcpy(&b, cached_words + i, sizeof(b));
++				if (a != b) [[unlikely]]
++					return false;
++			}
++			if (i < count && host_words[i] != cached_words[i]) [[unlikely]]
++				return false;
++			return true;
++		}
++
++		static bool TryClassifyFusedBranch(u32 pc, u32 code, BranchKind& out_kind, u8& out_rs, u8& out_rt, u32& out_target, u8& out_flags)
++		{
++			const u32 op = code >> 26;
++			const u32 rs = (code >> 21) & 31u;
++			const u32 rt = (code >> 16) & 31u;
++			const u32 rd = (code >> 11) & 31u;
++			const u32 fn = code & 63u;
++			const u32 br_target = (pc + 4u) + static_cast<u32>(static_cast<s32>(static_cast<s16>(code & 0xFFFFu)) << 2);
++			const u32 jmp_target = ((pc + 4u) & 0xF0000000u) | ((code & 0x03FFFFFFu) << 2);
++
++			out_rs = static_cast<u8>(rs);
++			out_rt = static_cast<u8>(rt);
++			out_target = br_target;
++			out_flags = 0;
++
++			switch (op)
++			{
++				case 0x00: // SPECIAL: JR, JALR
++					if (fn == 0x08)
++					{
++						out_kind = BR_JR;
++						out_target = 0;
++						return true;
++					}
++					if (fn == 0x09)
++					{
++						out_kind = BR_JALR;
++						out_rt = static_cast<u8>(rd);
++						out_target = 0;
++						return true;
++					}
++					return false;
++
++				case 0x01: // REGIMM
++					switch (rt)
++					{
++						case 0x00: out_kind = BR_BLTZ; return true;
++						case 0x01: out_kind = BR_BGEZ; return true;
++						case 0x02: out_kind = BR_BLTZL; return true;
++						case 0x03: out_kind = BR_BGEZL; return true;
++						case 0x10: out_kind = BR_BLTZAL; return true;
++						case 0x11: out_kind = BR_BGEZAL; return true;
++						case 0x12: out_kind = BR_BLTZALL; return true;
++						case 0x13: out_kind = BR_BGEZALL; return true;
++						default: return false;
++					}
++
++				case 0x02: out_kind = BR_J; out_target = jmp_target; return true;
++				case 0x03: out_kind = BR_JAL; out_target = jmp_target; return true;
++				case 0x04: out_kind = BR_BEQ; out_flags = BLOCK_UNTKN_EVENT; return true;
++				case 0x05: out_kind = BR_BNE; out_flags = BLOCK_UNTKN_EVENT; return true;
++				case 0x06: out_kind = BR_BLEZ; return true;
++				case 0x07: out_kind = BR_BGTZ; return true;
++				case 0x14: out_kind = BR_BEQL; return true;
++				case 0x15: out_kind = BR_BNEL; return true;
++				case 0x16: out_kind = BR_BLEZL; return true;
++				case 0x17: out_kind = BR_BGTZL; return true;
++
++				case 0x11: // COP1: BC1F/T/FL/TL
++					if (rs == 8u && rt <= 3u)
++					{
++						static constexpr BranchKind kBc1[4] = {BR_BC1F, BR_BC1T, BR_BC1FL, BR_BC1TL};
++						out_kind = kBc1[rt];
++						return true;
++					}
++					return false;
++
++				default:
++					return false;
++			}
++		}
++
++		static FastOp DecodeFastOp(u32 code, const R5900::OPCODE& opcode)
++		{
++			FastOp f;
++			f.fallback = &opcode;
++
++			if (code == 0)
++			{
++				f.kind = OP_NOP;
++				return f;
++			}
++
++			const u32 op = code >> 26;
++			const u8 rs = static_cast<u8>((code >> 21) & 31u);
++			const u8 rt = static_cast<u8>((code >> 16) & 31u);
++			const u8 rd = static_cast<u8>((code >> 11) & 31u);
++			const u8 sa = static_cast<u8>((code >> 6) & 31u);
++			const u32 fn = code & 63u;
++			const s32 simm = static_cast<s32>(static_cast<s16>(code & 0xFFFFu));
++			const s32 uimm = static_cast<s32>(code & 0xFFFFu);
++
++			f.rs = rs;
++			f.rt = rt;
++			f.rd = rd;
++			f.imm = simm;
++
++			switch (op)
++			{
++				case 0x00: // SPECIAL
++					switch (fn)
++					{
++						case 0x00: f.kind = rd ? OP_SLL : OP_NOP; f.rs = sa; return f;
++						case 0x02: f.kind = rd ? OP_SRL : OP_NOP; f.rs = sa; return f;
++						case 0x03: f.kind = rd ? OP_SRA : OP_NOP; f.rs = sa; return f;
++						case 0x04: f.kind = rd ? OP_SLLV : OP_NOP; return f;
++						case 0x06: f.kind = rd ? OP_SRLV : OP_NOP; return f;
++						case 0x07: f.kind = rd ? OP_SRAV : OP_NOP; return f;
++						case 0x0A: f.kind = rd ? OP_MOVZ : OP_NOP; return f;
++						case 0x0B: f.kind = rd ? OP_MOVN : OP_NOP; return f;
++						case 0x10: f.kind = rd ? OP_MFHI : OP_NOP; return f;
++						case 0x11: f.kind = OP_MTHI; return f;
++						case 0x12: f.kind = rd ? OP_MFLO : OP_NOP; return f;
++						case 0x13: f.kind = OP_MTLO; return f;
++						case 0x14: f.kind = rd ? OP_DSLLV : OP_NOP; return f;
++						case 0x16: f.kind = rd ? OP_DSRLV : OP_NOP; return f;
++						case 0x17: f.kind = rd ? OP_DSRAV : OP_NOP; return f;
++						case 0x18: f.kind = OP_MULT; return f;
++						case 0x19: f.kind = OP_MULTU; return f;
++						case 0x21: f.kind = rd ? OP_ADDU : OP_NOP; return f;
++						case 0x23: f.kind = rd ? OP_SUBU : OP_NOP; return f;
++						case 0x24: f.kind = rd ? OP_AND : OP_NOP; return f;
++						case 0x25: f.kind = rd ? OP_OR : OP_NOP; return f;
++						case 0x26: f.kind = rd ? OP_XOR : OP_NOP; return f;
++						case 0x27: f.kind = rd ? OP_NOR : OP_NOP; return f;
++						case 0x2A: f.kind = rd ? OP_SLT : OP_NOP; return f;
++						case 0x2B: f.kind = rd ? OP_SLTU : OP_NOP; return f;
++						case 0x2D: f.kind = rd ? OP_DADDU : OP_NOP; return f;
++						case 0x2F: f.kind = rd ? OP_DSUBU : OP_NOP; return f;
++						case 0x38: f.kind = rd ? OP_DSLL : OP_NOP; f.rs = sa; return f;
++						case 0x3A: f.kind = rd ? OP_DSRL : OP_NOP; f.rs = sa; return f;
++						case 0x3B: f.kind = rd ? OP_DSRA : OP_NOP; f.rs = sa; return f;
++						case 0x3C: f.kind = rd ? OP_DSLL32 : OP_NOP; f.rs = sa; return f;
++						case 0x3E: f.kind = rd ? OP_DSRL32 : OP_NOP; f.rs = sa; return f;
++						case 0x3F: f.kind = rd ? OP_DSRA32 : OP_NOP; f.rs = sa; return f;
++						default: return f;
++					}
++
++				case 0x09: f.kind = rt ? OP_ADDIU : OP_NOP; return f;
++				case 0x0A: f.kind = rt ? OP_SLTI : OP_NOP; return f;
++				case 0x0B: f.kind = rt ? OP_SLTIU : OP_NOP; return f;
++				case 0x0C: f.kind = rt ? OP_ANDI : OP_NOP; f.imm = uimm; return f;
++				case 0x0D: f.kind = rt ? OP_ORI : OP_NOP; f.imm = uimm; return f;
++				case 0x0E: f.kind = rt ? OP_XORI : OP_NOP; f.imm = uimm; return f;
++				case 0x0F: f.kind = rt ? OP_LUI : OP_NOP; f.imm = static_cast<s32>(code << 16); return f;
++				case 0x19: f.kind = rt ? OP_DADDIU : OP_NOP; return f;
++
++				case 0x1E: f.kind = OP_LQ; return f;
++				case 0x1F: f.kind = OP_SQ; return f;
++				case 0x20: f.kind = OP_LB; return f;
++				case 0x21: f.kind = OP_LH; return f;
++				case 0x23: f.kind = OP_LW; return f;
++				case 0x24: f.kind = OP_LBU; return f;
++				case 0x25: f.kind = OP_LHU; return f;
++				case 0x27: f.kind = OP_LWU; return f;
++				case 0x28: f.kind = OP_SB; return f;
++				case 0x29: f.kind = OP_SH; return f;
++				case 0x2B: f.kind = OP_SW; return f;
++				case 0x31: f.kind = OP_LWC1; return f;
++				case 0x36: f.kind = OP_LQC2; return f;
++				case 0x37: f.kind = OP_LD; return f;
++				case 0x39: f.kind = OP_SWC1; return f;
++				case 0x3E: f.kind = OP_SQC2; return f;
++				case 0x3F: f.kind = OP_SD; return f;
++
++				default: return f;
++			}
++		}
++
++		static __fi bool OpCanTrapOrFallback(u8 kind)
++		{
++			return kind == OP_FALLBACK || kind >= OP_LB;
+ 		}
+ 
+ 		static bool BuildBlock(EEBlock& block, u32 pc)
+ 		{
++			if ((pc & 3u) != 0) [[unlikely]]
++				return false;
++
++			const auto vmv = vtlb_private::vtlbdata.vmap[pc >> vtlb_private::VTLB_PAGE_BITS];
++			if (vmv.isHandler(pc)) [[unlikely]]
++				return false;
++
++			if (s_arena_used + MAX_BLOCK_OPS > ARENA_OP_CAPACITY) [[unlikely]]
++				ClearBlockHeaders();
++
+ 			block.start_pc = INVALID_PC;
+-			block.instruction_count = 0;
++			block.op_count = 0;
++			block.branch_kind = BR_NONE;
++			block.flags = 0;
+ 
+-			u32 instruction_pc = pc;
+-			for (u32 i = 0; i < BLOCK_INSTRUCTION_CAPACITY; i++, instruction_pc += sizeof(u32))
++			const uptr host_addr = vmv.assumePtr(pc);
++			const u32* const host_ptr = reinterpret_cast<const u32*>(host_addr);
++			const u32 words_in_page = (vtlb_private::VTLB_PAGE_SIZE - (pc & vtlb_private::VTLB_PAGE_MASK)) >> 2;
++			const u32 max_ops = std::min(MAX_BLOCK_OPS, words_in_page);
++			if (max_ops == 0)
++				return false;
++
++			if (IsImmutableHostPtr(host_addr))
++				block.flags |= BLOCK_IMMUTABLE;
++
++			const u32 base_offset = s_arena_used;
++			FastOp* const ops = s_ops_arena.get() + base_offset;
++			u32* const words = s_words_arena.get() + base_offset;
++			u8* const step_cycs = s_step_cyc_arena.get() + base_offset;
++
++			R5900::Issue::State st;
++			R5900::Issue::Reset(st);
++			u32 cyc = 0;
++			u32 count = 0;
++
++			while (count < max_ops)
+ 			{
+-				bool valid = false;
+-				const u32 code = vtlb_ramRead<mem32_t>(instruction_pc, &valid);
+-				if (!valid)
++				const u32 cur_pc = pc + (count * 4u);
++				const u32 code = host_ptr[count];
++				const R5900::OPCODE& opcode = R5900::GetInstruction(code);
++
++				if ((opcode.flags & IS_BRANCH) != 0 || R5900::Issue::IsBranch(code))
++				{
++					BranchKind bk = BR_NONE;
++					u8 br_rs = 0, br_rt = 0, br_flags = 0;
++					u32 br_target = 0;
++
++					// Fuse branch + delay slot when both fit on this 4 KiB page and the delay slot
++					// is an ordinary non-branch, non-COP0, non-path-ending instruction.
++					if (count + 2u <= max_ops &&
++						TryClassifyFusedBranch(cur_pc, code, bk, br_rs, br_rt, br_target, br_flags))
++					{
++						const u32 slot_pc = cur_pc + 4u;
++						const u32 slot_code = host_ptr[count + 1u];
++						const R5900::OPCODE& slot_opcode = R5900::GetInstruction(slot_code);
++						const bool slot_safe =
++							(slot_opcode.flags & IS_BRANCH) == 0 &&
++							!R5900::Issue::IsBranch(slot_code) &&
++							!R5900::Issue::EndsPath(slot_code) &&
++							(slot_code >> 26) != 0x10u;
++
++						if (slot_safe)
++						{
++							words[count] = code;
++							ops[count] = FastOp{OP_FALLBACK, 0, 0, 0, 0, &opcode};
++							const u32 br_step = R5900::Issue::Step(st, cur_pc, code);
++							step_cycs[count] = static_cast<u8>(std::min<u32>(br_step, 255u));
++							cyc += br_step;
++							block.cyc_to_branch = static_cast<u16>(cyc);
++							block.cyc_likely_nt = static_cast<u16>(
++								cyc + R5900::Issue::EndCost(st, R5900::Issue::Exit::LikelyNotTaken));
++
++							words[count + 1u] = slot_code;
++							ops[count + 1u] = DecodeFastOp(slot_code, slot_opcode);
++							const u32 slot_step = R5900::Issue::Step(st, slot_pc, slot_code);
++							step_cycs[count + 1u] = static_cast<u8>(std::min<u32>(slot_step, 255u));
++							cyc += slot_step;
++
++							block.cyc_taken = static_cast<u16>(
++								cyc + R5900::Issue::EndCost(st, R5900::Issue::TakenExit(st)));
++							block.cyc_not_taken = static_cast<u16>(
++								cyc + R5900::Issue::EndCost(st, R5900::Issue::ExitFor(st, cur_pc + 8u)));
++							block.branch_kind = bk;
++							block.br_rs = br_rs;
++							block.br_rt = br_rt;
++							block.branch_target = br_target;
++							block.flags |= br_flags;
++							if (OpCanTrapOrFallback(ops[count + 1u].kind))
++								block.flags |= BLOCK_SLOT_CAN_TRAP;
++
++							count += 2u;
++							break;
++						}
++					}
++
++					// Unfused branch (page-end 0xFFC, BC0/BC2, or branch-in-delay-slot):
++					// emit as final fallback instruction of a linear block.
++					words[count] = code;
++					ops[count] = FastOp{OP_FALLBACK, 0, 0, 0, 0, &opcode};
++					const u32 s = R5900::Issue::Step(st, cur_pc, code);
++					step_cycs[count] = static_cast<u8>(std::min<u32>(s, 255u));
++					cyc += s;
++					if ((code >> 26) == 0x10u)
++						block.flags |= BLOCK_CHECK_CONFIG;
++					count++;
+ 					break;
++				}
+ 
+-				const R5900::OPCODE& opcode = R5900::GetInstruction(code);
+-				block.code[i] = code;
+-				block.opcodes[i] = &opcode;
+-				block.instruction_count++;
++				words[count] = code;
++				ops[count] = DecodeFastOp(code, opcode);
++				const u32 s = R5900::Issue::Step(st, cur_pc, code);
++				step_cycs[count] = static_cast<u8>(std::min<u32>(s, 255u));
++				cyc += s;
++				count++;
+ 
+-				// A store can modify a later instruction in the current block.
+-				// COP0 operations can alter address translation. End immediately
+-				// after either so the next block validates the new memory view.
+-				const bool changes_memory_view =
+-					(opcode.flags & (IS_BRANCH | IS_STORE)) != 0 || (code >> 26) == 0x10;
+-				if (changes_memory_view || instruction_pc > (INVALID_PC - sizeof(u32)))
++				// End block immediately on COP0 (TLB/Config/Status changes) or path-ending ops
++				// (SYSCALL, BREAK, ERET, EI, traps).
++				if ((code >> 26) == 0x10u)
++				{
++					block.flags |= BLOCK_CHECK_CONFIG;
++					break;
++				}
++				if (R5900::Issue::EndsPath(code))
+ 					break;
+ 			}
+ 
+-			if (block.instruction_count == 0)
++			if (count == 0)
+ 				return false;
+ 
+-			// Publish the key last so a partially rebuilt slot is never treated
+-			// as a valid hit if execution is interrupted by a VM exit.
++			if (block.branch_kind == BR_NONE)
++				block.cyc_linear = static_cast<u16>(cyc + R5900::Issue::EndCost(st, R5900::Issue::Exit::None));
++
++			s_arena_used = base_offset + count;
++			block.ops_offset = base_offset;
++			block.host_ptr = host_ptr;
++			block.tlb_gen = g_ee_tlb_gen;
++			block.op_count = static_cast<u16>(count);
++			// Publish key last so interrupted rebuilds never hit.
+ 			block.start_pc = pc;
+ 			return true;
+ 		}
+ 
+-		static bool IsCacheEnabled()
++		static __fi void FlushBlockCyclesInline(s8 eff_rate)
+ 		{
+-#if defined(PCSX2_DEVBUILD) || defined(PCSX2_RECOMPILER_TESTS)
+-			// Debug stepping and the interpreter oracle require the original
+-			// one-instruction fetch path.
+-			return false;
+-#else
+-			// EE cache emulation can intentionally expose instruction bytes
+-			// which differ from RAM, so side-effect-free RAM validation cannot
+-			// be used while that compatibility option is active.
+-			return !CHECK_EEREC && !CHECK_CACHE;
+-#endif
++			if (eff_rate == 0) [[likely]]
++			{
++				const u32 sc = cpuBlockCycles >> 3;
++				cpuRegs.cycle += (sc < 1u) ? 1u : sc;
++				cpuBlockCycles &= 0x7u;
++			}
++			else
++			{
++				intUpdateCPUCycles();
++			}
+ 		}
+-	}
++
++		// Executes a single decoded FastOp.
++		// Returns true to continue the block, false to break out immediately after this op
++		// (e.g. intra-block SMC store, MMIO handler access, or PC redirect).
++		static __fi bool ExecSingleOp(
++			const FastOp& op, u32 cur_pc, u32 raw_word, u32 idx,
++			const u8* step_cycs, u32& charged_idx, u32& charged_cyc, u32 eighths,
++			uptr smc_guard_base, uptr smc_guard_span, bool& hit_fallback_or_stop)
++		{
++			GPR_reg* const gpr = cpuRegs.GPR.r;
++
++			switch (op.kind)
++			{
++				case OP_NOP:
++					return true;
++
++				case OP_ADDIU:
++					gpr[op.rt].UD[0] = static_cast<u64>(static_cast<s64>(static_cast<s32>(gpr[op.rs].UL[0] + static_cast<u32>(op.imm))));
++					return true;
++				case OP_DADDIU:
++					gpr[op.rt].UD[0] = gpr[op.rs].UD[0] + static_cast<u64>(static_cast<s64>(op.imm));
++					return true;
++				case OP_ANDI:
++					gpr[op.rt].UD[0] = gpr[op.rs].UD[0] & static_cast<u64>(static_cast<u32>(op.imm));
++					return true;
++				case OP_ORI:
++					gpr[op.rt].UD[0] = gpr[op.rs].UD[0] | static_cast<u64>(static_cast<u32>(op.imm));
++					return true;
++				case OP_XORI:
++					gpr[op.rt].UD[0] = gpr[op.rs].UD[0] ^ static_cast<u64>(static_cast<u32>(op.imm));
++					return true;
++				case OP_SLTI:
++					gpr[op.rt].UD[0] = (gpr[op.rs].SD[0] < static_cast<s64>(op.imm)) ? 1u : 0u;
++					return true;
++				case OP_SLTIU:
++					gpr[op.rt].UD[0] = (gpr[op.rs].UD[0] < static_cast<u64>(static_cast<s64>(op.imm))) ? 1u : 0u;
++					return true;
++				case OP_LUI:
++					gpr[op.rt].UD[0] = static_cast<u64>(static_cast<s64>(op.imm));
++					return true;
++
++				case OP_ADDU:
++					gpr[op.rd].UD[0] = static_cast<u64>(static_cast<s64>(static_cast<s32>(gpr[op.rs].UL[0] + gpr[op.rt].UL[0])));
++					return true;
++				case OP_DADDU:
++					gpr[op.rd].UD[0] = gpr[op.rs].UD[0] + gpr[op.rt].UD[0];
++					return true;
++				case OP_SUBU:
++					gpr[op.rd].UD[0] = static_cast<u64>(static_cast<s64>(static_cast<s32>(gpr[op.rs].UL[0] - gpr[op.rt].UL[0])));
++					return true;
++				case OP_DSUBU:
++					gpr[op.rd].UD[0] = gpr[op.rs].UD[0] - gpr[op.rt].UD[0];
++					return true;
++				case OP_AND:
++					gpr[op.rd].UD[0] = gpr[op.rs].UD[0] & gpr[op.rt].UD[0];
++					return true;
++				case OP_OR:
++					gpr[op.rd].UD[0] = gpr[op.rs].UD[0] | gpr[op.rt].UD[0];
++					return true;
++				case OP_XOR:
++					gpr[op.rd].UD[0] = gpr[op.rs].UD[0] ^ gpr[op.rt].UD[0];
++					return true;
++				case OP_NOR:
++					gpr[op.rd].UD[0] = ~(gpr[op.rs].UD[0] | gpr[op.rt].UD[0]);
++					return true;
++				case OP_SLT:
++					gpr[op.rd].UD[0] = (gpr[op.rs].SD[0] < gpr[op.rt].SD[0]) ? 1u : 0u;
++					return true;
++				case OP_SLTU:
++					gpr[op.rd].UD[0] = (gpr[op.rs].UD[0] < gpr[op.rt].UD[0]) ? 1u : 0u;
++					return true;
++				case OP_MOVZ:
++					if (gpr[op.rt].UD[0] == 0)
++						gpr[op.rd].UD[0] = gpr[op.rs].UD[0];
++					return true;
++				case OP_MOVN:
++					if (gpr[op.rt].UD[0] != 0)
++						gpr[op.rd].UD[0] = gpr[op.rs].UD[0];
++					return true;
++
++				case OP_SLL:
++					gpr[op.rd].SD[0] = static_cast<s32>(gpr[op.rt].UL[0] << op.rs);
++					return true;
++				case OP_SRL:
++					gpr[op.rd].SD[0] = static_cast<s32>(gpr[op.rt].UL[0] >> op.rs);
++					return true;
++				case OP_SRA:
++					gpr[op.rd].SD[0] = static_cast<s32>(gpr[op.rt].SL[0] >> op.rs);
++					return true;
++				case OP_SLLV:
++					gpr[op.rd].SD[0] = static_cast<s32>(gpr[op.rt].UL[0] << (gpr[op.rs].UL[0] & 0x1Fu));
++					return true;
++				case OP_SRLV:
++					gpr[op.rd].SD[0] = static_cast<s32>(gpr[op.rt].UL[0] >> (gpr[op.rs].UL[0] & 0x1Fu));
++					return true;
++				case OP_SRAV:
++					gpr[op.rd].SD[0] = static_cast<s32>(gpr[op.rt].SL[0] >> (gpr[op.rs].UL[0] & 0x1Fu));
++					return true;
++				case OP_DSLL:
++					gpr[op.rd].UD[0] = gpr[op.rt].UD[0] << op.rs;
++					return true;
++				case OP_DSRL:
++					gpr[op.rd].UD[0] = gpr[op.rt].UD[0] >> op.rs;
++					return true;
++				case OP_DSRA:
++					gpr[op.rd].SD[0] = gpr[op.rt].SD[0] >> op.rs;
++					return true;
++				case OP_DSLL32:
++					gpr[op.rd].UD[0] = gpr[op.rt].UD[0] << (op.rs + 32u);
++					return true;
++				case OP_DSRL32:
++					gpr[op.rd].UD[0] = gpr[op.rt].UD[0] >> (op.rs + 32u);
++					return true;
++				case OP_DSRA32:
++					gpr[op.rd].SD[0] = gpr[op.rt].SD[0] >> (op.rs + 32u);
++					return true;
++				case OP_DSLLV:
++					gpr[op.rd].UD[0] = gpr[op.rt].UD[0] << (gpr[op.rs].UL[0] & 0x3Fu);
++					return true;
++				case OP_DSRLV:
++					gpr[op.rd].UD[0] = gpr[op.rt].UD[0] >> (gpr[op.rs].UL[0] & 0x3Fu);
++					return true;
++				case OP_DSRAV:
++					gpr[op.rd].SD[0] = gpr[op.rt].SD[0] >> (gpr[op.rs].UL[0] & 0x3Fu);
++					return true;
++
++				case OP_MFHI:
++					gpr[op.rd].UD[0] = cpuRegs.HI.UD[0];
++					return true;
++				case OP_MFLO:
++					gpr[op.rd].UD[0] = cpuRegs.LO.UD[0];
++					return true;
++				case OP_MTHI:
++					cpuRegs.HI.UD[0] = gpr[op.rs].UD[0];
++					return true;
++				case OP_MTLO:
++					cpuRegs.LO.UD[0] = gpr[op.rs].UD[0];
++					return true;
++				case OP_MULT:
++				{
++					const s64 res = static_cast<s64>(gpr[op.rs].SL[0]) * gpr[op.rt].SL[0];
++					cpuRegs.LO.SD[0] = static_cast<s32>(res & 0xFFFFFFFF);
++					cpuRegs.HI.SD[0] = static_cast<s32>(res >> 32);
++					if (op.rd)
++						gpr[op.rd].UD[0] = cpuRegs.LO.UD[0];
++					return true;
++				}
++				case OP_MULTU:
++				{
++					const u64 res = static_cast<u64>(gpr[op.rs].UL[0]) * gpr[op.rt].UL[0];
++					cpuRegs.LO.SD[0] = static_cast<s32>(res & 0xFFFFFFFF);
++					cpuRegs.HI.SD[0] = static_cast<s32>(res >> 32);
++					if (op.rd)
++						gpr[op.rd].UD[0] = cpuRegs.LO.UD[0];
++					return true;
++				}
++
++				case OP_LB:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if (!vmv.isHandler(addr)) [[likely]]
++					{
++						const s8 v = *reinterpret_cast<const s8*>(vmv.assumePtr(addr));
++						if (op.rt)
++							gpr[op.rt].SD[0] = v;
++						return true;
++					}
++					break;
++				}
++				case OP_LBU:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if (!vmv.isHandler(addr)) [[likely]]
++					{
++						const u8 v = *reinterpret_cast<const u8*>(vmv.assumePtr(addr));
++						if (op.rt)
++							gpr[op.rt].UD[0] = v;
++						return true;
++					}
++					break;
++				}
++				case OP_LH:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if ((addr & 1u) == 0 && !vmv.isHandler(addr)) [[likely]]
++					{
++						s16 v;
++						std::memcpy(&v, reinterpret_cast<const void*>(vmv.assumePtr(addr)), sizeof(v));
++						if (op.rt)
++							gpr[op.rt].SD[0] = v;
++						return true;
++					}
++					break;
++				}
++				case OP_LHU:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if ((addr & 1u) == 0 && !vmv.isHandler(addr)) [[likely]]
++					{
++						u16 v;
++						std::memcpy(&v, reinterpret_cast<const void*>(vmv.assumePtr(addr)), sizeof(v));
++						if (op.rt)
++							gpr[op.rt].UD[0] = v;
++						return true;
++					}
++					break;
++				}
++				case OP_LW:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if ((addr & 3u) == 0 && !vmv.isHandler(addr)) [[likely]]
++					{
++						s32 v;
++						std::memcpy(&v, reinterpret_cast<const void*>(vmv.assumePtr(addr)), sizeof(v));
++						if (op.rt)
++							gpr[op.rt].SD[0] = v;
++						return true;
++					}
++					break;
++				}
++				case OP_LWU:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if ((addr & 3u) == 0 && !vmv.isHandler(addr)) [[likely]]
++					{
++						u32 v;
++						std::memcpy(&v, reinterpret_cast<const void*>(vmv.assumePtr(addr)), sizeof(v));
++						if (op.rt)
++							gpr[op.rt].UD[0] = v;
++						return true;
++					}
++					break;
++				}
++				case OP_LD:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if ((addr & 7u) == 0 && !vmv.isHandler(addr)) [[likely]]
++					{
++						u64 v;
++						std::memcpy(&v, reinterpret_cast<const void*>(vmv.assumePtr(addr)), sizeof(v));
++						if (op.rt)
++							gpr[op.rt].UD[0] = v;
++						return true;
++					}
++					break;
++				}
++				case OP_LQ:
++				{
++					const u32 addr = (gpr[op.rs].UL[0] + static_cast<u32>(op.imm)) & ~0xFu;
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if (!vmv.isHandler(addr)) [[likely]]
++					{
++						if (op.rt)
++							std::memcpy(&gpr[op.rt].UQ, reinterpret_cast<const void*>(vmv.assumePtr(addr)), 16);
++						return true;
++					}
++					break;
++				}
++				case OP_LWC1:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if ((addr & 3u) == 0 && !vmv.isHandler(addr)) [[likely]]
++					{
++						u32 v;
++						std::memcpy(&v, reinterpret_cast<const void*>(vmv.assumePtr(addr)), sizeof(v));
++						fpuRegs.fpr[op.rt].SetWord(v);
++						return true;
++					}
++					break;
++				}
++				case OP_LQC2:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if ((addr & 0xFu) == 0 && !(VU0.VI[REG_VPU_STAT].UL & 1u) && !vmv.isHandler(addr)) [[likely]]
++					{
++						if (op.rt)
++							std::memcpy(&VU0.VF[op.rt].UQ, reinterpret_cast<const void*>(vmv.assumePtr(addr)), 16);
++						return true;
++					}
++					break;
++				}
++
++				case OP_SB:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if (!vmv.isHandler(addr)) [[likely]]
++					{
++						const uptr dst = vmv.assumePtr(addr);
++						*reinterpret_cast<u8*>(dst) = gpr[op.rt].UC[0];
++						if ((dst - smc_guard_base) < smc_guard_span) [[unlikely]]
++						{
++							hit_fallback_or_stop = true;
++							return false;
++						}
++						return true;
++					}
++					break;
++				}
++				case OP_SH:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if ((addr & 1u) == 0 && !vmv.isHandler(addr)) [[likely]]
++					{
++						const uptr dst = vmv.assumePtr(addr);
++						const u16 v = gpr[op.rt].US[0];
++						std::memcpy(reinterpret_cast<void*>(dst), &v, sizeof(v));
++						if ((dst - smc_guard_base) < smc_guard_span) [[unlikely]]
++						{
++							hit_fallback_or_stop = true;
++							return false;
++						}
++						return true;
++					}
++					break;
++				}
++				case OP_SW:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if ((addr & 3u) == 0 && !vmv.isHandler(addr)) [[likely]]
++					{
++						const uptr dst = vmv.assumePtr(addr);
++						const u32 v = gpr[op.rt].UL[0];
++						std::memcpy(reinterpret_cast<void*>(dst), &v, sizeof(v));
++						if ((dst - smc_guard_base) < smc_guard_span) [[unlikely]]
++						{
++							hit_fallback_or_stop = true;
++							return false;
++						}
++						return true;
++					}
++					break;
++				}
++				case OP_SD:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if ((addr & 7u) == 0 && !vmv.isHandler(addr)) [[likely]]
++					{
++						const uptr dst = vmv.assumePtr(addr);
++						const u64 v = gpr[op.rt].UD[0];
++						std::memcpy(reinterpret_cast<void*>(dst), &v, sizeof(v));
++						if ((dst - smc_guard_base) < smc_guard_span) [[unlikely]]
++						{
++							hit_fallback_or_stop = true;
++							return false;
++						}
++						return true;
++					}
++					break;
++				}
++				case OP_SQ:
++				{
++					const u32 addr = (gpr[op.rs].UL[0] + static_cast<u32>(op.imm)) & ~0xFu;
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if (!vmv.isHandler(addr)) [[likely]]
++					{
++						const uptr dst = vmv.assumePtr(addr);
++						std::memcpy(reinterpret_cast<void*>(dst), &gpr[op.rt].UQ, 16);
++						if ((dst - smc_guard_base) < smc_guard_span) [[unlikely]]
++						{
++							hit_fallback_or_stop = true;
++							return false;
++						}
++						return true;
++					}
++					break;
++				}
++				case OP_SWC1:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if ((addr & 3u) == 0 && !vmv.isHandler(addr)) [[likely]]
++					{
++						const uptr dst = vmv.assumePtr(addr);
++						const u32 v = fpuRegs.fpr[op.rt].Word();
++						std::memcpy(reinterpret_cast<void*>(dst), &v, sizeof(v));
++						if ((dst - smc_guard_base) < smc_guard_span) [[unlikely]]
++						{
++							hit_fallback_or_stop = true;
++							return false;
++						}
++						return true;
++					}
++					break;
++				}
++				case OP_SQC2:
++				{
++					const u32 addr = gpr[op.rs].UL[0] + static_cast<u32>(op.imm);
++					const auto vmv = vtlb_private::vtlbdata.vmap[addr >> vtlb_private::VTLB_PAGE_BITS];
++					if ((addr & 0xFu) == 0 && !(VU0.VI[REG_VPU_STAT].UL & 1u) && !vmv.isHandler(addr)) [[likely]]
++					{
++						const uptr dst = vmv.assumePtr(addr);
++						std::memcpy(reinterpret_cast<void*>(dst), &VU0.VF[op.rt].UQ, 16);
++						if ((dst - smc_guard_base) < smc_guard_span) [[unlikely]]
++						{
++							hit_fallback_or_stop = true;
++							return false;
++						}
++						return true;
++					}
++					break;
++				}
++
++				case OP_FALLBACK:
++				default:
++					break;
++			}
++
++			// Fallback path (un-inlined instruction, MMIO handler, or unaligned access).
++			// Charge prefix cycles up through this instruction so MMIO/COP0/exceptions see
++			// exact block cycle progression.
++			u32 delta = 0;
++			while (charged_idx <= idx)
++				delta += step_cycs[charged_idx++];
++			charged_cyc += delta;
++			cpuBlockCycles += delta * eighths;
++
++			const u32 next_pc = cur_pc + 4u;
++			cpuRegs.pc = next_pc;
++			cpuRegs.code = raw_word;
++			op.fallback->interpret();
++
++			// Break out of the block if PC redirected, if this was an MMIO/handler memory access
++			// (which may trigger DMA into RAM or intEventTest/Reset), or if it was a branch/store/COP0.
++			if (cpuRegs.pc != next_pc || op.kind >= OP_LB ||
++				(op.fallback->flags & (IS_BRANCH | IS_STORE)) != 0 ||
++				(raw_word >> 26) == 0x10u) [[unlikely]]
++			{
++				hit_fallback_or_stop = true;
++				return false;
++			}
++			return true;
++		}
++	} // namespace
+ 
+ 	bool ExecuteEEBlock(u32 pc, ExecuteInstruction execute_instruction)
+ 	{
+ 		if (!execute_instruction || !IsCacheEnabled())
+ 			return false;
++		if (!EnsureAllocated())
++			return false;
+ 
+-		EEBlock& block = s_ee_blocks[GetCacheIndex(pc)];
+-		if (block.start_pc != pc || !IsBlockCurrent(block))
++		EEBlock& block = s_blocks[GetCacheIndex(pc)];
++		if (block.start_pc != pc || block.tlb_gen != g_ee_tlb_gen ||
++			((block.flags & BLOCK_IMMUTABLE) == 0 &&
++				!WordsMatch(block.host_ptr, s_words_arena.get() + block.ops_offset, block.op_count)))
+ 		{
+ 			if (!BuildBlock(block, pc))
+ 				return false;
+ 		}
+ 
+-		for (u32 i = 0; i < block.instruction_count; i++)
++		const FastOp* const ops = s_ops_arena.get() + block.ops_offset;
++		const u32* const words = s_words_arena.get() + block.ops_offset;
++		for (u32 i = 0; i < block.op_count; ++i)
+ 		{
+-			if (!execute_instruction(pc + (i * sizeof(u32)), block.code[i], *block.opcodes[i]))
++			if (!execute_instruction(pc + (i * 4u), words[i], *ops[i].fallback))
+ 				break;
+ 		}
+-
+ 		return true;
+ 	}
+ 
+-	void ResetEEBlockCache()
++	bool ExecuteEEBlockLoop()
+ 	{
+-		for (EEBlock& block : s_ee_blocks)
++		if (!IsCacheEnabled() || !EnsureAllocated())
++			return false;
++
++		intFlushIssuePathIfActive();
++		s8 eff_rate = EECycleRate::GetEffective();
++
++		for (;;)
+ 		{
+-			block.start_pc = INVALID_PC;
+-			block.instruction_count = 0;
++			const u32 pc = cpuRegs.pc;
++			EEBlock& block = s_blocks[GetCacheIndex(pc)];
++			if (block.start_pc != pc || block.tlb_gen != g_ee_tlb_gen ||
++				((block.flags & BLOCK_IMMUTABLE) == 0 &&
++					!WordsMatch(block.host_ptr, s_words_arena.get() + block.ops_offset, block.op_count))) [[unlikely]]
++			{
++				if (!BuildBlock(block, pc)) [[unlikely]]
++					return false;
++			}
++
++			const u32 op_count = block.op_count;
++			const u32 ops_offset = block.ops_offset;
++			const FastOp* const ops = s_ops_arena.get() + ops_offset;
++			const u32* const words = s_words_arena.get() + ops_offset;
++			const u8* const step_cycs = s_step_cyc_arena.get() + ops_offset;
++			const u8 bkind = block.branch_kind;
++			const u8 bflags = block.flags;
++			const u32 body_count = (bkind != BR_NONE) ? (op_count - 2u) : op_count;
++			const u32 eighths = 8u * (2u - ((cpuRegs.CP0.n.Config >> 18) & 0x1u));
++
++			// Guard range [host_start - 16, host_start + byte_len) catches any store up to 16 bytes
++			// that overlaps this block's own instructions in RAM.
++			const uptr host_start = reinterpret_cast<uptr>(block.host_ptr);
++			const uptr smc_guard_base = host_start - 16u;
++			const uptr smc_guard_span = (static_cast<uptr>(op_count) * 4u) + 16u;
++
++			u32 charged_idx = 0;
++			u32 charged_cyc = 0;
++			bool stopped_early = false;
++
++			for (u32 i = 0; i < body_count; ++i)
++			{
++				if (!ExecSingleOp(ops[i], pc + (i * 4u), words[i], i, step_cycs,
++						charged_idx, charged_cyc, eighths, smc_guard_base, smc_guard_span, stopped_early)) [[unlikely]]
++				{
++					// Ensure cpuRegs.pc and cycles reflect completion of op i when stopping on SMC.
++					if (charged_idx <= i)
++					{
++						u32 delta = 0;
++						while (charged_idx <= i)
++							delta += step_cycs[charged_idx++];
++						charged_cyc += delta;
++						cpuBlockCycles += delta * eighths;
++						cpuRegs.pc = pc + ((i + 1u) * 4u);
++					}
++					break;
++				}
++			}
++
++			if (stopped_early) [[unlikely]]
++			{
++				FlushBlockCyclesInline(eff_rate);
++				if ((bflags & BLOCK_CHECK_CONFIG) != 0 && !IsCacheEnabled())
++					return false;
++				if (static_cast<s64>(cpuRegs.cycle - cpuRegs.nextEventCycle) >= 0) [[unlikely]]
++				{
++					intEventTest();
++					eff_rate = EECycleRate::GetEffective();
++					if (!IsCacheEnabled())
++						return false;
++				}
++				continue;
++			}
++
++			if (bkind == BR_NONE)
++			{
++				const u32 rem = (block.cyc_linear > charged_cyc) ? (block.cyc_linear - charged_cyc) : 0u;
++				cpuBlockCycles += rem * eighths;
++				FlushBlockCyclesInline(eff_rate);
++				cpuRegs.pc = pc + (op_count * 4u);
++				if ((bflags & BLOCK_CHECK_CONFIG) != 0 && !IsCacheEnabled())
++					return false;
++				if (static_cast<s64>(cpuRegs.cycle - cpuRegs.nextEventCycle) >= 0) [[unlikely]]
++				{
++					intEventTest();
++					eff_rate = EECycleRate::GetEffective();
++					if (!IsCacheEnabled())
++						return false;
++				}
++				continue;
++			}
++
++			// Evaluate fused branch condition & target BEFORE executing the delay slot.
++			const u32 br_idx = body_count;
++			const u32 slot_idx = body_count + 1u;
++			const u32 branch_pc = pc + (br_idx * 4u);
++			const u32 slot_pc = branch_pc + 4u;
++			const u32 fallthrough_pc = branch_pc + 8u;
++			GPR_reg* const gpr = cpuRegs.GPR.r;
++
++			bool taken = false;
++			bool likely = false;
++			u32 target = block.branch_target;
++
++			switch (bkind)
++			{
++				case BR_J:
++					taken = true;
++					break;
++				case BR_JAL:
++					if (EmuConfig.Gamefixes.GoemonTlbHack && target == 0x3563b8u) [[unlikely]]
++						GoemonUnloadTlb(gpr[4].UL[0]);
++					gpr[31].UD[0] = fallthrough_pc;
++					taken = true;
++					break;
++				case BR_JR:
++					target = gpr[block.br_rs].UL[0];
++					if (EmuConfig.Gamefixes.GoemonTlbHack && (target == 0x33ad48u || target == 0x35060cu)) [[unlikely]]
++						GoemonPreloadTlb();
++					taken = true;
++					break;
++				case BR_JALR:
++					target = gpr[block.br_rs].UL[0];
++					if (block.br_rt)
++						gpr[block.br_rt].UD[0] = fallthrough_pc;
++					taken = true;
++					break;
++
++				case BR_BEQ:  taken = (gpr[block.br_rs].SD[0] == gpr[block.br_rt].SD[0]); break;
++				case BR_BNE:  taken = (gpr[block.br_rs].SD[0] != gpr[block.br_rt].SD[0]); break;
++				case BR_BGEZ: taken = (gpr[block.br_rs].SD[0] >= 0); break;
++				case BR_BGTZ: taken = (gpr[block.br_rs].SD[0] > 0); break;
++				case BR_BLEZ: taken = (gpr[block.br_rs].SD[0] <= 0); break;
++				case BR_BLTZ: taken = (gpr[block.br_rs].SD[0] < 0); break;
++				case BR_BGEZAL:
++					gpr[31].UD[0] = fallthrough_pc;
++					taken = (gpr[block.br_rs].SD[0] >= 0);
++					break;
++				case BR_BLTZAL:
++					gpr[31].UD[0] = fallthrough_pc;
++					taken = (gpr[block.br_rs].SD[0] < 0);
++					break;
++
++				case BR_BEQL:  likely = true; taken = (gpr[block.br_rs].SD[0] == gpr[block.br_rt].SD[0]); break;
++				case BR_BNEL:  likely = true; taken = (gpr[block.br_rs].SD[0] != gpr[block.br_rt].SD[0]); break;
++				case BR_BGEZL: likely = true; taken = (gpr[block.br_rs].SD[0] >= 0); break;
++				case BR_BGTZL: likely = true; taken = (gpr[block.br_rs].SD[0] > 0); break;
++				case BR_BLEZL: likely = true; taken = (gpr[block.br_rs].SD[0] <= 0); break;
++				case BR_BLTZL: likely = true; taken = (gpr[block.br_rs].SD[0] < 0); break;
++				case BR_BGEZALL:
++					likely = true;
++					gpr[31].UD[0] = fallthrough_pc;
++					taken = (gpr[block.br_rs].SD[0] >= 0);
++					break;
++				case BR_BLTZALL:
++					likely = true;
++					gpr[31].UD[0] = fallthrough_pc;
++					taken = (gpr[block.br_rs].SD[0] < 0);
++					break;
++
++				case BR_BC1F:  taken = ((fpuRegs.fprc[31] & FPU_FLAG_C) == 0); break;
++				case BR_BC1T:  taken = ((fpuRegs.fprc[31] & FPU_FLAG_C) != 0); break;
++				case BR_BC1FL: likely = true; taken = ((fpuRegs.fprc[31] & FPU_FLAG_C) == 0); break;
++				case BR_BC1TL: likely = true; taken = ((fpuRegs.fprc[31] & FPU_FLAG_C) != 0); break;
++				default:
++					break;
++			}
++
++			if (taken)
++			{
++				const bool slot_can_trap = (bflags & BLOCK_SLOT_CAN_TRAP) != 0;
++				if (slot_can_trap)
++				{
++					cpuRegs.branch = 1;
++					cpuRegs.pc = fallthrough_pc;
++				}
++
++				bool slot_stopped = false;
++				ExecSingleOp(ops[slot_idx], slot_pc, words[slot_idx], slot_idx, step_cycs,
++					charged_idx, charged_cyc, eighths, smc_guard_base, smc_guard_span, slot_stopped);
++
++				if (slot_can_trap && cpuRegs.branch == 0) [[unlikely]]
++				{
++					// Exception inside the delay slot already vectored cpuRegs.pc and cleared branch.
++					FlushBlockCyclesInline(eff_rate);
++					continue;
++				}
++
++				const u32 rem = (block.cyc_taken > charged_cyc) ? (block.cyc_taken - charged_cyc) : 0u;
++				cpuBlockCycles += rem * eighths;
++				FlushBlockCyclesInline(eff_rate);
++
++				if (target == intLastBranchTo && EmuConfig.Speedhacks.WaitLoop) [[unlikely]]
++					intCheckWaitLoop(target, fallthrough_pc);
++
++				intLastBranchTo = target;
++				cpuRegs.pc = target;
++				cpuRegs.branch = 0;
++
++				if (static_cast<s64>(cpuRegs.cycle - cpuRegs.nextEventCycle) >= 0) [[unlikely]]
++				{
++					intEventTest();
++					eff_rate = EECycleRate::GetEffective();
++					if (!IsCacheEnabled())
++						return false;
++				}
++			}
++			else if (likely)
++			{
++				// Branch-likely not taken: annul delay slot, charge LikelyNotTaken cost.
++				const u32 rem = (block.cyc_likely_nt > charged_cyc) ? (block.cyc_likely_nt - charged_cyc) : 0u;
++				cpuBlockCycles += rem * eighths;
++				FlushBlockCyclesInline(eff_rate);
++				cpuRegs.pc = fallthrough_pc;
++
++				if (static_cast<s64>(cpuRegs.cycle - cpuRegs.nextEventCycle) >= 0) [[unlikely]]
++				{
++					intEventTest();
++					eff_rate = EECycleRate::GetEffective();
++					if (!IsCacheEnabled())
++						return false;
++				}
++			}
++			else
++			{
++				// Ordinary conditional branch not taken: if an event is already due on BEQ/BNE,
++				// service it before the delay slot so an interrupt vectors with EPC = slot_pc,
++				// then re-enter the loop cleanly at cpuRegs.pc (whether vectored or slot_pc).
++				if ((bflags & BLOCK_UNTKN_EVENT) != 0 &&
++					static_cast<s64>(cpuRegs.cycle - cpuRegs.nextEventCycle) >= 0) [[unlikely]]
++				{
++					const u32 rem_br = (block.cyc_to_branch > charged_cyc) ? (block.cyc_to_branch - charged_cyc) : 0u;
++					cpuBlockCycles += rem_br * eighths;
++					FlushBlockCyclesInline(eff_rate);
++					cpuRegs.pc = slot_pc;
++					intEventTest();
++					eff_rate = EECycleRate::GetEffective();
++					if (!IsCacheEnabled())
++						return false;
++					continue;
++				}
++
++				const bool slot_can_trap = (bflags & BLOCK_SLOT_CAN_TRAP) != 0;
++				if (slot_can_trap)
++					cpuRegs.pc = fallthrough_pc;
++
++				bool slot_stopped = false;
++				ExecSingleOp(ops[slot_idx], slot_pc, words[slot_idx], slot_idx, step_cycs,
++					charged_idx, charged_cyc, eighths, smc_guard_base, smc_guard_span, slot_stopped);
++
++				if (slot_can_trap && cpuRegs.pc != fallthrough_pc) [[unlikely]]
++				{
++					FlushBlockCyclesInline(eff_rate);
++					continue;
++				}
++
++				const u32 rem = (block.cyc_not_taken > charged_cyc) ? (block.cyc_not_taken - charged_cyc) : 0u;
++				cpuBlockCycles += rem * eighths;
++				FlushBlockCyclesInline(eff_rate);
++				cpuRegs.pc = fallthrough_pc;
++
++				if (static_cast<s64>(cpuRegs.cycle - cpuRegs.nextEventCycle) >= 0) [[unlikely]]
++				{
++					intEventTest();
++					eff_rate = EECycleRate::GetEffective();
++					if (!IsCacheEnabled())
++						return false;
++				}
++			}
+ 		}
+ 	}
+ 
++	void ResetEEBlockCache(bool release_memory)
++	{
++		if (release_memory)
++		{
++			s_blocks.reset();
++			s_ops_arena.reset();
++			s_words_arena.reset();
++			s_step_cyc_arena.reset();
++			s_arena_used = 0;
++			return;
++		}
++
++		ClearBlockHeaders();
++	}
++
+ 	void InvalidateEEBlockCache(u32 address, u32 size_in_words)
+ 	{
+-		if (size_in_words == 0)
++		if (size_in_words == 0 || !s_blocks)
+ 			return;
+ 
+ 		// Large clears are cheaper to handle as a complete cache reset.
+-		if (size_in_words >= BLOCK_CACHE_SIZE)
++		if (size_in_words >= 512)
+ 		{
+-			ResetEEBlockCache();
++			ClearBlockHeaders();
+ 			return;
+ 		}
+ 
+@@ -144,29 +1363,25 @@ namespace NoJITImprovements
+ 		const u64 clear_end = clear_start + (static_cast<u64>(size_in_words) * sizeof(u32));
+ 		if (clear_end > (static_cast<u64>(std::numeric_limits<u32>::max()) + 1))
+ 		{
+-			ResetEEBlockCache();
++			ClearBlockHeaders();
+ 			return;
+ 		}
+ 
+-		// A cached block can begin up to fifteen instructions before the
+-		// cleared range. Probe only those possible direct-mapped slots instead
+-		// of scanning the complete cache.
+-		const u64 lookbehind = (BLOCK_INSTRUCTION_CAPACITY - 1) * sizeof(u32);
++		const u64 lookbehind = (MAX_BLOCK_OPS - 1u) * sizeof(u32);
+ 		const u64 candidate_start = (clear_start > lookbehind) ? (clear_start - lookbehind) : 0;
+ 		for (u64 candidate_pc = candidate_start & ~static_cast<u64>(3);
+ 			 candidate_pc < clear_end; candidate_pc += sizeof(u32))
+ 		{
+-			EEBlock& block = s_ee_blocks[GetCacheIndex(static_cast<u32>(candidate_pc))];
+-			if (block.instruction_count == 0)
++			EEBlock& block = s_blocks[GetCacheIndex(static_cast<u32>(candidate_pc))];
++			if (block.op_count == 0)
+ 				continue;
+ 
+ 			const u64 block_start = block.start_pc;
+-			const u64 block_end =
+-				block_start + (static_cast<u64>(block.instruction_count) * sizeof(u32));
++			const u64 block_end = block_start + (static_cast<u64>(block.op_count) * sizeof(u32));
+ 			if (clear_start < block_end && block_start < clear_end)
+ 			{
+ 				block.start_pc = INVALID_PC;
+-				block.instruction_count = 0;
++				block.op_count = 0;
+ 			}
+ 		}
+ 	}
+diff --git a/pcsx2/no-jit-improvements.h b/pcsx2/no-jit-improvements.h
+index de231a8..d866cac 100644
+--- a/pcsx2/no-jit-improvements.h
++++ b/pcsx2/no-jit-improvements.h
+@@ -14,15 +14,35 @@ namespace NoJITImprovements
+ {
+ 	using ExecuteInstruction = bool (*)(u32 pc, u32 code, const R5900::OPCODE& opcode);
+ 
++	// Monotonic generation bumped whenever VTLB virtual or physical mappings change.
++	extern u32 g_ee_tlb_gen;
++
+ 	// Executes a validated block of predecoded EE interpreter instructions.
+ 	// Returns false when the current address cannot be cached safely.
+ 	bool ExecuteEEBlock(u32 pc, ExecuteInstruction execute_instruction);
+ 
+-	// Drops all cached blocks without releasing the fixed cache allocation.
+-	void ResetEEBlockCache();
++	// Tight block-execution loop for the unguarded production EE interpreter.
++	// Runs until the current PC cannot be cached (returning false so the caller
++	// executes one fallback instruction) or until intExitExecution / intCancelInstruction
++	// unwinds via fastjmp.
++	bool ExecuteEEBlockLoop();
++
++	// Drops all cached blocks. When release_memory is true (VM shutdown), also
++	// frees the dynamically allocated cache buffers.
++	void ResetEEBlockCache(bool release_memory = false);
+ 
+ 	// Invalidates blocks overlapping an EE word range. Cached bytes are also
+ 	// validated before every reuse, so this is an eager optimization rather
+ 	// than the sole self-modifying-code correctness mechanism.
+ 	void InvalidateEEBlockCache(u32 address, u32 size_in_words);
++
++	// Called by VTLB mapping mutators whenever virtual/physical page pointers change.
++	static __fi void NotifyVTLBChanged()
++	{
++		if (++g_ee_tlb_gen == 0) [[unlikely]]
++		{
++			ResetEEBlockCache(false);
++			g_ee_tlb_gen = 1;
++		}
++	}
+ }
+diff --git a/pcsx2/vtlb.cpp b/pcsx2/vtlb.cpp
+index 90f8cd6..b424466 100644
+--- a/pcsx2/vtlb.cpp
++++ b/pcsx2/vtlb.cpp
+@@ -24,6 +24,7 @@
+ #include "IopMem.h"
+ #include "Host.h"
+ #include "VMManager.h"
++#include "no-jit-improvements.h"
+ 
+ #if defined(__APPLE__)
+ #include <TargetConditionals.h>
+@@ -924,6 +925,7 @@ void vtlb_MapHandler(vtlbHandler handler, u32 start, u32 size)
+ 		vtlbdata.pmap[start >> VTLB_PAGE_BITS] = VTLBPhysical::fromHandler(handler);
+ 		start += VTLB_PAGE_SIZE;
+ 	}
++	NoJITImprovements::NotifyVTLBChanged();
+ }
+ 
+ void vtlb_MapBlock(void* base, u32 start, u32 size, u32 blocksize)
+@@ -954,6 +956,7 @@ void vtlb_MapBlock(void* base, u32 start, u32 size, u32 blocksize)
+ 			loopsz -= VTLB_PAGE_SIZE;
+ 		}
+ 	}
++	NoJITImprovements::NotifyVTLBChanged();
+ }
+ 
+ void vtlb_Mirror(u32 new_region, u32 start, u32 size)
+@@ -973,6 +976,7 @@ void vtlb_Mirror(u32 new_region, u32 start, u32 size)
+ 		start += VTLB_PAGE_SIZE;
+ 		new_region += VTLB_PAGE_SIZE;
+ 	}
++	NoJITImprovements::NotifyVTLBChanged();
+ }
+ 
+ __fi void* vtlb_GetPhyPtr(u32 paddr)
+@@ -1388,6 +1392,7 @@ void vtlb_VMap(u32 vaddr, u32 paddr, u32 size)
+ 		paddr += VTLB_PAGE_SIZE;
+ 		size -= VTLB_PAGE_SIZE;
+ 	}
++	NoJITImprovements::NotifyVTLBChanged();
+ }
+ 
+ void vtlb_VMapBuffer(u32 vaddr, void* buffer, u32 size)
+@@ -1427,6 +1432,7 @@ void vtlb_VMapBuffer(u32 vaddr, void* buffer, u32 size)
+ 		bu8 += VTLB_PAGE_SIZE;
+ 		size -= VTLB_PAGE_SIZE;
+ 	}
++	NoJITImprovements::NotifyVTLBChanged();
+ }
+ 
+ void vtlb_VMapUnmap(u32 vaddr, u32 size)
+@@ -1442,6 +1448,7 @@ void vtlb_VMapUnmap(u32 vaddr, u32 size)
+ 		vaddr += VTLB_PAGE_SIZE;
+ 		size -= VTLB_PAGE_SIZE;
+ 	}
++	NoJITImprovements::NotifyVTLBChanged();
+ }
+ 
+ // vtlb_Init -- Clears vtlb handlers and memory mappings.
+@@ -1488,6 +1495,7 @@ void vtlb_Reset()
+ 	vtlb_RemoveFastmemMappings();
+ 	for (int i = 0; i < 48; i++)
+ 		UnmapTLB(tlb[i], i);
++	NoJITImprovements::NotifyVTLBChanged();
+ }
+ 
+ void vtlb_Shutdown()
+@@ -1495,6 +1503,7 @@ void vtlb_Shutdown()
+ 	vtlb_RemoveFastmemMappings();
+ 	s_fastmem_backpatch_info.clear();
+ 	s_fastmem_faulting_pcs.clear();
++	NoJITImprovements::NotifyVTLBChanged();
+ }
+ 
+ void vtlb_ResetFastmem()
 diff --git a/platforms/ios/3rdparty/librashader/CMakeLists.txt b/platforms/ios/3rdparty/librashader/CMakeLists.txt
 index d20299f..c87d52b 100644
 --- a/platforms/ios/3rdparty/librashader/CMakeLists.txt
