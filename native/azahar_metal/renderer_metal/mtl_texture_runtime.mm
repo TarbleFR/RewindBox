@@ -2653,6 +2653,7 @@ void Surface::RotateSlot() {
         }
     }
     if (reused_idx == ring_slots.size() && ring_slots.size() >= MaxRingSlots) {
+        std::size_t unpinned_count = 0;
         std::size_t best_idx = ring_slots.size();
         u64 best_read = ~u64{0};
         u64 best_present = ~u64{0};
@@ -2665,6 +2666,7 @@ void Surface::RotateSlot() {
             if (tex && runtime.GetRenderpassCache().UsesTexture(tex)) {
                 continue;
             }
+            ++unpinned_count;
             const u64 r_tick = slot.pin ? slot.pin->last_read_tick : 0u;
             const u64 p_tick = slot.pin ? slot.pin->last_present_tick : 0u;
             if (best_idx == ring_slots.size() || r_tick < best_read ||
@@ -2674,14 +2676,29 @@ void Surface::RotateSlot() {
                 best_present = p_tick;
             }
         }
-        if (best_idx < ring_slots.size()) {
+        // Only stall on an in-flight unpinned slot once at least 2 unpinned slots exist to
+        // cover LimitFramesInFlight(2), or once the hard MaxPinnedRingSlots cap is reached.
+        // When >= 3 active consumers (e.g. double-buffered LCDs + #03 identity pin) hold pins,
+        // allocate/recycle up to MaxPinnedRingSlots instead of collapsing GPU pipelining.
+        const bool should_wait_reuse =
+            (best_idx < ring_slots.size()) &&
+            (unpinned_count >= 2u || ring_slots.size() >= MaxPinnedRingSlots);
+        if (should_wait_reuse) {
             if (ring_slots[best_idx].pin) {
-                if (ring_slots[best_idx].pin->last_read_tick != 0) {
-                    scheduler.Wait(ring_slots[best_idx].pin->last_read_tick, WaitReason::SlotReuse);
-                }
-                if (ring_slots[best_idx].pin->last_present_tick != 0) {
-                    scheduler.WaitPresent4(ring_slots[best_idx].pin->last_present_tick,
-                                           WaitReason::SlotReuse);
+                const u64 r_tick = ring_slots[best_idx].pin->last_read_tick;
+                const u64 p_tick = ring_slots[best_idx].pin->last_present_tick;
+                if (p_tick != 0 && (r_tick == 0 || r_tick < scheduler.CurrentTick())) {
+                    scheduler.WaitPresent4(p_tick, WaitReason::SlotReuse);
+                    if (r_tick != 0 && !scheduler.IsFree(r_tick)) {
+                        scheduler.Wait(r_tick, WaitReason::SlotReuse);
+                    }
+                } else {
+                    if (r_tick != 0) {
+                        scheduler.Wait(r_tick, WaitReason::SlotReuse);
+                    }
+                    if (p_tick != 0) {
+                        scheduler.WaitPresent4(p_tick, WaitReason::SlotReuse);
+                    }
                 }
             }
             free_tick = runtime.KnownCompletedTick();
