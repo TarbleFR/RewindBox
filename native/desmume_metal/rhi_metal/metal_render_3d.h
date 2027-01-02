@@ -23,6 +23,7 @@ enum Metal3DGameProfile : uint32_t {
     METAL3D_GAME_PROFILE_DQM_JOKER = 2,
     METAL3D_GAME_PROFILE_ZELDA_DS = 3,
     METAL3D_GAME_PROFILE_POKEMON_DS = 4,
+    METAL3D_GAME_PROFILE_RAYMAN_DS = 5,
 };
 
 struct Metal3DSettings {

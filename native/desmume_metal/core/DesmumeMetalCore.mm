@@ -1293,7 +1293,7 @@ static uint32_t DetectAutoVisualTheme(const std::string& ndsPath, std::string& o
         // 3: 3D Adventure & Action
         if (matchesAny({"ASM", "AZE", "BKI", "A2D", "YKG", "BK9", "AMH", "AFX", "BOK", "CDX",
                         "ANG", "YGX", "BXS", "YSC", "AL5", "AL7", "AC8", "YCM", "ASQ", "YSP",
-                        "AR8"})) {
+                        "AR8", "ARY"})) {
             return NEO_NDS_THEME_ADVENTURE_3D;
         }
         // 4: RPG & Dark Worlds
@@ -1350,6 +1350,9 @@ static uint32_t DetectAutoGameProfile(const std::string& ndsPath, const std::str
             pfx == "IRB" || pfx == "IRA" || pfx == "IRE" || pfx == "IRD") {
             return DesmumeMetal::METAL3D_GAME_PROFILE_POKEMON_DS;
         }
+        if (pfx == "ARY") {
+            return DesmumeMetal::METAL3D_GAME_PROFILE_RAYMAN_DS;
+        }
     }
     std::string internalTitle;
     if (FILE* f = std::fopen(ndsPath.c_str(), "rb")) {
@@ -1384,6 +1387,9 @@ static uint32_t DetectAutoGameProfile(const std::string& ndsPath, const std::str
          hay.find("black") != std::string::npos || hay.find("white") != std::string::npos ||
          hay.find("noir") != std::string::npos || hay.find("blanc") != std::string::npos)) {
         return DesmumeMetal::METAL3D_GAME_PROFILE_POKEMON_DS;
+    }
+    if (hay.find("rayman") != std::string::npos) {
+        return DesmumeMetal::METAL3D_GAME_PROFILE_RAYMAN_DS;
     }
     return DesmumeMetal::METAL3D_GAME_PROFILE_DEFAULT;
 }

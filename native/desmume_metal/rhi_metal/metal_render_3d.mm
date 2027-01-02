@@ -1249,6 +1249,7 @@ public:
             (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u);
         const bool isZeldaDsGeom = (activeGameProfile_ == METAL3D_GAME_PROFILE_ZELDA_DS);
         const bool isPokemonDsGeom = (activeGameProfile_ == METAL3D_GAME_PROFILE_POKEMON_DS);
+        const bool isRaymanDsGeom = (activeGameProfile_ == METAL3D_GAME_PROFILE_RAYMAN_DS);
         const bool isSteepTopDownGeom = isZeldaDsGeom || isPokemonDsGeom;
 
         for (size_t i = 0; i < _clippedPolyCount; ++i) {
@@ -1274,7 +1275,7 @@ public:
             const bool isNearHudOverlay = (avgNdcZ <= 0.0005f);
             const bool isFarSkybox = (avgNdcZ >= 0.99999f);
             const bool isScene3D = !isShadow && !isWireframe && !isNearHudOverlay && !isFarSkybox;
-            const bool isStrongAlpha = (poly.attribute.Alpha >= (isSteepTopDownGeom ? 18u : 24u));
+            const bool isStrongAlpha = (poly.attribute.Alpha >= ((isSteepTopDownGeom || isRaymanDsGeom) ? 18u : 24u));
             const bool isShadowCaster = isScene3D && !isTranslucent;
 
             id<MTLTexture> tex = whiteTex_;
@@ -1347,11 +1348,11 @@ public:
             const uint32_t texDarkQ = (texLumaStats >> 8u) & 0xFFu;
             const uint32_t texBrightQ = (texLumaStats >> 24u) & 0xFFu;
             const bool isEmissiveGlowQuad =
-                (activeGameProfile_ == METAL3D_GAME_PROFILE_DQM_JOKER || isSteepTopDownGeom) &&
+                (activeGameProfile_ == METAL3D_GAME_PROFILE_DQM_JOKER || isSteepTopDownGeom || isRaymanDsGeom) &&
                 canSuppressBlobs && isScene3D && isTranslucent && !depthWrite && blend &&
                 (vCount <= 8) && (polyMaxC >= 160u) &&
                 (polyEnableTex
-                     ? (isSteepTopDownGeom
+                     ? ((isSteepTopDownGeom || isRaymanDsGeom)
                             ? (!texIsOpaque && texAvgL >= 205u && texBrightQ >= 210u && texDarkQ <= 10u)
                             : (!texIsOpaque && texAvgL >= 155u && texBrightQ >= 155u && texDarkQ <= 40u))
                      : (polyMaxC >= 200u && polyMinC >= 100u));
@@ -1377,16 +1378,16 @@ public:
                     allShadowVolumesDarkAchromatic_ = false;
                 }
             }
-            const uint32_t maxDarkBlobChroma = (activeVisualTheme_ == 4u || isSteepTopDownGeom) ? 64u : 36u;
-            const uint32_t maxSoftMaskC = (activeVisualTheme_ == 4u || isSteepTopDownGeom) ? 104u : 72u;
-            const uint32_t maxSoftMaskChroma = (activeVisualTheme_ == 4u || isSteepTopDownGeom) ? 48u : 24u;
+            const uint32_t maxDarkBlobChroma = (activeVisualTheme_ == 4u || isSteepTopDownGeom || isRaymanDsGeom) ? 64u : 36u;
+            const uint32_t maxSoftMaskC = (activeVisualTheme_ == 4u || isSteepTopDownGeom || isRaymanDsGeom) ? 104u : 72u;
+            const uint32_t maxSoftMaskChroma = (activeVisualTheme_ == 4u || isSteepTopDownGeom || isRaymanDsGeom) ? 48u : 24u;
             const bool zeldaDarkTreeBlobTex =
-                isSteepTopDownGeom && polyEnableTex && !texIsOpaque &&
+                (isSteepTopDownGeom || isRaymanDsGeom) && polyEnableTex && !texIsOpaque &&
                 (texAvgL <= 78u) && (texDarkQ >= 160u) && (texBrightQ <= 12u) &&
                 (polyChroma <= 64u);
             const bool blobShadowCandidate =
                 canSuppressBlobs && isScene3D && isTranslucent && !depthWrite && blend &&
-                (poly.attribute.Mode <= (isSteepTopDownGeom ? 2u : 1u)) && (vCount <= 8) &&
+                (poly.attribute.Mode <= ((isSteepTopDownGeom || isRaymanDsGeom) ? 2u : 1u)) && (vCount <= 8) &&
                 (polyEnableTex
                      ? ((texIsDarkShadowBlob && polyChroma <= maxDarkBlobChroma) ||
                         (texIsAchromaticSoftMask && polyMaxC <= maxSoftMaskC && polyChroma <= maxSoftMaskChroma) ||
@@ -2290,7 +2291,8 @@ public:
                             [senc setCullMode:MTLCullModeNone];
                             if (activeGameProfile_ == METAL3D_GAME_PROFILE_DQM_JOKER ||
                                 activeGameProfile_ == METAL3D_GAME_PROFILE_ZELDA_DS ||
-                                activeGameProfile_ == METAL3D_GAME_PROFILE_POKEMON_DS) {
+                                activeGameProfile_ == METAL3D_GAME_PROFILE_POKEMON_DS ||
+                                activeGameProfile_ == METAL3D_GAME_PROFILE_RAYMAN_DS) {
                                 [senc setDepthBias:1.5f slopeScale:1.75f clamp:0.004f];
                             } else {
                                 [senc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
@@ -3243,7 +3245,8 @@ public:
                         [senc setCullMode:MTLCullModeNone];
                         if (activeGameProfile_ == METAL3D_GAME_PROFILE_DQM_JOKER ||
                             activeGameProfile_ == METAL3D_GAME_PROFILE_ZELDA_DS ||
-                            activeGameProfile_ == METAL3D_GAME_PROFILE_POKEMON_DS) {
+                            activeGameProfile_ == METAL3D_GAME_PROFILE_POKEMON_DS ||
+                            activeGameProfile_ == METAL3D_GAME_PROFILE_RAYMAN_DS) {
                             [senc setDepthBias:1.5f slopeScale:1.75f clamp:0.004f];
                         } else {
                             [senc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
@@ -5265,7 +5268,8 @@ private:
     uint32_t ActiveSunShadowMapSize() const {
         return (activeGameProfile_ == METAL3D_GAME_PROFILE_DQM_JOKER ||
                 activeGameProfile_ == METAL3D_GAME_PROFILE_ZELDA_DS ||
-                activeGameProfile_ == METAL3D_GAME_PROFILE_POKEMON_DS)
+                activeGameProfile_ == METAL3D_GAME_PROFILE_POKEMON_DS ||
+                activeGameProfile_ == METAL3D_GAME_PROFILE_RAYMAN_DS)
                    ? kSunShadowMapSizeHigh
                    : kSunShadowMapSize;
     }
@@ -5918,6 +5922,7 @@ private:
         const bool isRacingTheme = (activeVisualTheme_ == 1u);
         const bool isZeldaDs = (activeGameProfile_ == METAL3D_GAME_PROFILE_ZELDA_DS);
         const bool isPokemonDs = (activeGameProfile_ == METAL3D_GAME_PROFILE_POKEMON_DS);
+        const bool isRaymanDs = (activeGameProfile_ == METAL3D_GAME_PROFILE_RAYMAN_DS);
         const bool isSteepTopDown = isZeldaDs || isPokemonDs;
         const float prevUp[3] = {smoothGroundUp_[0], smoothGroundUp_[1], smoothGroundUp_[2]};
         float tunnelCeilMinX = 1e9f;
@@ -6020,9 +6025,10 @@ private:
                         gzSum += fnz;
                         groundWeightSum += triArea;
                     }
-                } else if (std::fabs(ux) < 0.30f &&
+                } else if (std::fabs(ux) < (isRaymanDs ? 0.38f : 0.30f) &&
                            (isSteepTopDown ? (uy > 0.06f && uz < 0.15f && uz > -0.9985f)
-                                           : (uy > 0.42f && uz < 0.22f && uz > -0.92f))) {
+                                           : (isRaymanDs ? (uy > 0.25f && uz < 0.25f && uz > -0.96f)
+                                                         : (uy > 0.42f && uz < 0.22f && uz > -0.92f)))) {
                     if (activeVisualTheme_ == 2u && !isPokemonDs) {
                         // Theme 2 (ACWW rolling-log cylinder): keep only the flat central playable band
                         // so horizon curvature and side cliffs/houses never tilt the sun vector while walking.
@@ -6304,9 +6310,9 @@ private:
                 smoothGroundUp_[0] = targetUp[0];
                 smoothGroundUp_[1] = targetUp[1];
                 smoothGroundUp_[2] = targetUp[2];
-            } else if (dotUp < (isSteepTopDown ? 0.996f : 0.9945f)) {
-                // Outside deadband: smooth zero-roll drift (faster pitch tracking on Zelda/Pokemon camera cuts).
-                const float upAlpha = isSteepTopDown ? 0.12f : 0.025f;
+            } else if (dotUp < (isSteepTopDown ? 0.996f : (isRaymanDs ? 0.995f : 0.9945f))) {
+                // Outside deadband: smooth zero-roll drift (faster pitch tracking on Zelda/Pokemon/Rayman camera moves).
+                const float upAlpha = isSteepTopDown ? 0.12f : (isRaymanDs ? 0.06f : 0.025f);
                 const float ay = smoothGroundUp_[1] + upAlpha * (targetUp[1] - smoothGroundUp_[1]);
                 const float az = smoothGroundUp_[2] + upAlpha * (targetUp[2] - smoothGroundUp_[2]);
                 const float aLen = std::sqrt(ay * ay + az * az);
@@ -6355,7 +6361,7 @@ private:
                     promote = true;
                 }
             }
-            if (!promote && isSteepTopDown && b.vertexCount >= 6u && (b.vertexCount % 3u) == 0u) {
+            if (!promote && (isSteepTopDown || isRaymanDs) && b.vertexCount >= 6u && (b.vertexCount % 3u) == 0u) {
                 float totalArea = 0.0f;
                 float uprightArea = 0.0f;
                 float minUp = 1e30f, maxUp = -1e30f;
@@ -6539,18 +6545,18 @@ private:
 
         // Pass 4: Build theme-calibrated texel-snapped orthographic Sun VP matrix (1536x1536/2048x2048, scale-invariant)
         ThemeLightingSpec ts = GetThemeLightingSpec(activeVisualTheme_);
-        if (isDqmJoker || isZeldaDs || isPokemonDs) {
-            // Harmonized full-3D lighting for DQM Joker, Zelda DS & Pokemon DS (Gen 4/5):
-            // crisp 2048px shadows and sculpted actor shading while world lighting stays strictly static.
-            ts.shadowStrength = isZeldaDs ? 0.84f : (isPokemonDs ? 0.82f : 0.72f);
-            ts.shadowTint[0] = isZeldaDs ? 0.28f : (isPokemonDs ? 0.29f : 0.42f);
-            ts.shadowTint[1] = isZeldaDs ? 0.33f : (isPokemonDs ? 0.34f : 0.46f);
-            ts.shadowTint[2] = isZeldaDs ? 0.45f : (isPokemonDs ? 0.46f : 0.56f);
-            ts.backFloor = 0.84f;
-            ts.sunLift = 0.05f;
+        if (isDqmJoker || isZeldaDs || isPokemonDs || isRaymanDs) {
+            // Harmonized full-3D lighting for DQM Joker, Zelda DS, Pokemon DS & Rayman DS:
+            // crisp 2048px shadows and sculpted shading anchored to the true ground plane.
+            ts.shadowStrength = isZeldaDs ? 0.84f : (isPokemonDs ? 0.82f : (isRaymanDs ? 0.78f : 0.72f));
+            ts.shadowTint[0] = isZeldaDs ? 0.28f : (isPokemonDs ? 0.29f : (isRaymanDs ? 0.30f : 0.42f));
+            ts.shadowTint[1] = isZeldaDs ? 0.33f : (isPokemonDs ? 0.34f : (isRaymanDs ? 0.35f : 0.46f));
+            ts.shadowTint[2] = isZeldaDs ? 0.45f : (isPokemonDs ? 0.46f : (isRaymanDs ? 0.48f : 0.56f));
+            ts.backFloor = isRaymanDs ? 0.80f : 0.84f;
+            ts.sunLift = isRaymanDs ? 0.06f : 0.05f;
             ts.rimStrength = isPokemonDs ? 0.22f : 0.24f;
-            ts.smoothNormalStrength = 0.28f;
-            ts.normalBiasScale = 1.15f;
+            ts.smoothNormalStrength = isRaymanDs ? 0.34f : 0.28f;
+            ts.normalBiasScale = isRaymanDs ? 1.10f : 1.15f;
             if (isZeldaDs) {
                 // Static island sun in true ground frame (W_right, W_up, W_fwd): ~31.5 deg elevation
                 // calibrated for Zelda's steep telephoto top-down camera (wr ~1.10-1.30) so Link,
@@ -6568,6 +6574,14 @@ private:
                 ts.sunR = -0.52f;
                 ts.sunU =  0.70f;
                 ts.sunF = -0.49f;
+            } else if (isRaymanDs) {
+                // Static sun in true ground frame (W_right, W_up, W_fwd): ~52 deg elevation from
+                // upper-front-left so Rayman's full limbless silhouette (head, hair, torso, hands,
+                // shoes), Globox, Murfy, enemies, giant forest trees, branches, and wooden bridges
+                // cast continuous, grounded 2048px shadows onto hills, grass, planks, and slide tracks.
+                ts.sunR = -0.46f;
+                ts.sunU =  0.79f;
+                ts.sunF = -0.40f;
             }
         }
         std::memset(&enhUniforms_, 0, sizeof(enhUniforms_));
@@ -6650,7 +6664,7 @@ private:
             U[0] = F[1] * R[2] - F[2] * R[1];
             U[1] = F[2] * R[0] - F[0] * R[2];
             U[2] = F[0] * R[1] - F[1] * R[0];
-        } else if (activeVisualTheme_ == 4u || (activeVisualTheme_ == 3u && !isZeldaDs)) {
+        } else if (activeVisualTheme_ == 4u || (activeVisualTheme_ == 3u && !isZeldaDs && !isRaymanDs)) {
             // Static eye-space sun for Suikoden 3D combat & generic Theme 3 (Zelda DS uses
             // ground-frame static sun anchored to the true top-down W_up normal below).
             const float sx = (activeVisualTheme_ == 3u) ? -0.56f : -0.80f;
@@ -6701,7 +6715,7 @@ private:
         }
 
         const float minDepthRatio =
-            ((activeVisualTheme_ == 4u || isZeldaDs) && finalCasterVerts >= 24u)
+            ((activeVisualTheme_ == 4u || isZeldaDs || isRaymanDs) && finalCasterVerts >= 24u)
                 ? (!has3DGroundFloor_ ? 1.0008f : 1.004f)
                 : 1.015f;
         hasSunShadowThisFrame_ =
@@ -6717,10 +6731,11 @@ private:
             for (DrawBatch& b : batches_) {
                 b.isActorEntity = false;
             }
-            if (isPokemonDs) {
-                // Gen 4/5 Pokemon characters/NPCs/following Pokemon are flat 2-triangle billboard quads
-                // (no internal 3D depth relief for depth-space MXAO); skipping random prop/indoor fallback
-                // classification keeps houses/interiors free of stray AO halos and saves 2-4 ms/frame GPU.
+            if (isPokemonDs || isRaymanDs) {
+                // Pokemon DS billboards have no 3D depth relief for MXAO, and Rayman DS's limbless
+                // floating parts + jumping break actor-column MXAO (causing sh=0<->2 flicker and
+                // 3.5-4.3 ms/frame GPU overhead). Skip actor MXAO cleanly while keeping full 2048px
+                // 5-tap PCF sun shadows, smooth normals, and rim shading continuous on every frame.
                 hasActorAoMaskThisFrame_ = false;
                 actorAoMaskEmptyThisFrame_ = (activeAoMode_ > 0u);
                 return;
@@ -7301,6 +7316,7 @@ private:
         float texelWorld = maxSpan / float(sunMapSz);
         float racingFocusMaxW = wP50 * 1.5f;
         float combatFloorRecvMaxW = wP50 * 2.35f;
+        float raymanFocusMaxW = wP50 * 2.65f;
         if (hasSunShadowThisFrame_) {
             const float focusMaxW = useOrthoEye
                 ? (orthoBlobW * 1.50f)
@@ -7506,21 +7522,21 @@ private:
                         ? 0.85f
                         : ((isTheme4Exp || isTheme4Combat)
                                ? std::max(sceneSpan * 0.28f, mW * 0.95f)
-                               : (isSteepTopDown
+                               : ((isSteepTopDown || isRaymanDs)
                                       ? std::max(sceneSpan * 0.45f, mW * 1.15f)
                                       : std::max(sceneSpan * 0.16f, mW * 0.42f)));
                     const float maxBlobNdcDiag = isSteepTopDown
                         ? 0.95f
-                        : ((isTheme4Exp || isTheme4Combat) ? 0.60f : 0.55f);
+                        : (isRaymanDs ? 0.90f : ((isTheme4Exp || isTheme4Combat) ? 0.60f : 0.55f));
                     const bool blobLooksHorizontal = (isTheme4Exp || isTheme4Combat)
                         ? (std::fabs(bNx) < 0.60f && bNy > 0.08f && bNz < 0.30f && bNz > -0.997f)
-                        : (isSteepTopDown
+                        : ((isSteepTopDown || isRaymanDs)
                                ? (std::fabs(bNx) < 0.60f && bNy > 0.03f && bNz < 0.28f && bNz > -0.9995f)
                                : (std::fabs(bNx) < 0.55f && bNy > 0.18f && bNz < 0.25f && bNz > -0.985f));
                     const float minUpDot = isSteepTopDown
                         ? 0.55f
-                        : (has3DGroundFloor_ ? 0.82f : (isTheme4Exp ? 0.48f : 0.65f));
-                    const bool orientOk = (upDot >= minUpDot) || ((isTheme4Exp || isSteepTopDown) && blobLooksHorizontal);
+                        : (isRaymanDs ? 0.50f : (has3DGroundFloor_ ? 0.82f : (isTheme4Exp ? 0.48f : 0.65f)));
+                    const bool orientOk = (upDot >= minUpDot) || ((isTheme4Exp || isSteepTopDown || isRaymanDs) && blobLooksHorizontal);
                     const bool sizeOk = (diag > 1e-5f && diag <= maxBlobDiag && ndcDiag <= maxBlobNdcDiag);
                     if (isTheme4Combat) {
                         if (sizeOk) {
@@ -7552,7 +7568,7 @@ private:
 
                     const float invMW = 1.0f / std::max(mW, 1e-4f);
                     const bool local3DFloor = hasLocal3DFloorUnderBlob(mX * invMW, mY * invMW, mEye, diag);
-                    if (local3DFloor || (isSteepTopDown && has3DGroundFloor_) || useClearImageShadowCatcher_) {
+                    if (local3DFloor || ((isSteepTopDown || isRaymanDs) && has3DGroundFloor_) || useClearImageShadowCatcher_) {
                         b.suppressBlobShadow = true;
                         b.isShadowCaster = false;
                         b.isTranslucentCaster = false;
@@ -8174,15 +8190,156 @@ private:
                 }
             }
 
+            const float raymanHudMaxW = (isRaymanDs && wP50 > wP05 * 10.0f) ? (wP50 * 0.05f) : 0.0f;
+            if (isRaymanDs && dstVerts) {
+                // Rayman DS: (1) exclude near-camera 3D dialogue portraits (Globox/Murfy HUD at w ~ 0.01,
+                // which otherwise cause wr=65535 and erratic shadow frustums) from shadow casting;
+                // (2) exclude large downward-facing indoor ceilings & enclosed tunnel vaults (triUpDot <= -0.32)
+                // in both visible and offscreen batches so pirate-ship interiors & slide tubes stay sunlit
+                // while Rayman's full limbless body, Globox, Murfy, trees, branches, and bridges cast full shadows.
+                const float rayRefScale = std::max(sceneSpan, wP50 * 1.60f);
+                const float ceilEdgeMin2 = (rayRefScale * 0.055f) * (rayRefScale * 0.055f);
+                const float hudStrictMaxW = (raymanHudMaxW > 0.0f) ? (wP50 * 0.015f) : 0.0f;
+                for (DrawBatch& b : batches_) {
+                    if (!b.isShadowCaster || b.wireframe || b.vertexCount < 3u || (b.vertexCount % 3u) != 0u) continue;
+                    const uint32_t end = b.firstVertex + b.vertexCount;
+                    float bMaxW = 0.0f;
+                    float bMaxNy = -1e30f;
+                    float bMinEx = 1e30f, bMaxEx = -1e30f;
+                    float bMinEy = 1e30f, bMaxEy = -1e30f;
+                    float bMinEz = 1e30f, bMaxEz = -1e30f;
+                    uint32_t totalTris = 0u;
+                    uint32_t ceilTris = 0u;
+                    for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                        const float w = std::max(clipPos[vi].w, 1e-4f);
+                        bMaxW = std::max(bMaxW, w);
+                        bMaxNy = std::max(bMaxNy, clipPos[vi].y / w);
+                        float ev[3];
+                        toEye(clipPos[vi], ev);
+                        bMinEx = std::min(bMinEx, ev[0]); bMaxEx = std::max(bMaxEx, ev[0]);
+                        bMinEy = std::min(bMinEy, ev[1]); bMaxEy = std::max(bMaxEy, ev[1]);
+                        bMinEz = std::min(bMinEz, ev[2]); bMaxEz = std::max(bMaxEz, ev[2]);
+                    }
+                    if (raymanHudMaxW > 0.0f && bMaxW <= raymanHudMaxW) {
+                        b.isShadowCaster = false;
+                        const uint32_t hudMask = (bMaxW <= hudStrictMaxW || bMaxNy < -0.35f)
+                                                     ? ((1u << 19u) | (1u << 23u))
+                                                     : (1u << 19u);
+                        for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                            dstVerts[vi].polyFlags |= hudMask;
+                        }
+                        continue;
+                    }
+                    const float bDx = bMaxEx - bMinEx, bDy = bMaxEy - bMinEy, bDz = bMaxEz - bMinEz;
+                    const float batchSpan = std::sqrt(bDx * bDx + bDy * bDy + bDz * bDz);
+                    for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
+                        totalTris++;
+                        float e0[3], e1[3], e2[3];
+                        toEye(clipPos[vi], e0);
+                        toEye(clipPos[vi + 1u], e1);
+                        toEye(clipPos[vi + 2u], e2);
+                        const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
+                        const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
+                        float fnx = d1y * d2z - d1z * d2y;
+                        float fny = d1z * d2x - d1x * d2z;
+                        float fnz = d1x * d2y - d1y * d2x;
+                        const float area2 = fnx * fnx + fny * fny + fnz * fnz;
+                        if (area2 <= 1e-12f) continue;
+                        if (b.cullMode == 1u) {
+                            fnx = -fnx; fny = -fny; fnz = -fnz;
+                        } else if (b.cullMode == 3u) {
+                            const float tcx = (e0[0] + e1[0] + e2[0]) * (1.0f / 3.0f);
+                            const float tcy = (e0[1] + e1[1] + e2[1]) * (1.0f / 3.0f);
+                            const float tcz = (e0[2] + e1[2] + e2[2]) * (1.0f / 3.0f);
+                            if (-(fnx * tcx + fny * tcy + fnz * tcz) < 0.0f) {
+                                fnx = -fnx; fny = -fny; fnz = -fnz;
+                            }
+                        }
+                        const float triUpDot = (fnx * W_up[0] + fny * W_up[1] + fnz * W_up[2]) / std::sqrt(area2);
+                        if (triUpDot <= -0.32f) {
+                            ceilTris++;
+                            const float e01 = (e1[0] - e0[0]) * (e1[0] - e0[0]) + (e1[1] - e0[1]) * (e1[1] - e0[1]) + (e1[2] - e0[2]) * (e1[2] - e0[2]);
+                            const float e12 = (e2[0] - e1[0]) * (e2[0] - e1[0]) + (e2[1] - e1[1]) * (e2[1] - e1[1]) + (e2[2] - e1[2]) * (e2[2] - e1[2]);
+                            const float e20 = (e0[0] - e2[0]) * (e0[0] - e2[0]) + (e0[1] - e2[1]) * (e0[1] - e2[1]) + (e0[2] - e2[2]) * (e0[2] - e2[2]);
+                            if (std::max(e01, std::max(e12, e20)) >= ceilEdgeMin2) {
+                                dstVerts[vi].polyFlags |= (1u << 19u);
+                                dstVerts[vi + 1u].polyFlags |= (1u << 19u);
+                                dstVerts[vi + 2u].polyFlags |= (1u << 19u);
+                            }
+                        }
+                    }
+                    if (totalTris > 0u && ceilTris * 5u >= totalTris * 2u && batchSpan > rayRefScale * 0.18f) {
+                        b.isShadowCaster = false;
+                        for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
+                            dstVerts[vi].polyFlags |= (1u << 19u);
+                        }
+                    }
+                }
+                const float offCeilEdgeMin2 = (rayRefScale * 0.06f) * (rayRefScale * 0.06f);
+                const size_t offClipCount = sunOffscreenClipPos_.size();
+                for (const DrawBatch& sb : sunOffscreenBatches_) {
+                    if (!sb.isShadowCaster || sb.vertexCount < 3u || (sb.vertexCount % 3u) != 0u) continue;
+                    if (sb.firstVertex < totalVerts) continue;
+                    const uint32_t end = sb.firstVertex + sb.vertexCount;
+                    if (end > totalBufVerts || size_t(end - totalVerts) > offClipCount) continue;
+                    for (uint32_t vi = sb.firstVertex; vi + 2u < end; vi += 3u) {
+                        const size_t oi = size_t(vi - totalVerts);
+                        const CachedClipPos c0 = sunOffscreenClipPos_[oi];
+                        const CachedClipPos c1 = sunOffscreenClipPos_[oi + 1u];
+                        const CachedClipPos c2 = sunOffscreenClipPos_[oi + 2u];
+                        const float triMaxW = std::max(c0.w, std::max(c1.w, c2.w));
+                        if (raymanHudMaxW > 0.0f && triMaxW <= raymanHudMaxW) {
+                            dstVerts[vi].polyFlags |= (1u << 19u);
+                            dstVerts[vi + 1u].polyFlags |= (1u << 19u);
+                            dstVerts[vi + 2u].polyFlags |= (1u << 19u);
+                            sunOffscreenClipPos_[oi].w = -1.0f;
+                            sunOffscreenClipPos_[oi + 1u].w = -1.0f;
+                            sunOffscreenClipPos_[oi + 2u].w = -1.0f;
+                            continue;
+                        }
+                        float e0[3], e1[3], e2[3];
+                        toEye(c0, e0);
+                        toEye(c1, e1);
+                        toEye(c2, e2);
+                        const float e01 = (e1[0] - e0[0]) * (e1[0] - e0[0]) + (e1[1] - e0[1]) * (e1[1] - e0[1]) + (e1[2] - e0[2]) * (e1[2] - e0[2]);
+                        const float e12 = (e2[0] - e1[0]) * (e2[0] - e1[0]) + (e2[1] - e1[1]) * (e2[1] - e1[1]) + (e2[2] - e1[2]) * (e2[2] - e1[2]);
+                        const float e20 = (e0[0] - e2[0]) * (e0[0] - e2[0]) + (e0[1] - e2[1]) * (e0[1] - e2[1]) + (e0[2] - e2[2]) * (e0[2] - e2[2]);
+                        if (std::max(e01, std::max(e12, e20)) < offCeilEdgeMin2) continue;
+                        const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
+                        const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
+                        float fnx = d1y * d2z - d1z * d2y;
+                        float fny = d1z * d2x - d1x * d2z;
+                        float fnz = d1x * d2y - d1y * d2x;
+                        const float area2 = fnx * fnx + fny * fny + fnz * fnz;
+                        if (area2 <= 1e-12f) continue;
+                        const float tcx = (e0[0] + e1[0] + e2[0]) * (1.0f / 3.0f);
+                        const float tcy = (e0[1] + e1[1] + e2[1]) * (1.0f / 3.0f);
+                        const float tcz = (e0[2] + e1[2] + e2[2]) * (1.0f / 3.0f);
+                        if (-(fnx * tcx + fny * tcy + fnz * tcz) < 0.0f) {
+                            fnx = -fnx; fny = -fny; fnz = -fnz;
+                        }
+                        const float triUpDot = (fnx * W_up[0] + fny * W_up[1] + fnz * W_up[2]) / std::sqrt(area2);
+                        if (triUpDot <= -0.32f) {
+                            dstVerts[vi].polyFlags |= (1u << 19u);
+                            dstVerts[vi + 1u].polyFlags |= (1u << 19u);
+                            dstVerts[vi + 2u].polyFlags |= (1u << 19u);
+                            sunOffscreenClipPos_[oi].w = -1.0f;
+                            sunOffscreenClipPos_[oi + 1u].w = -1.0f;
+                            sunOffscreenClipPos_[oi + 2u].w = -1.0f;
+                        }
+                    }
+                }
+            }
+
             if (activeAoMode_ > 0u || isDqm3DWorld || activeVisualTheme_ == 3u) {
                 classifyActorsForFrame();
             }
-            if (isDqm3DWorld || (activeVisualTheme_ == 3u && !isZeldaDs)) {
+            if (isDqm3DWorld || (activeVisualTheme_ == 3u && !isZeldaDs && !isRaymanDs)) {
                 // Keep all regular world/environment shadows static (walls, stairs, railings,
                 // doors, furniture, buildings) and cast real-time dynamic 3D shadows strictly
                 // from player characters, NPCs, and monsters so shadows follow actor orientation.
-                // Zelda DS keeps upright trees (palms/pines), houses, fences, and off-screen casters
-                // in the static-sun 2048px shadow map while actors retain actor-only MXAO & key shading.
+                // Zelda DS & Rayman DS keep full 3D geometry + off-screen casters in the static-sun
+                // 2048px shadow map so limbless characters, trees, branches, and bridges cast seamlessly.
                 sunOffscreenBatches_.clear();
                 sunOffscreenClipPos_.clear();
                 for (DrawBatch& b : batches_) {
@@ -8192,14 +8349,20 @@ private:
                 }
             }
 
-            float focusMinW = 1e-4f;
+            float focusMinW = (isRaymanDs && raymanHudMaxW > 0.0f) ? raymanHudMaxW : 1e-4f;
             float effFocusMaxW = isRpg3DEnvScene
                                      ? std::min(focusMaxW, rpgActorCastMaxW)
                                      : (isDqm3DWorld
                                             ? std::min(maxW, wP50 * 3.10f)
                                             : (isSteepTopDown
                                                    ? std::min(maxW, std::max(wP92 * 1.18f, wP50 * 2.60f))
-                                                   : focusMaxW));
+                                                   : (isRaymanDs
+                                                          ? std::min(maxW, std::max(std::max(wP05, raymanHudMaxW) * 3.50f,
+                                                                                    std::min(wP92 * 1.15f, wP50 * 2.65f)))
+                                                          : focusMaxW)));
+            if (isRaymanDs) {
+                raymanFocusMaxW = effFocusMaxW;
+            }
             const bool boundTheme4CatcherW = isTheme4Exp && !shadowCatcherBatches_.empty();
             if (boundTheme4CatcherW) {
                 float catcherMinW = 1e30f, catcherMaxW = -1e30f;
@@ -8214,8 +8377,8 @@ private:
                 }
             }
 
-            const float ndcLimX = (activeVisualTheme_ == 1u) ? 0.85f : (isDqm3DWorld ? 1.08f : (isSteepTopDown ? 1.25f : 1.55f));
-            const float ndcLimY = (activeVisualTheme_ == 1u) ? 0.95f : (isDqm3DWorld ? 1.08f : (isSteepTopDown ? 1.25f : 1.55f));
+            const float ndcLimX = (activeVisualTheme_ == 1u) ? 0.85f : (isDqm3DWorld ? 1.08f : ((isSteepTopDown || isRaymanDs) ? 1.25f : 1.55f));
+            const float ndcLimY = (activeVisualTheme_ == 1u) ? 0.95f : (isDqm3DWorld ? 1.08f : ((isSteepTopDown || isRaymanDs) ? 1.25f : 1.55f));
             float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
             size_t focusedCount = 0u;
             for (const DrawBatch& b : batches_) {
@@ -8263,10 +8426,10 @@ private:
                                           ? 1.08f
                                           : (isDqm3DWorld
                                                  ? 1.08f
-                                                 : (isSteepTopDown
+                                                 : ((isSteepTopDown || isRaymanDs)
                                                         ? 1.12f
                                                         : ((isTheme4Exp && !shadowCatcherBatches_.empty()) ? 1.24f : 1.16f)));
-                const float minRawSpan = (isDqm3DWorld || isSteepTopDown) ? (sceneSpan * 0.14f) : (sceneSpan * 0.10f);
+                const float minRawSpan = (isDqm3DWorld || isSteepTopDown || isRaymanDs) ? (sceneSpan * 0.14f) : (sceneSpan * 0.10f);
                 const float rawSpan = std::max(std::max(maxX - minX, maxY - minY), minRawSpan) * spanPad;
                 if (isRacingTheme) {
                     const float shrinkRate = 0.18f;
@@ -8281,11 +8444,11 @@ private:
                 } else {
                     // Quantize shadow frustum span to discrete buckets with 60-frame hysteresis
                     // so texelWorld stays bit-identical while walking (zero shadow swimming/waving).
-                    const float bucketStep = (isDqm3DWorld || isSteepTopDown) ? 1.14f : 1.25f;
+                    const float bucketStep = (isDqm3DWorld || isSteepTopDown || isRaymanDs) ? 1.14f : 1.25f;
                     const float invLogStep = 1.0f / std::log(bucketStep);
                     const float expK = std::ceil(std::log(std::max(rawSpan, 1e-3f)) * invLogStep);
                     const float bucket = std::pow(bucketStep, expK);
-                    const float shrinkTrigger = (isDqm3DWorld || isSteepTopDown) ? 0.78f : 0.72f;
+                    const float shrinkTrigger = (isDqm3DWorld || isSteepTopDown || isRaymanDs) ? 0.78f : 0.72f;
                     if (shadowSpanBucket_ <= 0.0f || rawSpan > shadowSpanBucket_ ||
                         rawSpan < shadowSpanBucket_ * 0.45f) {
                         shadowSpanBucket_ = bucket;
@@ -8313,7 +8476,7 @@ private:
                     const uint32_t end = b.firstVertex + b.vertexCount;
                     for (uint32_t vi = b.firstVertex; vi < end; ++vi) {
                         if (dstVerts && ((dstVerts[vi].polyFlags >> 19u) & 1u) != 0u) continue;
-                        if ((boundTheme4CatcherW || isDqm3DWorld || isSteepTopDown) &&
+                        if ((boundTheme4CatcherW || isDqm3DWorld || isSteepTopDown || isRaymanDs) &&
                             (clipPos[vi].w < focusMinW || clipPos[vi].w > effFocusMaxW)) {
                             continue;
                         }
@@ -8332,6 +8495,9 @@ private:
                     }
                 }
                 for (const CachedClipPos& op : sunOffscreenClipPos_) {
+                    if (isRaymanDs && (op.w <= 0.0f || op.w < focusMinW || op.w > effFocusMaxW * 1.15f)) {
+                        continue;
+                    }
                     float e[3];
                     toEye(op, e);
                     const float lx = e[0] * R[0] + e[1] * R[1] + e[2] * R[2];
@@ -8398,11 +8564,11 @@ private:
                         }
                     }
                     maxZ = std::max(maxZ, casterMaxZ + maxSpan * 0.50f);
-                } else if ((isDqm3DWorld || isSteepTopDown) && anyZ) {
+                } else if ((isDqm3DWorld || isSteepTopDown || isRaymanDs) && anyZ) {
                     // Include visible floor receivers inside the shadow frustum so cast shadows
-                    // never clip at refZ >= 0.999 while keeping 16-bit depth precision tight.
+                    // never clip at refZ >= 0.999 (including high jumps in Rayman DS) while keeping 16-bit depth tight.
                     const float casterMaxZ = maxZ;
-                    const float zCap = casterMaxZ + maxSpan * (isSteepTopDown ? 0.85f : 0.95f);
+                    const float zCap = casterMaxZ + maxSpan * (isRaymanDs ? 1.10f : (isSteepTopDown ? 0.85f : 0.95f));
                     for (const DrawBatch& b : batches_) {
                         if (b.wireframe || b.isShadow || b.isBackdropTile || b.blobShadowCandidate) continue;
                         const uint32_t end = b.firstVertex + b.vertexCount;
@@ -8427,7 +8593,7 @@ private:
                             }
                         }
                     }
-                    maxZ = std::max(maxZ, casterMaxZ + maxSpan * 0.35f);
+                    maxZ = std::max(maxZ, casterMaxZ + maxSpan * (isRaymanDs ? 0.45f : 0.35f));
                 }
                 if (!anyZ || maxZ <= minZ + 1e-6f) {
                     hasSunShadowThisFrame_ = false;
@@ -8472,10 +8638,11 @@ private:
         enhUniforms_.shadowTint[3] = ts.backFloor;
         const bool enableVertexAoAtten =
             (activeSunShadows_ || activeSmoothedModels_ || activeAoMode_ > 0u) &&
-            (activeVisualTheme_ != 4u) && (activeVisualTheme_ != 5u) && !isSteepTopDown;
+            (activeVisualTheme_ != 4u) && (activeVisualTheme_ != 5u) && !isSteepTopDown && !isRaymanDs;
         const bool enableSculptedKeyLight =
-            (activeVisualTheme_ == 4u || isSteepTopDown) && (activeSmoothedModels_ || activeSunShadows_);
-        const bool staticEnvLighting = isDqm3DWorld || (activeVisualTheme_ == 3u) || isPokemonDs;
+            (activeVisualTheme_ == 4u || isSteepTopDown || isRaymanDs) && (activeSmoothedModels_ || activeSunShadows_);
+        const bool staticEnvLighting =
+            isDqm3DWorld || (activeVisualTheme_ == 3u && !isRaymanDs) || isPokemonDs;
         enhUniforms_.flags = (hasSunShadowThisFrame_ ? 1u : 0u) |
                              (activeRimLight_ ? 2u : 0u) |
                              (activeSmoothedModels_ ? 4u : 0u) |
@@ -8485,7 +8652,7 @@ private:
                              (isRpg3DEnvScene ? 64u : 0u) |
                              (useOrthoEye ? 128u : 0u) |
                              (enableSculptedKeyLight ? 256u : 0u) |
-                             ((isDqm3DWorld || isSteepTopDown) ? 512u : 0u) |
+                             ((isDqm3DWorld || isSteepTopDown || isRaymanDs) ? 512u : 0u) |
                              (staticEnvLighting ? 1024u : 0u);
         // Scale-invariant camera-distance falloff: exclude distant sky/hills/backdrop from shadow & lighting tint.
         float farStart = wP50 * 1.85f;
@@ -8501,8 +8668,13 @@ private:
             farStart = wP50 * 2.45f;
             farEnd = wP50 * 4.45f;
         } else if (activeVisualTheme_ == 3u) {
-            farStart = wP50 * 2.20f;
-            farEnd = wP50 * 4.00f;
+            if (isRaymanDs) {
+                farStart = raymanFocusMaxW * 0.85f;
+                farEnd = raymanFocusMaxW * 1.28f;
+            } else {
+                farStart = wP50 * 2.20f;
+                farEnd = wP50 * 4.00f;
+            }
         } else if (activeVisualTheme_ == 4u) {
             if (isRpg3DEnvScene) {
                 // Combat/3D arena: exclude distant backdrop walls while keeping characters, monsters, and near ground crisp.
