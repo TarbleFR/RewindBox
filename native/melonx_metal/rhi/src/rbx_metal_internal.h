@@ -398,6 +398,8 @@ struct BufferInFlightRange {
     uint64_t start = 0ull;
     uint64_t end = 0ull; // exclusive
     uint64_t seq = 0ull;
+    uint64_t m4Tick = 0ull;
+    uint8_t hasWrite = 0u;
 };
 
 struct BufferPreloadRange {
@@ -476,9 +478,12 @@ struct BufferRecord {
     void *hostPtr = nullptr;
     uint32_t lastActiveCmdTag = 0u;
     uint64_t activeCmdSeq = 0ull;
+    uint64_t activeCmdWriteM4Tick = 0ull;
     uint64_t lastUsedCmdSeq = 0u;
     uint64_t prevUsedCmdSeq = 0u;
     uint64_t inFlightAllDirtySeq = 0ull;
+    uint64_t inFlightAllWriteSeq = 0ull;
+    uint64_t inFlightAllWriteM4Tick = 0ull;
     uint64_t lastPreloadTag = 0u;
     uint64_t preloadAllDirtyTag = 0ull;
     uint64_t writeGeneration = 1u;
@@ -1518,6 +1523,8 @@ inline void BumpBufferWriteGenerationLocked(
     }
 }
 
+uint64_t Metal4CompletedTickLocked(const DeviceContext *ctx);
+
 inline void TouchBufferInActiveCmdLocked(
     const DeviceContext *ctx,
     BufferRecord &rec,
@@ -1532,38 +1539,84 @@ inline void TouchBufferInActiveCmdLocked(
         uint64_t completedSeq = ctx->asyncState
             ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
             : 0ull;
+        uint64_t completedM4Tick = ctx->useMetal4Commands ? Metal4CompletedTickLocked(ctx) : 0ull;
         if (rec.inFlightAllDirtySeq <= completedSeq) {
             rec.inFlightAllDirtySeq = 0ull;
         }
+        if (rec.inFlightAllWriteSeq <= completedSeq) {
+            rec.inFlightAllWriteSeq = 0ull;
+        }
+        if (rec.inFlightAllWriteM4Tick <= completedM4Tick) {
+            rec.inFlightAllWriteM4Tick = 0ull;
+        }
         for (size_t i = 0u; i < rec.inFlightRanges.size(); ) {
-            if (rec.inFlightRanges[i].seq <= completedSeq) {
+            const auto &fr = rec.inFlightRanges[i];
+            bool writeStillInFlight = (fr.hasWrite != 0u) && ctx->useMetal4Commands && (fr.m4Tick > completedM4Tick);
+            if (fr.seq <= completedSeq && !writeStillInFlight) {
                 rec.inFlightRanges[i] = rec.inFlightRanges.back();
                 rec.inFlightRanges.pop_back();
             } else {
                 ++i;
             }
         }
-        if (rec.activeCmdSeq > completedSeq) {
+        bool prevWriteTickInFlight = (rec.activeCmdHasWrite != 0u) && ctx->useMetal4Commands &&
+                                     (rec.activeCmdWriteM4Tick > completedM4Tick);
+        if (rec.activeCmdSeq > completedSeq || prevWriteTickInFlight) {
             if (rec.activeCmdAllDirty != 0u) {
-                rec.inFlightAllDirtySeq = std::max(rec.inFlightAllDirtySeq, rec.activeCmdSeq);
+                if (rec.activeCmdSeq > completedSeq) {
+                    rec.inFlightAllDirtySeq = std::max(rec.inFlightAllDirtySeq, rec.activeCmdSeq);
+                }
+                if (rec.activeCmdHasWrite != 0u) {
+                    if (rec.activeCmdSeq > completedSeq) {
+                        rec.inFlightAllWriteSeq = std::max(rec.inFlightAllWriteSeq, rec.activeCmdSeq);
+                    }
+                    if (ctx->useMetal4Commands && rec.activeCmdWriteM4Tick > completedM4Tick) {
+                        rec.inFlightAllWriteM4Tick = std::max(rec.inFlightAllWriteM4Tick, rec.activeCmdWriteM4Tick);
+                    }
+                }
             } else if (!rec.activeCmdRanges.empty()) {
                 if (rec.inFlightRanges.size() + rec.activeCmdRanges.size() > 128u) {
                     uint64_t maxSeq = rec.activeCmdSeq;
+                    uint64_t maxWriteSeq = (rec.activeCmdHasWrite != 0u) ? rec.activeCmdSeq : 0ull;
+                    uint64_t maxWriteM4Tick = (rec.activeCmdHasWrite != 0u && ctx->useMetal4Commands)
+                        ? rec.activeCmdWriteM4Tick
+                        : 0ull;
                     for (const auto &fr : rec.inFlightRanges) {
                         if (fr.seq > maxSeq) maxSeq = fr.seq;
+                        if (fr.hasWrite != 0u) {
+                            if (fr.seq > maxWriteSeq) maxWriteSeq = fr.seq;
+                            if (ctx->useMetal4Commands && fr.m4Tick > maxWriteM4Tick) maxWriteM4Tick = fr.m4Tick;
+                        }
                     }
-                    rec.inFlightAllDirtySeq = std::max(rec.inFlightAllDirtySeq, maxSeq);
+                    if (maxSeq > completedSeq) {
+                        rec.inFlightAllDirtySeq = std::max(rec.inFlightAllDirtySeq, maxSeq);
+                    }
+                    if (maxWriteSeq > completedSeq) {
+                        rec.inFlightAllWriteSeq = std::max(rec.inFlightAllWriteSeq, maxWriteSeq);
+                    }
+                    if (maxWriteM4Tick > completedM4Tick) {
+                        rec.inFlightAllWriteM4Tick = std::max(rec.inFlightAllWriteM4Tick, maxWriteM4Tick);
+                    }
                     rec.inFlightRanges.clear();
                 } else {
                     for (const auto &ar : rec.activeCmdRanges) {
+                        uint64_t arM4Tick = (ar.hasWrite != 0u && ctx->useMetal4Commands)
+                            ? rec.activeCmdWriteM4Tick
+                            : 0ull;
+                        if (rec.activeCmdSeq <= completedSeq && arM4Tick <= completedM4Tick) {
+                            continue;
+                        }
                         bool merged = false;
                         for (auto &fr : rec.inFlightRanges) {
+                            if (fr.hasWrite != ar.hasWrite) continue;
                             if (fr.start == ar.start && fr.end == ar.end) {
                                 fr.seq = std::max(fr.seq, rec.activeCmdSeq);
+                                fr.m4Tick = std::max(fr.m4Tick, arM4Tick);
                                 merged = true;
                                 break;
                             }
-                            if (fr.seq == rec.activeCmdSeq && fr.start <= ar.end && ar.start <= fr.end) {
+                            if (fr.seq == rec.activeCmdSeq && fr.m4Tick == arM4Tick &&
+                                fr.start <= ar.end && ar.start <= fr.end) {
                                 fr.start = std::min(fr.start, ar.start);
                                 fr.end = std::max(fr.end, ar.end);
                                 merged = true;
@@ -1571,7 +1624,8 @@ inline void TouchBufferInActiveCmdLocked(
                             }
                         }
                         if (!merged) {
-                            rec.inFlightRanges.push_back(BufferInFlightRange{ar.start, ar.end, rec.activeCmdSeq});
+                            rec.inFlightRanges.push_back(
+                                BufferInFlightRange{ar.start, ar.end, rec.activeCmdSeq, arM4Tick, ar.hasWrite});
                         }
                     }
                 }
@@ -1579,6 +1633,7 @@ inline void TouchBufferInActiveCmdLocked(
         }
         rec.lastActiveCmdTag = ctx->activeCmdTag;
         rec.activeCmdSeq = nextSeq;
+        rec.activeCmdWriteM4Tick = 0ull;
         rec.activeCmdAllDirty = 0u;
         rec.activeCmdHasWrite = 0u;
         rec.recentTouchCount = 0u;
@@ -1595,8 +1650,12 @@ inline void TouchBufferInActiveCmdLocked(
         rec.lastActiveWriteTag = ctx->activeCmdTag;
         rec.lastGpuMutateSeq = std::max(rec.lastGpuMutateSeq, nextSeq);
         rec.lastGpuMutateTag = ctx->activeCmdTag;
-        uint64_t tickAdvance = (ctx->pendingPreloadCmd4 != nil) ? 2ull : 1ull;
-        rec.lastGpuWriteM4Tick = ctx->m4TimelineSeq.load(std::memory_order_acquire) + tickAdvance;
+        if (ctx->useMetal4Commands) {
+            uint64_t tickAdvance = (ctx->pendingPreloadCmd4 != nil) ? 2ull : 1ull;
+            uint64_t writeTick = ctx->m4TimelineSeq.load(std::memory_order_acquire) + tickAdvance;
+            rec.lastGpuWriteM4Tick = std::max(rec.lastGpuWriteM4Tick, writeTick);
+            rec.activeCmdWriteM4Tick = std::max(rec.activeCmdWriteM4Tick, writeTick);
+        }
     }
     if (forceAllDirty || size == 0ull || rec.activeCmdAllDirty != 0u) {
         rec.activeCmdAllDirty = 1u;
@@ -1864,6 +1923,51 @@ inline bool DoesBufferRangeHaveActiveWriteLocked(
     for (; it != rec.activeCmdRanges.end() && it->start < end; ++it) {
         if (it->hasWrite != 0u) {
             return true;
+        }
+    }
+    return false;
+}
+
+inline bool DoesBufferRangeHavePendingGpuWriteLocked(
+    const DeviceContext *ctx,
+    const BufferRecord &rec,
+    uint64_t offset,
+    uint64_t size,
+    uint64_t completedSeq,
+    uint64_t completedM4Tick) {
+    if (DoesBufferRangeHaveActiveWriteLocked(ctx, rec, offset, size)) {
+        return true;
+    }
+    if (IsBufferRangePreloadActiveLocked(ctx, rec, offset, size)) {
+        return true;
+    }
+    const bool useM4 = ctx && ctx->useMetal4Commands;
+    if (rec.inFlightAllWriteSeq > completedSeq ||
+        (useM4 && rec.inFlightAllWriteM4Tick > completedM4Tick)) {
+        return true;
+    }
+    const uint64_t end = (size == 0ull || offset > (UINT64_MAX - size)) ? UINT64_MAX : (offset + size);
+    for (const auto &fr : rec.inFlightRanges) {
+        if (fr.hasWrite == 0u) continue;
+        if (fr.seq <= completedSeq && (!useM4 || fr.m4Tick <= completedM4Tick)) continue;
+        if (size == 0ull || (fr.start < end && offset < fr.end)) {
+            return true;
+        }
+    }
+    const bool activeHasRec = ctx && HasActiveCmdLocked(ctx) && rec.lastActiveCmdTag == ctx->activeCmdTag;
+    if (!activeHasRec &&
+        rec.activeCmdHasWrite != 0u &&
+        (rec.activeCmdSeq > completedSeq || (useM4 && rec.activeCmdWriteM4Tick > completedM4Tick))) {
+        if (rec.activeCmdAllDirty != 0u || size == 0ull) {
+            return true;
+        }
+        auto it = std::lower_bound(
+            rec.activeCmdRanges.begin(), rec.activeCmdRanges.end(), offset,
+            [](const BufferActiveRange &r, uint64_t off) { return r.end <= off; });
+        for (; it != rec.activeCmdRanges.end() && it->start < end; ++it) {
+            if (it->hasWrite != 0u) {
+                return true;
+            }
         }
     }
     return false;

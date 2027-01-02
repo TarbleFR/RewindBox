@@ -377,11 +377,13 @@ void FlushInPassShadowsForBufferIntoActiveComputeLocked(DeviceContext *ctx, uint
         uint64_t completedSeq = ctx->asyncState
             ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
             : 0ull;
+        if (completedSeq < bit->second.lastGpuMutateSeq) {
+            completedSeq = RefreshCompletedCmdSeqLocked(ctx);
+        }
+        uint64_t completedM4Tick = ctx->useMetal4Commands ? Metal4CompletedTickLocked(ctx) : 0ull;
         bool dstHasPendingGpuWrite =
-            DoesBufferRangeHaveActiveWriteLocked(ctx, bit->second, sh.start, sz) ||
-            IsBufferRangePreloadActiveLocked(ctx, bit->second, sh.start, sz) ||
-            (bit->second.lastGpuMutateSeq > completedSeq) ||
-            (bit->second.lastGpuWriteM4Tick > Metal4CompletedTickLocked(ctx)) ||
+            DoesBufferRangeHavePendingGpuWriteLocked(
+                ctx, bit->second, sh.start, sz, completedSeq, completedM4Tick) ||
             dstMayAliasTex ||
             DoesRangeOverlapNonAliasSourceBufTexLocked(ctx, bit->second, sh.start, sz);
         EncodeCopyBufferLocked(
@@ -642,12 +644,14 @@ void EndActiveEncodersLocked(
                     uint64_t completedSeq = ctx->asyncState
                         ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
                         : 0ull;
+                    if (completedSeq < bit->second.lastGpuMutateSeq) {
+                        completedSeq = RefreshCompletedCmdSeqLocked(ctx);
+                    }
+                    uint64_t completedM4Tick = ctx->useMetal4Commands ? Metal4CompletedTickLocked(ctx) : 0ull;
                     bool dstMayAliasTex = DoesRangeOverlapTextureAliasLocked(bit->second, sh.start, sz);
                     bool dstHasPendingGpuWrite =
-                        DoesBufferRangeHaveActiveWriteLocked(ctx, bit->second, sh.start, sz) ||
-                        IsBufferRangePreloadActiveLocked(ctx, bit->second, sh.start, sz) ||
-                        (bit->second.lastGpuMutateSeq > completedSeq) ||
-                        (bit->second.lastGpuWriteM4Tick > Metal4CompletedTickLocked(ctx)) ||
+                        DoesBufferRangeHavePendingGpuWriteLocked(
+                            ctx, bit->second, sh.start, sz, completedSeq, completedM4Tick) ||
                         dstMayAliasTex ||
                         DoesRangeOverlapNonAliasSourceBufTexLocked(ctx, bit->second, sh.start, sz);
                     EncodeCopyBufferLocked(
@@ -8807,17 +8811,18 @@ static rbx_metal::InPassShadowLookup ResolveInPassBufferForReadLocked(
         span <= rec.sizeBytes - offset &&
         rec.hostPtr != nullptr &&
         !rbx_metal::DoesRangeOverlapTextureAliasLocked(rec, offset, span) &&
-        !rbx_metal::DoesRangeOverlapNonAliasSourceBufTexLocked(ctx, rec, offset, span) &&
-        rec.lastGpuMutateTag != ctx->activeCmdTag &&
-        !rbx_metal::IsResourcePreloadActiveLocked(ctx, rec.lastPreloadMutateTag) &&
-        rec.lastGpuWriteM4Tick <= rbx_metal::Metal4CompletedTickLocked(ctx)) {
+        !rbx_metal::DoesRangeOverlapNonAliasSourceBufTexLocked(ctx, rec, offset, span)) {
         uint64_t completedSeq = ctx->asyncState
             ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
             : 0ull;
         if (completedSeq < rec.lastGpuMutateSeq) {
             completedSeq = rbx_metal::RefreshCompletedCmdSeqLocked(ctx);
         }
-        if (completedSeq >= rec.lastGpuMutateSeq) {
+        uint64_t completedM4Tick = ctx->useMetal4Commands
+            ? rbx_metal::Metal4CompletedTickLocked(ctx)
+            : 0ull;
+        if (!rbx_metal::DoesBufferRangeHavePendingGpuWriteLocked(
+                ctx, rec, offset, span, completedSeq, completedM4Tick)) {
             uint64_t end = offset + span;
             auto it = std::lower_bound(
                 rec.inPassShadows.begin(), rec.inPassShadows.end(), offset,
