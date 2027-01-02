@@ -169,6 +169,21 @@ typedef struct NeoARMSX2Stats {
   int32_t renderer;
   uint32_t jit_active;
   uint32_t gpu_timer_ok;
+  // Appended ABI 11 telemetry & DVFS fields (size-checked for backward safety).
+  float target_fps;
+  float present_gpu_ms;
+  float vu_ms;
+  float draw_calls;
+  float render_passes;
+  float barriers;
+  float texture_uploads;
+  float texture_copies;
+  float readbacks;
+  float gpu_waits;
+  float pipeline_switches;
+  uint32_t metalfx_active;
+  uint32_t disc_crc;
+  char disc_serial[32];
 } NeoARMSX2Stats;
 
 typedef const NeoARMSX2API* (*NeoARMSX2GetAPI)(uint32_t version);

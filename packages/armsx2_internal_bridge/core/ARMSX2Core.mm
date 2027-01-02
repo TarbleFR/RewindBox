@@ -33,6 +33,7 @@
 // Build 485 (ABI 8): HD replacement textures (ARMSX2TextureReplacements.inc).
 #include "pcsx2/MTGS.h"
 #include "pcsx2/GS/GS.h"
+#include "pcsx2/GS/GSPerfMon.h"
 #include "pcsx2/GS/Renderers/Common/GSDevice.h"
 #include "pcsx2/GS/Renderers/Common/GSRenderer.h"
 #include "pcsx2/GS/Renderers/HW/GSTextureReplacements.h"
@@ -63,6 +64,8 @@
 #ifndef NEO_ARMSX2_SOURCE_REVISION
 #error The exact ARMSX2 source revision must be supplied by the build.
 #endif
+
+float NeoARMSX2GetLastPresentGPUTimeMs();
 
 namespace {
 enum class Phase { Empty, Preparing, Prepared, Booting, Running, Stopping, Exited };
@@ -771,9 +774,12 @@ int set_graphics_hack(const char* name,int value,char* error,size_t capacity) {
 #include "ARMSX2MetalSettings.inc"
 
 int get_stats(NeoARMSX2Stats* out) {
-  if (!out || out->size < sizeof(NeoARMSX2Stats) || !has_running_game()) return 0;
-  std::memset(out, 0, sizeof(NeoARMSX2Stats));
-  out->size = sizeof(NeoARMSX2Stats);
+  const size_t base_size = offsetof(NeoARMSX2Stats, target_fps);
+  if (!out || out->size < base_size || !has_running_game()) return 0;
+  const size_t caller_size = out->size;
+  const size_t write_size = std::min<size_t>(caller_size, sizeof(NeoARMSX2Stats));
+  std::memset(out, 0, write_size);
+  out->size = static_cast<uint32_t>(write_size);
   auto finite_or = [](float v, float fallback) -> float {
     return std::isfinite(v) ? v : fallback;
   };
@@ -813,6 +819,32 @@ int get_stats(NeoARMSX2Stats* out) {
   else if (!GSIsHardwareRenderer()) out->renderer = NEO_ARMSX2_RENDERER_SOFTWARE;
   else out->renderer = static_cast<int32_t>(GSGetCurrentRenderer());
   out->jit_active = CHECK_EEREC ? 1u : 0u;
+  if (write_size >= sizeof(NeoARMSX2Stats)) {
+    out->target_fps = finite_or(VMManager::GetFrameRate(), -1.0f);
+    out->present_gpu_ms = (api_kind == RenderAPI::Metal)
+        ? finite_or(NeoARMSX2GetLastPresentGPUTimeMs(), -1.0f)
+        : -1.0f;
+    out->vu_ms = finite_or(PerformanceMetrics::GetVUThreadAverageTime(), -1.0f);
+    out->draw_calls = finite_or(static_cast<float>(g_perfmon.Get(GSPerfMon::DrawCalls)), -1.0f);
+    out->render_passes = finite_or(static_cast<float>(g_perfmon.Get(GSPerfMon::RenderPasses)), -1.0f);
+    out->barriers = finite_or(static_cast<float>(g_perfmon.Get(GSPerfMon::Barriers)), -1.0f);
+    out->texture_uploads = finite_or(static_cast<float>(g_perfmon.Get(GSPerfMon::TextureUploads)), -1.0f);
+    out->texture_copies = finite_or(static_cast<float>(g_perfmon.Get(GSPerfMon::TextureCopies)), -1.0f);
+    out->readbacks = finite_or(static_cast<float>(g_perfmon.Get(GSPerfMon::Readbacks)), -1.0f);
+    out->gpu_waits = finite_or(
+        has_win ? win.gpu_waits_per_frame : static_cast<float>(g_perfmon.Get(GSPerfMon::GpuBlockingWaits)),
+        -1.0f);
+    out->pipeline_switches = finite_or(static_cast<float>(g_perfmon.Get(GSPerfMon::PipelineSwitches)), -1.0f);
+    out->metalfx_active =
+        (api_kind == RenderAPI::Metal && EmuConfig.GS.Upscaler == GSUpscaler::MetalFXSpatial) ? 1u : 0u;
+    out->disc_crc = VMManager::GetDiscCRC();
+    const std::string serial = VMManager::GetDiscSerial();
+    if (!serial.empty()) {
+      const size_t n = std::min(serial.size(), sizeof(out->disc_serial) - 1);
+      std::memcpy(out->disc_serial, serial.data(), n);
+      out->disc_serial[n] = '\0';
+    }
+  }
   return 1;
 }
 

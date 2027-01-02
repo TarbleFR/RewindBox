@@ -338,6 +338,307 @@ index 545f937..0229a5f 100644
  	/// Drops every cached texture that is not waiting for its upload. What is on the GPU stays; a texture that
  	/// comes back later is loaded again. Any thread.
  	void TrimReplacementCache();
+diff --git a/pcsx2/GS/Renderers/Metal/GSDeviceMTL.h b/pcsx2/GS/Renderers/Metal/GSDeviceMTL.h
+index cd24eb6..554b9b0 100644
+--- a/pcsx2/GS/Renderers/Metal/GSDeviceMTL.h
++++ b/pcsx2/GS/Renderers/Metal/GSDeviceMTL.h
+@@ -254,6 +254,14 @@ public:
+ 	double m_last_gpu_time_end = 0;
+ 	std::mutex m_mtx;
+ 
++	// NeoStation: hardware Metal Present-pass timestamp ring for DVFS calibration.
++	static constexpr u32 PRESENT_TS_SLOTS = 4;
++	API_AVAILABLE(macos(11.0), ios(14.0)) MRCOwned<id<MTLCounterSampleBuffer>> m_present_ts_buf[PRESENT_TS_SLOTS];
++	std::shared_ptr<std::atomic<bool>> m_present_ts_busy[PRESENT_TS_SLOTS];
++	u32 m_present_ts_cursor = 0;
++	int m_active_present_ts_slot = -1;
++	u64 m_present_ts_freq = 0;
++
+ 	// Draw IDs are used to make sure we're not clobbering things
+ 	u64 m_current_draw = 1;
+ 	std::atomic<u64> m_last_finished_draw{0};
+diff --git a/pcsx2/GS/Renderers/Metal/GSDeviceMTL.mm b/pcsx2/GS/Renderers/Metal/GSDeviceMTL.mm
+index f38b74d..6ae97fa 100644
+--- a/pcsx2/GS/Renderers/Metal/GSDeviceMTL.mm
++++ b/pcsx2/GS/Renderers/Metal/GSDeviceMTL.mm
+@@ -24,6 +24,71 @@
+ 
+ #ifdef __APPLE__
+ #include "GSMTLSharedHeader.h"
++#include <objc/message.h>
++#include <cmath>
++
++static std::atomic<float> s_neo_last_present_gpu_ms{-1.0f};
++
++float NeoARMSX2GetLastPresentGPUTimeMs()
++{
++	return s_neo_last_present_gpu_ms.load(std::memory_order_relaxed);
++}
++
++static void NeoRecordPresentGPUTimeMs(double ms)
++{
++	if (!std::isfinite(ms) || ms <= 0.01 || ms >= 200.0)
++		return;
++	const float sample = static_cast<float>(ms);
++	const float prev = s_neo_last_present_gpu_ms.load(std::memory_order_relaxed);
++	const float next = (prev > 0.0f && std::isfinite(prev)) ? (prev * 0.8f + sample * 0.2f) : sample;
++	s_neo_last_present_gpu_ms.store(next, std::memory_order_relaxed);
++}
++
++static void NeoResolvePresentTimestamp(
++	id ts_buf_obj, id ts_dev_obj, u64 ts_freq, u64 cpu0, u64 gpu0,
++	const std::shared_ptr<std::atomic<bool>>& ts_busy)
++{
++	if (@available(macOS 11.0, iOS 14.0, *))
++	{
++		@autoreleasepool
++		{
++			id<MTLCounterSampleBuffer> ts_buf = ts_buf_obj;
++			if (ts_buf)
++			{
++				NSData* data = [ts_buf resolveCounterRange:NSMakeRange(0, 2)];
++				if (data && data.length >= 2u * sizeof(MTLCounterResultTimestamp))
++				{
++					const auto* res = reinterpret_cast<const MTLCounterResultTimestamp*>(data.bytes);
++					const u64 t0 = res[0].timestamp;
++					const u64 t1 = res[1].timestamp;
++					if (t0 != MTLCounterErrorValue && t1 != MTLCounterErrorValue && t0 != 0 && t1 > t0)
++					{
++						double ms = -1.0;
++						if (ts_freq > 0)
++						{
++							ms = static_cast<double>(t1 - t0) * 1000.0 / static_cast<double>(ts_freq);
++						}
++						else if (ts_dev_obj && cpu0 != 0 && gpu0 != 0)
++						{
++							MTLTimestamp cpu1 = 0, gpu1 = 0;
++							[(id<MTLDevice>)ts_dev_obj sampleTimestamps:&cpu1 gpuTimestamp:&gpu1];
++							if (cpu1 > cpu0 && gpu1 > gpu0)
++							{
++								const double gpu_dt = static_cast<double>(t1 - t0);
++								const double gpu_span = static_cast<double>(gpu1 - gpu0);
++								const double cpu_ms = static_cast<double>(cpu1 - cpu0) * 1.0e-6;
++								ms = (gpu_dt / gpu_span) * cpu_ms;
++							}
++						}
++						NeoRecordPresentGPUTimeMs(ms);
++					}
++				}
++			}
++		}
++	}
++	if (ts_busy)
++		ts_busy->store(false, std::memory_order_release);
++}
+ 
+ static constexpr simd::float2 ToSimd(const GSVector2& vec)
+ {
+@@ -321,12 +386,46 @@ void GSDeviceMTL::FlushEncoders()
+ 		m_texture_upload_cmdbuf = nil;
+ 	}
+ 	if (!needs_submit)
++	{
++		if (m_active_present_ts_slot >= 0 && m_active_present_ts_slot < static_cast<int>(PRESENT_TS_SLOTS) &&
++			m_present_ts_busy[m_active_present_ts_slot])
++		{
++			m_present_ts_busy[m_active_present_ts_slot]->store(false, std::memory_order_release);
++		}
++		m_active_present_ts_slot = -1;
+ 		return;
++	}
+ 	if (m_late_texture_upload_encoder)
+ 	{
+ 		[m_late_texture_upload_encoder endEncoding];
+ 		m_late_texture_upload_encoder = nil;
+ 	}
++	const int ts_slot = m_active_present_ts_slot;
++	m_active_present_ts_slot = -1;
++	MRCOwned<id> ts_buf_owned;
++	MRCOwned<id> ts_dev_owned;
++	std::shared_ptr<std::atomic<bool>> ts_busy;
++	u64 ts_freq = 0;
++	u64 ts_cpu0 = 0;
++	u64 ts_gpu0 = 0;
++	if (ts_slot >= 0 && ts_slot < static_cast<int>(PRESENT_TS_SLOTS))
++	{
++		ts_busy = m_present_ts_busy[ts_slot];
++		ts_freq = m_present_ts_freq;
++		if (@available(macOS 11.0, iOS 14.0, *))
++		{
++			if (m_present_ts_buf[ts_slot])
++				ts_buf_owned = MRCRetain(static_cast<id>(m_present_ts_buf[ts_slot].Get()));
++			if (ts_freq == 0 && m_dev.dev)
++			{
++				ts_dev_owned = MRCRetain(static_cast<id>(m_dev.dev.Get()));
++				MTLTimestamp cpu0 = 0, gpu0 = 0;
++				[m_dev.dev sampleTimestamps:&cpu0 gpuTimestamp:&gpu0];
++				ts_cpu0 = static_cast<u64>(cpu0);
++				ts_gpu0 = static_cast<u64>(gpu0);
++			}
++		}
++	}
+ 	u32 spin_cycles = 0;
+ 	constexpr double s_to_ns = 1000000000;
+ 	if (m_spin_timer)
+@@ -342,7 +441,9 @@ void GSDeviceMTL::FlushEncoders()
+ 				spin_cycles = std::min(draw.recommended_spin - constant_offset, maximum_spin);
+ 			spin_id = draw.id;
+ 		}
+-		[m_current_render_cmdbuf addCompletedHandler:[backref = m_backref, draw = m_current_draw, spin_id](id<MTLCommandBuffer> buf)
++		[m_current_render_cmdbuf addCompletedHandler:[backref = m_backref, draw = m_current_draw, spin_id,
++			ts_buf = std::move(ts_buf_owned), ts_dev = std::move(ts_dev_owned), ts_busy = std::move(ts_busy),
++			ts_freq, ts_cpu0, ts_gpu0](id<MTLCommandBuffer> buf)
+ 		{
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wunguarded-availability"
+@@ -354,6 +455,8 @@ void GSDeviceMTL::FlushEncoders()
+ 			u64 begin = [buf kernelStartTime] * s_to_ns;
+ 			u64 end = [buf GPUEndTime] * s_to_ns;
+ #pragma clang diagnostic pop
++			if (ts_buf || ts_busy)
++				NeoResolvePresentTimestamp(ts_buf.Get(), ts_dev.Get(), ts_freq, ts_cpu0, ts_gpu0, ts_busy);
+ 			std::lock_guard<std::mutex> guard(backref->first);
+ 			if (GSDeviceMTL* dev = backref->second)
+ 			{
+@@ -364,8 +467,12 @@ void GSDeviceMTL::FlushEncoders()
+ 	}
+ 	else
+ 	{
+-		[m_current_render_cmdbuf addCompletedHandler:[backref = m_backref, draw = m_current_draw](id<MTLCommandBuffer> buf)
++		[m_current_render_cmdbuf addCompletedHandler:[backref = m_backref, draw = m_current_draw,
++			ts_buf = std::move(ts_buf_owned), ts_dev = std::move(ts_dev_owned), ts_busy = std::move(ts_busy),
++			ts_freq, ts_cpu0, ts_gpu0](id<MTLCommandBuffer> buf)
+ 		{
++			if (ts_buf || ts_busy)
++				NeoResolvePresentTimestamp(ts_buf.Get(), ts_dev.Get(), ts_freq, ts_cpu0, ts_gpu0, ts_busy);
+ 			std::lock_guard<std::mutex> guard(backref->first);
+ 			if (GSDeviceMTL* dev = backref->second)
+ 				dev->DrawCommandBufferFinished(draw, buf);
+@@ -1336,6 +1443,63 @@ bool GSDeviceMTL::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
+ 	[m_pass_desc colorAttachments][0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+ 	[m_pass_desc colorAttachments][0].storeAction = MTLStoreActionStore;
+ 
++	s_neo_last_present_gpu_ms.store(-1.0f, std::memory_order_relaxed);
++	m_active_present_ts_slot = -1;
++	m_present_ts_cursor = 0;
++	m_present_ts_freq = 0;
++	if (@available(macOS 11.0, iOS 14.0, *))
++	{
++		if ([m_dev.dev supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary])
++		{
++			id<MTLCounterSet> ts_set = nil;
++			for (id<MTLCounterSet> cs in [m_dev.dev counterSets])
++			{
++				if ([[cs name] isEqualToString:MTLCommonCounterSetTimestamp])
++				{
++					ts_set = cs;
++					break;
++				}
++			}
++			if (ts_set)
++			{
++				MRCOwned<MTLCounterSampleBufferDescriptor*> ts_desc =
++					MRCTransfer([MTLCounterSampleBufferDescriptor new]);
++				[ts_desc setCounterSet:ts_set];
++				[ts_desc setStorageMode:MTLStorageModeShared];
++				[ts_desc setSampleCount:2];
++				[ts_desc setLabel:@"NeoPresentTimestamp"];
++				bool all_ok = true;
++				for (u32 i = 0; i < PRESENT_TS_SLOTS; ++i)
++				{
++					NSError* ts_err = nil;
++					id<MTLCounterSampleBuffer> sb =
++						[m_dev.dev newCounterSampleBufferWithDescriptor:ts_desc error:&ts_err];
++					if (!sb)
++					{
++						all_ok = false;
++						break;
++					}
++					m_present_ts_buf[i] = MRCTransfer(sb);
++					m_present_ts_busy[i] = std::make_shared<std::atomic<bool>>(false);
++				}
++				if (all_ok)
++				{
++					SEL freq_sel = NSSelectorFromString(@"queryTimestampFrequency");
++					if ([m_dev.dev respondsToSelector:freq_sel])
++						m_present_ts_freq = ((u64 (*)(id, SEL))objc_msgSend)(m_dev.dev.Get(), freq_sel);
++				}
++				else
++				{
++					for (u32 i = 0; i < PRESENT_TS_SLOTS; ++i)
++					{
++						m_present_ts_buf[i] = nullptr;
++						m_present_ts_busy[i].reset();
++					}
++				}
++			}
++		}
++	}
++
+ 	if (char* env = getenv("MTL_USE_PRESENT_DRAWABLE"))
+ 		m_use_present_drawable = static_cast<UsePresentDrawable>(atoi(env));
+ 	else if (@available(macOS 13.0, *))
+@@ -1706,6 +1870,24 @@ bool GSDeviceMTL::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
+ void GSDeviceMTL::Destroy()
+ { @autoreleasepool {
+ 	FlushEncoders();
++	if (m_active_present_ts_slot >= 0 && m_active_present_ts_slot < static_cast<int>(PRESENT_TS_SLOTS) &&
++		m_present_ts_busy[m_active_present_ts_slot])
++	{
++		m_present_ts_busy[m_active_present_ts_slot]->store(false, std::memory_order_release);
++	}
++	m_active_present_ts_slot = -1;
++	m_present_ts_freq = 0;
++	s_neo_last_present_gpu_ms.store(-1.0f, std::memory_order_relaxed);
++	if (@available(macOS 11.0, iOS 14.0, *))
++	{
++		if (m_pass_desc)
++			[m_pass_desc sampleBufferAttachments][0].sampleBuffer = nil;
++		for (u32 i = 0; i < PRESENT_TS_SLOTS; ++i)
++		{
++			m_present_ts_buf[i] = nullptr;
++			m_present_ts_busy[i].reset();
++		}
++	}
+ 	DestroyShaderChain();
+ 	{
+ 		// DestroySurface() waits for the main thread, which can itself be waiting for a completion handler.
+@@ -1870,6 +2052,35 @@ GSDevice::PresentResult GSDeviceMTL::DoBeginPresent(bool frame_skip)
+ 		return PresentResult::FrameSkipped;
+ 	}
+ 	[m_pass_desc colorAttachments][0].texture = [m_current_drawable texture];
++	if (m_active_present_ts_slot >= 0 && m_active_present_ts_slot < static_cast<int>(PRESENT_TS_SLOTS) &&
++		m_present_ts_busy[m_active_present_ts_slot])
++	{
++		m_present_ts_busy[m_active_present_ts_slot]->store(false, std::memory_order_release);
++	}
++	m_active_present_ts_slot = -1;
++	if (@available(macOS 11.0, iOS 14.0, *))
++	{
++		MTLRenderPassSampleBufferAttachmentDescriptor* att = [m_pass_desc sampleBufferAttachments][0];
++		att.sampleBuffer = nil;
++		for (u32 probe = 0; probe < PRESENT_TS_SLOTS; ++probe)
++		{
++			const u32 idx = (m_present_ts_cursor + probe) % PRESENT_TS_SLOTS;
++			if (!m_present_ts_buf[idx] || !m_present_ts_busy[idx])
++				continue;
++			bool expected = false;
++			if (m_present_ts_busy[idx]->compare_exchange_strong(expected, true, std::memory_order_acq_rel))
++			{
++				m_present_ts_cursor = (idx + 1) % PRESENT_TS_SLOTS;
++				m_active_present_ts_slot = static_cast<int>(idx);
++				att.sampleBuffer = m_present_ts_buf[idx];
++				att.startOfVertexSampleIndex = 0;
++				att.endOfVertexSampleIndex = MTLCounterDontSample;
++				att.startOfFragmentSampleIndex = MTLCounterDontSample;
++				att.endOfFragmentSampleIndex = 1;
++				break;
++			}
++		}
++	}
+ 	id<MTLRenderCommandEncoder> enc = [buf renderCommandEncoderWithDescriptor:m_pass_desc];
+ 	[enc setLabel:@"Present"];
+ 	m_current_render.encoder = MRCRetain(enc);
 diff --git a/pcsx2/GS/Renderers/Metal/GSMTLDeviceInfo.mm b/pcsx2/GS/Renderers/Metal/GSMTLDeviceInfo.mm
 index 29ee9c8..f5781eb 100644
 --- a/pcsx2/GS/Renderers/Metal/GSMTLDeviceInfo.mm
@@ -448,6 +749,49 @@ index 637774b..2d8d2ba 100644
  	if (wi->type == WindowInfo::Type::MacOS && wi->surface_handle)
  		CocoaTools::DestroyMetalLayer(wi);
  #endif
+diff --git a/pcsx2/ImGui/ImGuiOverlays.cpp b/pcsx2/ImGui/ImGuiOverlays.cpp
+index e1ed8e1..ae6c518 100644
+--- a/pcsx2/ImGui/ImGuiOverlays.cpp
++++ b/pcsx2/ImGui/ImGuiOverlays.cpp
+@@ -2172,19 +2172,25 @@ void ImGuiManager::RenderOverlays()
+ 	else
+ #endif
+ 	{
+-		GSConfig.OsdShowFPS = EmuConfig.GS.OsdShowFPS;
+-		GSConfig.OsdShowVPS = EmuConfig.GS.OsdShowVPS;
+-		GSConfig.OsdShowSpeed = EmuConfig.GS.OsdShowSpeed;
+-		GSConfig.OsdShowResolution = EmuConfig.GS.OsdShowResolution;
+-		GSConfig.OsdShowCPU = EmuConfig.GS.OsdShowCPU;
+-		GSConfig.OsdShowGPU = EmuConfig.GS.OsdShowGPU;
+-		GSConfig.OsdShowGSStats = EmuConfig.GS.OsdShowGSStats;
+-		GSConfig.OsdShowFrameTimes = EmuConfig.GS.OsdShowFrameTimes;
+-		GSConfig.OsdShowHardwareInfo = EmuConfig.GS.OsdShowHardwareInfo;
+-		GSConfig.OsdShowVersion = EmuConfig.GS.OsdShowVersion;
+-		GSConfig.OsdShowGPUStats = EmuConfig.GS.OsdShowGPUStats;
+-		GSConfig.OsdShowSettings = EmuConfig.GS.OsdShowSettings;
+-		GSConfig.OsdShowInputs = EmuConfig.GS.OsdShowInputs;
++		// NeoStation: RewindBox renders its own unified RBPerformanceHudView; suppress
++		// PCSX2's built-in ImGui performance, indicator, settings and input overlays
++		// even when per-game INI keys are persisted for menu/ABI compatibility.
++		GSConfig.OsdPerformancePos = OsdOverlayPos::None;
++		GSConfig.OsdShowFPS = false;
++		GSConfig.OsdShowVPS = false;
++		GSConfig.OsdShowSpeed = false;
++		GSConfig.OsdShowResolution = false;
++		GSConfig.OsdShowCPU = false;
++		GSConfig.OsdShowGPU = false;
++		GSConfig.OsdShowGSStats = false;
++		GSConfig.OsdShowFrameTimes = false;
++		GSConfig.OsdShowHardwareInfo = false;
++		GSConfig.OsdShowVersion = false;
++		GSConfig.OsdShowGPUStats = false;
++		GSConfig.OsdShowSettings = false;
++		GSConfig.OsdShowInputs = false;
++		GSConfig.OsdShowIndicators = false;
++		GSConfig.OsdShowInputRec = false;
+ 	}
+ 
+ 	const float scale = ImGuiManager::GetGlobalScale();
 diff --git a/platforms/ios/3rdparty/librashader/CMakeLists.txt b/platforms/ios/3rdparty/librashader/CMakeLists.txt
 index d20299f..c87d52b 100644
 --- a/platforms/ios/3rdparty/librashader/CMakeLists.txt
