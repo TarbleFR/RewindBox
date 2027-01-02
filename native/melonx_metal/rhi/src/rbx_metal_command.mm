@@ -383,7 +383,7 @@ void FlushInPassShadowsForBufferIntoActiveComputeLocked(DeviceContext *ctx, uint
             (bit->second.lastGpuMutateSeq > completedSeq) ||
             (bit->second.lastGpuWriteM4Tick > Metal4CompletedTickLocked(ctx)) ||
             dstMayAliasTex ||
-            !bit->second.nonAliasSourceBufTexHandles.empty();
+            DoesRangeOverlapNonAliasSourceBufTexLocked(ctx, bit->second, sh.start, sz);
         EncodeCopyBufferLocked(
             ctx,
             /*preload=*/false,
@@ -642,14 +642,14 @@ void EndActiveEncodersLocked(
                     uint64_t completedSeq = ctx->asyncState
                         ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
                         : 0ull;
-                    bool dstMayAliasTex = (bit->second.textureAliasCount > 0u);
+                    bool dstMayAliasTex = DoesRangeOverlapTextureAliasLocked(bit->second, sh.start, sz);
                     bool dstHasPendingGpuWrite =
                         DoesBufferRangeHaveActiveWriteLocked(ctx, bit->second, sh.start, sz) ||
                         IsBufferRangePreloadActiveLocked(ctx, bit->second, sh.start, sz) ||
                         (bit->second.lastGpuMutateSeq > completedSeq) ||
                         (bit->second.lastGpuWriteM4Tick > Metal4CompletedTickLocked(ctx)) ||
                         dstMayAliasTex ||
-                        !bit->second.nonAliasSourceBufTexHandles.empty();
+                        DoesRangeOverlapNonAliasSourceBufTexLocked(ctx, bit->second, sh.start, sz);
                     EncodeCopyBufferLocked(
                         ctx,
                         /*preload=*/false,
@@ -8778,12 +8778,12 @@ static rbx_metal::InPassShadowLookup ResolveInPassBufferForReadLocked(
     if (lk == rbx_metal::InPassShadowLookup::Partial &&
         ctx &&
         span > 0ull &&
-        span <= 65536ull &&
+        span <= rbx_metal::kInPassShadowMaxWriteBytes &&
         offset <= rec.sizeBytes &&
         span <= rec.sizeBytes - offset &&
         rec.hostPtr != nullptr &&
-        rec.textureAliasCount == 0u &&
-        rec.nonAliasSourceBufTexHandles.empty() &&
+        !rbx_metal::DoesRangeOverlapTextureAliasLocked(rec, offset, span) &&
+        !rbx_metal::DoesRangeOverlapNonAliasSourceBufTexLocked(ctx, rec, offset, span) &&
         rec.lastGpuMutateTag != ctx->activeCmdTag &&
         !rbx_metal::IsResourcePreloadActiveLocked(ctx, rec.lastPreloadMutateTag) &&
         rec.lastGpuWriteM4Tick <= rbx_metal::Metal4CompletedTickLocked(ctx)) {
@@ -8933,7 +8933,7 @@ static bool PrepareBoundVertexBuffersForDrawLocked(
                     vb.boundShadow = 1u;
                 } else {
                     uint64_t fullSpan = rel + drawSpan;
-                    if (fullSpan > 65536ull) {
+                    if (fullSpan > rbx_metal::kInPassShadowMaxWriteBytes) {
                         rbx_metal::EndActiveEncodersLocked(ctx);
                         return false;
                     }

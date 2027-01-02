@@ -1433,7 +1433,11 @@ void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
         clearStale();
         return;
     }
-    if (!bit->second.inPassShadows.empty()) {
+    bool hasOverlappingShadow =
+        !bit->second.inPassShadows.empty() &&
+        (rec.sourceBufferSize == 0ull ||
+         HasOverlappingInPassShadowLocked(bit->second, rec.sourceBufferOffset, rec.sourceBufferSize));
+    if (hasOverlappingShadow) {
         if (HasActiveComputeEncLocked(ctx)) {
             FlushInPassShadowsForBufferIntoActiveComputeLocked(ctx, rec.sourceBufferHandle);
         } else {
@@ -1595,7 +1599,8 @@ static void FlushSingleFallbackTextureLocked(
                 bit->second, tit->second.sourceBufferOffset, copyLen))) {
         return;
     }
-    rbx_metal::BumpBufferWriteGenerationLocked(ctx, bit->second, texHandle);
+    rbx_metal::BumpBufferWriteGenerationLocked(
+        ctx, bit->second, tit->second.sourceBufferOffset, copyLen, texHandle);
     TouchBufferInActiveCmdLocked(
         ctx, bit->second, nextSeq, tit->second.sourceBufferOffset, copyLen, /*isWrite=*/true, /*forceAllDirty=*/false);
     tit->second.sourceWriteGeneration = bit->second.writeGeneration;
@@ -2103,7 +2108,7 @@ static bool TryRecordInPassShadowLocked(
         if (canMerge && cursor == mergedEnd) {
             uint64_t mergedLen = mergedEnd - mergedStart;
             uint64_t netBase = ctx->inPassShadowTotalBytes - std::min(ctx->inPassShadowTotalBytes, adjErasedBytes);
-            if (mergedLen <= 65536ull &&
+            if (mergedLen <= rbx_metal::kInPassShadowMaxWriteBytes &&
                 netBase <= rbx_metal::kInPassShadowMaxTotalBytes &&
                 mergedLen <= rbx_metal::kInPassShadowMaxTotalBytes - netBase) {
                 __unsafe_unretained id<MTLBuffer> shadowBuf = nil;
@@ -2163,7 +2168,7 @@ static bool TryRecordInPassShadowLocked(
                end <= ovBegin->end &&
                ovBegin->shadowHostPtr != nullptr) {
         uint64_t existingLen = ovBegin->end - ovBegin->start;
-        if (existingLen <= 65536ull &&
+        if (existingLen <= rbx_metal::kInPassShadowMaxWriteBytes &&
             ctx->inPassShadowTotalBytes + existingLen <= rbx_metal::kInPassShadowMaxTotalBytes) {
             __unsafe_unretained id<MTLBuffer> shadowBuf = nil;
             uint64_t shadowOff = 0ull;
@@ -2205,8 +2210,9 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
         }
         bool hadRenderEnc = rbx_metal::HasActiveRenderEncLocked(ctx);
         bool hadComputeEnc = rbx_metal::HasActiveComputeEncLocked(ctx);
-        rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second);
+        rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second, offset, size);
         const bool dstMayAliasTex = rbx_metal::DoesRangeOverlapTextureAliasLocked(it->second, offset, size);
+        const bool dstOverlapsNonAliasTex = rbx_metal::DoesRangeOverlapNonAliasSourceBufTexLocked(ctx, it->second, offset, size);
         bool conflictsActiveCmd = rbx_metal::DoesBufferRangeConflictActiveCmdLocked(ctx, it->second, offset, size);
         uint64_t completedSeq = ctx->asyncState
             ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
@@ -2233,7 +2239,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                                 !rbx_metal::ShouldUsePreloadForActiveEncLocked(ctx) &&
                                 !ctx->inPassComputeHasUntrackedBinds &&
                                 !dstMayAliasTex &&
-                                it->second.nonAliasSourceBufTexHandles.empty() &&
+                                !dstOverlapsNonAliasTex &&
                                 (!rbx_metal::IsBufferActiveComputeWriteLocked(ctx, buffer) ||
                                  !rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size)) &&
                                 size <= rbx_metal::kInPassShadowMaxWriteBytes &&
@@ -2265,7 +2271,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                         (it->second.lastGpuMutateSeq > completedSeq) ||
                         (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
                         dstMayAliasTex ||
-                        !it->second.nonAliasSourceBufTexHandles.empty();
+                        dstOverlapsNonAliasTex;
                     if (!ctx->inPassShadowBufHandles.empty() &&
                         ctx->inPassShadowTotalBytes + size > rbx_metal::kInPassShadowMaxTotalBytes) {
                         rbx_metal::FlushAllInPassShadowsIntoActiveComputeLocked(ctx);
@@ -2335,7 +2341,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                          (conflictsActiveCmd || hasShadowOverlap) &&
                          !ctx->inPassHasUntrackedStageBinds &&
                          !dstMayAliasTex &&
-                         it->second.nonAliasSourceBufTexHandles.empty() &&
+                         !dstOverlapsNonAliasTex &&
                          (!rbx_metal::IsBufferActiveRenderWriteLocked(ctx, buffer) ||
                           !rbx_metal::DoesBufferRangeHaveActiveWriteLocked(ctx, it->second, offset, size)) &&
                          size <= rbx_metal::kInPassShadowMaxWriteBytes &&
@@ -2403,7 +2409,7 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                 (it->second.lastGpuMutateSeq > completedSeq) ||
                 (it->second.lastGpuWriteM4Tick > rbx_metal::Metal4CompletedTickLocked(ctx)) ||
                 dstMayAliasTex ||
-                !it->second.nonAliasSourceBufTexHandles.empty();
+                dstOverlapsNonAliasTex;
             if (!ctx->inPassShadowBufHandles.empty()) {
                 if (hadComputeEnc) {
                     if (ctx->inPassShadowTotalBytes + size > rbx_metal::kInPassShadowMaxTotalBytes) {
@@ -2752,7 +2758,7 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                     static_cast<uint8_t *>(dit->second.hostPtr) + dst_offset,
                     static_cast<const uint8_t *>(sit->second.hostPtr) + src_offset,
                     static_cast<size_t>(size));
-                rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
+                rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second, dst_offset, size);
                 if (out_ended_render_pass) *out_ended_render_pass = 2u;
                 return RBX_METAL_OK;
             }
@@ -2779,7 +2785,7 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                     dit->second.lastUsedCmdSeq = std::max(dit->second.lastUsedCmdSeq, boundSeq);
                     rbx_metal::RecordBufferPreloadRangeLocked(
                         ctx, dit->second, dst_offset, size, ctx->pendingPreloadTag);
-                    rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
+                    rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second, dst_offset, size);
                     return RBX_METAL_OK;
                 }
             }
@@ -2822,7 +2828,7 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
                 uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                 rbx_metal::TouchBufferInActiveCmdLocked(ctx, sit->second, nextSeq, src_offset, size, /*isWrite=*/false);
                 rbx_metal::TouchBufferInActiveCmdLocked(ctx, dit->second, nextSeq, dst_offset, size, /*isWrite=*/true);
-                rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
+                rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second, dst_offset, size);
                 if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                     *out_ended_render_pass = 1u;
                 }
@@ -2838,7 +2844,7 @@ rbx_metal_status_t rbx_metal_buffer_copy_ex(
             uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
             rbx_metal::TouchBufferInActiveCmdLocked(ctx, sit->second, nextSeq, src_offset, size, /*isWrite=*/false);
             rbx_metal::TouchBufferInActiveCmdLocked(ctx, dit->second, nextSeq, dst_offset, size, /*isWrite=*/true);
-            rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
+            rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second, dst_offset, size);
             if (out_ended_render_pass && hadRenderEnc && !rbx_metal::HasActiveRenderEncLocked(ctx)) {
                 *out_ended_render_pass = 1u;
             }
@@ -2897,7 +2903,7 @@ rbx_metal_status_t rbx_metal_buffer_fill(
                                                    /*dstMayAliasTexture=*/rbx_metal::DoesRangeOverlapTextureAliasLocked(it->second, offset, size))) {
                 return RBX_METAL_ERR_INTERNAL;
             }
-            rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second);
+            rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second, offset, size);
             uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
             rbx_metal::TouchBufferInActiveCmdLocked(ctx, it->second, nextSeq, offset, size, /*isWrite=*/true);
             return RBX_METAL_OK;
@@ -2939,7 +2945,7 @@ rbx_metal_status_t rbx_metal_buffer_fill(
                 /*srcIsImmutableStaging=*/true)) {
             return RBX_METAL_ERR_INTERNAL;
         }
-        rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second);
+        rbx_metal::BumpBufferWriteGenerationLocked(ctx, it->second, offset, size);
         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
         rbx_metal::TouchBufferInActiveCmdLocked(ctx, it->second, nextSeq, offset, size, /*isWrite=*/true);
         return RBX_METAL_OK;
@@ -3068,7 +3074,7 @@ rbx_metal_status_t rbx_metal_buffer_convert_indices(
         rbx_metal::TouchBufferInActiveCmdLocked(ctx, sit->second, nextSeq, src_offset, srcSpan, /*isWrite=*/false);
         rbx_metal::TouchBufferInActiveCmdLocked(
             ctx, dit->second, nextSeq, dst_offset, dstSpan, /*isWrite=*/true, /*forceAllDirty=*/(dstSpan == 0ull));
-        rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
+        rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second, dst_offset, dstSpan);
         return RBX_METAL_OK;
     }
 }
@@ -5708,7 +5714,7 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
                     uint64_t packSpan = std::min<uint64_t>(outBpr * effH, dit->second.sizeBytes - dst_offset);
                     rbx_metal::TouchBufferInActiveCmdLocked(
                         ctx, dit->second, nextSeq, dst_offset, packSpan, /*isWrite=*/true, /*forceAllDirty=*/(packSpan == 0ull));
-                    rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
+                    rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second, dst_offset, packSpan);
                     return RBX_METAL_OK;
                 }
             }
@@ -5759,7 +5765,7 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
             rbx_metal::TouchAliasSourceBufferLocked(ctx, sit->second, nextSeq, /*isWrite=*/false);
             rbx_metal::TouchBufferInActiveCmdLocked(
                 ctx, dit->second, nextSeq, dst_offset, requiredBytes, /*isWrite=*/true, /*forceAllDirty=*/false);
-            rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
+            rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second, dst_offset, requiredBytes);
             return RBX_METAL_OK;
         }
 
@@ -5811,7 +5817,7 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
             : std::min<uint64_t>(availDst, numRows * bytes_per_row);
         rbx_metal::TouchBufferInActiveCmdLocked(
             ctx, dit->second, nextSeq, dst_offset, writtenSpan, /*isWrite=*/true, /*forceAllDirty=*/(writtenSpan == 0ull));
-        rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second);
+        rbx_metal::BumpBufferWriteGenerationLocked(ctx, dit->second, dst_offset, writtenSpan);
         return RBX_METAL_OK;
     }
 }

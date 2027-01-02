@@ -1449,18 +1449,66 @@ inline void MarkTextureRecordUsedInActiveCmdLocked(
     }
 }
 
+inline bool DoesRangeOverlapNonAliasSourceBufTexLocked(
+    const DeviceContext *ctx,
+    const BufferRecord &rec,
+    uint64_t offset,
+    uint64_t size) {
+    if (!ctx || rec.nonAliasSourceBufTexHandles.empty()) {
+        return false;
+    }
+    if (size == 0ull) {
+        return true;
+    }
+    uint64_t end = (offset > (UINT64_MAX - size)) ? UINT64_MAX : (offset + size);
+    for (uint64_t th : rec.nonAliasSourceBufTexHandles) {
+        auto tit = ctx->textures.find(th);
+        if (tit == ctx->textures.end()) {
+            continue;
+        }
+        uint64_t tStart = tit->second.sourceBufferOffset;
+        uint64_t tSize = tit->second.sourceBufferSize;
+        if (tSize == 0ull) {
+            return true;
+        }
+        uint64_t tEnd = (tStart > (UINT64_MAX - tSize)) ? UINT64_MAX : (tStart + tSize);
+        if (tStart < end && offset < tEnd) {
+            return true;
+        }
+    }
+    return false;
+}
+
 inline void BumpBufferWriteGenerationLocked(
     DeviceContext *ctx,
     BufferRecord &bufRec,
+    uint64_t offset = 0ull,
+    uint64_t size = 0ull,
     uint64_t skipTexHandle = 0ull) {
     bufRec.writeGeneration++;
     if (!ctx || bufRec.nonAliasSourceBufTexHandles.empty()) return;
+    uint64_t end = (size == 0ull)
+        ? UINT64_MAX
+        : ((offset > (UINT64_MAX - size)) ? UINT64_MAX : (offset + size));
     for (uint64_t th : bufRec.nonAliasSourceBufTexHandles) {
         if (th == skipTexHandle) continue;
         auto tit = ctx->textures.find(th);
-        if (tit != ctx->textures.end() && tit->second.markedStale == 0u) {
-            tit->second.markedStale = 1u;
-            ctx->staleSourceBufTextures.insert(th);
+        if (tit == ctx->textures.end()) continue;
+        uint64_t tStart = tit->second.sourceBufferOffset;
+        uint64_t tSize = tit->second.sourceBufferSize;
+        bool overlaps = (size == 0ull || tSize == 0ull);
+        if (!overlaps) {
+            uint64_t tEnd = (tStart > (UINT64_MAX - tSize)) ? UINT64_MAX : (tStart + tSize);
+            overlaps = (tStart < end && offset < tEnd);
+        }
+        if (overlaps) {
+            if (tit->second.markedStale == 0u) {
+                tit->second.markedStale = 1u;
+                ctx->staleSourceBufTextures.insert(th);
+            }
+        } else if (tit->second.markedStale == 0u &&
+                   tit->second.sourceWriteGeneration + 1ull == bufRec.writeGeneration) {
+            tit->second.sourceWriteGeneration = bufRec.writeGeneration;
         }
     }
 }
@@ -1903,7 +1951,7 @@ inline void TouchAliasSourceBufferLocked(
             /*forceAllDirty=*/(texRec.sourceBufferSize == 0ull));
     }
     if (isWrite) {
-        BumpBufferWriteGenerationLocked(ctx, bit->second);
+        BumpBufferWriteGenerationLocked(ctx, bit->second, texRec.sourceBufferOffset, texRec.sourceBufferSize);
     }
 }
 
