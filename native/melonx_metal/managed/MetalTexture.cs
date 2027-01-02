@@ -99,13 +99,17 @@ internal sealed class MetalTextureAsyncState
         // Double-buffered engines (e.g. SSBU) clear Frame N+1's offscreen scene color/depth and
         // often start its first opaque pass before Window.Present(Frame N) increments AsyncFrame,
         // leaving _asyncClearFrame == frame - 1 with _clearConsumedFrame == frame - 1 (or
-        // _asyncClearFrame == frame - 2 when two queued presents drain back-to-back before the
-        // first 3D draw pass).
+        // _asyncClearFrame == frame - 2 when two queued presents drain back-to-back during an
+        // Assist Trophy / Final Smash summon freeze-frame after the opaque pass already stamped
+        // _clearConsumedFrame).
         // - For delta == 1: proven consecutive per-frame clearing (_asyncClearPrevious ||
-        //   _isPipelinedRegenerated) unblocks both steady gameplay and post-cut-in Final Smashes
+        //   _isPipelinedRegenerated) unblocks both steady gameplay and post-cut-in transitions
         //   while keeping one-shot caches and periodic bakes strictly held.
-        // - For delta == 2: additionally require zero prior-frame draw passes since that clear
-        //   (_clearConsumedFrame == 0 || == frame) so paused/uncleared frames remain strictly held.
+        // - For delta == 2: _isPipelinedRegenerated is already gated in ClassifyOffscreenFramebuffer
+        //   to large non-square 2D non-swapchain targets proven cleared every frame; do not require
+        //   _clearConsumedFrame == 0/frame (which forced 31 Lyn VFX shaders into a 3.66 s strict
+        //   sync hold on cd8/2). Real pauses (delta >= 3), swapchains, square shadows, bloom/tonemap
+        //   feedback (_isPipelinedRegenerated == false), and small/non-2D targets stay strict.
         if (frame <= 1 || _asyncClearFrame == 0 || frame <= _asyncClearFrame)
         {
             return false;
@@ -117,8 +121,7 @@ internal sealed class MetalTextureAsyncState
         }
         if (delta == 2ul)
         {
-            return _isPipelinedRegenerated &&
-                   (_clearConsumedFrame == 0 || _clearConsumedFrame == frame);
+            return _isPipelinedRegenerated;
         }
         return false;
     }
