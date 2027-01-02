@@ -9,6 +9,7 @@
 #include <cstring>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include <nihstro/shader_bytecode.h>
 
@@ -5252,20 +5253,20 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 pica_textures_all[0].config.width == fb_s.width &&
                 pica_textures_all[0].config.height == fb_s.height &&
                 (pipeline_cache.PeekFSUsedTexMask(regs, fs_overrides) & 0x01u) != 0u) {
-                u32 req_w = 1u;
-                u32 req_h = 1u;
-                const bool have_req = GetRequiredClearExtent(&fb_s, 0u, req_w, req_h);
+                const bool scissor_origin =
+                    (scissor.left == 0u && scissor.bottom == 0u && scissor.right > 0u &&
+                     scissor.top > 0u);
+                const u32 cov_w = scissor_origin ? scissor.right : 1u;
+                const u32 cov_h = scissor_origin ? scissor.top : 1u;
                 Tex0IdentityQuery id_q{static_cast<f32>(fb_s.GetScaledWidth()),
                                        static_cast<f32>(fb_s.GetScaledHeight()), false};
                 const bool cov = EvaluateFullscreenQuadCoverage(
-                    is_indexed, have_req ? req_w : 1u, have_req ? req_h : 1u,
-                    pipeline_info.dynamic_info.depth_clamp, &tex0_fb_clear_info, &id_q);
+                    is_indexed, cov_w, cov_h, pipeline_info.dynamic_info.depth_clamp,
+                    &tex0_fb_clear_info, &id_q);
                 if (id_q.is_identity) {
                     tex0_fb_fetch = true;
                     metal_fs_flags |= ShaderGen::MetalFSFlag::Tex0FbFetch;
-                    tex0_fb_full_cov =
-                        have_req && cov && scissor.left == 0u && scissor.bottom == 0u &&
-                        scissor.right >= req_w && scissor.top >= req_h;
+                    tex0_fb_full_cov = scissor_origin && cov;
                 }
             }
         }
@@ -5380,20 +5381,21 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             !Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs);
 
         bool prim_ok = false;
-        Pica::Shader::FSConfig link_cfg{};
+        std::optional<Pica::Shader::FSConfig> link_cfg;
         u64 link_hash = 0u;
         if (is_pure_fbf_post) {
             u8 tmp_tm = Pica::Shader::FSResource::AllTex;
-            link_cfg = Pica::Shader::FSConfig{regs, fs_overrides, &tmp_tm};
-            link_cfg.framebuffer.scissor_test_mode.Assign(Pica::RasterizerRegs::ScissorMode::Disabled);
-            link_cfg.framebuffer.custom_depth_map.Assign(0);
-            link_cfg.texture.lod_single_level.Assign(0);
-            link_hash = link_cfg.Hash();
+            link_cfg.emplace(regs, fs_overrides, &tmp_tm);
+            link_cfg->framebuffer.scissor_test_mode.Assign(
+                Pica::RasterizerRegs::ScissorMode::Disabled);
+            link_cfg->framebuffer.custom_depth_map.Assign(0);
+            link_cfg->texture.lod_single_level.Assign(0);
+            link_hash = link_cfg->Hash();
             bool link_uses_prim = false;
             using Src = Pica::TexturingRegs::TevStageConfig::Source;
             using Op = Pica::TexturingRegs::TevStageConfig::Operation;
-            for (u32 i = 0u; i < link_cfg.texture.tev_stages.size(); ++i) {
-                const auto st = link_cfg.texture.tev_stages[i];
+            for (u32 i = 0u; i < link_cfg->texture.tev_stages.size(); ++i) {
+                const Pica::TexturingRegs::TevStageConfig st = link_cfg->texture.tev_stages[i];
                 const Src csrcs[3] = {st.color_source1, st.color_source2, st.color_source3};
                 for (u32 k = 0u; k < 3u; ++k) {
                     const Src eff = (i == 0u && csrcs[k] == Src::Previous) ? st.color_source3.Value()
@@ -5541,7 +5543,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 fbf_obs.scissor = scissor;
                 fbf_obs.count = 0u;
             }
-            fbf_obs.cfgs[fbf_obs.count] = link_cfg;
+            fbf_obs.cfgs[fbf_obs.count].emplace(*link_cfg);
             fbf_obs.hashes[fbf_obs.count] = link_hash;
             ++fbf_obs.count;
             fbf_post_handled = true;
@@ -6587,6 +6589,16 @@ void RasterizerMetal::FinalizeObservedFbfChain() {
         return;
     }
 
+    std::vector<Pica::Shader::FSConfig> cfg_vec;
+    cfg_vec.reserve(fbf_obs.count);
+    for (u32 i = 0u; i < fbf_obs.count; ++i) {
+        if (!fbf_obs.cfgs[i].has_value()) {
+            fbf_obs.Reset();
+            return;
+        }
+        cfg_vec.push_back(*fbf_obs.cfgs[i]);
+    }
+
     FbfKnownChain kc{};
     kc.head_sig = head_sig;
     kc.expected_count = fbf_obs.count;
@@ -6594,7 +6606,7 @@ void RasterizerMetal::FinalizeObservedFbfChain() {
     bool all_queued = true;
     for (u32 len = 1u; len <= fbf_obs.count; ++len) {
         const u64 key = pipeline_cache.PrecompileFusedFbfPost(
-            fbf_obs.cfgs.data(), len, fbf_obs.hashes.data(), fbf_obs.color_fmt, fbf_obs.depth_fmt,
+            cfg_vec.data(), len, fbf_obs.hashes.data(), fbf_obs.color_fmt, fbf_obs.depth_fmt,
             fbf_obs.stencil_fmt, fbf_obs.sample_count);
         if (key == 0u) {
             all_queued = false;

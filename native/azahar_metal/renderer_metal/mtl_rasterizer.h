@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <string>
 
 #include "video_core/rasterizer_accelerated.h"
@@ -229,10 +230,15 @@ private:
         u32 sample_count{1};
         Common::Rectangle<u32> scissor{};
         u32 count{0};
-        std::array<Pica::Shader::FSConfig, kMaxFusedFbfLinks> cfgs{};
+        std::array<std::optional<Pica::Shader::FSConfig>, kMaxFusedFbfLinks> cfgs{};
         std::array<u64, kMaxFusedFbfLinks> hashes{};
 
-        void Reset() noexcept { count = 0; }
+        void Reset() noexcept {
+            count = 0;
+            for (auto& c : cfgs) {
+                c.reset();
+            }
+        }
     };
     struct FbfKnownChain {
         u64 head_sig{0};

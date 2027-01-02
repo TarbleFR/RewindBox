@@ -2733,7 +2733,7 @@ fragment half4 fused_fbf_post_frag(
         int last_c_stage = -1;
         int last_a_stage = -1;
         for (u32 i = 0u; i < cfg.texture.tev_stages.size(); ++i) {
-            const auto st = cfg.texture.tev_stages[i];
+            const TexturingRegs::TevStageConfig st = cfg.texture.tev_stages[i];
             if (!IsPassThroughColorStage(st, i)) {
                 last_c_stage = static_cast<int>(i);
                 const u32 cn = TevOpOperandCount(st.color_op);
@@ -2764,11 +2764,11 @@ fragment half4 fused_fbf_post_frag(
         // Skip redundant final byteround on the very last link before UNORM8 ROP (ROP rounds natively).
         bool skip_last_c_br = false;
         if (is_last_link && last_c_stage >= 0) {
-            const auto lst = cfg.texture.tev_stages[last_c_stage];
+            const TexturingRegs::TevStageConfig lst = cfg.texture.tev_stages[last_c_stage];
             if (lst.GetColorMultiplier() == 1 && lst.color_op != Op::Dot3_RGBA) {
                 bool later_a_reads_rgb = false;
                 for (u32 j = static_cast<u32>(last_c_stage) + 1u; j < cfg.texture.tev_stages.size(); ++j) {
-                    const auto st = cfg.texture.tev_stages[j];
+                    const TexturingRegs::TevStageConfig st = cfg.texture.tev_stages[j];
                     if (st.color_op == Op::Dot3_RGBA || IsPassThroughAlphaStage(st, j)) continue;
                     const u32 an = TevOpOperandCount(st.alpha_op);
                     const Src asrcs[3] = {st.alpha_source1, st.alpha_source2, st.alpha_source3};
@@ -2790,14 +2790,14 @@ fragment half4 fused_fbf_post_frag(
 
         bool skip_last_a_br = false;
         if (is_last_link && last_a_stage >= 0) {
-            const auto lst = cfg.texture.tev_stages[last_a_stage];
+            const TexturingRegs::TevStageConfig lst = cfg.texture.tev_stages[last_a_stage];
             const bool upd_buf_a =
                 uses_buf && last_a_stage <= 3 &&
                 cfg.TevStageUpdatesCombinerBufferAlpha(static_cast<u32>(last_a_stage));
             if (!upd_buf_a && lst.GetAlphaMultiplier() == 1 && lst.color_op != Op::Dot3_RGBA) {
                 bool later_c_reads_a = false;
                 for (u32 j = static_cast<u32>(last_a_stage) + 1u; j < cfg.texture.tev_stages.size(); ++j) {
-                    const auto st = cfg.texture.tev_stages[j];
+                    const TexturingRegs::TevStageConfig st = cfg.texture.tev_stages[j];
                     if (IsPassThroughColorStage(st, j)) continue;
                     const u32 cn = TevOpOperandCount(st.color_op);
                     const Src csrcs[3] = {st.color_source1, st.color_source2, st.color_source3};
@@ -2842,7 +2842,7 @@ fragment half4 fused_fbf_post_frag(
         };
 
         auto append_cmod = [&](CMod mod, Src raw, u32 tev_idx) {
-            const auto st = cfg.texture.tev_stages[tev_idx];
+            const TexturingRegs::TevStageConfig st = cfg.texture.tev_stages[tev_idx];
             const Src eff = (tev_idx == 0u && raw == Src::Previous) ? st.color_source3.Value() : raw;
             if (ColorModReadsAlpha(mod)) {
                 if (const auto c = const_light_alpha(eff)) {
@@ -2868,7 +2868,7 @@ fragment half4 fused_fbf_post_frag(
         };
 
         auto append_amod = [&](AMod mod, Src raw, u32 tev_idx) {
-            const auto st = cfg.texture.tev_stages[tev_idx];
+            const TexturingRegs::TevStageConfig st = cfg.texture.tev_stages[tev_idx];
             const Src eff = (tev_idx == 0u && raw == Src::Previous) ? st.alpha_source3.Value() : raw;
             if (!AlphaModReadsRGB(mod)) {
                 if (const auto c = const_light_alpha(eff)) {
@@ -2906,7 +2906,7 @@ fragment half4 fused_fbf_post_frag(
         out += "        half4 combiner_output = half4(0.0h);\n";
 
         for (u32 i = 0u; i < cfg.texture.tev_stages.size(); ++i) {
-            const auto st = cfg.texture.tev_stages[i];
+            const TexturingRegs::TevStageConfig st = cfg.texture.tev_stages[i];
             const bool skip_c = IsPassThroughColorStage(st, i);
             const bool do_a = !IsPassThroughAlphaStage(st, i);
             if (!skip_c || do_a) {

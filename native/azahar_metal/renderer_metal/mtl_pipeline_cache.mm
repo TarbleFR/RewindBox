@@ -4454,7 +4454,7 @@ u64 PipelineCache::PrecompileFusedFbfPost(const Pica::Shader::FSConfig* configs,
             }
             if (built) {
                 entry->pipeline = built;
-                instance.Metrics().pso_compilations.fetch_add(1, std::memory_order_relaxed);
+                instance.Metrics().pso_async_compiles.fetch_add(1, std::memory_order_relaxed);
             } else {
                 entry->failed.store(true, std::memory_order_release);
             }
