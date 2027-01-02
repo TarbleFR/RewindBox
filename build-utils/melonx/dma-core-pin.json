@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "155ee41b10ec3322ad4089fd19bd649ccb07f943",
-  "run": 53235483849,
-  "job": 164858356234,
+  "source": "bb69a757c7113b6ab0075c43f07f0faf12cbee99",
+  "run": 53262090909,
+  "job": 164943216621,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 18441315664,
-  "name": "MeloNX-engine-155ee41b10ec3322ad4089fd19bd649ccb07f943",
-  "bytes": 105962008,
-  "sha256": "faf8d669438d66383aaa8d23485515a46e98b7cd667229b94fdfb4c1202e4b7e",
-  "expiresAt": "2027-04-02T02:24:27Z",
+  "artifact": 18452420454,
+  "name": "MeloNX-engine-bb69a757c7113b6ab0075c43f07f0faf12cbee99",
+  "bytes": 105963776,
+  "sha256": "7ea7dfcc2a47cb770549fdd32995e5612394415849dec08543cf2c00b9c4e131",
+  "expiresAt": "2027-04-02T06:46:43Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "364ab3ebf2bc65120fc4e9df325a277a704bca90675c43607451d4fdbe7bf72b",
+      "sha256": "1abfe58055327d559b0b1ec594631579438bdbb288c051011a8f4d5e9bc3ea1b",
       "bytes": 43287712
     },
     "iossimulator-arm64": {
-      "sha256": "90d4124941315d8b250f8d0d4b1c793a7556471ffb5830150ac01eed70c7a5ba",
+      "sha256": "fb1a2fd3e8853bccf1ccf244021463a4a4143048b73055c95c27132441d32a1a",
       "bytes": 43541688
     }
   },
   "identities": {
-    "ios-arm64": "e590536094e1732f3233f3125ced2a3e0cf660eb26cf5ec10e7302f6cd697b12",
-    "iossimulator-arm64": "a61096ec4a9d83f6efda1e9d247411659e3c3325c1b3129a5ebd1afaf6915c3b"
+    "ios-arm64": "d63b133b8d5422cba2a57af487349e3e13e5e08406191c6eb24fbdda00a95415",
+    "iossimulator-arm64": "19feae6b0a81998cd3239f28dfd201b2291c0841ddd1c872fece586bf502da14"
   },
-  "contractSha256": "3aa79d464a3f2b6472988ddcca38a5b6871767e2830bb539d6a3bdd0363eefeb",
-  "resultSha256": "b1ab978013f35484229ee17cb67ebd7ec5706b83f394a7352d135bd847c6d283",
-  "packagedFingerprint": "a9dac6dc8d3091badaebbdd8155224da549735c1809ecf8e7435bd7e47df72f7",
+  "contractSha256": "3c65f2e378f615ff69f1bb5fd59fa3f4fea4582dc1261a2515ef7fea0e82ed55",
+  "resultSha256": "2bdb60c8571b23c0ede05da7caf3978e785b8626a8cb7d49756a768fe4cc8dc6",
+  "packagedFingerprint": "b24202f183b922b9ee59fd5c9123fdf1353dbec57e63085f593a8632d0b44213",
   "replaces": {
-    "source": "53b4a43ee060623d63b1ce4d8a413167bc79678e",
-    "run": 53213649492,
-    "artifact": 18430179666,
-    "packagedFingerprint": "fc23042d5239b522031442de9c60666da573e42980cc0128f9e1ed4f85ec1ec1",
-    "reason": "Segment 112 post-analysis multi-fix lot on SSBU 01006A800016E000 Garreg Mach Monastery (IPA 1012 53b4a43ee060, Async Shaders ON, Kazuya vs Sheik + Sheik Final Smash, th=0 Nominal, P-core med 1.74 GHz / pc=20% CLPC under load, active median 51.8 FPS, p10 34.2, p90 60.0, >50 ms 3.4%, >100 ms 0.3%, fp_max 2517 MiB, av_min 14%, 0 fullBlocking GC, 0 memoryWarning, 0 crash). Audit of last 2 lots (526c32abd + 1dfa74d29 + 53b4a43ee): ALL 3 VALIDATED WINS (0 reverts) — 1dfa74d29 collapsed hby.u 196->14 (-93%) and max freeze gap 4100->533 ms (-87%, 0 multi-second freezes); 53b4a43ee held m4c/f steady at 3.76-4.23 (p90 4.2 vs 5.44) with m4SlotW=0/0.0; 526c32abd kept cQ 3.6-11.4/f and rQ 31.2-37.7/f across the entire first 95 s. Two independent P0 walls + 1 diagnostic X-ray proven: (1) P0 visual starvation across 4 stage transitions on video (Clip 1 00:04.5-00:15.5 Market paving floor missing 6.5 s + doorway blinding white HDR portal 1.5 s; Clip 1 00:35.5-00:37.0 Reception Hall stained glass blinding white portals 1.5 s; Clip 2 00:20.0-00:21.0 Bridge cliff pitch-black silhouette 1.0 s; Clip 3 Market return 0 defects; shaderCache/saves longest wait 7420 ms): TryDequeueHighestHitUrgent had unbounded per-draw Hits without per-frame dedup or FIFO aging so 20-draw/f props starved 1-draw/f stage geometry for 1.5-7.4 s, and EnsureVertexVariant used an anonymous Hits=0 ticket (dSk3=+149). (2) P0 GPU TBDR split storm on Market revisit (0 compiles, Cathedral flat 60 FPS at 71.6 bar/f & acqw 0.1 ms vs Market revisit 41.6-52.8 FPS at 130.6 bar/f & acqw 5.2-16.4 ms, permanent cQ 8.1->27.4/f, rqB 7.0->25.5/f, rQ 33.2->49.5/f jump starting at L81->L90 when non-alias buffer-backed textures appeared): 7 whole-buffer nonAliasSourceBufTexHandles.empty() checks + whole-buffer BumpBufferWriteGenerationLocked + whole-buffer SyncTextureBufferIfStaleLocked shadow flush + 4 mismatched 64 KiB vs 256 KiB shadow caps broke active render passes on unrelated ranges. (3) Diagnostic X-ray for Market cI=62.4/f (89% of 70.2 cmp/f, 99.9% m4CiRaw) without weakening any Metal 4 barrier. Three isolated commits with 0 Metal 4 barrier weakening & 94 C-ABI exports intact: (1) c96f9c12a (MetalShaderProgram.cs + MetalRenderer.cs): lock-free per-frame deduplicated RecordUrgentHit (+1/frame normal, +8/frame bounded), age-based anti-starvation scoring in TryDequeueHighestHitUrgent (preserving ParallelHelpHitsThreshold supremacy), and tracked _vertexVariantTickets[4] in EnsureVertexVariant. (2) cf963a779 (rbx_metal_internal.h + rbx_metal_memory.mm + rbx_metal_command.mm): range-precise DoesRangeOverlapNonAliasSourceBufTexLocked & range-precise BumpBufferWriteGenerationLocked (advancing sourceWriteGeneration on non-overlapping writes while preserving staleness on overlapping writes), range-precise shadow flush in SyncTextureBufferIfStaleLocked, range-precise alias/non-alias checks in EndActiveEncodersLocked & ResolveInPassBufferForReadLocked, and unified kInPassShadowMaxWriteBytes (256 KiB) across all 4 remaining 64 KiB shadow/merge caps. (3) 155ee41b1 (rbx_metal_internal.h + rbx_metal_command.mm + rbx_metal_telemetry.mm + dma-core-contract.json): zero-overhead 5-way relaxed cir=b2d/d2d/d2de/d2b/b2b sub-counters on m4CiRaw in MetalMemSummary (buf[1280]). Preserves Hogwarts Legacy 1024 MiB arena & 2-worker DemandCompile, SSBU 512 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, and 94 C-ABI exports. Verified CI runs 53235483883 (MeloNX Metal RHI checks, success incl. macOS GPU probe Phases 0-4, iOS/sim archives, .NET 10) and 53235483849 (MeloNX embedded engine, success in 17m19s, job 164858356234, build-smoke, 2/2 sim, 2/2 backing release, 2/2 perfDiag; 609/609 contract checks, LF). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
+    "source": "155ee41b10ec3322ad4089fd19bd649ccb07f943",
+    "run": 53235483849,
+    "artifact": 18441315664,
+    "packagedFingerprint": "a9dac6dc8d3091badaebbdd8155224da549735c1809ecf8e7435bd7e47df72f7",
+    "reason": "Segment 113 post-analysis multi-fix lot on SSBU 01006A800016E000 Green Greens (IPA 1013 155ee41b10ec, Async Shaders ON, Ike vs Captain Falcon + Lyn & Guile Assist Trophies + Smash Ball + Bob-ombs + Fire Bar, th=0 Nominal, P-core med 1.69 GHz / pc=21% CLPC under load, active median 57.2 FPS matching Golden Baseline IPA 991, p10 41.0, p90 60.3, >=90% target 66.9% vs 43.4%, >50 ms 1.7% vs 3.3%, >100 ms 0.2%, fp_max 2414 MiB, av_min 16%, 0 fullBlocking GC, 0 memoryWarning, 0 crash, 0 visual defects across all 3 full MP4s [140.42 s] despite +333 shaders / +284 PSOs / +130 archiveMiss live). Audit of Seg 112 lot (c96f9c12a + cf963a779 + 155ee41b1): ALL 3 VALIDATED & KEPT (0 reverts) — c96f9c12a eliminated all async visual starvation (0 defects 3 MP4, median 51.8->57.2 FPS, p10 34.3->41.0, >50 ms halved); cf963a779 held record-low 50.0-55.3 bar/f (cQ 2.8-6.0/f, rqB 2.3-4.7/f, rQ 26.4-30.9/f) across the first 75 s with tboFb=0/0.0; 155ee41b1 cir= probe proved 99.11% (123210/124316) of m4CiRaw is Dispatch->Dispatch on overlapping SSBOs without Barrier() (d2de=152, Test #59 & WaitForIdle deferral require keeping RAW/WAW barriers intact). Two independent P0 walls + 1 zero-overhead split-cause X-ray closed: (1) P0 3659 ms Assist Trophy freeze (L45 Lyn summon: 3521 ms DrawIndexed+Draw, 3479.5 ms MainThread GFW, held +33, hby.u 1->32 [100% of session hby.u from lastU=1920x1080:f14:cd8/2r0/0]): AsyncClearedEveryFramePipelined required _clearConsumedFrame==0||==frame on delta==2, rejecting all 31 Lyn VFX shaders once Frame C's opaque pass stamped _clearConsumedFrame=C before 2 queued presents drained during the summon freeze-frame. (2) P0 mid-pass TBDR split storm starting at L82..L121 (cQ 2.8->17.5/f, rqB 2.3->15.3/f, rQ 28.9->40.6/f, bar/f 50->77/f, acqw 0.1->4.9 ms, cascading into TaskWorker1 GFW 449-860 ms/5 s) with 100% shared buffers (2006/2006): ResolveInPassBufferForReadLocked and all 4 dstHasPendingGpuWrite checks inspected whole-buffer lastGpuMutateTag/Seq/WriteM4Tick and lastPreloadMutateTag (plus a latent Metal 3 bug setting lastGpuWriteM4Tick=1>0 forever when !useMetal4Commands), causing any shadow replay or preload on an unrelated range of a merged Ryujinx BufferCache buffer to reject Partial CPU-merge and split renderEnc4 mid-pass in a self-perpetuating cascade. Three isolated engine commits (plus probe 58d/58e split 50e79ca3e) with 0 Metal 4 barrier weakening & 94 C-ABI exports intact: (1) 9c1bcd803 (MetalTexture.cs): return _isPipelinedRegenerated directly on delta==2 (already gated in ClassifyOffscreenFramebuffer to large non-square 2D non-swapchain targets proven cleared every frame; delta>=3 pauses, swapchains, square shadows, bloom/tonemap feedback, small/non-2D stay strictly synchronous). (2) c3845591f (rbx_metal_internal.h, rbx_metal_command.mm, rbx_metal_memory.mm): track per-range write seq & Metal 4 tick in BufferInFlightRange + activeCmdWriteM4Tick/inFlightAllWrite* (guarded by ctx->useMetal4Commands so Metal 3 is never stuck at m4Tick=1), add DoesBufferRangeHavePendingGpuWriteLocked, and use it in ResolveInPassBufferForReadLocked and all 4 dstHasPendingGpuWrite sites. (3) e8efa70db (rbx_metal_internal.h, rbx_metal_command.mm, rbx_metal_memory.mm, rbx_metal_telemetry.mm, dma-core-contract.json): retire completed cir= probe and replace with zero-overhead mid-pass split counters sp=bw/vb/st/sy/ix/rp in MetalMemSummary + sync MetalTexture.cs hash. (4) 50e79ca3e (tests/rbx_metal_rhi_probe.mm): verify shared Partial CPU-merge keeps render pass open (58d) and private Partial safely flushes with ERR_PIPELINE (58e). Preserves Hogwarts Legacy 1024 MiB arena & 2-worker DemandCompile, SSBU 512 MiB arena, MTLMathModeSafe, MoltenVK default/fallback, and 94 C-ABI exports. Verified CI runs 53264028814 (MeloNX Metal RHI checks on 50e79ca3e, success in 7m18s incl. macOS GPU probe Phases 0-4 58d/58e/59, iOS/sim archives, .NET 10) and 53262090909 (MeloNX embedded engine on bb69a757c711, success in 17m36s, job 164943216621, build-smoke, 2/2 sim, 2/2 backing release, 2/2 perfDiag; 609/609 contract checks, LF). Compiled and pinned only; not delivered in an IPA and not yet measured on physical iPhone."
   }
 }
