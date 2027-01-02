@@ -907,6 +907,475 @@ index 4e22cac..bd405a3 100644
  		vu1.database = db.vu1_thread;
  		vu1.host_default = VMManager::Internal::VU1ThreadDefaultForHost();
  		d.vu1 = DecideThread(vu1);
+diff --git a/pcsx2/R3000AInterpreter.cpp b/pcsx2/R3000AInterpreter.cpp
+index d45d331..e960955 100644
+--- a/pcsx2/R3000AInterpreter.cpp
++++ b/pcsx2/R3000AInterpreter.cpp
+@@ -11,9 +11,11 @@
+ #include "DebugTools/Breakpoints.h"
+ #include "IopBios.h"
+ #include "IopHw.h"
++#include "IopMem.h"
+ #include "IopThread/EeBridge.h"
+ #include "IopThread/IopThreadMode.h"
+ 
++#include <cstring>
+ #include <optional>
+ 
+ using namespace R3000A;
+@@ -31,6 +33,356 @@ static constexpr bool s_changeWatch = false;
+ 
+ static void doBranch(s32 tar);	// forward declared prototype
+ 
++static __fi u32 iopFastRead32(u32 addr)
++{
++	const u32 paddr = addr & 0x1fffffffu;
++	if ((paddr & 0x1f800000u) == 0) [[likely]]
++	{
++		u32 val;
++		std::memcpy(&val, &iopMem->Main[paddr & (Ps2MemSize::ExposedIopRam - 1u)], sizeof(val));
++		return val;
++	}
++	return iopMemRead32(addr);
++}
++
++static __fi u16 iopFastRead16(u32 addr)
++{
++	const u32 paddr = addr & 0x1fffffffu;
++	if ((paddr & 0x1f800000u) == 0) [[likely]]
++	{
++		u16 val;
++		std::memcpy(&val, &iopMem->Main[paddr & (Ps2MemSize::ExposedIopRam - 1u)], sizeof(val));
++		return val;
++	}
++	return iopMemRead16(addr);
++}
++
++static __fi u8 iopFastRead8(u32 addr)
++{
++	const u32 paddr = addr & 0x1fffffffu;
++	if ((paddr & 0x1f800000u) == 0) [[likely]]
++		return iopMem->Main[paddr & (Ps2MemSize::ExposedIopRam - 1u)];
++	return iopMemRead8(addr);
++}
++
++static __fi void iopFastWrite32(u32 addr, u32 val)
++{
++	const u32 paddr = addr & 0x1fffffffu;
++	if ((paddr & 0x1f800000u) == 0 && (psxRegs.CP0.n.Status & 0x10000u) == 0) [[likely]]
++	{
++		std::memcpy(&iopMem->Main[paddr & (Ps2MemSize::ExposedIopRam - 1u)], &val, sizeof(val));
++		return;
++	}
++	iopMemWrite32(addr, val);
++}
++
++static __fi void iopFastWrite16(u32 addr, u16 val)
++{
++	const u32 paddr = addr & 0x1fffffffu;
++	if ((paddr & 0x1f800000u) == 0 && (psxRegs.CP0.n.Status & 0x10000u) == 0) [[likely]]
++	{
++		std::memcpy(&iopMem->Main[paddr & (Ps2MemSize::ExposedIopRam - 1u)], &val, sizeof(val));
++		return;
++	}
++	iopMemWrite16(addr, val);
++}
++
++static __fi void iopFastWrite8(u32 addr, u8 val)
++{
++	const u32 paddr = addr & 0x1fffffffu;
++	if ((paddr & 0x1f800000u) == 0 && (psxRegs.CP0.n.Status & 0x10000u) == 0) [[likely]]
++	{
++		iopMem->Main[paddr & (Ps2MemSize::ExposedIopRam - 1u)] = val;
++		return;
++	}
++	iopMemWrite8(addr, val);
++}
++
++static bool execIFast();
++
++static __fi void doBranchFast(u32 tar)
++{
++	if (tar == 0x0u) [[unlikely]]
++		DevCon.Warning("[R3000 Interpreter] Warning: Branch to 0x0!");
++	if (tar == 0x890u) [[unlikely]]
++	{
++		DevCon.WriteLn(Color_Gray, "R3000 Debugger: Branch to 0x890 (SYSMEM). Clearing modules.");
++		R3000SymbolGuardian.ClearIrxModules();
++	}
++	if (tar == 0xbfc4a000u) [[unlikely]]
++		psxRegs.GPR.n.a0 = Ps2MemSize::ExposedIopRam >> 20;
++
++	branch2 = iopIsDelaySlot = true;
++	branchPC = tar;
++	execIFast();
++	PSXCPU_LOG("\n");
++	iopIsDelaySlot = false;
++	psxRegs.pc = branchPC;
++
++	if (static_cast<s64>(psxRegs.cycle - psxRegs.iopNextEventCycle) >= 0 ||
++		((psxHu32(HW_ICTRL) != 0) && ((psxHu32(HW_ISTAT) & psxHu32(HW_IMASK)) != 0) &&
++			((psxRegs.CP0.n.Status & 0xFE01u) >= 0x401u))) [[unlikely]]
++	{
++		iopEventTest();
++	}
++}
++
++// Fast in-file MIPS1 R3000A interpreter step for unguarded production execution.
++// Returns true iff the executed instruction was an untaken branch whose delay slot runs next.
++static bool execIFast()
++{
++	if (psxRegs.pc == 0x1630u && EmuConfig.CurrentIRX.length() > 3) [[unlikely]]
++	{
++		if (iopMemRead32(0x20018) == 0x1F)
++			iopMemWrite32(0x20094, 0xbffc0000);
++	}
++
++	const u32 op = iopFastRead32(psxRegs.pc);
++	psxRegs.code = op;
++	PSXCPU_LOG("%s", disR3000AF(op, psxRegs.pc));
++	psxRegs.pc += 4u;
++	psxRegs.cycle++;
++
++	u32* const r = psxRegs.GPR.r;
++	const u32 rs = (op >> 21) & 0x1Fu;
++	const u32 rt = (op >> 16) & 0x1Fu;
++
++	switch (op >> 26)
++	{
++		case 0x00: // SPECIAL
++		{
++			const u32 rd = (op >> 11) & 0x1Fu;
++			switch (op & 0x3Fu)
++			{
++				case 0x00: // SLL / NOP
++					if (rd) r[rd] = r[rt] << ((op >> 6) & 0x1Fu);
++					return false;
++				case 0x02: // SRL
++					if (rd) r[rd] = r[rt] >> ((op >> 6) & 0x1Fu);
++					return false;
++				case 0x03: // SRA
++					if (rd) r[rd] = static_cast<u32>(static_cast<s32>(r[rt]) >> ((op >> 6) & 0x1Fu));
++					return false;
++				case 0x04: // SLLV
++					if (rd) r[rd] = r[rt] << (r[rs] & 0x1Fu);
++					return false;
++				case 0x06: // SRLV
++					if (rd) r[rd] = r[rt] >> (r[rs] & 0x1Fu);
++					return false;
++				case 0x07: // SRAV
++					if (rd) r[rd] = static_cast<u32>(static_cast<s32>(r[rt]) >> (r[rs] & 0x1Fu));
++					return false;
++				case 0x08: // JR
++					doBranchFast(r[rs]);
++					return false;
++				case 0x09: // JALR
++				{
++					const u32 target = r[rs];
++					if (rd) r[rd] = psxRegs.pc + 4u;
++					doBranchFast(target);
++					return false;
++				}
++				case 0x10: // MFHI
++					if (rd) r[rd] = psxRegs.GPR.n.hi;
++					return false;
++				case 0x11: // MTHI
++					psxRegs.GPR.n.hi = r[rs];
++					return false;
++				case 0x12: // MFLO
++					if (rd) r[rd] = psxRegs.GPR.n.lo;
++					return false;
++				case 0x13: // MTLO
++					psxRegs.GPR.n.lo = r[rs];
++					return false;
++				case 0x18: // MULT
++				{
++					const s64 res = static_cast<s64>(static_cast<s32>(r[rs])) * static_cast<s64>(static_cast<s32>(r[rt]));
++					psxRegs.GPR.n.lo = static_cast<u32>(res);
++					psxRegs.GPR.n.hi = static_cast<u32>(res >> 32);
++					return false;
++				}
++				case 0x19: // MULTU
++				{
++					const u64 res = static_cast<u64>(r[rs]) * static_cast<u64>(r[rt]);
++					psxRegs.GPR.n.lo = static_cast<u32>(res);
++					psxRegs.GPR.n.hi = static_cast<u32>(res >> 32);
++					return false;
++				}
++				case 0x20: // ADD
++				case 0x21: // ADDU
++					if (rd) r[rd] = r[rs] + r[rt];
++					return false;
++				case 0x22: // SUB
++				case 0x23: // SUBU
++					if (rd) r[rd] = r[rs] - r[rt];
++					return false;
++				case 0x24: // AND
++					if (rd) r[rd] = r[rs] & r[rt];
++					return false;
++				case 0x25: // OR
++					if (rd) r[rd] = r[rs] | r[rt];
++					return false;
++				case 0x26: // XOR
++					if (rd) r[rd] = r[rs] ^ r[rt];
++					return false;
++				case 0x27: // NOR
++					if (rd) r[rd] = ~(r[rs] | r[rt]);
++					return false;
++				case 0x2A: // SLT
++					if (rd) r[rd] = static_cast<s32>(r[rs]) < static_cast<s32>(r[rt]) ? 1u : 0u;
++					return false;
++				case 0x2B: // SLTU
++					if (rd) r[rd] = r[rs] < r[rt] ? 1u : 0u;
++					return false;
++				default:
++					psxSPC[op & 0x3Fu]();
++					return false;
++			}
++		}
++		case 0x01: // REGIMM
++			switch (rt)
++			{
++				case 0x00: // BLTZ
++					if (static_cast<s32>(r[rs]) < 0)
++					{
++						doBranchFast(static_cast<u32>(static_cast<s32>(static_cast<s16>(op)) * 4) + psxRegs.pc);
++						return false;
++					}
++					return true;
++				case 0x01: // BGEZ
++					if (static_cast<s32>(r[rs]) >= 0)
++					{
++						doBranchFast(static_cast<u32>(static_cast<s32>(static_cast<s16>(op)) * 4) + psxRegs.pc);
++						return false;
++					}
++					return true;
++				case 0x10: // BLTZAL
++					r[31] = psxRegs.pc + 4u;
++					if (static_cast<s32>(r[rs]) < 0)
++					{
++						doBranchFast(static_cast<u32>(static_cast<s32>(static_cast<s16>(op)) * 4) + psxRegs.pc);
++						return false;
++					}
++					return true;
++				case 0x11: // BGEZAL
++					r[31] = psxRegs.pc + 4u;
++					if (static_cast<s32>(r[rs]) >= 0)
++					{
++						doBranchFast(static_cast<u32>(static_cast<s32>(static_cast<s16>(op)) * 4) + psxRegs.pc);
++						return false;
++					}
++					return true;
++				default:
++					psxREG[rt]();
++					return false;
++			}
++		case 0x02: // J
++		{
++			const u32 delayslot = iopFastRead32(psxRegs.pc);
++			if ((delayslot >> 16) == 0x2400u && irxImportExec(irxImportTableAddr(psxRegs.pc), delayslot & 0xffffu))
++				return false;
++			doBranchFast(((op & 0x03ffffffu) << 2) + (psxRegs.pc & 0xf0000000u));
++			return false;
++		}
++		case 0x03: // JAL
++			r[31] = psxRegs.pc + 4u;
++			doBranchFast(((op & 0x03ffffffu) << 2) + (psxRegs.pc & 0xf0000000u));
++			return false;
++		case 0x04: // BEQ
++			if (r[rs] == r[rt])
++			{
++				doBranchFast(static_cast<u32>(static_cast<s32>(static_cast<s16>(op)) * 4) + psxRegs.pc);
++				return false;
++			}
++			return true;
++		case 0x05: // BNE
++			if (r[rs] != r[rt])
++			{
++				doBranchFast(static_cast<u32>(static_cast<s32>(static_cast<s16>(op)) * 4) + psxRegs.pc);
++				return false;
++			}
++			return true;
++		case 0x06: // BLEZ
++			if (static_cast<s32>(r[rs]) <= 0)
++			{
++				doBranchFast(static_cast<u32>(static_cast<s32>(static_cast<s16>(op)) * 4) + psxRegs.pc);
++				return false;
++			}
++			return true;
++		case 0x07: // BGTZ
++			if (static_cast<s32>(r[rs]) > 0)
++			{
++				doBranchFast(static_cast<u32>(static_cast<s32>(static_cast<s16>(op)) * 4) + psxRegs.pc);
++				return false;
++			}
++			return true;
++		case 0x08: // ADDI
++		case 0x09: // ADDIU
++			if (rt) r[rt] = r[rs] + static_cast<u32>(static_cast<s32>(static_cast<s16>(op)));
++			return false;
++		case 0x0A: // SLTI
++			if (rt) r[rt] = static_cast<s32>(r[rs]) < static_cast<s32>(static_cast<s16>(op)) ? 1u : 0u;
++			return false;
++		case 0x0B: // SLTIU
++			if (rt) r[rt] = r[rs] < static_cast<u32>(static_cast<s32>(static_cast<s16>(op))) ? 1u : 0u;
++			return false;
++		case 0x0C: // ANDI
++			if (rt) r[rt] = r[rs] & (op & 0xFFFFu);
++			return false;
++		case 0x0D: // ORI
++			if (rt) r[rt] = r[rs] | (op & 0xFFFFu);
++			return false;
++		case 0x0E: // XORI
++			if (rt) r[rt] = r[rs] ^ (op & 0xFFFFu);
++			return false;
++		case 0x0F: // LUI
++			if (rt) r[rt] = op << 16;
++			return false;
++		case 0x20: // LB
++		{
++			const u32 v = static_cast<u32>(static_cast<s32>(static_cast<s8>(iopFastRead8(r[rs] + static_cast<u32>(static_cast<s32>(static_cast<s16>(op)))))));
++			if (rt) r[rt] = v;
++			return false;
++		}
++		case 0x21: // LH
++		{
++			const u32 v = static_cast<u32>(static_cast<s32>(static_cast<s16>(iopFastRead16(r[rs] + static_cast<u32>(static_cast<s32>(static_cast<s16>(op)))))));
++			if (rt) r[rt] = v;
++			return false;
++		}
++		case 0x23: // LW
++		{
++			const u32 v = iopFastRead32(r[rs] + static_cast<u32>(static_cast<s32>(static_cast<s16>(op))));
++			if (rt) r[rt] = v;
++			return false;
++		}
++		case 0x24: // LBU
++		{
++			const u32 v = iopFastRead8(r[rs] + static_cast<u32>(static_cast<s32>(static_cast<s16>(op))));
++			if (rt) r[rt] = v;
++			return false;
++		}
++		case 0x25: // LHU
++		{
++			const u32 v = iopFastRead16(r[rs] + static_cast<u32>(static_cast<s32>(static_cast<s16>(op))));
++			if (rt) r[rt] = v;
++			return false;
++		}
++		case 0x28: // SB
++			iopFastWrite8(r[rs] + static_cast<u32>(static_cast<s32>(static_cast<s16>(op))), static_cast<u8>(r[rt]));
++			return false;
++		case 0x29: // SH
++			iopFastWrite16(r[rs] + static_cast<u32>(static_cast<s32>(static_cast<s16>(op))), static_cast<u16>(r[rt]));
++			return false;
++		case 0x2B: // SW
++			iopFastWrite32(r[rs] + static_cast<u32>(static_cast<s32>(static_cast<s16>(op))), r[rt]);
++			return false;
++		default:
++			psxBSC[op >> 26]();
++			return !branch2 && IOPHasDelaySlot(psxRegs.code) && (psxRegs.code >> 26) != 2u;
++	}
++}
++
+ /*********************************************************
+ * Register branch logic                                  *
+ * Format:  OP rs, offset                                 *
+@@ -374,49 +726,65 @@ static s32 intRunBlock(s32 eeCycles)
+ 		bool checked_slot = false;
+ #endif
+ 		bool stopped = false;
+-		while (!branch2)
+-		{
+ #if (defined(EXTRA_DEBUG) || defined(PCSX2_DEVBUILD)) && (defined(ENABLE_PINE_DEBUGGER) || defined(ENABLE_QT_DEBUGGER))
+-			if (!checked_slot && probe && CheckIOPDebugStop())
++		const bool fast_loop = !guarded && !probe;
++#else
++		constexpr bool fast_loop = !guarded;
++#endif
++		if (fast_loop) [[likely]]
++		{
++			while (!branch2)
+ 			{
+-				stopped = true;
+-				break;
++				const bool next_delay = execIFast();
++				iopIsDelaySlot = !branch2 && next_delay;
+ 			}
+-			// A taken branch executes its slot inside doBranch. Fallthrough
+-			// returns here for the same slot, which was already checked.
+-			checked_slot = !checked_slot && probe && IOPHasDelaySlot(iopMemRead32(psxRegs.pc));
+-#endif
+-#ifdef ENABLE_PINE_DEBUGGER
+-			const bool stepping = guarded && PineStep::Active(BREAKPOINT_IOP);
+-			if (stepping)
++		}
++		else
++		{
++			while (!branch2)
+ 			{
+-				if (PineStep::Enter(psxRegs.pc))
++#if (defined(EXTRA_DEBUG) || defined(PCSX2_DEVBUILD)) && (defined(ENABLE_PINE_DEBUGGER) || defined(ENABLE_QT_DEBUGGER))
++				if (!checked_slot && probe && CheckIOPDebugStop())
+ 				{
+ 					stopped = true;
+ 					break;
+ 				}
+-				iopIsDelaySlot = PineStep::FallthroughSlot();
+-			}
+-			if (continuing && !iopIsDelaySlot)
+-				executeBranchSlot(PineStep::Successor(), true);
+-			else
++				// A taken branch executes its slot inside doBranch. Fallthrough
++				// returns here for the same slot, which was already checked.
++				checked_slot = !checked_slot && probe && IOPHasDelaySlot(iopMemRead32(psxRegs.pc));
+ #endif
+-				execI();
+-			// The next pass runs the delay slot of a branch that was not taken. A J that was not
+-			// taken is an import call, which has returned.
+-			iopIsDelaySlot = !branch2 && IOPHasDelaySlot(psxRegs.code) && (psxRegs.code >> 26) != 2;
+ #ifdef ENABLE_PINE_DEBUGGER
+-			if constexpr (guarded)
+-			{
+-				if ((s_changeWatch && CBreakPoints::CommitPineChanges(BREAKPOINT_IOP)) || (stepping && PineStep::Finish()))
++				const bool stepping = guarded && PineStep::Active(BREAKPOINT_IOP);
++				if (stepping)
+ 				{
+-					stopped = true;
+-					break;
++					if (PineStep::Enter(psxRegs.pc))
++					{
++						stopped = true;
++						break;
++					}
++					iopIsDelaySlot = PineStep::FallthroughSlot();
++				}
++				if (continuing && !iopIsDelaySlot)
++					executeBranchSlot(PineStep::Successor(), true);
++				else
++#endif
++					execI();
++				// The next pass runs the delay slot of a branch that was not taken. A J that was not
++				// taken is an import call, which has returned.
++				iopIsDelaySlot = !branch2 && IOPHasDelaySlot(psxRegs.code) && (psxRegs.code >> 26) != 2;
++#ifdef ENABLE_PINE_DEBUGGER
++				if constexpr (guarded)
++				{
++					if ((s_changeWatch && CBreakPoints::CommitPineChanges(BREAKPOINT_IOP)) || (stepping && PineStep::Finish()))
++					{
++						stopped = true;
++						break;
++					}
++					if (branch2)
++						iopEventTest();
+ 				}
+-				if (branch2)
+-					iopEventTest();
+-			}
+ #endif
++			}
+ 		}
+ 
+ 		if ((psxHu32(HW_ICFG) & (1 << 3)))
 diff --git a/pcsx2/VMManager.cpp b/pcsx2/VMManager.cpp
 index bc85767..a4889e5 100644
 --- a/pcsx2/VMManager.cpp
