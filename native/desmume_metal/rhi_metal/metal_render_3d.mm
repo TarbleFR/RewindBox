@@ -1233,6 +1233,7 @@ public:
         const bool canSuppressBlobs =
             wantEnhLighting && activeSunShadows_ &&
             (activeVisualTheme_ == 2u || activeVisualTheme_ == 3u || activeVisualTheme_ == 4u);
+        const bool isZeldaDsGeom = (activeGameProfile_ == METAL3D_GAME_PROFILE_ZELDA_DS);
 
         for (size_t i = 0; i < _clippedPolyCount; ++i) {
             const CPoly& cpoly = _clippedPolyList[i];
@@ -1257,7 +1258,7 @@ public:
             const bool isNearHudOverlay = (avgNdcZ <= 0.0005f);
             const bool isFarSkybox = (avgNdcZ >= 0.99999f);
             const bool isScene3D = !isShadow && !isWireframe && !isNearHudOverlay && !isFarSkybox;
-            const bool isStrongAlpha = (poly.attribute.Alpha >= 24u);
+            const bool isStrongAlpha = (poly.attribute.Alpha >= (isZeldaDsGeom ? 18u : 24u));
             const bool isShadowCaster = isScene3D && !isTranslucent;
 
             id<MTLTexture> tex = whiteTex_;
@@ -1330,12 +1331,13 @@ public:
             const uint32_t texDarkQ = (texLumaStats >> 8u) & 0xFFu;
             const uint32_t texBrightQ = (texLumaStats >> 24u) & 0xFFu;
             const bool isEmissiveGlowQuad =
-                (activeGameProfile_ == METAL3D_GAME_PROFILE_DQM_JOKER ||
-                 activeGameProfile_ == METAL3D_GAME_PROFILE_ZELDA_DS) &&
+                (activeGameProfile_ == METAL3D_GAME_PROFILE_DQM_JOKER || isZeldaDsGeom) &&
                 canSuppressBlobs && isScene3D && isTranslucent && !depthWrite && blend &&
                 (vCount <= 8) && (polyMaxC >= 160u) &&
                 (polyEnableTex
-                     ? (!texIsOpaque && texAvgL >= 155u && texBrightQ >= 155u && texDarkQ <= 40u)
+                     ? (isZeldaDsGeom
+                            ? (!texIsOpaque && texAvgL >= 205u && texBrightQ >= 210u && texDarkQ <= 10u)
+                            : (!texIsOpaque && texAvgL >= 155u && texBrightQ >= 155u && texDarkQ <= 40u))
                      : (polyMaxC >= 200u && polyMinC >= 100u));
             const bool isReceiver = isScene3D && (!isTranslucent || isStrongAlpha) && !isEmissiveGlowQuad;
             const bool isTranslucentCaster = isScene3D && isTranslucent && isStrongAlpha && !isEmissiveGlowQuad;
@@ -1359,15 +1361,20 @@ public:
                     allShadowVolumesDarkAchromatic_ = false;
                 }
             }
-            const uint32_t maxDarkBlobChroma = (activeVisualTheme_ == 4u) ? 64u : 36u;
-            const uint32_t maxSoftMaskC = (activeVisualTheme_ == 4u) ? 104u : 72u;
-            const uint32_t maxSoftMaskChroma = (activeVisualTheme_ == 4u) ? 48u : 24u;
+            const uint32_t maxDarkBlobChroma = (activeVisualTheme_ == 4u || isZeldaDsGeom) ? 64u : 36u;
+            const uint32_t maxSoftMaskC = (activeVisualTheme_ == 4u || isZeldaDsGeom) ? 104u : 72u;
+            const uint32_t maxSoftMaskChroma = (activeVisualTheme_ == 4u || isZeldaDsGeom) ? 48u : 24u;
+            const bool zeldaDarkTreeBlobTex =
+                isZeldaDsGeom && polyEnableTex && !texIsOpaque &&
+                (texAvgL <= 78u) && (texDarkQ >= 160u) && (texBrightQ <= 12u) &&
+                (polyChroma <= 64u);
             const bool blobShadowCandidate =
                 canSuppressBlobs && isScene3D && isTranslucent && !depthWrite && blend &&
-                (poly.attribute.Mode <= 1u) && (vCount <= 8) &&
+                (poly.attribute.Mode <= (isZeldaDsGeom ? 2u : 1u)) && (vCount <= 8) &&
                 (polyEnableTex
                      ? ((texIsDarkShadowBlob && polyChroma <= maxDarkBlobChroma) ||
-                        (texIsAchromaticSoftMask && polyMaxC <= maxSoftMaskC && polyChroma <= maxSoftMaskChroma))
+                        (texIsAchromaticSoftMask && polyMaxC <= maxSoftMaskC && polyChroma <= maxSoftMaskChroma) ||
+                        zeldaDarkTreeBlobTex)
                      : (polyMaxC <= maxSoftMaskC && polyChroma <= maxSoftMaskChroma && poly.attribute.Alpha < 31u));
             // Solid opaque polygon guaranteed to have outCol.a == 1.0 everywhere: safe to use
             // the discard-free Z-buffer shader so Apple Silicon TBDR enables hardware HSR/Early-Z.
@@ -6303,19 +6310,61 @@ private:
             (wfLen > 1e-5f) ? (wfz / wfLen) : 1.0f
         };
 
-        // Pass 2b: Promote upright A3I5/A5I3 translucent casters using normals accumulated in Pass 2
+        // Pass 2b: Promote upright A3I5/A5I3 translucent casters using normals accumulated in Pass 2.
+        // For Zelda DS, also measure area-weighted non-flat side fraction & 3D height span so closed
+        // symmetric 3D props (grey boulders, stones, wooden barrels, pots) whose opposite side normals
+        // vector-cancel to +W_up still cast crisp 3D shadows while flat water/footprints stay excluded.
         for (const TransBatchNormalAcc& tb : transBatchNormalScratch_) {
-            if (batches_[tb.batchIdx].blobShadowCandidate) continue;
+            DrawBatch& b = batches_[tb.batchIdx];
+            if (b.blobShadowCandidate) continue;
             if (activeVisualTheme_ == 4u && !has3DGroundFloor_ &&
                 batchMeta[tb.batchIdx].isFlatConstW && batchMeta[tb.batchIdx].isAxisAlignedQuad) {
                 continue;
             }
+            bool promote = false;
             const float bLen = std::sqrt(tb.nx * tb.nx + tb.ny * tb.ny + tb.nz * tb.nz);
             if (bLen > 1e-9f) {
                 const float upDot = std::fabs((tb.nx * W_up[0] + tb.ny * W_up[1] + tb.nz * W_up[2]) / bLen);
                 if (upDot < 0.85f) {
-                    batches_[tb.batchIdx].isShadowCaster = true;
+                    promote = true;
                 }
+            }
+            if (!promote && isZeldaDs && b.vertexCount >= 6u && (b.vertexCount % 3u) == 0u) {
+                float totalArea = 0.0f;
+                float uprightArea = 0.0f;
+                float minUp = 1e30f, maxUp = -1e30f;
+                const uint32_t end = b.firstVertex + b.vertexCount;
+                for (uint32_t vi = b.firstVertex; vi + 2u < end; vi += 3u) {
+                    float e0[3], e1[3], e2[3];
+                    toEye(clipPos[vi], e0);
+                    toEye(clipPos[vi + 1u], e1);
+                    toEye(clipPos[vi + 2u], e2);
+                    const float u0 = e0[0] * W_up[0] + e0[1] * W_up[1] + e0[2] * W_up[2];
+                    const float u1 = e1[0] * W_up[0] + e1[1] * W_up[1] + e1[2] * W_up[2];
+                    const float u2 = e2[0] * W_up[0] + e2[1] * W_up[1] + e2[2] * W_up[2];
+                    minUp = std::min(minUp, std::min(u0, std::min(u1, u2)));
+                    maxUp = std::max(maxUp, std::max(u0, std::max(u1, u2)));
+                    const float d1x = e2[0] - e0[0], d1y = e2[1] - e0[1], d1z = e2[2] - e0[2];
+                    const float d2x = e1[0] - e0[0], d2y = e1[1] - e0[1], d2z = e1[2] - e0[2];
+                    const float fnx = d1y * d2z - d1z * d2y;
+                    const float fny = d1z * d2x - d1x * d2z;
+                    const float fnz = d1x * d2y - d1y * d2x;
+                    const float a2 = fnx * fnx + fny * fny + fnz * fnz;
+                    if (a2 < area2Min) continue;
+                    const float triA = std::sqrt(a2);
+                    const float tUpDot = std::fabs((fnx * W_up[0] + fny * W_up[1] + fnz * W_up[2]) / triA);
+                    totalArea += triA;
+                    if (tUpDot < 0.78f) {
+                        uprightArea += triA;
+                    }
+                }
+                const float heightSpan = (maxUp > minUp) ? (maxUp - minUp) : 0.0f;
+                if (totalArea > 1e-8f && uprightArea >= totalArea * 0.22f && heightSpan >= wP50 * 0.012f) {
+                    promote = true;
+                }
+            }
+            if (promote) {
+                b.isShadowCaster = true;
             }
         }
 
@@ -6454,23 +6503,23 @@ private:
         if (isDqmJoker || isZeldaDs) {
             // Harmonized full-3D lighting for DQM Joker & Zelda DS (Phantom Hourglass / Spirit Tracks):
             // crisp 2048px shadows and sculpted actor shading while world lighting stays strictly static.
-            ts.shadowStrength = isZeldaDs ? 0.78f : 0.72f;
-            ts.shadowTint[0] = isZeldaDs ? 0.35f : 0.42f;
-            ts.shadowTint[1] = isZeldaDs ? 0.40f : 0.46f;
-            ts.shadowTint[2] = isZeldaDs ? 0.52f : 0.56f;
+            ts.shadowStrength = isZeldaDs ? 0.84f : 0.72f;
+            ts.shadowTint[0] = isZeldaDs ? 0.28f : 0.42f;
+            ts.shadowTint[1] = isZeldaDs ? 0.33f : 0.46f;
+            ts.shadowTint[2] = isZeldaDs ? 0.45f : 0.56f;
             ts.backFloor = 0.84f;
             ts.sunLift = 0.05f;
             ts.rimStrength = 0.24f;
             ts.smoothNormalStrength = 0.28f;
             ts.normalBiasScale = 1.15f;
             if (isZeldaDs) {
-                // Static island sun in true ground frame (W_right, W_up, W_fwd): ~35.5 deg elevation
+                // Static island sun in true ground frame (W_right, W_up, W_fwd): ~31.5 deg elevation
                 // calibrated for Zelda's steep telephoto top-down camera (wr ~1.10-1.30) so Link,
-                // NPCs, monsters, palm trees, and pine trees cast crisp unobstructed shadows toward
-                // the lower-right across bright green grass, dirt paths, and yellow beach sand.
-                ts.sunR = -0.55f;
-                ts.sunU =  0.58f;
-                ts.sunF =  0.60f;
+                // NPCs, monsters, palm trees, pine trees, boulders, and cliffs project rich, unobstructed
+                // shadows toward the lower-right across bright green grass, dirt paths, and yellow sand.
+                ts.sunR = -0.58f;
+                ts.sunU =  0.52f;
+                ts.sunF =  0.63f;
             }
         }
         std::memset(&enhUniforms_, 0, sizeof(enhUniforms_));
@@ -7394,16 +7443,20 @@ private:
                         : ((isTheme4Exp || isTheme4Combat)
                                ? std::max(sceneSpan * 0.28f, mW * 0.95f)
                                : (isZeldaDs
-                                      ? std::max(sceneSpan * 0.28f, mW * 0.65f)
+                                      ? std::max(sceneSpan * 0.45f, mW * 1.15f)
                                       : std::max(sceneSpan * 0.16f, mW * 0.42f)));
-                    const float maxBlobNdcDiag = (isTheme4Exp || isTheme4Combat || isZeldaDs) ? 0.60f : 0.55f;
+                    const float maxBlobNdcDiag = isZeldaDs
+                        ? 0.95f
+                        : ((isTheme4Exp || isTheme4Combat) ? 0.60f : 0.55f);
                     const bool blobLooksHorizontal = (isTheme4Exp || isTheme4Combat)
                         ? (std::fabs(bNx) < 0.60f && bNy > 0.08f && bNz < 0.30f && bNz > -0.997f)
                         : (isZeldaDs
-                               ? (std::fabs(bNx) < 0.55f && bNy > 0.05f && bNz < 0.25f && bNz > -0.999f)
+                               ? (std::fabs(bNx) < 0.60f && bNy > 0.03f && bNz < 0.28f && bNz > -0.9995f)
                                : (std::fabs(bNx) < 0.55f && bNy > 0.18f && bNz < 0.25f && bNz > -0.985f));
-                    const float minUpDot = has3DGroundFloor_ ? 0.82f : (isTheme4Exp ? 0.48f : 0.65f);
-                    const bool orientOk = (upDot >= minUpDot) || (isTheme4Exp && blobLooksHorizontal);
+                    const float minUpDot = isZeldaDs
+                        ? 0.55f
+                        : (has3DGroundFloor_ ? 0.82f : (isTheme4Exp ? 0.48f : 0.65f));
+                    const bool orientOk = (upDot >= minUpDot) || ((isTheme4Exp || isZeldaDs) && blobLooksHorizontal);
                     const bool sizeOk = (diag > 1e-5f && diag <= maxBlobDiag && ndcDiag <= maxBlobNdcDiag);
                     if (isTheme4Combat) {
                         if (sizeOk) {
@@ -8285,7 +8338,7 @@ private:
                     // Include visible floor receivers inside the shadow frustum so cast shadows
                     // never clip at refZ >= 0.999 while keeping 16-bit depth precision tight.
                     const float casterMaxZ = maxZ;
-                    const float zCap = casterMaxZ + maxSpan * (isZeldaDs ? 0.75f : 0.95f);
+                    const float zCap = casterMaxZ + maxSpan * (isZeldaDs ? 0.85f : 0.95f);
                     for (const DrawBatch& b : batches_) {
                         if (b.wireframe || b.isShadow || b.isBackdropTile || b.blobShadowCandidate) continue;
                         const uint32_t end = b.firstVertex + b.vertexCount;
