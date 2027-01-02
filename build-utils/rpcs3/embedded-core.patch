@@ -125159,7 +125159,7 @@ index 0000000..c47c699
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 new file mode 100644
-index 0000000..b4cdd44
+index 0000000..aca4309
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
 @@ -0,0 +1,577 @@
@@ -125717,8 +125717,8 @@ index 0000000..b4cdd44
 +			"\tr0 = hdr_color;\n"
 +			"}\n", true, false) == (1u << 1),
 +			"condition-code writes rc0/hc0 do not fail-close to 0xF");
-+		// Archive format version bumped for Core 1015.
-+		check(archive_format_version == 15, "archive format version bumped to 15 for Core 1015");
++		// Archive format version bumped for Core 1018 (revert DrawParametersBuffer UBO, reject v16 archives).
++		check(archive_format_version == 17, "archive format version bumped to 17 for Core 1018");
 +	}
 +}
 +
