@@ -309,12 +309,13 @@ void vm_worker() {
       if (r.force_interpreter || DarwinMisc::iPSX2_FORCE_EE_INTERP) {
         // Runtime-only interpreter clamp: keep PCSX2.ini recompiler defaults
         // intact so a later session with LocalDevVPN/StikJIT resumes in JIT.
+        // MTVU (vuThread) remains controlled by Placement/GameDB since CpuIntVU1
+        // supports running safely on the dedicated VU1 thread.
         EmuConfig.Cpu.Recompiler.EnableEE = false;
         EmuConfig.Cpu.Recompiler.EnableIOP = false;
         EmuConfig.Cpu.Recompiler.EnableVU0 = false;
         EmuConfig.Cpu.Recompiler.EnableVU1 = false;
         EmuConfig.Cpu.Recompiler.EnableFastmem = false;
-        EmuConfig.Speedhacks.vuThread = false;
       }
       Error boot_error;
       if (VMManager::Initialize(parameters,&boot_error)!=VMBootResult::StartupSuccess)

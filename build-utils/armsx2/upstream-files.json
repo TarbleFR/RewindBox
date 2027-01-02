@@ -1,6 +1,7 @@
 {
   "common/Darwin/DarwinMisc.cpp": "d11c0733b6b42f6ce365801d3415311cd7f18992ac3c0488c2ab58bb1912ffe1",
   "pcsx2/CDVD/CDVD.cpp": "abdd483055933604847156b46e52a86ac729af0a57584fa1b67cafe16c374707",
+  "pcsx2/Config.h": "d32a0b1f77f5b78db9183d3176a4e6672ea039023699596a1d59dd096c1417ea",
   "pcsx2/GS/Renderers/HW/GSTextureReplacementLoaders.cpp": "a64b1d6e17efb6d3409585948e8ad007f44d0d10454f57dd53be946dc3f3fe8d",
   "pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp": "8edc18866e1009f9cefb5b2f48185bae9eacf5d173918614d756d75ae3e0201b",
   "pcsx2/GS/Renderers/HW/GSTextureReplacements.h": "e894c9278943ae984b1405b580b9f3dc1414174a874f7b1b81a0407b74fef9d9",
@@ -12,6 +13,8 @@
   "pcsx2/Host.cpp": "dfbbacc58505592fbaa1211b822833dce347a989d8e804bf32402bf9367328d3",
   "pcsx2/ImGui/ImGuiOverlays.cpp": "faaa97b081801d362164b437c52c9d3b9e776fb0bd34de9927b3363c66069b38",
   "pcsx2/Interpreter.cpp": "96771dc7aa081a1d2f667c145ae33493e0d17cabb4ee91b04b05be1e1aa917cb",
+  "pcsx2/Placement/PlacementRuntime.cpp": "b45435b79e5627de1a35baac8abc307e33d4f67ed3146d324216734669d56b1a",
+  "pcsx2/VMManager.cpp": "6887d680be85f5f8252324dbda8c573160a6686c9ed402521caaea75dd2dc53d",
   "pcsx2/VU0microInterp.cpp": "169febd9b42b3b4ead4748d07965387053d169009a8819429f80c095c3da550c",
   "pcsx2/VU1microInterp.cpp": "d17c55c696e12ab8ae39491f6648c87a4650a1c6772f830a6d2c42621f415568",
   "pcsx2/VUops.cpp": "a909790b4afe19033dde85620ca3bd1e5ab3bf376bb2efff2cefbaec324a110d",

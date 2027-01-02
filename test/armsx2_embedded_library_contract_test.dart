@@ -332,7 +332,8 @@ void main() {
     expect(core, contains('DarwinMisc::iPSX2_FORCE_EE_INTERP = r.force_interpreter ? 1 : 0;'));
     expect(core, contains('if (!r.force_interpreter && !DarwinMisc::IsJITAvailable())'));
     expect(core, contains('EmuConfig.Cpu.Recompiler.EnableEE = false;'));
-    expect(core, contains('EmuConfig.Speedhacks.vuThread = false;'));
+    expect(core, contains('EmuConfig.Cpu.Recompiler.EnableVU1 = false;'));
+    expect(core, contains('EmuConfig.Cpu.Recompiler.EnableFastmem = false;'));
     expect(core, contains('DarwinMisc::iPSX2_FORCE_EE_INTERP = 0;'));
 
     // Interpreter status string is localized in all 11 non-English dictionaries.

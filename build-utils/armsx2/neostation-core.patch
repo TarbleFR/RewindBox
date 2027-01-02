@@ -259,6 +259,19 @@ index 2f7cc12..c12e7ea 100644
  	fp = FileSystem::OpenManagedCFileTryIgnoreCase(mecfile.c_str(), "rb", &error);
  	if (!fp || std::fread(&s_mecha_version, sizeof(s_mecha_version), 1, fp.get()) != 1)
  	{
+diff --git a/pcsx2/Config.h b/pcsx2/Config.h
+index 6aa7d7e..2e4ac1d 100644
+--- a/pcsx2/Config.h
++++ b/pcsx2/Config.h
+@@ -1934,7 +1934,7 @@ namespace EmuFolders
+ // take its `!REC_VU1` path and return the XGKICK packet size with the bit31 EOP flag set,
+ // which mVU_XGKICK_ then mis-reads as a multi-GB transfer (memcpy crash on the first kick).
+ #define REC_VU1 (EmuConfig.Cpu.Recompiler.EnableVU1)
+-#define THREAD_VU1 (REC_VU1 && EmuConfig.Speedhacks.vuThread)
++#define THREAD_VU1 (EmuConfig.Speedhacks.vuThread)
+ #define INSTANT_VU1 (EmuConfig.Speedhacks.vu1Instant)
+ #define CHECK_EEREC (EmuConfig.Cpu.Recompiler.EnableEE)
+ #define CHECK_CACHE (EmuConfig.Cpu.Recompiler.EnableEECache)
 diff --git a/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp b/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp
 index 79f06ee..da7b05b 100644
 --- a/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp
@@ -881,6 +894,78 @@ index 61ec67e..d1452aa 100644
  }
  
  R5900cpu intCpu =
+diff --git a/pcsx2/Placement/PlacementRuntime.cpp b/pcsx2/Placement/PlacementRuntime.cpp
+index 4e22cac..bd405a3 100644
+--- a/pcsx2/Placement/PlacementRuntime.cpp
++++ b/pcsx2/Placement/PlacementRuntime.cpp
+@@ -507,7 +507,7 @@ namespace Placement
+ 
+ 		ThreadChoiceInputs vu1;
+ 		player(vu1, config.Speedhacks.VU1ThreadChoice, "EmuCore/Speedhacks", "VU1ThreadChoice");
+-		vu1.impossible = replay || !config.Cpu.Recompiler.EnableVU1;
++		vu1.impossible = replay;
+ 		vu1.database = db.vu1_thread;
+ 		vu1.host_default = VMManager::Internal::VU1ThreadDefaultForHost();
+ 		d.vu1 = DecideThread(vu1);
+diff --git a/pcsx2/VMManager.cpp b/pcsx2/VMManager.cpp
+index bc85767..a4889e5 100644
+--- a/pcsx2/VMManager.cpp
++++ b/pcsx2/VMManager.cpp
+@@ -4665,6 +4665,7 @@ void VMManager::InitializeCPUProviders()
+ 	if (!SysMemory::HasCodeMemory())
+ 	{
+ 		Console.Warning("Executable code memory is unavailable; skipping recompiler provider initialization");
++		vu1Thread.Open();
+ 		return;
+ 	}
+ 
+@@ -4683,7 +4684,14 @@ void VMManager::InitializeCPUProviders()
+ void VMManager::ShutdownCPUProviders()
+ {
+ 	if (!s_cpu_providers_initialized)
++	{
++		if (vu1Thread.IsOpen())
++		{
++			vu1Thread.WaitVU();
++			vu1Thread.Close();
++		}
+ 		return;
++	}
+ 
+ 	if (newVifDynaRec)
+ 	{
+@@ -4765,20 +4773,18 @@ void VMManager::ClampRuntimeConfigToAvailableCPUProviders()
+ 		EmuConfig.Cpu.Recompiler.EnableIOP ||
+ 		EmuConfig.Cpu.Recompiler.EnableVU0 ||
+ 		EmuConfig.Cpu.Recompiler.EnableVU1 ||
+-		EmuConfig.Cpu.Recompiler.EnableFastmem ||
+-		EmuConfig.Speedhacks.vuThread;
++		EmuConfig.Cpu.Recompiler.EnableFastmem;
+ 
+ 	EmuConfig.Cpu.Recompiler.EnableEE = false;
+ 	EmuConfig.Cpu.Recompiler.EnableIOP = false;
+ 	EmuConfig.Cpu.Recompiler.EnableVU0 = false;
+ 	EmuConfig.Cpu.Recompiler.EnableVU1 = false;
+ 	EmuConfig.Cpu.Recompiler.EnableFastmem = false;
+-	EmuConfig.Speedhacks.vuThread = false;
+ 
+ 	if (was_using_recompiler)
+ 	{
+ 		Console.Warning(
+-			"Executable code memory is unavailable; using EE, IOP, VU0, and VU1 interpreters with fastmem and MTVU disabled");
++			"Executable code memory is unavailable; using EE, IOP, VU0, and VU1 interpreters with fastmem disabled");
+ 	}
+ }
+ 
+@@ -5186,7 +5192,7 @@ void VMManager::CheckForCPUConfigChanges(const Pcsx2Config& old_config)
+ 	// The VU1 thread only starts programs, so when it is switched on the EE thread runs the one VU1 is in to its end. That
+ 	// is done with the old settings, which VU1's code and the cache file that new code goes to are for, and before
+ 	// ClearCPUExecutionCaches(), which drops both and VU1's place in the program.
+-	const bool was_mtvu = old_config.Cpu.Recompiler.EnableVU1 && old_config.Speedhacks.vuThread;
++	const bool was_mtvu = old_config.Speedhacks.vuThread;
+ 	if (!was_mtvu && THREAD_VU1)
+ 	{
+ 		const auto cpu = std::exchange(EmuConfig.Cpu, old_config.Cpu);
 diff --git a/pcsx2/VU0microInterp.cpp b/pcsx2/VU0microInterp.cpp
 index 705429d..fdb7bf0 100644
 --- a/pcsx2/VU0microInterp.cpp
@@ -1537,7 +1622,7 @@ index 705429d..fdb7bf0 100644
  	}
  	VU0.VI[REG_TPC].UL >>= 3;
 diff --git a/pcsx2/VU1microInterp.cpp b/pcsx2/VU1microInterp.cpp
-index b459af8..c34923f 100644
+index b459af8..2e00960 100644
 --- a/pcsx2/VU1microInterp.cpp
 +++ b/pcsx2/VU1microInterp.cpp
 @@ -3,6 +3,7 @@
@@ -1571,7 +1656,7 @@ index b459af8..c34923f 100644
  
  void _vu1ExecUpper(VURegs* VU, u32* ptr)
  {
-@@ -34,154 +45,1677 @@ void _vu1ExecLower(VURegs* VU, u32* ptr)
+@@ -34,154 +45,1700 @@ void _vu1ExecLower(VURegs* VU, u32* ptr)
  
  int vu1branch = 0;
  
@@ -1687,7 +1772,9 @@ index b459af8..c34923f 100644
 +		L_FSOR,
 +		L_FSSET,
 +	};
-+
+ 
+-	ptr = (u32*)&VU->Micro[VU->VI[REG_TPC].UL];
+-	VU->VI[REG_TPC].UL += 8;
 +	struct DecodedVU1Pair
 +	{
 +		u64 raw_pair = 0;
@@ -1719,9 +1806,11 @@ index b459af8..c34923f 100644
 +	};
 +
 +	static DecodedVU1Pair s_vu1_pairs[VU1_PAIR_SLOTS];
-+
+ 
+-	if (ptr[1] & 0x40000000) // E flag
 +	static void DecodeUpperFast(DecodedVU1Pair& out, u32 upper)
-+	{
+ 	{
+-		VU->ebit = 2;
 +		const u32 lo = upper & 0x3fu;
 +		const u32 fd = (upper >> 6) & 0x1fu;
 +		const u32 fs = (upper >> 11) & 0x1fu;
@@ -1739,9 +1828,7 @@ index b459af8..c34923f 100644
 +			out.u_kind = U_NOP;
 +			return;
 +		}
- 
--	ptr = (u32*)&VU->Micro[VU->VI[REG_TPC].UL];
--	VU->VI[REG_TPC].UL += 8;
++
 +		switch (lo)
 +		{
 +			case 0x00: case 0x01: case 0x02: case 0x03:
@@ -1849,12 +1936,12 @@ index b459af8..c34923f 100644
 +				out.u_kind = U_FALLBACK;
 +				return;
 +		}
-+	}
- 
--	if (ptr[1] & 0x40000000) // E flag
+ 	}
+-	if (ptr[1] & 0x10000000) // D flag
++
 +	static void DecodeLowerFast(DecodedVU1Pair& out, u32 tpc, u32 lower)
  	{
--		VU->ebit = 2;
+-		if (VU0.VI[REG_FBRST].UL & 0x400)
 +		const u32 top = lower >> 25;
 +		const u32 fd = (lower >> 6) & 0x1fu;
 +		const u32 fs = (lower >> 11) & 0x1fu;
@@ -2048,12 +2135,10 @@ index b459af8..c34923f 100644
 +				out.l_kind = L_FALLBACK;
 +				return;
 +		}
- 	}
--	if (ptr[1] & 0x10000000) // D flag
++	}
 +
 +	static __noinline void DecodeVU1Pair(DecodedVU1Pair& out, u32 tpc, u64 raw_pair, u32 lower, u32 upper)
- 	{
--		if (VU0.VI[REG_FBRST].UL & 0x400)
++	{
 +		out = {};
 +		out.raw_pair = raw_pair;
 +
@@ -2100,10 +2185,7 @@ index b459af8..c34923f 100644
 +		}
 +
 +		if (out.uregs.pipe == VUPIPE_FMAC)
- 		{
--			VU0.VI[REG_VPU_STAT].UL |= 0x200;
--			hwIntcIrq(INTC_VU1);
--			stopbit = true;
++		{
 +			flags |= PAIR_HAS_FMAC;
 +			u32 rmask = 0;
 +			if (out.uregs.VFread0) rmask |= (1u << out.uregs.VFread0);
@@ -2111,9 +2193,12 @@ index b459af8..c34923f 100644
 +			out.u_vf_read_mask = rmask & ~1u;
 +			if (out.uregs.VFwrite)
 +				out.fmac_write_mask |= (1u << out.uregs.VFwrite);
- 		}
++		}
 +		if (out.lregs.pipe == VUPIPE_FMAC || out.lregs.pipe == VUPIPE_FDIV || out.lregs.pipe == VUPIPE_EFU)
-+		{
+ 		{
+-			VU0.VI[REG_VPU_STAT].UL |= 0x200;
+-			hwIntcIrq(INTC_VU1);
+-			stopbit = true;
 +			if (out.lregs.pipe == VUPIPE_FMAC)
 +			{
 +				flags |= PAIR_HAS_FMAC;
@@ -2124,7 +2209,7 @@ index b459af8..c34923f 100644
 +			if (out.lregs.VFread0) rmask |= (1u << out.lregs.VFread0);
 +			if (out.lregs.VFread1) rmask |= (1u << out.lregs.VFread1);
 +			out.l_vf_read_mask = rmask & ~1u;
-+		}
+ 		}
 +		out.fmac_write_mask &= ~1u;
 +		out.l_vi_read_mask = out.lregs.VIread & ~1u;
 +
@@ -2164,8 +2249,7 @@ index b459af8..c34923f 100644
 -	u32 cyclesBeforeOp = VU1.cycle-1;
 +		const u8 now = static_cast<u8>(VU->cycle);
 +		const u16 cur = VU->VI[reg].US[0];
- 
--	_vuTestUpperStalls(VU, &uregs);
++
 +		u16 old = cur;
 +		for (int i = 2; i >= 0; i--)
 +		{
@@ -2176,7 +2260,8 @@ index b459af8..c34923f 100644
 +				break;
 +			}
 +		}
-+
+ 
+-	_vuTestUpperStalls(VU, &uregs);
 +		VU->VIWrites[2] = VU->VIWrites[1];
 +		VU->VIWrites[1] = VU->VIWrites[0];
 +		VU->VIWrites[0] = VIWriteRec{cur, static_cast<u8>(reg), now};
@@ -2209,8 +2294,7 @@ index b459af8..c34923f 100644
 +#if defined(__clang__)
 +#pragma clang fp contract(off)
 +#endif
- 
--		_vu1ExecUpper(VU, ptr);
++
 +	alignas(16) static constexpr u32 kLaneMask[16][4] = {
 +		{0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u}, // 0000
 +		{0x00000000u, 0x00000000u, 0x00000000u, 0xFFFFFFFFu}, // 0001 W
@@ -2230,15 +2314,16 @@ index b459af8..c34923f 100644
 +		{0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu}, // 1111 XYZW
 +	};
  
--		VU->VI[REG_I].UL = ptr[0];
--		//Lower not used, set to 0 to fill in the FMAC stall gap
--		//Could probably get away with just running upper stalls, but lets not tempt fate.
--		memset(&lregs, 0, sizeof(lregs));
+-		_vu1ExecUpper(VU, ptr);
 +	alignas(16) static constexpr u32 kMacSignBits[4] = {0x0080u, 0x0040u, 0x0020u, 0x0010u};
 +	alignas(16) static constexpr u32 kMacZeroBits[4] = {0x0008u, 0x0004u, 0x0002u, 0x0001u};
 +	static constexpr float kFtoiScale[4] = {1.0f, 16.0f, 4096.0f, 32768.0f};
 +	static constexpr float kItofScale[4] = {1.0f, 1.0f / 16.0f, 1.0f / 4096.0f, 1.0f / 32768.0f};
-+
+ 
+-		VU->VI[REG_I].UL = ptr[0];
+-		//Lower not used, set to 0 to fill in the FMAC stall gap
+-		//Could probably get away with just running upper stalls, but lets not tempt fate.
+-		memset(&lregs, 0, sizeof(lregs));
 +	static __fi uint32x4_t vu1LoadBroadcast(const VURegs* VU, u8 ft, u8 aux)
 +	{
 +		if (aux < 4u)
@@ -2261,10 +2346,7 @@ index b459af8..c34923f 100644
 +		else
 +			vst1q_u32(dst, vbslq_u32(mask, val, vld1q_u32(dst)));
 +	}
- 
--		VU->code = ptr[0];
--		lregs.cycles = 0;
--		VU1regs_LOWER_OPCODE[VU->code >> 25](&lregs);
++
 +	static __fi void vu1CommitMacStatus(VURegs* VU, uint32x4_t rb, uint32x4_t mask, u32 extra_sticky)
 +	{
 +		const uint32x4_t is_neg = vcltq_s32(vreinterpretq_s32_u32(rb), vdupq_n_s32(0));
@@ -2278,8 +2360,9 @@ index b459af8..c34923f 100644
 +		VU->statusflag = (VU->statusflag & 0xFC0u) | newflag | ((newflag | extra_sticky) << 6);
 +	}
  
--		_vuTestLowerStalls(VU, &lregs);
--		_vuTestPipes(VU);
+-		VU->code = ptr[0];
+-		lregs.cycles = 0;
+-		VU1regs_LOWER_OPCODE[VU->code >> 25](&lregs);
 +	template <bool IsSub>
 +	static __fi bool vu1NeonAddSub(VURegs* VU, u32* dst, uint32x4_t a_u, uint32x4_t b_u, u8 xyzw)
 +	{
@@ -2289,14 +2372,16 @@ index b459af8..c34923f 100644
 +		const uint32x4_t sign_mask = vdupq_n_u32(0x80000000u);
 +		const uint32x4_t vzero = vdupq_n_u32(0);
  
--		if (VU->VIBackupCycles > 0)
--			VU->VIBackupCycles-= std::min((u8)(VU1.cycle- cyclesBeforeOp), VU->VIBackupCycles);
+-		_vuTestLowerStalls(VU, &lregs);
+-		_vuTestPipes(VU);
 +		const uint32x4_t ea = vandq_u32(a_u, exp_mask);
 +		const uint32x4_t eb = vandq_u32(b_u, exp_mask);
 +		const uint32x4_t bad_in = vandq_u32(mask, vorrq_u32(vceqq_u32(ea, exp_mask), vceqq_u32(eb, exp_mask)));
 +		if (vmaxvq_u32(bad_in) != 0) [[unlikely]]
 +			return false;
-+
+ 
+-		if (VU->VIBackupCycles > 0)
+-			VU->VIBackupCycles-= std::min((u8)(VU1.cycle- cyclesBeforeOp), VU->VIBackupCycles);
 +		const uint32x4_t ea_z = vceqq_u32(ea, vzero);
 +		const uint32x4_t eb_z = vceqq_u32(eb, vzero);
 +		const uint32x4_t af = vbslq_u32(ea_z, vandq_u32(a_u, sign_mask), a_u);
@@ -2429,11 +2514,9 @@ index b459af8..c34923f 100644
 +		const u8 fd = pair.u_fd;
 +		const u8 xyzw = pair.u_xyzw;
 +		u32* const fd_dst = fd ? VU->VF[fd].UL : nullptr;
- 
--		if (uregs.VFwrite)
++
 +		switch (kind)
- 		{
--			if (lregs.VFwrite == uregs.VFwrite)
++		{
 +			case U_ADD:
 +				if (vu1NeonAddSub<false>(VU, fd_dst, vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw))
 +					return;
@@ -2543,20 +2626,13 @@ index b459af8..c34923f 100644
 +				vu1NeonMinMax<true>(VU->VF[fd].UL, vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw);
 +				return;
 +			case U_ABS:
- 			{
--				//Console.Warning("*PCSX2*: Warning, VF write to the same reg in both lower/upper cycle pc=%x", VU->VI[REG_TPC].UL);
--				discard = 1;
++			{
 +				const uint32x4_t res = vandq_u32(vld1q_u32(VU->VF[fs].UL), vdupq_n_u32(0x7FFFFFFFu));
 +				vu1StoreMasked(VU->VF[ft].UL, res, xyzw, vld1q_u32(kLaneMask[xyzw]));
 +				return;
- 			}
--			if (lregs.VFread0 == uregs.VFwrite ||
--				lregs.VFread1 == uregs.VFwrite)
++			}
 +			case U_FTOI:
- 			{
--				//Console.WriteLn("saving reg %d at pc=%x", uregs.VFwrite, VU->VI[REG_TPC].UL);
--				_VF = VU->VF[uregs.VFwrite];
--				vfreg = uregs.VFwrite;
++			{
 +				float32x4_t fv = vld1q_f32(VU->VF[fs].F);
 +				if (pair.u_aux != 0)
 +					fv = vmulq_f32(fv, vdupq_n_f32(kFtoiScale[pair.u_aux]));
@@ -2567,7 +2643,7 @@ index b459af8..c34923f 100644
 +				const uint32x4_t res = vbslq_u32(sat_mask, sat_val, vreinterpretq_u32_s32(vcvtq_s32_f32(fv)));
 +				vu1StoreMasked(VU->VF[ft].UL, res, xyzw, vld1q_u32(kLaneMask[xyzw]));
 +				return;
- 			}
++			}
 +			case U_ITOF:
 +			{
 +				float32x4_t fv = vcvtq_f32_s32(vld1q_s32(VU->VF[fs].SL));
@@ -2592,8 +2668,7 @@ index b459af8..c34923f 100644
 +			}
 +			default:
 +				break;
- 		}
--		if (uregs.VIwrite & (1 << REG_CLIP_FLAG))
++		}
 +
 +		if (pair.upper_fn) [[likely]]
 +		{
@@ -2615,8 +2690,7 @@ index b459af8..c34923f 100644
 +		const u8 xyzw = pair.l_xyzw;
 +
 +		switch (kind)
- 		{
--			if (lregs.VIwrite & (1 << REG_CLIP_FLAG))
++		{
 +			case L_LQ:
 +			{
 +				const u16 addr = static_cast<u16>((static_cast<s32>(pair.l_imm) + VU->VI[fs].SS[0]) * 16);
@@ -2811,9 +2885,7 @@ index b459af8..c34923f 100644
 +				return;
 +			}
 +			case L_IBEQ:
- 			{
--				//Console.Warning("*PCSX2*: Warning, VI write to the same reg in both lower/upper cyclepc=%x", VU->VI[REG_TPC].UL);
--				discard = 1;
++			{
 +				s16 dest = static_cast<s16>(VU->VI[ft].US[0]);
 +				s16 src = static_cast<s16>(VU->VI[fs].US[0]);
 +				if (VU->VIBackupCycles > VU1_VI_BACKUP_BRANCH) [[unlikely]]
@@ -2824,13 +2896,9 @@ index b459af8..c34923f 100644
 +				if (dest == src)
 +					vu1SetBranch(VU, pair.l_imm24);
 +				return;
- 			}
--			if (lregs.VIread & (1 << REG_CLIP_FLAG))
++			}
 +			case L_IBNE:
- 			{
--				//Console.Warning("*PCSX2*: Warning, VI read same cycle as write pc=%x", VU->VI[REG_TPC].UL);
--				_VI = VU->VI[REG_CLIP_FLAG];
--				vireg = REG_CLIP_FLAG;
++			{
 +				s16 dest = static_cast<s16>(VU->VI[ft].US[0]);
 +				s16 src = static_cast<s16>(VU->VI[fs].US[0]);
 +				if (VU->VIBackupCycles > VU1_VI_BACKUP_BRANCH) [[unlikely]]
@@ -2841,7 +2909,7 @@ index b459af8..c34923f 100644
 +				if (dest != src)
 +					vu1SetBranch(VU, pair.l_imm24);
 +				return;
- 			}
++			}
 +			case L_IBLTZ:
 +			{
 +				s16 src = static_cast<s16>(VU->VI[fs].US[0]);
@@ -2988,7 +3056,7 @@ index b459af8..c34923f 100644
 +			VU->efu.enable = 0;
 +			VU->VI[REG_P].UL = VU->efu.reg.UL;
 +			return true;
- 		}
++		}
 +		return false;
 +	}
 +
@@ -3052,8 +3120,7 @@ index b459af8..c34923f 100644
 +		if (regsn.VFread1)
 +			vu1FMACTestStallReg(VU, regsn.VFread1, regsn.VFr1xyzw);
 +	}
- 
--		_vu1ExecUpper(VU, ptr);
++
 +	static __fi void vu1TestLowerStalls(VURegs* VU, const DecodedVU1Pair& pair, u32 fmac_vf_mask)
 +	{
 +		const _VURegsNum& regsn = pair.lregs;
@@ -3079,11 +3146,9 @@ index b459af8..c34923f 100644
 +					VU->cycle = newCycle;
 +			}
 +		}
- 
--		if (discard == 0)
++
 +		if (VU->ialucount > 0 && pair.l_vi_read_mask != 0) [[unlikely]]
- 		{
--			if (vfreg)
++		{
 +			u32 i = 0;
 +			for (int currentpipe = VU->ialureadpos; i < VU->ialucount; currentpipe = (currentpipe + 1) & 3, i++)
 +			{
@@ -3132,11 +3197,13 @@ index b459af8..c34923f 100644
 +		slot.clipflag = VU->clipflag;
 +		VU->fmaccount++;
 +	}
-+
+ 
+-		if (uregs.VFwrite)
 +	static __fi void vu1AddLowerNonFMACStalls(VURegs* VU, const _VURegsNum& regsn)
 +	{
 +		switch (regsn.pipe)
-+		{
+ 		{
+-			if (lregs.VFwrite == uregs.VFwrite)
 +			case VUPIPE_FDIV:
 +				if (regsn.VIwrite & (1 << REG_Q))
 +				{
@@ -3173,7 +3240,8 @@ index b459af8..c34923f 100644
 +	}
 +} // namespace
 +
-+static __fi void _vu1Exec(VURegs* VU, u32& fmac_vf_mask)
++template <bool Mtvu>
++static __fi void _vu1Exec(VURegs* VU, u32& fmac_vf_mask, bool& running, u8& dt_stop)
 +{
 +	const u32 tpc = VU->VI[REG_TPC].UL & VU1_PROGMASK;
 +	const u32* const ptr = reinterpret_cast<const u32*>(&VU->Micro[tpc]);
@@ -3195,24 +3263,61 @@ index b459af8..c34923f 100644
 +	{
 +		if (pflags & PAIR_E)
 +			VU->ebit = 2;
-+		if (pflags & PAIR_D)
++		if constexpr (Mtvu)
 +		{
-+			if (VU0.VI[REG_FBRST].UL & 0x400)
-+			{
-+				VU0.VI[REG_VPU_STAT].UL |= 0x200;
-+				hwIntcIrq(INTC_VU1);
-+				stopbit = true;
-+			}
-+		}
-+		if (pflags & PAIR_T)
-+		{
-+			if (VU0.VI[REG_FBRST].UL & 0x800)
-+			{
-+				VU0.VI[REG_VPU_STAT].UL |= 0x400;
-+				hwIntcIrq(INTC_VU1);
-+				stopbit = true;
-+			}
-+		}
++			if (pflags & PAIR_D)
+ 			{
+-				//Console.Warning("*PCSX2*: Warning, VF write to the same reg in both lower/upper cycle pc=%x", VU->VI[REG_TPC].UL);
+-				discard = 1;
++				if (vu1Thread.vuFBRST & 0x400u)
++				{
++					stopbit = true;
++					dt_stop = 1;
++				}
+ 			}
+-			if (lregs.VFread0 == uregs.VFwrite ||
+-				lregs.VFread1 == uregs.VFwrite)
++			if (pflags & PAIR_T)
+ 			{
+-				//Console.WriteLn("saving reg %d at pc=%x", uregs.VFwrite, VU->VI[REG_TPC].UL);
+-				_VF = VU->VF[uregs.VFwrite];
+-				vfreg = uregs.VFwrite;
++				if (vu1Thread.vuFBRST & 0x800u)
++				{
++					stopbit = true;
++					dt_stop = 2;
++				}
+ 			}
+ 		}
+-		if (uregs.VIwrite & (1 << REG_CLIP_FLAG))
++		else
+ 		{
+-			if (lregs.VIwrite & (1 << REG_CLIP_FLAG))
++			if (pflags & PAIR_D)
+ 			{
+-				//Console.Warning("*PCSX2*: Warning, VI write to the same reg in both lower/upper cyclepc=%x", VU->VI[REG_TPC].UL);
+-				discard = 1;
++				if (VU0.VI[REG_FBRST].UL & 0x400)
++				{
++					VU0.VI[REG_VPU_STAT].UL |= 0x200;
++					hwIntcIrq(INTC_VU1);
++					stopbit = true;
++				}
+ 			}
+-			if (lregs.VIread & (1 << REG_CLIP_FLAG))
++			if (pflags & PAIR_T)
+ 			{
+-				//Console.Warning("*PCSX2*: Warning, VI read same cycle as write pc=%x", VU->VI[REG_TPC].UL);
+-				_VI = VU->VI[REG_CLIP_FLAG];
+-				vireg = REG_CLIP_FLAG;
++				if (VU0.VI[REG_FBRST].UL & 0x800)
++				{
++					VU0.VI[REG_VPU_STAT].UL |= 0x400;
++					hwIntcIrq(INTC_VU1);
++					stopbit = true;
++				}
+ 			}
+ 		}
 +	}
 +
 +	const _VURegsNum& uregs = pair.uregs;
@@ -3249,7 +3354,8 @@ index b459af8..c34923f 100644
 +
 +		if (VU->VIBackupCycles > 0)
 +			VU->VIBackupCycles -= std::min(static_cast<u8>(VU1.cycle - cyclesBeforeOp), VU->VIBackupCycles);
-+
+ 
+-		_vu1ExecUpper(VU, ptr);
 +		VECTOR _VF;
 +		REG_VI _VI;
 +		const u8 vfreg = pair.vfreg;
@@ -3269,9 +3375,11 @@ index b459af8..c34923f 100644
 +			pair.upper_fn();
 +		}
 +#endif
-+
+ 
+-		if (discard == 0)
 +		if ((pflags & PAIR_DISCARD) == 0) [[likely]]
-+		{
+ 		{
+-			if (vfreg)
 +			VECTOR _VFc;
 +			REG_VI _VIc;
 +			if (vfreg) [[unlikely]]
@@ -3337,7 +3445,7 @@ index b459af8..c34923f 100644
  	{
  		if (VU->branch-- == 1)
  		{
-@@ -189,7 +1723,6 @@ static void _vu1Exec(VURegs* VU)
+@@ -189,7 +1746,6 @@ static void _vu1Exec(VURegs* VU)
  
  			if (VU->takedelaybranch)
  			{
@@ -3345,7 +3453,7 @@ index b459af8..c34923f 100644
  				VU->branch = 1;
  				VU->branchpc = VU->delaybranchpc;
  				VU->takedelaybranch = false;
-@@ -197,35 +1730,34 @@ static void _vu1Exec(VURegs* VU)
+@@ -197,35 +1753,49 @@ static void _vu1Exec(VURegs* VU)
  		}
  	}
  
@@ -3356,18 +3464,36 @@ index b459af8..c34923f 100644
  		{
  			VU->VIBackupCycles = 0;
  			_vuFlushAll(VU);
+-			VU0.VI[REG_VPU_STAT].UL &= ~0x100;
+-			vif1Regs.stat.VEW = false;
 +			fmac_vf_mask = 0;
- 			VU0.VI[REG_VPU_STAT].UL &= ~0x100;
- 			vif1Regs.stat.VEW = false;
++			if constexpr (Mtvu)
++			{
++				if (VU1.xgkickenable)
++					_vuXGKICKTransfer(0, true);
++				if (dt_stop == 2)
++					vu1Thread.mtvuInterrupts.fetch_or(VU_Thread::InterruptFlagVUTBit, std::memory_order_release);
++				else if (dt_stop == 0)
++					vu1Thread.CountVU1End();
++				running = false;
++			}
++			else
++			{
++				VU0.VI[REG_VPU_STAT].UL &= ~0x100;
++				vif1Regs.stat.VEW = false;
  
 -			if(VU1.xgkickenable)
-+			if (VU1.xgkickenable)
- 				_vuXGKICKTransfer(0, true);
+-				_vuXGKICKTransfer(0, true);
 -			// In instant VU mode, VU1 goes WAY ahead of the CPU, making the XGKick fall way behind
 -			// We also have some code to update it in VIF Unpacks too, since in some games (Aggressive Inline) overwrite the XGKick data
 -			// VU currently flushes XGKICK on end, so this isn't needed, yet
- 			if (INSTANT_VU1)
- 				VU1.xgkicklastcycle = cpuRegs.cycle;
+-			if (INSTANT_VU1)
+-				VU1.xgkicklastcycle = cpuRegs.cycle;
++				if (VU1.xgkickenable)
++					_vuXGKICKTransfer(0, true);
++				if (INSTANT_VU1)
++					VU1.xgkicklastcycle = cpuRegs.cycle;
++			}
  		}
  	}
  
@@ -3380,15 +3506,17 @@ index b459af8..c34923f 100644
  void vu1Exec(VURegs* VU)
  {
 +	u32 fmac_vf_mask = vu1ComputeFmacVfMask(VU);
++	bool running = true;
++	u8 dt_stop = 0;
  	VU->cycle++;
 -	_vu1Exec(VU);
-+	_vu1Exec(VU, fmac_vf_mask);
++	_vu1Exec<false>(VU, fmac_vf_mask, running, dt_stop);
  
 +#ifdef PCSX2_DEVBUILD
  	if (VU->VI[0].UL != 0)
  		DbgCon.Error("VI[0] != 0!!!!\n");
  	if (VU->VF[0].f.x != 0.0f)
-@@ -236,6 +1768,7 @@ void vu1Exec(VURegs* VU)
+@@ -236,6 +1806,7 @@ void vu1Exec(VURegs* VU)
  		DbgCon.Error("VF[0].z != 0.0!!!!\n");
  	if (VU->VF[0].f.w != 1.0f)
  		DbgCon.Error("VF[0].w != 1.0!!!!\n");
@@ -3396,7 +3524,7 @@ index b459af8..c34923f 100644
  }
  
  InterpVU1 CpuIntVU1;
-@@ -255,6 +1788,7 @@ void InterpVU1::Reset()
+@@ -255,6 +1826,7 @@ void InterpVU1::Reset()
  	VU1.ialuwritepos = 0;
  	VU1.ialureadpos = 0;
  	VU1.ialucount = 0;
@@ -3404,7 +3532,7 @@ index b459af8..c34923f 100644
  }
  
  void InterpVU1::SetStartPC(u32 startPC)
-@@ -280,18 +1814,13 @@ void InterpVU1::Execute(u32 cycles)
+@@ -280,19 +1852,48 @@ void InterpVU1::Execute(u32 cycles)
  #endif
  
  #ifdef PCSX2_RECOMPILER_TESTS
@@ -3423,9 +3551,44 @@ index b459af8..c34923f 100644
 +	const u64 startcycles = VU1.cycle;
 +	u32 fmac_vf_mask = vu1ComputeFmacVfMask(&VU1);
  
++#ifndef PCSX2_RECOMPILER_TESTS
++	if (THREAD_VU1)
++	{
++		bool running = true;
++		u8 dt_stop = 0;
++		while (running && (VU1.cycle - startcycles) < cycles)
++		{
++			VU1.cycle++;
++			_vu1Exec<true>(&VU1, fmac_vf_mask, running, dt_stop);
++		}
++		if (!running)
++		{
++			if (VU1.branch == 1)
++			{
++				VU1.VI[REG_TPC].UL = VU1.branchpc;
++				VU1.branch = 0;
++			}
++		}
++		else
++		{
++			// Safety cap reached before E-bit: flush pipes and any active XGKICK before MTVU finishes the packet.
++			VU1.VIBackupCycles = 0;
++			_vuFlushAll(&VU1);
++			if (VU1.xgkickenable)
++				_vuXGKICKTransfer(0, true);
++			vu1Thread.CountVU1End();
++		}
++		VU1.VI[REG_TPC].UL = (VU1.VI[REG_TPC].UL & VU1_PROGMASK) >> 3;
++		return;
++	}
++#endif
++
++	bool running = true;
++	u8 dt_stop = 0;
  	while ((VU1.cycle - startcycles) < cycles)
  	{
-@@ -305,17 +1834,9 @@ void InterpVU1::Execute(u32 cycles)
+ 		if (!(VU0.VI[REG_VPU_STAT].UL & 0x100))
+@@ -305,17 +1906,9 @@ void InterpVU1::Execute(u32 cycles)
  			break;
  		}
  #ifdef PCSX2_RECOMPILER_TESTS
@@ -3443,18 +3606,18 @@ index b459af8..c34923f 100644
  		if (mvu_divtrace::g_enabled.load(std::memory_order_relaxed)
  			&& mvu_divtrace::g_vu_index == 1
  			&& mvu_divtrace::g_interp_op_idx < mvu_divtrace::g_interp_fps.size())
-@@ -332,6 +1853,9 @@ void InterpVU1::Execute(u32 cycles)
+@@ -332,6 +1925,9 @@ void InterpVU1::Execute(u32 cycles)
  			}
  			++mvu_divtrace::g_interp_op_idx;
  		}
 +#else
 +		VU1.cycle++;
-+		_vu1Exec(&VU1, fmac_vf_mask);
++		_vu1Exec<false>(&VU1, fmac_vf_mask, running, dt_stop);
  #endif
  	}
  	// TPC wraps: a stop after the last pair leaves pair 0, not 0x800.
 diff --git a/pcsx2/VUops.cpp b/pcsx2/VUops.cpp
-index 8728f5b..7fa800c 100644
+index 8728f5b..c0969fc 100644
 --- a/pcsx2/VUops.cpp
 +++ b/pcsx2/VUops.cpp
 @@ -640,9 +640,138 @@ static __fi void applyBinaryMACOpBroadcast(VURegs* VU, u32 bc)
@@ -3646,7 +3809,94 @@ index 8728f5b..7fa800c 100644
  }
  
  static __fi void _vuMSUB(VURegs* VU)
-@@ -4110,6 +4255,49 @@ _vuTablesPre(VU1, VU1)
+@@ -1249,7 +1394,10 @@ __fi u32* GET_VU_MEM(VURegs* VU, u32 addr) // non-static, also used by sVU for n
+ 		return (u32*)(vuRegs[1].Mem + (addr & 0x3fff));
+ 	else if (addr & 0x4000)
+ 	{
+-		if (((addr & 0x3ff) >> 4) == VU0_WINDOW_VU1_STATUS_QWORD)
++		const u32 qw = (addr & 0x3ffu) >> 4;
++		if (THREAD_VU1 && qw < 64 && ((VU0_WINDOW_VU1_THREAD_QWORDS >> qw) & 1ull))
++			vu1Thread.WaitVU();
++		if (qw == VU0_WINDOW_VU1_STATUS_QWORD)
+ 			vuAotNoteOutsideStatusRead();
+ 		return (u32*)((u8*)vuRegs[1].VF + (addr & 0x3ff)); // get VF and VI regs (they're mapped to 0x4xx0 in VU0 mem!)
+ 	}
+@@ -2085,27 +2233,29 @@ void _vuXGKICKTransfer(s32 cycles, bool flush)
+ 
+ 		VUM_LOG("XGKICK Transferring %x bytes from %x size %x", transfersize * 0x10, VU1.xgkickaddr, VU1.xgkicksizeremaining);
+ 
+-		// Would be "nicer" to do the copy until it's all up, however this really screws up PATH3 masking stuff
+-		// So lets just do it the other way :)
+-		/*if (THREAD_VU1)
++		const u32 byte_size = transfersize * 0x10;
++		if (THREAD_VU1)
+ 		{
+-			if ((transfersize * 0x10) < VU1.xgkicksizeremaining)
+-				gifUnit.gifPath[GIF_PATH_1].CopyGSPacketData(&VU1.Mem[VU1.xgkickaddr], transfersize * 0x10);
++			if (byte_size < VU1.xgkicksizeremaining)
++				gifUnit.gifPath[GIF_PATH_1].CopyGSPacketData(&VU1.Mem[VU1.xgkickaddr], byte_size);
+ 			else
+-				gifUnit.TransferGSPacketData(GIF_TRANS_XGKICK, &vuRegs[1].Mem[VU1.xgkickaddr], transfersize * 0x10);
++				gifUnit.TransferGSPacketData(GIF_TRANS_XGKICK, &vuRegs[1].Mem[VU1.xgkickaddr], byte_size);
++
++			if (flush)
++				VU1.cycle += transfersize * 2;
+ 		}
+-		else*/
+-		//{
+-			gifUnit.TransferGSPacketData(GIF_TRANS_XGKICK, &vuRegs[1].Mem[VU1.xgkickaddr], transfersize * 0x10);
+-		//}
++		else
++		{
++			gifUnit.TransferGSPacketData(GIF_TRANS_XGKICK, &vuRegs[1].Mem[VU1.xgkickaddr], byte_size);
+ 
+-		if ((VU0.VI[REG_VPU_STAT].UL & 0x100) && flush)
+-			VU1.cycle += transfersize * 2;
++			if ((VU0.VI[REG_VPU_STAT].UL & 0x100) && flush)
++				VU1.cycle += transfersize * 2;
++		}
+ 
+ 		VU1.xgkickcyclecount -= transfersize * 2;
+ 
+-		VU1.xgkickaddr = (VU1.xgkickaddr + (transfersize * 0x10)) & 0x3FFF;
+-		VU1.xgkicksizeremaining -= (transfersize * 0x10);
++		VU1.xgkickaddr = (VU1.xgkickaddr + byte_size) & 0x3FFF;
++		VU1.xgkicksizeremaining -= byte_size;
+ 		VU1.xgkickdiff = 0x4000 - VU1.xgkickaddr;
+ 
+ 		if (VU1.xgkicksizeremaining || !VU1.xgkickendpacket)
+@@ -2114,12 +2264,15 @@ void _vuXGKICKTransfer(s32 cycles, bool flush)
+ 		{
+ 			VUM_LOG("XGKICK transfer finished");
+ 			VU1.xgkickenable = false;
+-			VU0.VI[REG_VPU_STAT].UL &= ~(1 << 12);
+-			// Check if VIF is waiting for the GIF to not be busy
+-			if (vif1Regs.stat.VGW)
++			if (!THREAD_VU1)
+ 			{
+-				vif1Regs.stat.VGW = false;
+-				CPU_INT(DMAC_VIF1, 8);
++				VU0.VI[REG_VPU_STAT].UL &= ~(1 << 12);
++				// Check if VIF is waiting for the GIF to not be busy
++				if (vif1Regs.stat.VGW)
++				{
++					vif1Regs.stat.VGW = false;
++					CPU_INT(DMAC_VIF1, 8);
++				}
+ 			}
+ 		}
+ 	}
+@@ -2150,7 +2303,8 @@ static __ri void _vuXGKICK(VURegs* VU)
+ 	// XGKick command counts as one cycle for the transfer.
+ 	// Can be tested with Resident Evil: Outbreak, Kingdom Hearts, CART Fury.
+ 	VU->xgkickcyclecount = 1;
+-	VU0.VI[REG_VPU_STAT].UL |= (1 << 12);
++	if (!THREAD_VU1)
++		VU0.VI[REG_VPU_STAT].UL |= (1 << 12);
+ 	VUM_LOG("XGKICK addr %x", addr);
+ }
+ 
+@@ -4110,6 +4264,49 @@ _vuTablesPre(VU1, VU1)
  _vuTablesMess(VU1, FnPtr_VuVoid)
  _vuTablesPost(VU1, VU1)
  
