@@ -6515,6 +6515,19 @@ def patch_metal_modernization(root: Path) -> None:
           '                                bool async_depth_free = false)',
           'add PipelineBinaryArchive, async DepthFree queue, and DepthFree compile flags to ObjectCache::Internal')
     patch(oc_mm,
+          '      [desc setVertexFunction:static_cast<const Shader*>(config.vertex_shader)->GetShader()];\n'
+          '      [desc setFragmentFunction:static_cast<const Shader*>(config.pixel_shader)->GetShader()];',
+          '      [desc setVertexFunction:static_cast<const Shader*>(config.vertex_shader)->GetShader()];\n'
+          '      [desc setFragmentFunction:static_cast<const Shader*>(config.pixel_shader)->GetShader()];\n'
+          '      // Mark read-only UBO slots immutable to enable Apple Silicon AGX constant-buffer\n'
+          '      // preamble preloading. Keep vertexBuffers[0] (shared ring) and fragmentBuffers[2]\n'
+          '      // (BBox atomic SSBO) at default mutability.\n'
+          '      [[[desc vertexBuffers] objectAtIndexedSubscript:1] setMutability:MTLMutabilityImmutable];\n'
+          '      [[[desc vertexBuffers] objectAtIndexedSubscript:2] setMutability:MTLMutabilityImmutable];\n'
+          '      [[[desc fragmentBuffers] objectAtIndexedSubscript:0] setMutability:MTLMutabilityImmutable];\n'
+          '      [[[desc fragmentBuffers] objectAtIndexedSubscript:1] setMutability:MTLMutabilityImmutable];',
+          'mark read-only VS/PS/GS UBO pipeline buffers MTLMutabilityImmutable for AGX constant preloader')
+    patch(oc_mm,
           '      [desc setDepthAttachmentPixelFormat:Util::FromAbstract(fs.depth_texture_format)];\n'
           '      if (Util::HasStencil(fs.depth_texture_format))\n'
           '        [desc setStencilAttachmentPixelFormat:Util::FromAbstract(fs.depth_texture_format)];\n'
@@ -14111,6 +14124,7 @@ def patch_metal_modernization(root: Path) -> None:
           '      auto desc = MRCTransfer([MTLComputePipelineDescriptor new]);\n'
           '      [desc setComputeFunction:fn];\n'
           '      [desc setLabel:[fn label]];\n'
+          '      [[[desc buffers] objectAtIndexedSubscript:0] setMutability:MTLMutabilityImmutable];\n'
           '      MRCOwned<id<MTLComputePipelineState>> pipeline =\n'
           '          g_object_cache ?\n'
           '              g_object_cache->CreateComputePipeline(desc, &reflection, &err) :\n'
