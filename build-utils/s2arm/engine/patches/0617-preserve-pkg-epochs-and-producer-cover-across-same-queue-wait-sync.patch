@@ -1,0 +1,60 @@
+From cee7ad98a549d5efccedbac1805c45f963cc4c75 Mon Sep 17 00:00:00 2001
+From: RewindBox <dev@rewindbox.local>
+Date: Sat, 2 Jan 2027 07:41:55 +0100
+Subject: [PATCH] 0617: preserve pkg epochs and producer cover across
+ same-queue OP_WAIT_SYNC
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 29 ++++++++++++++++++++++++++---
+ 1 file changed, 26 insertions(+), 3 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index e88507f..8e97bc9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2653,6 +2653,23 @@ static int rb_producer_cover_keep_on(void) {
+     }
+     return v;
+ }
++// RewindBox (patch 0617): an internal NVN sync (fenced && !external) was already replayed
++// onto the single Metal queue in submission order (see rb_dsnap_rule.h patch 0690) and
++// encodes no Metal work at OP_WAIT_SYNC. Preserving g_pkg_epoch, g_rb_pkg_xq_epoch, and
++// (when rb_producer_cover_keep_on()) g_bar_main_full avoids 8x/f cross-queue argument
++// invalidations (unlocking patch 0612 handle filters) and redundant draw-pass full entry
++// barriers while keeping g_dsp_game_bar=2 and full invalidation on external/unfenced syncs.
++// Opt-out: S2A_RB_WAIT_SYNC_SAME_Q=0.
++static int rb_wait_sync_same_q_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_WAIT_SYNC_SAME_Q");
++        v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0617): preserve pkg epochs and producer cover across same-queue OP_WAIT_SYNC: %s (S2A_RB_WAIT_SYNC_SAME_Q%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
+ static void main_barrier_reset(void) { g_bar_main_cb = g_bar_main_encoder = g_bar_full_entry = nil; g_bar_main_full = 0; }
+ enum rb_entry_barrier { RB_ENTRY_NO_PROOF, RB_ENTRY_ALIAS, RB_ENTRY_COVERED, RB_ENTRY_RELAXED, RB_ENTRY_COUNT };
+ static _Atomic uint64_t g_rb_draw_entries[RB_ENTRY_COUNT];
+@@ -39510,9 +39527,15 @@ void nvn_be_exec(const uint8_t *p) {
+                     fsig_cond(!known ? 2 : g_rc_skip ? 1 : 0, rc->addr);   // RewindBox (patch 0064); RewindBox (patch 0067): rc->addr
+                     PD("E %llu conditional render %s addr=%#llx values %llu / %llu%s%s", g_stat_pass, rc->mode ? "draw if not equal" : "draw if equal", (unsigned long long)rc->addr, (unsigned long long)x, (unsigned long long)y, known ? "" : " (unknown, drawn)", g_rc_skip ? " → not drawn" : ""); }
+                 break; }
+-            case OP_WAIT_SYNC: { const sync_t *s; memcpy(&s, a, 8); rb_dsnap_wait_note(s); if (!g_m3 && producer_cover_on()) main_barrier_reset(); void *ev; uint64_t v;   // RewindBox (patch 0690)
+-                if (s && sync_ext(s, &ev, &v)) queue_wait_event(ev, v);
+-                g_pkg_epoch++; g_rb_pkg_xq_epoch++; g_dsp_game_bar = 2; if (rb_pass_why_on()) g_rb_do_seen = 1;   // what the other queue wrote before its fence is visible after the wait: packaged textures are checked again; sync wait forces a barrier before the next dispatch
++            case OP_WAIT_SYNC: { const sync_t *s; memcpy(&s, a, 8); rb_dsnap_wait_note(s);   // RewindBox (patch 0690 / 0617)
++                void *ev = NULL; uint64_t v = 0;
++                const int external = s && sync_ext(s, &ev, &v);
++                const int fenced = s && sync_published(s, NULL);
++                const int same_q = fenced && !external && rb_wait_sync_same_q_on();
++                if (!g_m3 && producer_cover_on() && !(same_q && rb_producer_cover_keep_on())) main_barrier_reset();
++                if (external) queue_wait_event(ev, v);
++                if (!same_q) { g_pkg_epoch++; g_rb_pkg_xq_epoch++; }
++                g_dsp_game_bar = 2; if (rb_pass_why_on()) g_rb_do_seen = 1;   // what an external queue wrote before its fence is visible after the wait: packaged textures are checked again; sync wait forces a barrier before the next dispatch
+                 PD("Y wait_sync cmd=%p sync=%p", p, (const void *)s); break; }
+             case OP_FENCE_SYNC: { if (!g_m3 && producer_cover_on() && !rb_producer_cover_keep_on()) main_barrier_reset(); sync_t *s; memcpy(&s, a, 8); uint64_t fv = g_fence + 1; sync_publish(s, fv); g_rb_fsync_n++;   // the fence value this submission (segment) commits with. RewindBox (patch 0072 / 0426): g_rb_fsync_n
+                 PD("Y fence_sync cmd=%p sync=%p fence=%llu", p, (void *)s, (unsigned long long)fv); break; }
+-- 
+2.55.0.windows.5
+
