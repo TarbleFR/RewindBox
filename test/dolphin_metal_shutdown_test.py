@@ -593,8 +593,8 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('if (half_lib)', patch_src)
         self.assertNotIn('if (half_lib && !half_err)', patch_src)
         self.assertIn('Metal4RecordHalfTexShaderCompile', modern)
-        self.assertIn('-m4shv10', patch_src)
-        self.assertIn('Metal-BinArchive-v11-', modern)
+        self.assertIn('-m4shv11', patch_src)
+        self.assertIn('Metal-BinArchive-v12-', modern)
         self.assertIn('metal_rcp_texdims[8]', patch_src)
         self.assertIn('metal_uv_scale[4]', patch_src)
         self.assertIn('metal_lod_bias[2]', patch_src)
@@ -718,17 +718,25 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         # Segment 99 anti-regression guard: keep 51580a66e PS-UID fragmentation permanently out (0 new PS-UID bits).
         self.assertNotIn('u32 no_lod_bias : 1;', patch_src)
         self.assertNotIn('old_tmi.texgentype != new_tmi.texgentype', patch_src)
-        # Segment 104 GPU v11: native half4 [[color(0)]] output & fbfetch input (0 new PS-UID bits,
-        # RGBA6/RGB565/RGB5A3 kept FP32) + TEV [0,255] u8 mask pruning across multi-stage shaders.
-        self.assertIn('for (u32 ver = 1; ver <= 12; ++ver)', modern)
-        self.assertIn('if (ver == 11)', modern)
+        # Segment 104/105 GPU v11->v12: native half4 [[color(0)]] output & fbfetch input (0 new PS-UID bits,
+        # RGBA6/RGB565/RGB5A3 kept FP32) + TEV u8 mask pruning + halfFbf mismatch fix (logic_op/Clear half4) +
+        # MTLMutabilityImmutable UBOs + f16vec4 color varyings + ras_col hoist + duplicate direct-UV TMU reuse.
+        self.assertIn('for (u32 ver = 1; ver <= 13; ++ver)', modern)
+        self.assertIn('if (ver == 12)', modern)
         self.assertIn('Metal4RecordHalfColorShaderCompile', modern)
         self.assertIn('Metal4RecordHalfFbfetchShaderCompile', modern)
         self.assertIn('halfCol[ok=%llu skip=%llu fail=%llu] halfFbf[ok=%llu fail=%llu]', modern)
         self.assertIn('rewrite_half_color0', patch_src)
         self.assertIn('rewrite_half_fbfetch_in', patch_src)
+        self.assertIn('if (want_half_fbf && applied_col)', patch_src)
         self.assertIn('NEOSTATION_HALF_COLOR0', patch_src)
         self.assertIn('NEOSTATION_HALF_FBFETCH_IN', patch_src)
+        self.assertIn('const bool metal_half_color0 =', patch_src)
+        self.assertIn('setMutability:MTLMutabilityImmutable', patch_src)
+        self.assertIn('const bool use_half_color_varyings =', patch_src)
+        self.assertIn('ras_col0 = i16vec4(round(', patch_src)
+        self.assertIn('direct_tex_s{} = rawtextemp;', patch_src)
+        self.assertIn('ComputeFinalPrevU8Flags(', patch_src)
         self.assertIn('ocol0 = float4(f16vec4(prev) * float16_t(1.0 / 255.0));', patch_src)
         self.assertIn('u8* reg_c_u8_mask = nullptr, u8* reg_a_u8_mask = nullptr', patch_src)
         self.assertIn('uid_data->dst_format != EFBCopyFormat::RGB565', patch_src)
