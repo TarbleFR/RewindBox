@@ -18684,13 +18684,13 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
             '        reads_ras_col1 = true;\n'
             '    }\n'
             '    if (reads_ras_col0)\n'
-            '      out.Write(use_half_col_input ?\n'
-            '                    "\\ti16vec4 ras_col0 = i16vec4(round(col0 * float16_t(255.0)));\\n" :\n'
-            '                    "\\ti16vec4 ras_col0 = i16vec4(round(f16vec4(col0) * float16_t(255.0)));\\n");\n'
+            '      out.Write("{}", use_half_col_input ?\n'
+            '                          "\\ti16vec4 ras_col0 = i16vec4(round(col0 * float16_t(255.0)));\\n" :\n'
+            '                          "\\ti16vec4 ras_col0 = i16vec4(round(f16vec4(col0) * float16_t(255.0)));\\n");\n'
             '    if (reads_ras_col1)\n'
-            '      out.Write(use_half_col_input ?\n'
-            '                    "\\ti16vec4 ras_col1 = i16vec4(round(col1 * float16_t(255.0)));\\n" :\n'
-            '                    "\\ti16vec4 ras_col1 = i16vec4(round(f16vec4(col1) * float16_t(255.0)));\\n");\n'
+            '      out.Write("{}", use_half_col_input ?\n'
+            '                          "\\ti16vec4 ras_col1 = i16vec4(round(col1 * float16_t(255.0)));\\n" :\n'
+            '                          "\\ti16vec4 ras_col1 = i16vec4(round(f16vec4(col1) * float16_t(255.0)));\\n");\n'
             '  }\n'
             '  u8 reg_c_u8_mask = 0u;\n'
             '  u8 reg_a_u8_mask = 0u;\n'
@@ -18713,8 +18713,8 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '       !host_config.backend_geometry_shaders);\n'
         '  out.Write("struct DolphinFragmentInput\\n");\n'
         '  out.Write("{{\\n");\n'
-        '  out.Write(use_half_col_input ? "\\tf16vec4 color_0;\\n" : "\\tvec4 color_0;\\n");\n'
-        '  out.Write(use_half_col_input ? "\\tf16vec4 color_1;\\n" : "\\tvec4 color_1;\\n");',
+        '  out.Write("{}", use_half_col_input ? "\\tf16vec4 color_0;\\n" : "\\tvec4 color_0;\\n");\n'
+        '  out.Write("{}", use_half_col_input ? "\\tf16vec4 color_1;\\n" : "\\tvec4 color_1;\\n");',
         'use native f16vec4 color fields in DolphinFragmentInput on Metal 16-bit TEV',
     )
 
