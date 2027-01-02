@@ -41,4 +41,9 @@ GeneratedFragmentMSL GenerateFragmentShaderMSL(const Pica::Shader::FSConfig& con
                                                const Pica::Shader::Profile& profile,
                                                u8 metal_fs_flags = MetalFSFlag::None);
 
+/// Generates a self-contained MSL library (`fused_fbf_post_vert` + `fused_fbf_post_frag`)
+/// fusing `count` consecutive pure fullscreen Tex0FbFetch post-processing draws into one
+/// single fullscreen triangle pass with bit-exact UNORM8 quantization between links.
+std::string GenerateFusedFbfPostMSL(const Pica::Shader::FSConfig* configs, u32 count);
+
 } // namespace Metal::ShaderGen

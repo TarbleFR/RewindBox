@@ -2628,4 +2628,400 @@ GeneratedFragmentMSL GenerateFragmentShaderMSL(const FSConfig& config, const Use
     return mod.Generate();
 }
 
+std::string GenerateFusedFbfPostMSL(const FSConfig* configs, u32 count) {
+    using Op = TexturingRegs::TevStageConfig::Operation;
+    using Src = TexturingRegs::TevStageConfig::Source;
+    using CMod = TexturingRegs::TevStageConfig::ColorModifier;
+    using AMod = TexturingRegs::TevStageConfig::AlphaModifier;
+
+    if (!configs || count == 0u || count > 4u) {
+        return {};
+    }
+
+    std::string out;
+    out.reserve(8192);
+    out += R"(#include <metal_stdlib>
+using namespace metal;
+
+struct FusedFbfLinkUniforms {
+    half4 const_color[6];
+    half4 tev_combiner_buffer_color;
+    half4 primary_color;
+};
+
+struct FusedFbfPostUniforms {
+    FusedFbfLinkUniforms links[4];
+};
+
+static inline half4 byteround_h(half4 x) {
+    return rint(x * 255.0h) * half(1.0h / 255.0h);
+}
+
+static inline half3 byteround_h(half3 x) {
+    return rint(x * 255.0h) * half(1.0h / 255.0h);
+}
+
+static inline half byteround_h(half x) {
+    return rint(x * 255.0h) * half(1.0h / 255.0h);
+}
+
+vertex float4 fused_fbf_post_vert(uint vid [[vertex_id]]) {
+    float x = float((vid & 1u) << 2);
+    float y = float((vid & 2u) << 1);
+    return float4(x - 1.0f, 1.0f - y, 0.0f, 1.0f);
+}
+
+fragment half4 fused_fbf_post_frag(
+    float4 position [[position]],
+    constant FusedFbfPostUniforms& u [[buffer(2)]],
+    half4 fb_dst_color [[color(0)]]) {
+    half4 cur_fb = fb_dst_color;
+)";
+
+    auto is_exact_byte_src = [](Src src, Src src3, u32 tev_idx) noexcept -> bool {
+        const Src eff = (tev_idx == 0 && src == Src::Previous) ? src3 : src;
+        switch (eff) {
+        case Src::PrimaryColor:
+        case Src::Constant:
+        case Src::Previous:
+        case Src::PreviousBuffer:
+        case Src::Texture0:
+            return true;
+        default:
+            return false;
+        }
+    };
+
+    auto append_color_op = [&](Op op) {
+        switch (op) {
+        case Op::Replace: out += "_c1"; break;
+        case Op::Modulate: out += "(_c1 * _c2)"; break;
+        case Op::Add: out += "min(_c1 + _c2, half3(1.0h))"; break;
+        case Op::AddSigned: out += "saturate(_c1 + _c2 - half3(0.5h))"; break;
+        case Op::Lerp: out += "mix(_c2, _c1, _c3)"; break;
+        case Op::Subtract: out += "max(_c1 - _c2, half3(0.0h))"; break;
+        case Op::MultiplyThenAdd: out += "min(fma(_c1, _c2, _c3), half3(1.0h))"; break;
+        case Op::AddThenMultiply: out += "(min(_c1 + _c2, half3(1.0h)) * _c3)"; break;
+        case Op::Dot3_RGB:
+        case Op::Dot3_RGBA:
+            out += "half3(saturate(dot(_c1 - 0.5h, _c2 - 0.5h) * 4.0h))";
+            break;
+        default: out += "half3(0.0h)"; break;
+        }
+    };
+
+    auto append_alpha_op = [&](Op op) {
+        switch (op) {
+        case Op::Replace: out += "_a1"; break;
+        case Op::Modulate: out += "(_a1 * _a2)"; break;
+        case Op::Add: out += "min(_a1 + _a2, 1.0h)"; break;
+        case Op::AddSigned: out += "saturate(_a1 + _a2 - 0.5h)"; break;
+        case Op::Lerp: out += "mix(_a2, _a1, _a3)"; break;
+        case Op::Subtract: out += "max(_a1 - _a2, 0.0h)"; break;
+        case Op::MultiplyThenAdd: out += "min(fma(_a1, _a2, _a3), 1.0h)"; break;
+        case Op::AddThenMultiply: out += "(min(_a1 + _a2, 1.0h) * _a3)"; break;
+        default: out += "0.0h"; break;
+        }
+    };
+
+    for (u32 link = 0u; link < count; ++link) {
+        const FSConfig& cfg = configs[link];
+        const bool is_last_link = (link + 1u == count);
+
+        bool uses_prim = false;
+        bool uses_buf = false;
+        int last_c_stage = -1;
+        int last_a_stage = -1;
+        for (u32 i = 0u; i < cfg.texture.tev_stages.size(); ++i) {
+            const auto st = cfg.texture.tev_stages[i];
+            if (!IsPassThroughColorStage(st, i)) {
+                last_c_stage = static_cast<int>(i);
+                const u32 cn = TevOpOperandCount(st.color_op);
+                const Src csrcs[3] = {st.color_source1, st.color_source2, st.color_source3};
+                for (u32 k = 0u; k < cn; ++k) {
+                    const Src eff = (i == 0u && csrcs[k] == Src::Previous) ? st.color_source3.Value()
+                                                                           : csrcs[k];
+                    if (eff == Src::PrimaryColor) uses_prim = true;
+                    if (eff == Src::PreviousBuffer) uses_buf = true;
+                }
+            }
+            if (st.color_op == Op::Dot3_RGBA || !IsPassThroughAlphaStage(st, i)) {
+                last_a_stage = static_cast<int>(i);
+                if (st.color_op != Op::Dot3_RGBA) {
+                    const u32 an = TevOpOperandCount(st.alpha_op);
+                    const Src asrcs[3] = {st.alpha_source1, st.alpha_source2, st.alpha_source3};
+                    for (u32 k = 0u; k < an; ++k) {
+                        const Src eff =
+                            (i == 0u && asrcs[k] == Src::Previous) ? st.alpha_source3.Value()
+                                                                   : asrcs[k];
+                        if (eff == Src::PrimaryColor) uses_prim = true;
+                        if (eff == Src::PreviousBuffer) uses_buf = true;
+                    }
+                }
+            }
+        }
+
+        // Skip redundant final byteround on the very last link before UNORM8 ROP (ROP rounds natively).
+        bool skip_last_c_br = false;
+        if (is_last_link && last_c_stage >= 0) {
+            const auto lst = cfg.texture.tev_stages[last_c_stage];
+            if (lst.GetColorMultiplier() == 1 && lst.color_op != Op::Dot3_RGBA) {
+                bool later_a_reads_rgb = false;
+                for (u32 j = static_cast<u32>(last_c_stage) + 1u; j < cfg.texture.tev_stages.size(); ++j) {
+                    const auto st = cfg.texture.tev_stages[j];
+                    if (st.color_op == Op::Dot3_RGBA || IsPassThroughAlphaStage(st, j)) continue;
+                    const u32 an = TevOpOperandCount(st.alpha_op);
+                    const Src asrcs[3] = {st.alpha_source1, st.alpha_source2, st.alpha_source3};
+                    const AMod amods[3] = {st.alpha_modifier1, st.alpha_modifier2, st.alpha_modifier3};
+                    for (u32 k = 0u; k < an; ++k) {
+                        const Src eff = (j == 0u && asrcs[k] == Src::Previous) ? st.alpha_source3.Value()
+                                                                               : asrcs[k];
+                        if ((eff == Src::Previous || eff == Src::PreviousBuffer) &&
+                            AlphaModReadsRGB(amods[k])) {
+                            later_a_reads_rgb = true;
+                            break;
+                        }
+                    }
+                    if (later_a_reads_rgb) break;
+                }
+                skip_last_c_br = !later_a_reads_rgb;
+            }
+        }
+
+        bool skip_last_a_br = false;
+        if (is_last_link && last_a_stage >= 0) {
+            const auto lst = cfg.texture.tev_stages[last_a_stage];
+            const bool upd_buf_a =
+                uses_buf && last_a_stage <= 3 &&
+                cfg.TevStageUpdatesCombinerBufferAlpha(static_cast<u32>(last_a_stage));
+            if (!upd_buf_a && lst.GetAlphaMultiplier() == 1 && lst.color_op != Op::Dot3_RGBA) {
+                bool later_c_reads_a = false;
+                for (u32 j = static_cast<u32>(last_a_stage) + 1u; j < cfg.texture.tev_stages.size(); ++j) {
+                    const auto st = cfg.texture.tev_stages[j];
+                    if (IsPassThroughColorStage(st, j)) continue;
+                    const u32 cn = TevOpOperandCount(st.color_op);
+                    const Src csrcs[3] = {st.color_source1, st.color_source2, st.color_source3};
+                    const CMod cmods[3] = {st.color_modifier1, st.color_modifier2, st.color_modifier3};
+                    for (u32 k = 0u; k < cn; ++k) {
+                        const Src eff = (j == 0u && csrcs[k] == Src::Previous) ? st.color_source3.Value()
+                                                                               : csrcs[k];
+                        if (eff == Src::Previous && ColorModReadsAlpha(cmods[k])) {
+                            later_c_reads_a = true;
+                            break;
+                        }
+                    }
+                    if (later_c_reads_a) break;
+                }
+                skip_last_a_br = !later_c_reads_a;
+            }
+        }
+
+        auto const_light_alpha = [&](Src s) noexcept -> std::optional<f32> {
+            if (s == Src::PrimaryFragmentColor) {
+                if (!cfg.lighting.enable) return 0.0f;
+                if (!cfg.lighting.enable_primary_alpha) return 1.0f;
+            } else if (s == Src::SecondaryFragmentColor) {
+                if (!cfg.lighting.enable) return 0.0f;
+                if (!cfg.lighting.enable_secondary_alpha) return 1.0f;
+            }
+            return std::nullopt;
+        };
+
+        auto get_src = [&](Src s, u32 tev_idx) -> std::string {
+            switch (s) {
+            case Src::PrimaryColor: return "rounded_primary_color";
+            case Src::Texture0:
+                return (cfg.texture.texture0_type.Value() != TextureType::Disabled)
+                           ? "cur_fb"
+                           : "half4(0.0h)";
+            case Src::PreviousBuffer: return "combiner_buffer";
+            case Src::Constant: return fmt::format("u.links[{}].const_color[{}]", link, tev_idx);
+            case Src::Previous: return "combiner_output";
+            default: return "half4(0.0h)";
+            }
+        };
+
+        auto append_cmod = [&](CMod mod, Src raw, u32 tev_idx) {
+            const auto st = cfg.texture.tev_stages[tev_idx];
+            const Src eff = (tev_idx == 0u && raw == Src::Previous) ? st.color_source3.Value() : raw;
+            if (ColorModReadsAlpha(mod)) {
+                if (const auto c = const_light_alpha(eff)) {
+                    const f32 v = (mod == CMod::OneMinusSourceAlpha) ? (1.0f - *c) : *c;
+                    out += (v == 0.0f) ? "half3(0.0h)" : "half3(1.0h)";
+                    return;
+                }
+            }
+            const std::string s = get_src(eff, tev_idx);
+            switch (mod) {
+            case CMod::SourceColor: out += fmt::format("{}.rgb", s); break;
+            case CMod::OneMinusSourceColor: out += fmt::format("(1.0h - {}.rgb)", s); break;
+            case CMod::SourceAlpha: out += fmt::format("{}.aaa", s); break;
+            case CMod::OneMinusSourceAlpha: out += fmt::format("(1.0h - {}.aaa)", s); break;
+            case CMod::SourceRed: out += fmt::format("{}.rrr", s); break;
+            case CMod::OneMinusSourceRed: out += fmt::format("(1.0h - {}.rrr)", s); break;
+            case CMod::SourceGreen: out += fmt::format("{}.ggg", s); break;
+            case CMod::OneMinusSourceGreen: out += fmt::format("(1.0h - {}.ggg)", s); break;
+            case CMod::SourceBlue: out += fmt::format("{}.bbb", s); break;
+            case CMod::OneMinusSourceBlue: out += fmt::format("(1.0h - {}.bbb)", s); break;
+            default: out += "half3(0.0h)"; break;
+            }
+        };
+
+        auto append_amod = [&](AMod mod, Src raw, u32 tev_idx) {
+            const auto st = cfg.texture.tev_stages[tev_idx];
+            const Src eff = (tev_idx == 0u && raw == Src::Previous) ? st.alpha_source3.Value() : raw;
+            if (!AlphaModReadsRGB(mod)) {
+                if (const auto c = const_light_alpha(eff)) {
+                    const f32 v = (mod == AMod::OneMinusSourceAlpha) ? (1.0f - *c) : *c;
+                    out += (v == 0.0f) ? "0.0h" : "1.0h";
+                    return;
+                }
+            }
+            const std::string s = get_src(eff, tev_idx);
+            switch (mod) {
+            case AMod::SourceAlpha: out += fmt::format("{}.a", s); break;
+            case AMod::OneMinusSourceAlpha: out += fmt::format("(1.0h - {}.a)", s); break;
+            case AMod::SourceRed: out += fmt::format("{}.r", s); break;
+            case AMod::OneMinusSourceRed: out += fmt::format("(1.0h - {}.r)", s); break;
+            case AMod::SourceGreen: out += fmt::format("{}.g", s); break;
+            case AMod::OneMinusSourceGreen: out += fmt::format("(1.0h - {}.g)", s); break;
+            case AMod::SourceBlue: out += fmt::format("{}.b", s); break;
+            case AMod::OneMinusSourceBlue: out += fmt::format("(1.0h - {}.b)", s); break;
+            default: out += "0.0h"; break;
+            }
+        };
+
+        out += "    {\n";
+        if (uses_prim) {
+            out += fmt::format(
+                "        half4 rounded_primary_color = byteround_h(u.links[{}].primary_color);\n",
+                link);
+        }
+        if (uses_buf) {
+            out += fmt::format(
+                "        half4 combiner_buffer = half4(0.0h);\n"
+                "        half4 next_combiner_buffer = u.links[{}].tev_combiner_buffer_color;\n",
+                link);
+        }
+        out += "        half4 combiner_output = half4(0.0h);\n";
+
+        for (u32 i = 0u; i < cfg.texture.tev_stages.size(); ++i) {
+            const auto st = cfg.texture.tev_stages[i];
+            const bool skip_c = IsPassThroughColorStage(st, i);
+            const bool do_a = !IsPassThroughAlphaStage(st, i);
+            if (!skip_c || do_a) {
+                const bool is_dot3_rgba = !skip_c && (st.color_op == Op::Dot3_RGBA);
+                out += "        {\n";
+                if (!skip_c) {
+                    const u32 cn = TevOpOperandCount(st.color_op);
+                    out += "            half3 _c1 = ";
+                    append_cmod(st.color_modifier1, st.color_source1, i);
+                    out += ";\n";
+                    if (cn >= 2u) {
+                        out += "            half3 _c2 = ";
+                        append_cmod(st.color_modifier2, st.color_source2, i);
+                        out += ";\n";
+                    }
+                    if (cn >= 3u) {
+                        out += "            half3 _c3 = ";
+                        append_cmod(st.color_modifier3, st.color_source3, i);
+                        out += ";\n";
+                    }
+                    const bool skip_c_br =
+                        (skip_last_c_br && static_cast<int>(i) == last_c_stage) ||
+                        (st.color_op == Op::Replace &&
+                         is_exact_byte_src(st.color_source1, st.color_source3, i));
+                    if (skip_c_br) {
+                        out += "            half3 _co = ";
+                        append_color_op(st.color_op);
+                        out += ";\n";
+                    } else {
+                        out += "            half3 _co = byteround_h(";
+                        append_color_op(st.color_op);
+                        out += ");\n";
+                    }
+                    const f32 cmul = static_cast<f32>(st.GetColorMultiplier());
+                    if (cmul == 1.0f) {
+                        out += "            half3 _new_rgb = saturate(_co);\n";
+                    } else {
+                        out += fmt::format("            half3 _new_rgb = saturate(_co * {:.1f}h);\n",
+                                           cmul);
+                    }
+                }
+                if (do_a && !is_dot3_rgba) {
+                    const u32 an = TevOpOperandCount(st.alpha_op);
+                    out += "            half _a1 = ";
+                    append_amod(st.alpha_modifier1, st.alpha_source1, i);
+                    out += ";\n";
+                    if (an >= 2u) {
+                        out += "            half _a2 = ";
+                        append_amod(st.alpha_modifier2, st.alpha_source2, i);
+                        out += ";\n";
+                    }
+                    if (an >= 3u) {
+                        out += "            half _a3 = ";
+                        append_amod(st.alpha_modifier3, st.alpha_source3, i);
+                        out += ";\n";
+                    }
+                    const bool skip_a_br =
+                        (skip_last_a_br && static_cast<int>(i) == last_a_stage) ||
+                        (st.alpha_op == Op::Replace &&
+                         is_exact_byte_src(st.alpha_source1, st.alpha_source3, i));
+                    if (skip_a_br) {
+                        out += "            half _ao = ";
+                        append_alpha_op(st.alpha_op);
+                        out += ";\n";
+                    } else {
+                        out += "            half _ao = byteround_h(";
+                        append_alpha_op(st.alpha_op);
+                        out += ");\n";
+                    }
+                    const f32 amul = static_cast<f32>(st.GetAlphaMultiplier());
+                    if (amul == 1.0f) {
+                        out += "            half _new_a = saturate(_ao);\n";
+                    } else {
+                        out += fmt::format("            half _new_a = saturate(_ao * {:.1f}h);\n",
+                                           amul);
+                    }
+                }
+                if (!skip_c) {
+                    out += "            combiner_output.rgb = _new_rgb;\n";
+                    if (is_dot3_rgba) {
+                        const f32 amul = static_cast<f32>(st.GetAlphaMultiplier());
+                        if (amul == 1.0f) {
+                            out += "            combiner_output.a = saturate(_co.r);\n";
+                        } else {
+                            out += fmt::format(
+                                "            combiner_output.a = saturate(_co.r * {:.1f}h);\n", amul);
+                        }
+                    }
+                }
+                if (do_a && !is_dot3_rgba) {
+                    out += "            combiner_output.a = _new_a;\n";
+                }
+                out += "        }\n";
+            }
+            if (uses_buf) {
+                out += "        combiner_buffer = next_combiner_buffer;\n";
+                if (cfg.TevStageUpdatesCombinerBufferColor(i)) {
+                    out += "        next_combiner_buffer.rgb = combiner_output.rgb;\n";
+                }
+                if (cfg.TevStageUpdatesCombinerBufferAlpha(i)) {
+                    out += "        next_combiner_buffer.a = combiner_output.a;\n";
+                }
+            }
+        }
+
+        if (is_last_link) {
+            out += "        cur_fb = saturate(combiner_output);\n";
+        } else {
+            out += "        cur_fb = byteround_h(saturate(combiner_output));\n";
+        }
+        out += "    }\n";
+    }
+
+    out += "    return cur_fb;\n}\n";
+    return out;
+}
+
 } // namespace Metal::ShaderGen

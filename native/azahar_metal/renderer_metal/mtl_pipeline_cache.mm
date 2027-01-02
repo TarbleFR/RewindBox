@@ -1862,6 +1862,7 @@ void PipelineCache::ClearMemoryCaches() {
         pso_mru_cursor = 0;
         pso_cache.clear();
         fallback_pso_cache.clear();
+        fused_fbf_pso_cache.clear();
         vs_config_to_hash.clear();
         fs_config_to_hash.clear();
         vs_cache.clear();
@@ -4299,6 +4300,264 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built, bool
         apply_dynamic_state(enc);
     }
 
+    return true;
+}
+
+u64 PipelineCache::PrecompileFusedFbfPost(const Pica::Shader::FSConfig* configs, u32 count,
+                                          const u64* link_hashes, u32 color_fmt_raw,
+                                          u32 depth_fmt_raw, u32 stencil_fmt_raw,
+                                          u32 sample_count) {
+    if (!configs || !link_hashes || count == 0u || count > kMaxFusedFbfLinks) {
+        return 0u;
+    }
+    const bool is_m4 = instance.IsMetal4Active();
+    const MTLPixelFormat color_fmt = static_cast<MTLPixelFormat>(color_fmt_raw);
+    const MTLPixelFormat depth_fmt =
+        is_m4 ? MTLPixelFormatInvalid : static_cast<MTLPixelFormat>(depth_fmt_raw);
+    const MTLPixelFormat stencil_fmt =
+        is_m4 ? MTLPixelFormatInvalid : static_cast<MTLPixelFormat>(stencil_fmt_raw);
+    const u32 samples = std::max<u32>(1u, sample_count);
+
+    u64 key = 0xF5EBF057A11C0DE1ULL ^ static_cast<u64>(count);
+    key = HashBytes(link_hashes, static_cast<std::size_t>(count) * sizeof(u64), key);
+    const u64 fmt_sig = (static_cast<u64>(color_fmt) << 32) ^
+                        (static_cast<u64>(depth_fmt) << 16) ^ static_cast<u64>(stencil_fmt) ^
+                        (static_cast<u64>(samples) << 48);
+    key = HashBytes(&fmt_sig, sizeof(fmt_sig), key);
+    if (key == 0u) {
+        key = 1u;
+    }
+
+    std::shared_ptr<CompiledPipelineEntry> entry;
+    bool need_build = false;
+    {
+        std::scoped_lock lock{mutex};
+        if (auto it = fused_fbf_pso_cache.find(key); it != fused_fbf_pso_cache.end()) {
+            return key;
+        }
+        entry = std::make_shared<CompiledPipelineEntry>();
+        entry->queued_high.store(true, std::memory_order_release);
+        fused_fbf_pso_cache.emplace(key, entry);
+        need_build = true;
+    }
+    if (!need_build) {
+        return key;
+    }
+
+    std::string msl_source = ShaderGen::GenerateFusedFbfPostMSL(configs, count);
+    if (msl_source.empty()) {
+        entry->failed.store(true, std::memory_order_release);
+        entry->ready.store(true, std::memory_order_release);
+        return key;
+    }
+
+    workers.QueueWork([this, entry, msl_source = std::move(msl_source), is_m4, color_fmt,
+                       depth_fmt, stencil_fmt, samples]() {
+        EnsureWorkerUserInitiatedQoS();
+        bool expected = false;
+        if (!entry->started.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+            return;
+        }
+        @autoreleasepool {
+            id<MTLRenderPipelineState> built = nil;
+            NSString* src = [[NSString alloc] initWithBytes:msl_source.data()
+                                                     length:msl_source.size()
+                                                   encoding:NSUTF8StringEncoding];
+            NSError* err = nil;
+            if (is_m4) {
+#if RB_HAS_METAL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    id<MTLLibrary> lib = CompileLibrary4(src, false, &err, true, false);
+                    if (lib) {
+                        MTL4LibraryFunctionDescriptor* vs_fd =
+                            [[MTL4LibraryFunctionDescriptor alloc] init];
+                        vs_fd.library = lib;
+                        vs_fd.name = @"fused_fbf_post_vert";
+                        MTL4LibraryFunctionDescriptor* fs_fd =
+                            [[MTL4LibraryFunctionDescriptor alloc] init];
+                        fs_fd.library = lib;
+                        fs_fd.name = @"fused_fbf_post_frag";
+
+                        MTL4RenderPipelineDescriptor* desc4 =
+                            [[MTL4RenderPipelineDescriptor alloc] init];
+                        desc4.vertexFunctionDescriptor = vs_fd;
+                        desc4.fragmentFunctionDescriptor = fs_fd;
+                        desc4.vertexDescriptor = nil;
+                        desc4.rasterSampleCount = samples;
+                        MTL4RenderPipelineColorAttachmentDescriptor* ca = desc4.colorAttachments[0];
+                        ca.pixelFormat = color_fmt;
+                        ca.writeMask = MTLColorWriteMaskAll;
+                        ca.blendingState = MTL4BlendStateDisabled;
+
+                        std::unique_lock<std::mutex> c4_lk{compile4_mutex};
+                        std::unique_lock<std::mutex> twin_lk{archive_lookup4_mutexes[0]};
+                        if (!compiler4_twins[0]) {
+                            if (id<MTLDevice> dev = instance.GetDevice()) {
+                                MTL4CompilerDescriptor* tdesc =
+                                    [[MTL4CompilerDescriptor alloc] init];
+                                tdesc.label = @"AzaharMetal.PsoTwinCompiler4.0";
+                                NSError* cerr = nil;
+                                compiler4_twins[0] =
+                                    [dev newCompilerWithDescriptor:tdesc error:&cerr];
+                            }
+                        }
+                        id comp_obj =
+                            compiler4_twins[0] ? compiler4_twins[0] : instance.GetCompiler4();
+                        if (comp_obj) {
+                            compiler4_arenas_dirty.store(true, std::memory_order_relaxed);
+                            @try {
+                                built = [(id<MTL4Compiler>)comp_obj
+                                    newRenderPipelineStateWithDescriptor:desc4
+                                                     compilerTaskOptions:nil
+                                                                   error:&err];
+                            } @catch (NSException* ex) {
+                                built = nil;
+                            }
+                        }
+                    }
+                }
+#endif
+            } else {
+                id<MTLDevice> dev = instance.GetDevice();
+                if (dev) {
+                    MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+                    opts.languageVersion = MTLLanguageVersion3_0;
+                    opts.fastMathEnabled = YES;
+                    id<MTLLibrary> lib = nil;
+                    @try {
+                        lib = [dev newLibraryWithSource:src options:opts error:&err];
+                    } @catch (NSException* ex) {
+                        lib = nil;
+                    }
+                    if (lib) {
+                        id<MTLFunction> vs_fn = [lib newFunctionWithName:@"fused_fbf_post_vert"];
+                        id<MTLFunction> fs_fn = [lib newFunctionWithName:@"fused_fbf_post_frag"];
+                        if (vs_fn && fs_fn) {
+                            MTLRenderPipelineDescriptor* desc =
+                                [[MTLRenderPipelineDescriptor alloc] init];
+                            desc.vertexFunction = vs_fn;
+                            desc.fragmentFunction = fs_fn;
+                            desc.rasterSampleCount = samples;
+                            desc.colorAttachments[0].pixelFormat = color_fmt;
+                            desc.colorAttachments[0].writeMask = MTLColorWriteMaskAll;
+                            desc.colorAttachments[0].blendingEnabled = NO;
+                            desc.depthAttachmentPixelFormat = depth_fmt;
+                            desc.stencilAttachmentPixelFormat = stencil_fmt;
+                            @try {
+                                built = [dev newRenderPipelineStateWithDescriptor:desc error:&err];
+                            } @catch (NSException* ex) {
+                                built = nil;
+                            }
+                        }
+                    }
+                }
+            }
+            if (built) {
+                entry->pipeline = built;
+                instance.Metrics().pso_compilations.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                entry->failed.store(true, std::memory_order_release);
+            }
+            {
+                std::scoped_lock lk{entry->build_mutex};
+                entry->ready.store(true, std::memory_order_release);
+            }
+            entry->build_cv.notify_all();
+        }
+    });
+
+    return key;
+}
+
+bool PipelineCache::IsFusedFbfPostReady(u64 key) const noexcept {
+    if (key == 0u) {
+        return false;
+    }
+    std::scoped_lock lock{mutex};
+    const auto it = fused_fbf_pso_cache.find(key);
+    if (it == fused_fbf_pso_cache.end() || !it->second) {
+        return false;
+    }
+    return it->second->ready.load(std::memory_order_acquire) &&
+           !it->second->failed.load(std::memory_order_acquire) &&
+           it->second->pipeline != nil;
+}
+
+bool PipelineCache::BindFusedFbfPostPipeline(u64 key, Common::Rectangle<u32> scissor) {
+    if (key == 0u) {
+        return false;
+    }
+    id<MTLRenderPipelineState> active_pso = nil;
+    {
+        std::scoped_lock lock{mutex};
+        const auto it = fused_fbf_pso_cache.find(key);
+        if (it != fused_fbf_pso_cache.end() && it->second &&
+            it->second->ready.load(std::memory_order_acquire) &&
+            !it->second->failed.load(std::memory_order_acquire)) {
+            active_pso = it->second->pipeline;
+        }
+    }
+    if (!active_pso) {
+        return false;
+    }
+
+    const bool is_m4 = instance.IsMetal4Active();
+    id<MTLRenderCommandEncoder> enc = is_m4 ? nil : renderpass_cache.ActiveEncoder();
+    id enc4_obj = is_m4 ? renderpass_cache.ActiveEncoder4() : nil;
+    if (!enc && !enc4_obj) {
+        return false;
+    }
+
+    const MTLPixelFormat depth_fmt = renderpass_cache.ActiveDepthFormat();
+    const u32 fb_w = std::max<u32>(1u, renderpass_cache.CurrentWidth());
+    const u32 fb_h = std::max<u32>(1u, renderpass_cache.CurrentHeight());
+    const u32 raw_x = std::min(scissor.left, scissor.right);
+    const u32 raw_y = std::min(scissor.bottom, scissor.top);
+    const u32 raw_r = std::max(scissor.left, scissor.right);
+    const u32 raw_t = std::max(scissor.bottom, scissor.top);
+    const u32 sx = std::min<u32>(raw_x, fb_w - 1u);
+    const u32 sy = std::min<u32>(raw_y, fb_h - 1u);
+    const u32 sw = std::clamp<u32>(raw_r > sx ? (raw_r - sx) : 1u, 1u, fb_w - sx);
+    const u32 sh = std::clamp<u32>(raw_t > sy ? (raw_t - sy) : 1u, 1u, fb_h - sy);
+
+    id<MTLDepthStencilState> noop_ds = nil;
+    if (depth_fmt != MTLPixelFormatInvalid) {
+        DepthStencilState ds_noop{};
+        ds_noop.depth_test_enable.Assign(0);
+        ds_noop.depth_write_enable.Assign(0);
+        ds_noop.stencil_test_enable.Assign(0);
+        noop_ds = GetOrCreateDepthStencil(ds_noop, 0u, 0u);
+    }
+
+    const auto apply = [&](auto encoder_ref) {
+        [encoder_ref setRenderPipelineState:active_pso];
+        if (noop_ds) {
+            [encoder_ref setDepthStencilState:noop_ds];
+        }
+        [encoder_ref setCullMode:MTLCullModeNone];
+        [encoder_ref setDepthClipMode:MTLDepthClipModeClip];
+        [encoder_ref setViewport:MTLViewport{
+                                     0.0,
+                                     0.0,
+                                     static_cast<double>(fb_w),
+                                     static_cast<double>(fb_h),
+                                     0.0,
+                                     1.0,
+                                 }];
+        [encoder_ref setScissorRect:MTLScissorRect{sx, sy, sw, sh}];
+    };
+
+    if (enc4_obj) {
+#if RB_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            apply((id<MTL4RenderCommandEncoder>)enc4_obj);
+        }
+#endif
+    } else {
+        apply(enc);
+    }
+
+    ResetBoundState();
     return true;
 }
 

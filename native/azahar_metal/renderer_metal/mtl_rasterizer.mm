@@ -1717,6 +1717,7 @@ RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& 
 }
 
 RasterizerMetal::~RasterizerMetal() {
+    ResetFbfPostState();
     if (const_unshadowed_2d_storage) {
         instance.UnregisterAllocation(const_unshadowed_2d_storage);
         const_unshadowed_2d_storage = nil;
@@ -1736,6 +1737,8 @@ void RasterizerMetal::SavePipelineCache() {
 }
 
 void RasterizerMetal::HandleMemoryWarning() {
+    FlushFbfPostChain();
+    ResetFbfPostState();
     LOG_WARNING(Render, "Metal: memory warning received, trimming caches");
     instance.Metrics().memory_warning_trims.fetch_add(1, std::memory_order_relaxed);
     // ClearAll(true) flushes dirty surfaces, unregisters/destroys every cached Surface,
@@ -1757,6 +1760,8 @@ void RasterizerMetal::HandleMemoryWarning() {
 }
 
 bool RasterizerMetal::TickFrame() {
+    FlushFbfPostChain();
+    FinalizeObservedFbfChain();
     ++frame_counter;
     res_cache.TickFrame();
     runtime.TrimIdleResources(frame_counter);
@@ -1787,6 +1792,7 @@ bool RasterizerMetal::TickFrame() {
                  "Metal: proactive inter-scene RAM trim (footprint={:.1f} MiB, avail={} MiB)",
                  static_cast<double>(ram_x10) / 10.0, avail_mb);
         res_cache.ClearAll(true);
+        ResetFbfPostState();
         ResetBoundTexturesToNull();
         res_cache.TickFrame();
         kept_targets = {};
@@ -1820,6 +1826,8 @@ void RasterizerMetal::SwitchDiskResources(u64 title_id) {
     if (title_id == 0 || title_id == pipeline_cache.GetProgramID()) {
         return;
     }
+    FlushFbfPostChain();
+    ResetFbfPostState();
     pipeline_cache.SaveBinaryArchive();
     pipeline_cache.SetProgramID(title_id);
     std::atomic_bool stop{false};
@@ -4813,6 +4821,17 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
     }
 
+    if (fbf_pending.count > 0u) {
+        const bool maybe_next_fbf =
+            accelerate && !shadow_rendering && using_color_fb &&
+            using_depth_fb == fbf_pending.using_depth_fb && !write_depth_fb &&
+            !write_stencil_fb && color_sampled && regs.pipeline.num_vertices > 0u &&
+            regs.pipeline.num_vertices <= 6u && cur_targets.SameFramebuffer(fbf_pending.targets);
+        if (!maybe_next_fbf) {
+            FlushFbfPostChain();
+        }
+    }
+
     const bool can_keep_targets =
         !shadow_rendering && !pipeline_info.state.blending.rgb_blend_emulation &&
         !pipeline_info.state.blending.alpha_blend_emulation;
@@ -4854,6 +4873,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
     Framebuffer* framebuffer = fb_helper.Framebuffer();
     if (!framebuffer || !framebuffer->IsValid()) {
+        FlushFbfPostChain();
         vertex_batch.clear();
         return true;
     }
@@ -5192,6 +5212,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     // Select fragment shader first so SyncTextureUnits skips any texture unit unused by MSL!
     u8 metal_fs_flags = ShaderGen::MetalFSFlag::None;
     bool tex0_fb_fetch = false;
+    bool tex0_fb_full_cov = false;
+    FullscreenClearInfo tex0_fb_clear_info{};
     {
         using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
         using WrapMode = Pica::TexturingRegs::TextureConfig::WrapMode;
@@ -5230,14 +5252,20 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 pica_textures_all[0].config.width == fb_s.width &&
                 pica_textures_all[0].config.height == fb_s.height &&
                 (pipeline_cache.PeekFSUsedTexMask(regs, fs_overrides) & 0x01u) != 0u) {
+                u32 req_w = 1u;
+                u32 req_h = 1u;
+                const bool have_req = GetRequiredClearExtent(&fb_s, 0u, req_w, req_h);
                 Tex0IdentityQuery id_q{static_cast<f32>(fb_s.GetScaledWidth()),
                                        static_cast<f32>(fb_s.GetScaledHeight()), false};
-                (void)EvaluateFullscreenQuadCoverage(is_indexed, 1u, 1u,
-                                                     pipeline_info.dynamic_info.depth_clamp,
-                                                     nullptr, &id_q);
+                const bool cov = EvaluateFullscreenQuadCoverage(
+                    is_indexed, have_req ? req_w : 1u, have_req ? req_h : 1u,
+                    pipeline_info.dynamic_info.depth_clamp, &tex0_fb_clear_info, &id_q);
                 if (id_q.is_identity) {
                     tex0_fb_fetch = true;
                     metal_fs_flags |= ShaderGen::MetalFSFlag::Tex0FbFetch;
+                    tex0_fb_full_cov =
+                        have_req && cov && scissor.left == 0u && scissor.bottom == 0u &&
+                        scissor.right >= req_w && scissor.top >= req_h;
                 }
             }
         }
@@ -5334,6 +5362,199 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             (bl.color_write_mask & full_color_mask) == full_color_mask &&
             depth_always && stencil_always;
     }
+
+    // Fuse consecutive pure fullscreen Tex0FbFetch post-processing quads (e.g. RE:R tone-map +
+    // color-grade chains) into a single fullscreen triangle draw with zero inter-draw ROG waits.
+    bool fbf_post_handled = false;
+    {
+        const bool is_pure_fbf_post =
+            tex0_fb_fetch && tex0_fb_full_cov && color_overwrite_eligible &&
+            pipeline_info.state.blending.logic_op == Pica::FramebufferRegs::LogicOp::Copy &&
+            pipeline_info.state.blending.color_write_mask == 0xFu &&
+            !write_depth_fb && !write_stencil_fb && alpha_always_draw &&
+            scissor_mode != Pica::RasterizerRegs::ScissorMode::Exclude &&
+            regs.texturing.fog_mode == Pica::TexturingRegs::FogMode::None &&
+            !pipeline_cache.CurrentFSUsesLighting() &&
+            (pipeline_cache.CurrentFSDiagBits() & PicaFsDiagBit::ProcTex) == 0u &&
+            pipeline_cache.CurrentFSUsedTexMask() == 0u &&
+            !Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs);
+
+        bool prim_ok = false;
+        Pica::Shader::FSConfig link_cfg{};
+        u64 link_hash = 0u;
+        if (is_pure_fbf_post) {
+            u8 tmp_tm = Pica::Shader::FSResource::AllTex;
+            link_cfg = Pica::Shader::FSConfig{regs, fs_overrides, &tmp_tm};
+            link_cfg.framebuffer.scissor_test_mode.Assign(Pica::RasterizerRegs::ScissorMode::Disabled);
+            link_cfg.framebuffer.custom_depth_map.Assign(0);
+            link_cfg.texture.lod_single_level.Assign(0);
+            link_hash = link_cfg.Hash();
+            bool link_uses_prim = false;
+            using Src = Pica::TexturingRegs::TevStageConfig::Source;
+            using Op = Pica::TexturingRegs::TevStageConfig::Operation;
+            for (u32 i = 0u; i < link_cfg.texture.tev_stages.size(); ++i) {
+                const auto st = link_cfg.texture.tev_stages[i];
+                const Src csrcs[3] = {st.color_source1, st.color_source2, st.color_source3};
+                for (u32 k = 0u; k < 3u; ++k) {
+                    const Src eff = (i == 0u && csrcs[k] == Src::Previous) ? st.color_source3.Value()
+                                                                           : csrcs[k];
+                    if (eff == Src::PrimaryColor) link_uses_prim = true;
+                }
+                if (st.color_op != Op::Dot3_RGBA) {
+                    const Src asrcs[3] = {st.alpha_source1, st.alpha_source2, st.alpha_source3};
+                    for (u32 k = 0u; k < 3u; ++k) {
+                        const Src eff =
+                            (i == 0u && asrcs[k] == Src::Previous) ? st.alpha_source3.Value()
+                                                                   : asrcs[k];
+                        if (eff == Src::PrimaryColor) link_uses_prim = true;
+                    }
+                }
+            }
+            prim_ok = !link_uses_prim || tex0_fb_clear_info.uniform_primary_color;
+        }
+
+        if (is_pure_fbf_post && prim_ok) {
+            const Surface& c_surf_chk = res_cache.GetSurface(framebuffer->color_id);
+            const Surface* d_surf_chk =
+                framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
+            const bool surf_clean =
+                !c_surf_chk.HasPendingClear() && !c_surf_chk.HasDeferredBlit() &&
+                !c_surf_chk.HasPartialFallback() && !c_surf_chk.IsPinned();
+            const u32 c_fmt = static_cast<u32>(c_surf_chk.traits.native);
+            const u32 d_fmt = d_surf_chk ? static_cast<u32>(d_surf_chk->traits.native)
+                                         : static_cast<u32>(MTLPixelFormatInvalid);
+            const u32 s_fmt =
+                (d_surf_chk && d_surf_chk->traits.native == MTLPixelFormatDepth32Float_Stencil8)
+                    ? d_fmt
+                    : static_cast<u32>(MTLPixelFormatInvalid);
+            const u32 samples = std::max<u32>(1u, static_cast<u32>(c_surf_chk.sample_count));
+
+            auto pack_link_u = [&]() noexcept -> MetalFusedFbfLinkUniforms {
+                auto pack_h4 = [](const auto& v) noexcept -> MetalHalf4 {
+                    return MetalHalf4{static_cast<__fp16>(v[0]), static_cast<__fp16>(v[1]),
+                                      static_cast<__fp16>(v[2]), static_cast<__fp16>(v[3])};
+                };
+                MetalFusedFbfLinkUniforms lu{};
+                for (u32 i = 0u; i < 6u; ++i) {
+                    lu.const_color[i] = pack_h4(fs_data.const_color[i]);
+                }
+                lu.tev_combiner_buffer_color = pack_h4(fs_data.tev_combiner_buffer_color);
+                if (tex0_fb_clear_info.uniform_primary_color) {
+                    lu.primary_color = pack_h4(tex0_fb_clear_info.primary_color);
+                } else {
+                    lu.primary_color = MetalHalf4{static_cast<__fp16>(1.0f), static_cast<__fp16>(1.0f),
+                                                  static_cast<__fp16>(1.0f), static_cast<__fp16>(1.0f)};
+                }
+                return lu;
+            };
+
+            // 1. Continue an active pending fused chain if this draw matches its next expected link.
+            if (fbf_pending.count > 0u) {
+                if (surf_clean && fbf_pending.color_id == framebuffer->color_id &&
+                    fbf_pending.depth_id == framebuffer->depth_id &&
+                    fbf_pending.color_level == framebuffer->ColorLevel() &&
+                    fbf_pending.depth_level == framebuffer->DepthLevel() &&
+                    fbf_pending.scissor == scissor &&
+                    fbf_pending.count < fbf_pending.expected_count &&
+                    fbf_pending.expected_hashes[fbf_pending.count] == link_hash) {
+                    fbf_pending.uniforms.links[fbf_pending.count] = pack_link_u();
+                    ++fbf_pending.count;
+                    if (fbf_pending.count == fbf_pending.expected_count) {
+                        FlushFbfPostChain();
+                    }
+                    vertex_batch.clear();
+                    return true;
+                }
+                FlushFbfPostChain();
+            }
+
+            // 2. Start a new pending fused chain if this head is known and ALL prefix PSOs are ready.
+            const bool is_m4 = instance.IsMetal4Active();
+            const u32 key_d_fmt = is_m4 ? static_cast<u32>(MTLPixelFormatInvalid) : d_fmt;
+            const u32 key_s_fmt = is_m4 ? static_cast<u32>(MTLPixelFormatInvalid) : s_fmt;
+            const u64 head_sig =
+                link_hash ^ (static_cast<u64>(c_fmt) << 32) ^ (static_cast<u64>(key_d_fmt) << 16) ^
+                static_cast<u64>(key_s_fmt) ^ (static_cast<u64>(samples) << 48);
+
+            const FbfKnownChain* armed = nullptr;
+            if (surf_clean) {
+                for (std::size_t i = 0u; i < fbf_known_count; ++i) {
+                    const auto& kc = fbf_known_chains[i];
+                    if (kc.head_sig == head_sig && kc.expected_count >= 2u &&
+                        kc.link_hashes[0] == link_hash) {
+                        bool all_ready = true;
+                        for (u32 pi = 0u; pi < kc.expected_count; ++pi) {
+                            if (!pipeline_cache.IsFusedFbfPostReady(kc.prefix_keys[pi])) {
+                                all_ready = false;
+                                break;
+                            }
+                        }
+                        if (all_ready) {
+                            armed = &kc;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if (armed) {
+                FinalizeObservedFbfChain();
+                fbf_pending.fb_params = static_cast<const VideoCore::FramebufferParams&>(*framebuffer);
+                fbf_pending.color_id = framebuffer->color_id;
+                fbf_pending.depth_id = framebuffer->depth_id;
+                fbf_pending.color_level = framebuffer->ColorLevel();
+                fbf_pending.depth_level = framebuffer->DepthLevel();
+                fbf_pending.targets = cur_targets;
+                fbf_pending.using_depth_fb = using_depth_fb;
+                fbf_pending.scissor = scissor;
+                fbf_pending.expected_count = armed->expected_count;
+                fbf_pending.expected_hashes = armed->link_hashes;
+                fbf_pending.prefix_keys = armed->prefix_keys;
+                fbf_pending.uniforms = {};
+                fbf_pending.uniforms.links[0] = pack_link_u();
+                fbf_pending.count = 1u;
+                vertex_batch.clear();
+                return true;
+            }
+
+            // 3. Passive chain observation (Frame 1): record consecutive pure FBF quads and
+            // asynchronously precompile their fused PSO once the chain finishes.
+            const bool continues_obs =
+                fbf_obs.count > 0u && fbf_obs.count < kMaxFusedFbfLinks &&
+                fbf_obs.color_id == framebuffer->color_id &&
+                fbf_obs.depth_id == framebuffer->depth_id &&
+                fbf_obs.color_level == framebuffer->ColorLevel() &&
+                fbf_obs.depth_level == framebuffer->DepthLevel() &&
+                fbf_obs.scissor == scissor && fbf_obs.color_fmt == c_fmt &&
+                fbf_obs.depth_fmt == d_fmt && fbf_obs.stencil_fmt == s_fmt &&
+                fbf_obs.sample_count == samples;
+            if (!continues_obs) {
+                FinalizeObservedFbfChain();
+                fbf_obs.color_id = framebuffer->color_id;
+                fbf_obs.depth_id = framebuffer->depth_id;
+                fbf_obs.color_level = framebuffer->ColorLevel();
+                fbf_obs.depth_level = framebuffer->DepthLevel();
+                fbf_obs.color_fmt = c_fmt;
+                fbf_obs.depth_fmt = d_fmt;
+                fbf_obs.stencil_fmt = s_fmt;
+                fbf_obs.sample_count = samples;
+                fbf_obs.scissor = scissor;
+                fbf_obs.count = 0u;
+            }
+            fbf_obs.cfgs[fbf_obs.count] = link_cfg;
+            fbf_obs.hashes[fbf_obs.count] = link_hash;
+            ++fbf_obs.count;
+            fbf_post_handled = true;
+        } else {
+            if (fbf_pending.count > 0u) {
+                FlushFbfPostChain();
+            }
+            if (fbf_obs.count > 0u) {
+                FinalizeObservedFbfChain();
+            }
+        }
+    }
+    (void)fbf_post_handled;
 
     if (accelerate && !shadow_rendering && using_color_fb && !write_depth_fb &&
         !write_stencil_fb && color_overwrite_eligible && !tex0_fb_fetch &&
@@ -6334,19 +6555,223 @@ void RasterizerMetal::DrawTriangles() {
     Draw(false, false);
 }
 
+void RasterizerMetal::FinalizeObservedFbfChain() {
+    if (fbf_obs.count < 2u) {
+        fbf_obs.Reset();
+        return;
+    }
+    const bool is_m4 = instance.IsMetal4Active();
+    const u32 key_d_fmt =
+        is_m4 ? static_cast<u32>(MTLPixelFormatInvalid) : fbf_obs.depth_fmt;
+    const u32 key_s_fmt =
+        is_m4 ? static_cast<u32>(MTLPixelFormatInvalid) : fbf_obs.stencil_fmt;
+    const u64 head_sig =
+        fbf_obs.hashes[0] ^ (static_cast<u64>(fbf_obs.color_fmt) << 32) ^
+        (static_cast<u64>(key_d_fmt) << 16) ^ static_cast<u64>(key_s_fmt) ^
+        (static_cast<u64>(fbf_obs.sample_count) << 48);
+
+    std::size_t slot = fbf_known_count;
+    for (std::size_t i = 0u; i < fbf_known_count; ++i) {
+        if (fbf_known_chains[i].head_sig == head_sig) {
+            // Keep the longest observed chain for this head (never shrink if already registered).
+            if (fbf_known_chains[i].expected_count >= fbf_obs.count) {
+                fbf_obs.Reset();
+                return;
+            }
+            slot = i;
+            break;
+        }
+    }
+    if (slot >= kMaxKnownFbfChains) {
+        fbf_obs.Reset();
+        return;
+    }
+
+    FbfKnownChain kc{};
+    kc.head_sig = head_sig;
+    kc.expected_count = fbf_obs.count;
+    kc.link_hashes = fbf_obs.hashes;
+    bool all_queued = true;
+    for (u32 len = 1u; len <= fbf_obs.count; ++len) {
+        const u64 key = pipeline_cache.PrecompileFusedFbfPost(
+            fbf_obs.cfgs.data(), len, fbf_obs.hashes.data(), fbf_obs.color_fmt, fbf_obs.depth_fmt,
+            fbf_obs.stencil_fmt, fbf_obs.sample_count);
+        if (key == 0u) {
+            all_queued = false;
+            break;
+        }
+        kc.prefix_keys[len - 1u] = key;
+    }
+    if (all_queued) {
+        fbf_known_chains[slot] = kc;
+        if (slot == fbf_known_count) {
+            ++fbf_known_count;
+        }
+    }
+    fbf_obs.Reset();
+}
+
+void RasterizerMetal::ResetFbfPostState() noexcept {
+    fbf_pending.Reset();
+    fbf_obs.Reset();
+    fbf_known_count = 0u;
+}
+
+void RasterizerMetal::FlushFbfPostChain() {
+    if (fbf_pending.count == 0u) {
+        return;
+    }
+    const FbfPendingChain pending = fbf_pending;
+    fbf_pending.Reset();
+
+    const u64 pso_key = pending.prefix_keys[pending.count - 1u];
+    if (pso_key == 0u) {
+        return;
+    }
+
+    auto [u_ptr, u_off, invalidated] =
+        uniform_buffer.Map(sizeof(MetalFusedFbfPostUniforms), uniform_buffer_alignment);
+    if (!u_ptr) {
+        return;
+    }
+    if (invalidated) {
+        vs_data_uploaded = false;
+        fs_data_uploaded = false;
+        vs_pica_uploaded = false;
+    }
+    std::memcpy(u_ptr, &pending.uniforms, sizeof(MetalFusedFbfPostUniforms));
+    uniform_buffer.Commit(sizeof(MetalFusedFbfPostUniforms));
+
+    Surface* color_surf =
+        pending.color_id ? &res_cache.GetSurface(pending.color_id) : nullptr;
+    Surface* depth_surf =
+        pending.depth_id ? &res_cache.GetSurface(pending.depth_id) : nullptr;
+    if (!color_surf) {
+        return;
+    }
+
+    if (runtime.HasPendingDeferredDepthCopy()) {
+        if (runtime.IsDeferredDepthCopyDest(color_surf->Texture()) ||
+            (depth_surf && runtime.IsDeferredDepthCopyDest(depth_surf->Texture()))) {
+            runtime.FlushDeferredDepthCopies();
+        }
+    }
+
+    if (color_surf->HasDeferredBlit() && !color_surf->HasPendingClear()) {
+        color_surf->MaterializeDeferredBlit();
+    }
+    if (color_surf->HasPartialFallback() &&
+        !color_surf->PartialFallbackCoversRead(pending.scissor.right, pending.scissor.top)) {
+        color_surf->MaterializePartialFallback();
+    }
+    color_surf->NotePartialWrite();
+    if (color_surf->IsPinned()) {
+        runtime.DetachAndCopyForPartialWrite(*color_surf);
+    }
+
+    StencilPlan stencil_plan{};
+    if (depth_surf && depth_surf->pixel_format == VideoCore::PixelFormat::D24S8) {
+        const bool recent_stencil_write =
+            depth_surf->stencil_write_frame != 0u &&
+            (frame_counter - depth_surf->stencil_write_frame) <= 4u;
+        stencil_plan.virtual_plane = depth_surf->stencil_virtual;
+        stencil_plan.value = depth_surf->stencil_value;
+        stencil_plan.store = !depth_surf->stencil_virtual || recent_stencil_write;
+        if (stencil_plan.virtual_plane && stencil_plan.store) {
+            depth_surf->stencil_virtual = false;
+        }
+    }
+
+    Framebuffer fb{runtime, pending.fb_params, color_surf, depth_surf};
+    renderpass_cache.BeginRendering(&fb, color_surf, depth_surf, pending.scissor, false,
+                                    stencil_plan, false, PassLoadOverrides{}, nullptr, 0u);
+
+    const bool is_m4 = instance.IsMetal4Active();
+    id<MTLRenderCommandEncoder> enc = is_m4 ? nil : renderpass_cache.ActiveEncoder();
+    id enc4_obj = is_m4 ? renderpass_cache.ActiveEncoder4() : nil;
+    if (!enc && !enc4_obj) {
+        return;
+    }
+
+    if (!pipeline_cache.BindFusedFbfPostPipeline(pso_key, pending.scissor)) {
+        return;
+    }
+
+    id<MTLBuffer> ubuf = uniform_buffer.Handle();
+    if (!ubuf) {
+        return;
+    }
+
+    if (is_m4) {
+#if RB_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            id<MTL4RenderCommandEncoder> enc4 = (id<MTL4RenderCommandEncoder>)enc4_obj;
+            id<MTL4ArgumentTable> fs_tbl = (id<MTL4ArgumentTable>)scheduler.FsArgTable();
+            if (!fs_tbl) {
+                return;
+            }
+            [fs_tbl setAddress:(ubuf.gpuAddress + u_off) atIndex:BUFFER_SLOT_FS_DATA];
+            [enc4 drawPrimitives:MTLPrimitiveTypeTriangle
+                     vertexStart:0
+                     vertexCount:3
+                   instanceCount:1];
+        }
+#endif
+    } else {
+        [enc setFragmentBuffer:ubuf offset:u_off atIndex:BUFFER_SLOT_FS_DATA];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
+
+    last_bind_encoder = nil;
+    bound_fs_data_off = 0xFFFFFFFFu;
+    renderpass_cache.NoteDrawCall();
+
+    if (pending.color_level == 0u) {
+        color_surf->MarkCopyViewDirtyRect(pending.scissor);
+    } else {
+        color_surf->MarkCopyViewDirty();
+    }
+    color_surf->NoteWriteRect(pending.scissor.top, true);
+    color_surf->NoteRenderFrame(runtime.CurrentFrame());
+    instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
+
+    kept_targets = PassTargets{
+        .color_addr = pending.targets.color_addr,
+        .depth_addr = pending.targets.depth_addr,
+        .fb_w = pending.targets.fb_w,
+        .fb_h = pending.targets.fb_h,
+        .color_fmt = pending.targets.color_fmt,
+        .depth_fmt = pending.targets.depth_fmt,
+        .has_color = true,
+        .has_depth = depth_surf != nullptr,
+    };
+    kept_depth_pixel_format =
+        depth_surf ? fb.Format(VideoCore::SurfaceType::Depth) : VideoCore::PixelFormat::Invalid;
+    kept_pass_gen = renderpass_cache.PassGeneration();
+    last_pass_targets = kept_targets;
+}
+
 void RasterizerMetal::FlushAll() {
+    FlushFbfPostChain();
+    FinalizeObservedFbfChain();
     res_cache.FlushAll();
 }
 
 void RasterizerMetal::FlushRegion(PAddr addr, u32 size) {
+    FlushFbfPostChain();
+    FinalizeObservedFbfChain();
     res_cache.FlushRegion(addr, size);
 }
 
 void RasterizerMetal::InvalidateRegion(PAddr addr, u32 size) {
+    FlushFbfPostChain();
+    FinalizeObservedFbfChain();
     res_cache.InvalidateRegion(addr, size);
 }
 
 void RasterizerMetal::FlushAndInvalidateRegion(PAddr addr, u32 size) {
+    FlushFbfPostChain();
+    FinalizeObservedFbfChain();
     res_cache.FlushRegion(addr, size);
     res_cache.InvalidateRegion(addr, size);
 }
@@ -6368,26 +6793,36 @@ void RasterizerMetal::ResetBoundTexturesToNull() {
 }
 
 void RasterizerMetal::ClearAll(bool flush) {
+    FlushFbfPostChain();
+    ResetFbfPostState();
     res_cache.ClearAll(flush);
     runtime.ClearPipelinedD24S8Probes();
     ResetBoundTexturesToNull();
 }
 
 bool RasterizerMetal::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
+    FlushFbfPostChain();
+    FinalizeObservedFbfChain();
     return res_cache.AccelerateDisplayTransfer(config);
 }
 
 bool RasterizerMetal::AccelerateTextureCopy(const Pica::DisplayTransferConfig& config) {
+    FlushFbfPostChain();
+    FinalizeObservedFbfChain();
     return res_cache.AccelerateTextureCopy(config);
 }
 
 bool RasterizerMetal::AccelerateFill(const Pica::MemoryFillConfig& config) {
+    FlushFbfPostChain();
+    FinalizeObservedFbfChain();
     return res_cache.AccelerateFill(config);
 }
 
 bool RasterizerMetal::AccelerateDisplay(const Pica::FramebufferConfig& config,
                                         PAddr framebuffer_addr, u32 pixel_stride,
                                         ScreenInfo& screen_info) {
+    FlushFbfPostChain();
+    FinalizeObservedFbfChain();
     if (framebuffer_addr == 0) return false;
 
     VideoCore::SurfaceParams src_params;

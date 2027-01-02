@@ -297,6 +297,20 @@ public:
     bool BindPipeline(const PipelineInfo& info, bool wait_built, bool fallback_tex0_is_2d = true,
                       bool fallback_alpha_test = false);
 
+    /// Asynchronously precompiles a fused fullscreen Tex0FbFetch post-processing chain
+    /// (1..4 pure TEV links combined into a single fullscreen triangle draw). Never stalls.
+    /// Returns the chain key (0 if invalid).
+    u64 PrecompileFusedFbfPost(const Pica::Shader::FSConfig* configs, u32 count,
+                               const u64* link_hashes, u32 color_fmt, u32 depth_fmt,
+                               u32 stencil_fmt, u32 sample_count);
+
+    /// Returns true iff the fused PSO for `key` finished compiling and succeeded.
+    bool IsFusedFbfPostReady(u64 key) const noexcept;
+
+    /// Binds a ready fused PSO, sets cull=None, no-op depth/stencil (if depth attached),
+    /// fullscreen viewport, and exact scissor; invalidates cached encoder state afterwards.
+    bool BindFusedFbfPostPipeline(u64 key, Common::Rectangle<u32> scissor);
+
     /// Resets per-render-pass state tracking cache when starting a new encoder.
     void ResetBoundState() noexcept;
 
@@ -465,6 +479,7 @@ private:
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> fs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledPipelineEntry>> pso_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledPipelineEntry>> fallback_pso_cache;
+    tsl::robin_map<u64, std::shared_ptr<CompiledPipelineEntry>> fused_fbf_pso_cache;
     std::unordered_map<u64, ManifestVsRecord> manifest_vs;
     std::unordered_map<u64, ManifestFsRecord> manifest_fs;
     std::unordered_map<u64, ManifestPsoRecord> manifest_psos;

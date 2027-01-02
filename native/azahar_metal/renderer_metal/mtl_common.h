@@ -155,6 +155,20 @@ static_assert(offsetof(MetalFSUniformData, fog_color) == 200);
 static_assert(offsetof(MetalFSUniformData, tex_lod_bias) == 304);
 static_assert(offsetof(MetalFSUniformData, light_src) == 320);
 
+constexpr u32 kMaxFusedFbfLinks = 4u;
+
+struct alignas(8) MetalFusedFbfLinkUniforms {
+    MetalHalf4 const_color[6]{};
+    MetalHalf4 tev_combiner_buffer_color{};
+    MetalHalf4 primary_color{};
+};
+static_assert(sizeof(MetalFusedFbfLinkUniforms) == 64);
+
+struct alignas(16) MetalFusedFbfPostUniforms {
+    MetalFusedFbfLinkUniforms links[kMaxFusedFbfLinks]{};
+};
+static_assert(sizeof(MetalFusedFbfPostUniforms) == 256);
+
 struct FormatTraits {
     bool transfer_support{false};
     bool blit_support{false};

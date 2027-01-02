@@ -123,6 +123,9 @@ private:
                                         Tex0IdentityQuery* out_tex0_id = nullptr) noexcept;
     void UploadUniforms(bool accelerate_draw);
     bool Draw(bool accelerate, bool is_indexed);
+    void FlushFbfPostChain();
+    void FinalizeObservedFbfChain();
+    void ResetFbfPostState() noexcept;
     bool SetupVertexArray();
     u32 SetupFixedAttribs(u8* fixed_ptr, u32 fixed_offset);
     bool SetupVertexShader();
@@ -214,6 +217,51 @@ private:
     std::array<std::array<f32, 4>, 16> fixed_vs_attrs{};
     static constexpr std::size_t VSAlphaCacheSize = 64;
     std::array<VSAlphaCacheEntry, VSAlphaCacheSize> vs_alpha_cache{};
+
+    struct FbfObservedChain {
+        VideoCore::SurfaceId color_id{};
+        VideoCore::SurfaceId depth_id{};
+        u32 color_level{0};
+        u32 depth_level{0};
+        u32 color_fmt{0};
+        u32 depth_fmt{0};
+        u32 stencil_fmt{0};
+        u32 sample_count{1};
+        Common::Rectangle<u32> scissor{};
+        u32 count{0};
+        std::array<Pica::Shader::FSConfig, kMaxFusedFbfLinks> cfgs{};
+        std::array<u64, kMaxFusedFbfLinks> hashes{};
+
+        void Reset() noexcept { count = 0; }
+    };
+    struct FbfKnownChain {
+        u64 head_sig{0};
+        u32 expected_count{0};
+        std::array<u64, kMaxFusedFbfLinks> link_hashes{};
+        std::array<u64, kMaxFusedFbfLinks> prefix_keys{};
+    };
+    struct FbfPendingChain {
+        VideoCore::FramebufferParams fb_params{};
+        VideoCore::SurfaceId color_id{};
+        VideoCore::SurfaceId depth_id{};
+        u32 color_level{0};
+        u32 depth_level{0};
+        PassTargets targets{};
+        bool using_depth_fb{false};
+        Common::Rectangle<u32> scissor{};
+        u32 expected_count{0};
+        u32 count{0};
+        std::array<u64, kMaxFusedFbfLinks> expected_hashes{};
+        std::array<u64, kMaxFusedFbfLinks> prefix_keys{};
+        MetalFusedFbfPostUniforms uniforms{};
+
+        void Reset() noexcept { count = 0; }
+    };
+    static constexpr std::size_t kMaxKnownFbfChains = 32;
+    FbfObservedChain fbf_obs{};
+    FbfPendingChain fbf_pending{};
+    std::array<FbfKnownChain, kMaxKnownFbfChains> fbf_known_chains{};
+    std::size_t fbf_known_count{0};
 
 #ifdef __OBJC__
     std::array<id<MTLTexture>, 7> bound_textures{};
