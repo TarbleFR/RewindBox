@@ -1,0 +1,80 @@
+From a4b8f503fb1b9f49516dbb507610767cee9239a6 Mon Sep 17 00:00:00 2001
+From: RewindBox <dev@rewindbox.local>
+Date: Sat, 2 Jan 2027 03:03:57 +0100
+Subject: [PATCH] 0616: raise adaptive DisplayLink empty-grace ceiling to 10 ms
+ at 60 Hz with 2.5 ms slack guard
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 27 +++++++++++++++------------
+ 1 file changed, 15 insertions(+), 12 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index e50e96b..e88507f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -41309,7 +41309,10 @@ static void rb_link_slack_push_locked(double slack_ms) {
+ }
+ static double rb_link_effective_grace_ms_locked(int cfg_ms) {
+     if (cfg_ms <= 0) return 0.0;
+-    if (!rb_link_grace_adapt_on() || g_rb_link_slack_n < 2) return (double)cfg_ms;
++    // RewindBox (patch 0616): cap cold startup (before 2 blit_slack samples) at 7 ms and keep
++    // a 2.5 ms safety margin above the 2nd-worst recent blit_slack so the raised 10 ms ceiling
++    // only engages when recent GPU headroom proves blit_after_target stays near zero.
++    if (!rb_link_grace_adapt_on() || g_rb_link_slack_n < 2) return cfg_ms > 7 ? 7.0 : (double)cfg_ms;
+     double a[4];
+     unsigned k = g_rb_link_slack_n;
+     for (unsigned i = 0; i < k; i++) a[i] = g_rb_link_slack_ms[i];
+@@ -41319,7 +41322,7 @@ static double rb_link_effective_grace_ms_locked(int cfg_ms) {
+         a[j] = v;
+     }
+     double recent = a[k >= 3 ? 1 : 0];
+-    double allowed = recent - 2.0;
++    double allowed = recent - 2.5;
+     if (allowed <= 0.5) return 0.0;
+     return allowed < (double)cfg_ms ? allowed : (double)cfg_ms;
+ }
+@@ -41604,13 +41607,12 @@ static _Atomic int g_link20_unavailable;
+ // Set under g_pq_mu with the range. Zero keeps the existing cadence for
+ // opt-outs, other titles, 20/120 Hz and non-divisible external displays.
+ static int g_rb_link_hz;
+-// RewindBox (patch 0601): bounded grace wait when the display-link callback arrives past the
+-// shown frame's hold and finds the present queue empty. Seg 116 (Fire Emblem, 60 Hz exact link,
+-// commit_lead=16 ms, present=0.3 ms, blit_slack=+8..9 ms) showed 47-54 frames per 5 s missing
+-// the callback by a median of 3-4 ms and paying a full +16.7 ms vsync drop (50 ms instead of
+-// 33.3 ms) even though their GPU work finished 4-11 ms before targetPresentationTimestamp.
+-// Wait up to min(grace_ms, 0.45 * period, targetTimestamp - now - 5 ms) on a dedicated condvar
+-// signalled immediately by present_enqueue / suspend / stop. Opt-out: S2A_RB_LINK_EMPTY_GRACE_MS=0.
++// RewindBox (patch 0601 / 0616): bounded adaptive grace wait when the display-link callback
++// arrives past the shown frame's hold and finds the present queue empty. Seg 120 (Fire Emblem,
++// 60 Hz exact link, commit_lead=16 ms, present=0.3 ms, blit_slack=11-18 ms, blit_after_target=0)
++// still saw 7-45 empty ticks per 5 s with enqueue_after_empty_ms_p50=6-9 ms clipped by the 7 ms
++// ceiling. Raise the adaptive ceiling to 10 ms at <= 60 Hz (guarded by recent blit_slack - 2.5 ms
++// and targetTimestamp - now - 5 ms; 120 Hz keeps 0.45 * period). Opt-out: S2A_RB_LINK_EMPTY_GRACE_MS=7 or 0.
+ static int rb_link_empty_grace_ms(void) {
+     static _Atomic int v = -1;
+     int r = atomic_load_explicit(&v, memory_order_relaxed);
+@@ -41618,9 +41620,9 @@ static int rb_link_empty_grace_ms(void) {
+         const char *e = getenv("S2A_RB_LINK_EMPTY_GRACE_MS");
+         if (e && *e) {
+             int n = atoi(e);
+-            r = n <= 0 ? 0 : (n > 10 ? 10 : n);
++            r = n <= 0 ? 0 : (n > 12 ? 12 : n);
+         } else {
+-            r = 7;
++            r = 10;
+         }
+         atomic_store_explicit(&v, r, memory_order_relaxed);
+     }
+@@ -41783,7 +41785,8 @@ static void rb_release_link_rt(uint64_t now) {
+                 if (exact_hz) _graceSkips++;
+             } else {
+                 double period_s = exact_hz > 0 ? (1.0 / exact_hz) : (atomic_load_explicit(&g_link_mode, memory_order_relaxed) == 2 ? (1.0 / 120.0) : (1.0 / 60.0));
+-                double max_wait_s = fmin(eff_grace_ms * 1e-3, period_s * 0.45);
++                double period_frac = (exact_hz > 0 && exact_hz <= 60) ? 0.62 : 0.45;
++                double max_wait_s = fmin(eff_grace_ms * 1e-3, period_s * period_frac);
+                 double now_s = CACurrentMediaTime();
+                 double avail_s = (update.targetTimestamp - now_s) - 0.005;
+                 double wait_s = fmin(max_wait_s, avail_s);
+-- 
+2.55.0.windows.5
+
