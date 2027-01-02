@@ -702,8 +702,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   stats.present_gpu_ms = -1.0f;
   stats.target_fps = -1.0f;
   const BOOL hasStats = (self.api && self.api->get_stats && self.api->get_stats(&stats) != 0);
-  const BOOL hasExtStats = hasStats &&
-      stats.size >= offsetof(NeoARMSX2Stats, disc_serial) + sizeof(stats.disc_serial);
+  const BOOL hasExtStats = hasStats && stats.size >= sizeof(NeoARMSX2Stats);
   RBPerformanceHudSnapshot* snap = [RBPerformanceHudSnapshot new];
   snap.engineName = @"ARMSX2";
   snap.localeIdentifier = self.uiLocale;
@@ -2263,7 +2262,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
       titleId ?: @"armsx2",
       titleName ?: @"ARMSX2",
       @"PS2/ARMSX2-telemetry.jsonl",
-      @"renderer,upscale,aspect,thermal,memory_footprint_mb,fps,vps,target_fps,speed_pct,frame_ms,p99_ms,gpu_ms,gpu_max_ms,present_gpu_ms,dvfs_scale,gs_ms,ee_ms,vu_ms,vu1_interp_ms,vu0_interp_ms,iop_interp_ms,ee_block_hit_pct,ee_fast_op_pct,gs_perfmon");
+      @"renderer,upscale,aspect,thermal,memory_footprint_mb,fps,vps,target_fps,speed_pct,frame_ms,p99_ms,gpu_ms,gpu_max_ms,present_gpu_ms,dvfs_scale,gs_ms,ee_ms,vu_ms,gs_perfmon");
   dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _runtimeQueue);
   self.liveTelemetryTimer = t;
   dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
@@ -2293,9 +2292,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
     stats.target_fps = -1.0f;
     const BOOL hasStats = (strongSelf.api && strongSelf.api->get_stats &&
                            strongSelf.api->get_stats(&stats) != 0);
-    const BOOL hasExt = hasStats &&
-        stats.size >= offsetof(NeoARMSX2Stats, disc_serial) + sizeof(stats.disc_serial);
-    const BOOL hasInterpProbe = hasStats && stats.size >= sizeof(NeoARMSX2Stats);
+    const BOOL hasExt = hasStats && stats.size >= sizeof(NeoARMSX2Stats);
 
     if (hasExt && stats.disc_serial[0] != '\0') {
       NSString* serial = [NSString stringWithUTF8String:stats.disc_serial];
@@ -2378,23 +2375,6 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
         }
         if (stats.disc_crc != 0) {
           payload[@"disc_crc"] = [NSString stringWithFormat:@"%08X", stats.disc_crc];
-        }
-        if (hasInterpProbe) {
-          if (std::isfinite(stats.vu1_interp_ms) && stats.vu1_interp_ms >= 0.0f) {
-            payload[@"vu1_interp_ms"] = @(round3(stats.vu1_interp_ms));
-          }
-          if (std::isfinite(stats.vu0_interp_ms) && stats.vu0_interp_ms >= 0.0f) {
-            payload[@"vu0_interp_ms"] = @(round3(stats.vu0_interp_ms));
-          }
-          if (std::isfinite(stats.iop_interp_ms) && stats.iop_interp_ms >= 0.0f) {
-            payload[@"iop_interp_ms"] = @(round3(stats.iop_interp_ms));
-          }
-          if (std::isfinite(stats.ee_block_hit_pct) && stats.ee_block_hit_pct >= 0.0f) {
-            payload[@"ee_block_hit_pct"] = @(round2(stats.ee_block_hit_pct));
-          }
-          if (std::isfinite(stats.ee_fast_op_pct) && stats.ee_fast_op_pct >= 0.0f) {
-            payload[@"ee_fast_op_pct"] = @(round2(stats.ee_fast_op_pct));
-          }
         }
       }
     }

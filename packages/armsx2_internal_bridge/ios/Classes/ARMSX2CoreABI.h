@@ -184,12 +184,6 @@ typedef struct NeoARMSX2Stats {
   uint32_t metalfx_active;
   uint32_t disc_crc;
   char disc_serial[32];
-  // Temporary interpreter sub-engine breakdown probe (appended at end, size-checked).
-  float vu1_interp_ms;
-  float vu0_interp_ms;
-  float iop_interp_ms;
-  float ee_block_hit_pct;
-  float ee_fast_op_pct;
 } NeoARMSX2Stats;
 
 typedef const NeoARMSX2API* (*NeoARMSX2GetAPI)(uint32_t version);
