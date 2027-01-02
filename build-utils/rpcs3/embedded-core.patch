@@ -118740,7 +118740,7 @@ index 0000000..d460519
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 new file mode 100644
-index 0000000..62986e4
+index 0000000..fd95345
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 @@ -0,0 +1,2524 @@
@@ -119685,7 +119685,7 @@ index 0000000..62986e4
 +			}
 +		}
 +
-+		writer_lock cache_lock(m_cache_mutex);
++		std::lock_guard cache_lock(m_cache_mutex);
 +		{
 +			std::lock_guard lock(m_live_downloads_mutex);
 +			snapshot = m_live_download_sections;

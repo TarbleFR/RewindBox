@@ -711,7 +711,7 @@ index b92acf7..d460519 100644
  		u64 m_estimated_bytes = 0;
  	};
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
-index e430b87..62986e4 100644
+index e430b87..fd95345 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 @@ -128,24 +128,9 @@ namespace mtl
@@ -1043,7 +1043,7 @@ index e430b87..62986e4 100644
 +			}
 +		}
 +
-+		writer_lock cache_lock(m_cache_mutex);
++		std::lock_guard cache_lock(m_cache_mutex);
 +		{
 +			std::lock_guard lock(m_live_downloads_mutex);
 +			snapshot = m_live_download_sections;
