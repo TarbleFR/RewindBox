@@ -1,14 +1,14 @@
-From a735b8eb0c06ad42b510ab210bd72326787fc698 Mon Sep 17 00:00:00 2001
+From b30279d1b89c0079df38b2f9f3f6b71f0fb2cbe9 Mon Sep 17 00:00:00 2001
 From: RewindBox <dev@rewindbox.local>
-Date: Sat, 2 Jan 2027 10:43:38 +0100
+Date: Sat, 2 Jan 2027 10:54:05 +0100
 Subject: [PATCH] bypass program snapshot copy on live program binds
 
 ---
- graphics/nvn/gfx/nvn/nvn_mtl.m | 62 +++++++++++++++++++++++++---------
- 1 file changed, 46 insertions(+), 16 deletions(-)
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 65 +++++++++++++++++++++++++---------
+ 1 file changed, 48 insertions(+), 17 deletions(-)
 
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index ef50716..996bdb0 100644
+index ef50716..f5b3bc9 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -19268,6 +19268,38 @@ static const prog_t *prog_live(const p_bind_program *b) {
@@ -67,19 +67,28 @@ index ef50716..996bdb0 100644
                  int chg_mask = 0;
                  for (int st = 0; st < 5; st++) if (S.bst[st] != pb[st] || S.bser[st] != ps[st]) chg_mask |= 1 << st;
                  if (np != S.prog || chg_mask) {
-@@ -30208,9 +30240,8 @@ static uint32_t pass_color_unwritten_ro(NvProg *pr0, uint32_t want, uint32_t nee
+@@ -30208,16 +30240,16 @@ static uint32_t pass_color_unwritten_ro(NvProg *pr0, uint32_t want, uint32_t nee
                  if (noload_writes(pr, want, &need)) stop = 1;
                  break; }
              case OP_BIND_PROGRAM: {
 -                p_bind_program bpt_; const p_bind_program *bp_ = bind_program_rec(aq, hq.size, &bpt_);
 -                if (bp_->stages & 0x1f) {
 -                    const prog_t *bpp = prog_live(bp_);
-+                if (rb_prog_bind_stages(aq, hq.size) & 0x1f) {
++                int bp_st = rb_prog_bind_stages(aq, hq.size);
++                if (bp_st & 0x1f) {
 +                    const prog_t *bpp = rb_prog_live_rec(aq, hq.size, NULL);
                      if (bpp && look_noload_on() && !prog_peek(bpp)) {
                          stop = 1;
                          g_noload_stop++;
-@@ -30350,8 +30381,7 @@ static uint32_t pass_color_unwritten(NvProg *pr0) {
+                         if (!(g_noload_stop & (g_noload_stop - 1))) MLOG("RewindBox: attachment scans stopped at the bind of a program whose shaders are not loaded yet: %llu so far (those passes load their attachments; the scan loads no shader on the submit thread)", (unsigned long long)g_noload_stop);
+                         break;
+                     }
+-                    S.prog = bind_stages(bpp, bp_->stages & 0x1f);
++                    S.prog = bind_stages(bpp, bp_st & 0x1f);
+                     did_bind_prog = 1;
+                 }
+                 break; }
+@@ -30350,8 +30382,7 @@ static uint32_t pass_color_unwritten(NvProg *pr0) {
              //   already gives at a draw of such a program (prog_peek above); prog_peek starts its shaders beside the submit thread. The lookahead's stage-mask guess (g_look) is
              //   not used here: this scan decides what is loaded into the pass, and a guessed mask could leave a combination of stages the real replay never has
              case OP_BIND_PROGRAM: {
@@ -89,7 +98,7 @@ index ef50716..996bdb0 100644
                      g_noload_stop++;
                      if (!(g_noload_stop & (g_noload_stop - 1))) MLOG("RewindBox: attachment scans stopped at the bind of a program whose shaders are not loaded yet: %llu so far (those passes load their attachments; the scan loads no shader on the submit thread)", (unsigned long long)g_noload_stop);
                      break; } }
-@@ -30529,7 +30559,7 @@ static void sdx_walk(const uint8_t *p, int depth) {
+@@ -30529,7 +30560,7 @@ static void sdx_walk(const uint8_t *p, int depth) {
              case OP_BIND_TEX: case OP_BIND_TEX1: case OP_BIND_IMG: { p_bind_handles t1; const p_bind_handles *b = bind_rec(h.op, a, &t1); bh_fresh(b); int base = h.op == OP_BIND_IMG ? NTEX : 0, lim = h.op == OP_BIND_IMG ? 32 : NTEX;
                  if (b->stage < 6 && b->first >= 0 && b->first + b->n <= lim) for (int k = 0; k < b->n; k++) g_pp_slot[b->stage][base + b->first + k] = h_ser(b->h[k]);
                  break; }
@@ -98,7 +107,7 @@ index ef50716..996bdb0 100644
              case OP_DRAW: case OP_DRAW_IDX: case OP_MULTI_DRAW: case OP_DISPATCH: {
                  if (h.op != OP_DISPATCH) seq_push(&g_drx_seq, &g_drx_n, &g_drx_cap, seq);
                  // 审计 #1534 P1-111：只用已经装好的程序（prog_peek：不装库、不等预取、不现编，没装的交给旁边的加载车道）。原先 prog_get 在提交开头、第一段交给 GPU 之前
-@@ -30963,8 +30993,8 @@ static void hoist_try(void) {
+@@ -30963,8 +30994,8 @@ static void hoist_try(void) {
              case OP_RB_DISCARD: if (rb_bl) return; break;
              case OP_JUMP: { const uint8_t *t; memcpy(&t, a, 8); p = t; continue; }
              case OP_DRAW: case OP_DRAW_IDX: if (in_grp) return; break;
@@ -109,7 +118,7 @@ index ef50716..996bdb0 100644
              // RewindBox (patch 0073, review): nor past queue synchronisation. Hoisted clears keep g_hoist_n set until the replay reaches them, and xq_may_park_ then refuses to park at
              //   an unmet event wait in between: a GPU-only event's wait is let through (ev_wait ④) and the waiting queue runs ahead of the work it waits for, the pre-0053 ordering
              //   behind the vanishing palms (765: 14,718 parks in 6,000 submissions). DM_NVN_TBDR=1 keeps its upstream scan (its deferral and tile merge span waits the same way)
-@@ -31836,7 +31866,7 @@ static void defer_try(const p_draw *dw, const p_draw_idx *di) {
+@@ -31836,7 +31867,7 @@ static void defer_try(const p_draw *dw, const p_draw_idx *di) {
              case OP_END: { const uint8_t *nx = defer_cont(&ci); if (!nx) { g_defer.reason = 1; goto fail; } p = nx; continue; }
              case OP_CALL: g_defer.reason = 2; goto fail;
              case OP_JUMP: memcpy(&p, a, 8); continue;
@@ -118,7 +127,7 @@ index ef50716..996bdb0 100644
              case OP_BIND_TEX: case OP_BIND_TEX1: case OP_BIND_IMG: { p_bind_handles t1; const p_bind_handles *b = bind_rec(h.op, a, &t1); bh_fresh(b); int lim = h.op == OP_BIND_IMG ? 32 : NTEX;
                  if (b->stage >= 0 && b->stage < 6 && b->first >= 0 && b->first + b->n <= lim) for (int k = 0; k < b->n; k++) { if (h.op == OP_BIND_IMG) img[b->stage][b->first + k] = b->h[k]; else tex[b->stage][b->first + k] = b->h[k]; } break; }
              case OP_BIND_STATE: { const p_bind_state *b = a; if (b->kind == 5) memcpy(&ds, b->bytes, sizeof ds); break; }
-@@ -31896,7 +31926,7 @@ q_found:
+@@ -31896,7 +31927,7 @@ q_found:
          if (!q_body && h.op == OP_SET_RT && !q_clears) { p_set_rt r2b; const p_set_rt *r2 = set_rt_rec(a, h.size, &r2b); if (!defer_q_superset(r2)) { g_defer.reason = 15; goto fail; } qbuf = *r2; q = &qbuf; qop = p; p += h.size; continue; }
          if (h.op == OP_CLEAR_COLOR || h.op == OP_CLEAR_DS) q_clears = 1;
          if (!q_body && (h.op == OP_END || h.op == OP_SET_RT || h.op == OP_UPDATE_UB || h.op == OP_COPY_B2B || h.op == OP_CLEAR_BUF || h.op == OP_DISPATCH || h.op == OP_DLSS)) { g_defer.reason = 9; g_defer.reason_op = h.op; goto fail; }
@@ -127,7 +136,7 @@ index ef50716..996bdb0 100644
          else if (h.op == OP_CLEAR_COLOR) { const p_clear_color *c = a; if (c->index >= 0 && c->index < q->n && q->color[c->index]) for (int i = 0; i < g_defer.p_rt.n; i++) if (g_defer.p_rt.color[i] && sub_eq(q, c->index, &g_defer.p_rt, i)) { g_defer.reason = 10; goto fail; } }
          p += h.size;
      }
-@@ -32006,7 +32036,7 @@ static void fuse_try(void) {
+@@ -32006,7 +32037,7 @@ static void fuse_try(void) {
              const uint8_t *q; op_hdr hq; const void *aq;
              if (!fz_next(&cur, &q, &hq, &aq)) return;
              if (q == r2op) goto planned;
@@ -136,7 +145,7 @@ index ef50716..996bdb0 100644
              else if (hq.op == OP_BIND_STATE) { const p_bind_state *b = aq; if (b->kind == 5) memcpy(&ds, b->bytes, sizeof ds); }
              else if (hq.op == OP_BIND_TEX || hq.op == OP_BIND_TEX1 || hq.op == OP_BIND_IMG) { p_bind_handles t1; const p_bind_handles *b = bind_rec(hq.op, aq, &t1); bh_fresh(b); int lim = hq.op == OP_BIND_IMG ? 32 : NTEX;
                  if (b->stage >= 0 && b->stage < 6 && b->first >= 0 && b->first + b->n <= lim) for (int k = 0; k < b->n; k++) { if (hq.op == OP_BIND_IMG) img[b->stage][b->first + k] = b->h[k]; else tex[b->stage][b->first + k] = b->h[k]; } }
-@@ -32019,7 +32049,7 @@ planned:
+@@ -32019,7 +32050,7 @@ planned:
          const prog_t *pg2 = S.prog; static uint64_t t2[6][NTEX], i2[6][32]; memcpy(t2, S.tex, sizeof t2); memcpy(i2, S.img, sizeof i2);
          cur = fz_cursor_from_exec();
          for (;;) { const uint8_t *q; op_hdr hq; const void *aq; if (!fz_next(&cur, &q, &hq, &aq)) return; if (q == p) break;
