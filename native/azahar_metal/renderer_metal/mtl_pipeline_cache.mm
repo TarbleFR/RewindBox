@@ -4389,20 +4389,49 @@ u64 PipelineCache::PrecompileFusedFbfPost(const Pica::Shader::FSConfig* configs,
                         ca.writeMask = MTLColorWriteMaskAll;
                         ca.blendingState = MTL4BlendStateDisabled;
 
+                        for (u32 s = 0;
+                             s < 8u &&
+                             high_prio_compile4_waiters.load(std::memory_order_acquire) > 0;
+                             ++s) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        }
                         std::unique_lock<std::mutex> c4_lk{compile4_mutex};
-                        std::unique_lock<std::mutex> twin_lk{archive_lookup4_mutexes[0]};
-                        if (!compiler4_twins[0]) {
+                        std::size_t twin_slot = 0;
+                        std::unique_lock<std::mutex> twin_lk;
+                        const std::size_t start_slot =
+                            twin_compile4_rr.fetch_add(1u, std::memory_order_relaxed) %
+                            kTwinCompile4Slots;
+                        bool acquired = false;
+                        for (std::size_t i = 0; i < kTwinCompile4Slots; ++i) {
+                            const std::size_t cand = (start_slot + i) % kTwinCompile4Slots;
+                            std::unique_lock<std::mutex> try_lk{archive_lookup4_mutexes[cand],
+                                                                std::try_to_lock};
+                            if (try_lk.owns_lock()) {
+                                twin_slot = cand;
+                                twin_lk = std::move(try_lk);
+                                acquired = true;
+                                break;
+                            }
+                        }
+                        if (!acquired) {
+                            twin_slot = start_slot;
+                            twin_lk =
+                                std::unique_lock<std::mutex>{archive_lookup4_mutexes[twin_slot]};
+                        }
+                        if (!compiler4_twins[twin_slot]) {
                             if (id<MTLDevice> dev = instance.GetDevice()) {
                                 MTL4CompilerDescriptor* tdesc =
                                     [[MTL4CompilerDescriptor alloc] init];
-                                tdesc.label = @"AzaharMetal.PsoTwinCompiler4.0";
+                                tdesc.label = [NSString
+                                    stringWithFormat:@"AzaharMetal.PsoTwinCompiler4.%zu",
+                                                     twin_slot];
                                 NSError* cerr = nil;
-                                compiler4_twins[0] =
+                                compiler4_twins[twin_slot] =
                                     [dev newCompilerWithDescriptor:tdesc error:&cerr];
                             }
                         }
-                        id comp_obj =
-                            compiler4_twins[0] ? compiler4_twins[0] : instance.GetCompiler4();
+                        id comp_obj = compiler4_twins[twin_slot] ? compiler4_twins[twin_slot]
+                                                                 : instance.GetCompiler4();
                         if (comp_obj) {
                             compiler4_arenas_dirty.store(true, std::memory_order_relaxed);
                             @try {
