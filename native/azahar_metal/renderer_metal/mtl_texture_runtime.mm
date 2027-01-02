@@ -818,7 +818,7 @@ void TextureRuntime::ExecutePendingDeferredDepthCopies() {
                     scheduler.NoteTextureTouchedInCb4(item.src_tex);
                     scheduler.NoteTextureTouchedInCb4(item.dst_tex);
                     encode_deferred_copy(enc4);
-                    scheduler.EndComputeOrBlit4(enc4);
+                    scheduler.EndComputeOrBlit4(enc4, item.dst_tex, item.src_tex);
                 }
 #endif
             } else {
@@ -1460,7 +1460,7 @@ void TextureRuntime::DetachAndCopyForPartialWrite(Surface& surface) {
                             (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
                                 @"AzaharMetal.DetachPartialCopy4")) {
                         encode_partial(enc4);
-                        scheduler.EndComputeOrBlit4(enc4);
+                        scheduler.EndComputeOrBlit4(enc4, dst_tex, src_tex);
                         copied = true;
                     }
                 }
@@ -1911,7 +1911,7 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                         @"AzaharMetal.CopyTextures4");
                 if (!enc4) return false;
                 encode_copies(enc4);
-                scheduler.EndComputeOrBlit4(enc4);
+                scheduler.EndComputeOrBlit4(enc4, dst_tex, src_tex);
             }
 #endif
         } else {
@@ -2560,6 +2560,18 @@ void Surface::MaterializePartialFallback() {
     if (cw >= tw && ch >= th) {
         return;
     }
+    if (!has_upper_pad_write && !IsCustom() && texture_type == TextureType::Texture2D &&
+        levels == 1) {
+        const bool padded_top_covered =
+            (width == 256u && (height == 512u || height == 416u) &&
+             cw >= 240u * res_scale && ch >= 400u * res_scale);
+        const bool padded_half_covered =
+            (width == 128u && height == 256u &&
+             cw >= 120u * res_scale && ch >= 200u * res_scale);
+        if (padded_top_covered || padded_half_covered) {
+            return;
+        }
+    }
     runtime.renderpass_cache.EndRendering();
     MarkCopyViewDirty();
     InvalidateUniformClear();
@@ -2599,7 +2611,7 @@ void Surface::MaterializePartialFallback() {
                         (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
                             @"AzaharMetal.PartialFallbackCopy4")) {
                     encode_strips(enc4);
-                    scheduler.EndComputeOrBlit4(enc4);
+                    scheduler.EndComputeOrBlit4(enc4, dst_tex, src_tex);
                     copied = true;
                 }
             }
@@ -3090,7 +3102,7 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
                                 (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
                                     @"AzaharMetal.UpgradeShaderStorage4")) {
                             encode_upgrade(enc4);
-                            scheduler.EndComputeOrBlit4(enc4);
+                            scheduler.EndComputeOrBlit4(enc4, new_tex, old_tex);
                         }
                     }
 #endif
@@ -3186,7 +3198,7 @@ bool Surface::EnsureStencilView(bool preserve_contents) {
                                 (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
                                     @"AzaharMetal.UpgradeStencilView4")) {
                             encode_upgrade(enc4);
-                            scheduler.EndComputeOrBlit4(enc4);
+                            scheduler.EndComputeOrBlit4(enc4, new_tex, old_tex);
                         }
                     }
 #endif
@@ -3410,7 +3422,7 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
                              destinationSlice:0
                              destinationLevel:0
                             destinationOrigin:MTLOriginMake(cx, cy, 0)];
-                        scheduler.EndComputeOrBlit4(enc4);
+                        scheduler.EndComputeOrBlit4(enc4, dst, src);
                         copied = true;
                     }
                 }
@@ -3838,7 +3850,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                             @"AzaharMetal.Upload4");
                     if (!enc4) return;
                     encode_d24s8_upload(enc4);
-                    scheduler.EndComputeOrBlit4(enc4);
+                    scheduler.EndComputeOrBlit4(enc4, dst);
                 }
 #endif
             } else {
@@ -3875,7 +3887,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                             @"AzaharMetal.Upload4");
                     if (!enc4) return;
                     encode_upload(enc4);
-                    scheduler.EndComputeOrBlit4(enc4);
+                    scheduler.EndComputeOrBlit4(enc4, dst);
                 }
 #endif
             } else {
@@ -3950,7 +3962,7 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
                             @"AzaharMetal.UploadCustom4");
                     if (!enc4) return;
                     encode_custom(enc4);
-                    scheduler.EndComputeOrBlit4(enc4);
+                    scheduler.EndComputeOrBlit4(enc4, dst);
                 }
 #endif
             } else {

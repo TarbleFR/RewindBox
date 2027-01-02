@@ -150,7 +150,8 @@ public:
 
     /// Unified Metal 4 compute/blit encoder helpers with granular queue-stage barriers.
     id BeginComputeOrBlit4(NSString* label);
-    void EndComputeOrBlit4(id encoder);
+    void EndComputeOrBlit4(id encoder, id<MTLTexture> written_dst = nil,
+                           id<MTLTexture> read_src = nil);
     void MarkRenderWrite4(id<MTLTexture> tex0 = nil, id<MTLTexture> tex1 = nil) noexcept;
     void MarkRenderReadOnly4(id<MTLTexture> tex) noexcept;
     void NoteFragmentTextureRead4(id<MTLTexture> tex) noexcept;

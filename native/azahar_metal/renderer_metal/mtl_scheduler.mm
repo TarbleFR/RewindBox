@@ -689,17 +689,32 @@ id Scheduler::BeginComputeOrBlit4(NSString* label) {
     return nil;
 }
 
-void Scheduler::EndComputeOrBlit4(id encoder) {
+void Scheduler::EndComputeOrBlit4(id encoder, id<MTLTexture> written_dst,
+                                  id<MTLTexture> read_src) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         if (encoder) {
             [(id<MTL4ComputeCommandEncoder>)encoder endEncoding];
-            MarkComputeOrBlitWrite4();
+            if (written_dst) {
+                RecordHazardTex4(frag_dirty_writes4, frag_dirty_writes_count4,
+                                 frag_dirty_overflow_stages4, written_dst,
+                                 kWriteStageComputeBlit4);
+                if (read_src) {
+                    RecordHazardTex4(frag_pending_reads4, frag_pending_reads_count4,
+                                     frag_reads_overflow_stages4, read_src,
+                                     kWriteStageComputeBlit4);
+                }
+                pending_for_compute_blit4 |= kWriteStageComputeBlit4;
+            } else {
+                MarkComputeOrBlitWrite4();
+            }
             NoteNonPassCommand();
         }
     }
 #else
     (void)encoder;
+    (void)written_dst;
+    (void)read_src;
 #endif
 }
 
