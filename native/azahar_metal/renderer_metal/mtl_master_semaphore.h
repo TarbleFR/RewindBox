@@ -69,7 +69,9 @@ public:
 
 #ifdef __OBJC__
     void EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick);
-    id MakeCommitOptions4(u64 tick, bool record_gpu_time = true, bool is_3ds_commit = false);
+    id MakeCommitOptions4(u64 tick, bool record_gpu_time = true, bool is_3ds_commit = false,
+                          id present_ts_heap = nil, u64 present_ts_freq = 0,
+                          std::shared_ptr<std::atomic<bool>> present_ts_busy = {});
     void SignalOnQueue4(id queue4, u64 tick);
     id<MTLSharedEvent> Event() const noexcept { return shared_event; }
 #endif

@@ -163,6 +163,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private var memoryGraph: MeloNXMemoryGraph?
     #if canImport(rewind_translation)
     private var perfHud: RBPerformanceHudView?
+    private let gpuDvfsEstimator = RBGpuDvfsEstimator()
     private var perfHudTimer: DispatchSourceTimer?
     private var lastHudCpuSample: (time: Double, seconds: Double)?
     #endif
@@ -839,6 +840,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
             lastHudCpuSample = nil
             if !(settings["showRamGraph"] as? Bool ?? true) {
                 perfHud?.reset()
+                gpuDvfsEstimator.reset()
             }
             return
         }
@@ -890,6 +892,19 @@ final class MeloNXMetalSessionViewController: UIViewController {
                         if ms.isFinite && ms > 0 {
                             snap.frameMs = ms
                             hud.recordFrameTimeMs(ms)
+                        }
+                    }
+                }
+                if preferMetal, let timing = self.runtime?.liveGpuTiming() {
+                    if timing.gpuMs.isFinite && timing.gpuMs > 0 {
+                        snap.gpuMs = timing.gpuMs
+                        if timing.presentGpuMs.isFinite && timing.presentGpuMs > 0 && snap.fps >= 5.0 {
+                            self.gpuDvfsEstimator.recordReferencePassMs(timing.presentGpuMs,
+                                                                        configKey: timing.configKey)
+                            snap.gpuEffectiveMaxClockMs = self.gpuDvfsEstimator.effectiveGpuMs(
+                                forRawGpuMs: timing.gpuMs,
+                                referenceMs: timing.presentGpuMs
+                            )
                         }
                     }
                 }

@@ -36,6 +36,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 
 namespace MupenMetal {
@@ -364,6 +365,60 @@ public:
         return nextSignalValue_.fetch_add(1, std::memory_order_relaxed);
     }
 
+    void Attach3DCompletedHandler(id<MTLCommandBuffer> cb) {
+        if (!cb) return;
+        std::shared_ptr<GpuTimingState> timing = gpuTiming_;
+        if (!timing) return;
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            const CFTimeInterval start = done.GPUStartTime;
+            const CFTimeInterval end = done.GPUEndTime;
+            if (end > start && start > 0.0) {
+                const double dt = end - start;
+                if (dt > 1e-5 && dt < 0.5) {
+                    timing->frame3DGpuAccumNs.fetch_add(static_cast<uint64_t>(dt * 1.0e9),
+                                                        std::memory_order_relaxed);
+                }
+            }
+        }];
+    }
+
+    void AttachPresentCompletedHandler(id<MTLCommandBuffer> cb) {
+        if (!cb) return;
+        std::shared_ptr<GpuTimingState> timing = gpuTiming_;
+        if (!timing) return;
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            const CFTimeInterval start = done.GPUStartTime;
+            const CFTimeInterval end = done.GPUEndTime;
+            if (end > start && start > 0.0) {
+                const double presSec = end - start;
+                if (presSec > 1e-5 && presSec < 0.5) {
+                    const uint64_t g3dNs =
+                        timing->frame3DGpuAccumNs.exchange(0u, std::memory_order_relaxed);
+                    const double presMs = presSec * 1000.0;
+                    const double totalMs = presMs + static_cast<double>(g3dNs) * 1e-6;
+                    const double prevPres = timing->lastPresentGpuMs.load(std::memory_order_relaxed);
+                    const double nextPres =
+                        (prevPres > 0.01) ? (prevPres * 0.75 + presMs * 0.25) : presMs;
+                    timing->lastPresentGpuMs.store(nextPres, std::memory_order_relaxed);
+                    if (totalMs > 0.01 && totalMs < 200.0) {
+                        const double prevTot = timing->lastTotalGpuMs.load(std::memory_order_relaxed);
+                        const double nextTot =
+                            (prevTot > 0.01) ? (prevTot * 0.75 + totalMs * 0.25) : totalMs;
+                        timing->lastTotalGpuMs.store(nextTot, std::memory_order_relaxed);
+                    }
+                }
+            }
+        }];
+    }
+
+    double LastGpuMs() const {
+        return gpuTiming_ ? gpuTiming_->lastTotalGpuMs.load(std::memory_order_relaxed) : -1.0;
+    }
+
+    double LastPresentGpuMs() const {
+        return gpuTiming_ ? gpuTiming_->lastPresentGpuMs.load(std::memory_order_relaxed) : -1.0;
+    }
+
 #if MUPEN_HAS_METAL4_SDK
     API_AVAILABLE(ios(26.0)) id<MTL4CommandQueue> Queue4() const { return queue4_; }
     API_AVAILABLE(ios(26.0)) id<MTL4Compiler> Compiler4() const { return compiler4_; }
@@ -379,11 +434,18 @@ private:
         }
     }
 
+    struct GpuTimingState {
+        std::atomic<uint64_t> frame3DGpuAccumNs{0};
+        std::atomic<double> lastTotalGpuMs{-1.0};
+        std::atomic<double> lastPresentGpuMs{-1.0};
+    };
+
     std::mutex mutex_;
     std::mutex residencyMutex_;
     bool initialized_ = false;
     bool residencyDirty_ = false;
     MetalCapabilitiesInfo caps_{};
+    std::shared_ptr<GpuTimingState> gpuTiming_ = std::make_shared<GpuTimingState>();
     id<MTLDevice> device_ = nil;
     id<MTLCommandQueue> queue3_ = nil;
     id<MTLSharedEvent> sharedEvent_ = nil;

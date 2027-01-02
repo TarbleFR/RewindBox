@@ -26,6 +26,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -246,6 +247,7 @@ struct NeoDesmumeMetalInstance {
     double interpolatedFps = 0.0;
     double cpuFrameMs = 0.0;
     double gpuFrameMs = 0.0;
+    double presentGpuMs = 0.0;
     double p95FrameMs = 0.0;
     uint32_t outputW = 0;
     uint32_t outputH = 0;
@@ -1860,6 +1862,7 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                                di.didPerformCustomRender[NDSDisplayID_Touch];
             const double gpu3dMs = ran3D ? inst->runtime.Last3DGpuMs() : 0.0;
             const double gpuPresMs = inst->runtime.LastGpuMs();
+            const double gpuPresRefMs = inst->runtime.LastPresentRefGpuMs();
             const double totalGpuMs = gpuPresMs + gpu3dMs;
 
             inst->totalFrames.fetch_add(1, std::memory_order_relaxed);
@@ -1998,6 +2001,7 @@ static void EmulationLoop(std::shared_ptr<NeoDesmumeMetalInstance> instPtr) {
                 std::lock_guard<std::mutex> slk(inst->statsMutex);
                 inst->cpuFrameMs = (inst->cpuFrameMs <= 0.0) ? cpuMs : (inst->cpuFrameMs * 0.90 + cpuMs * 0.10);
                 inst->gpuFrameMs = totalGpuMs;
+                inst->presentGpuMs = gpuPresRefMs;
                 inst->presentedFps = pm.presentedFps;
                 inst->interpolatedFps = pm.interpolatedFps;
                 inst->outputW = pm.outputWidth;
@@ -2834,9 +2838,13 @@ static void Core_FreeBuffer(void* ptr) {
 }
 
 static void Core_GetStats(NeoDesmumeMetalStats* outStats) {
-    if (!outStats || outStats->structSize < sizeof(NeoDesmumeMetalStats)) return;
-    std::memset(outStats, 0, sizeof(*outStats));
-    outStats->structSize = sizeof(*outStats);
+    const uint32_t baseSize = static_cast<uint32_t>(
+        offsetof(NeoDesmumeMetalStats, gpuDeviceName) + sizeof(outStats->gpuDeviceName));
+    if (!outStats || outStats->structSize < baseSize) return;
+    const uint32_t callerSize = outStats->structSize;
+    const uint32_t writtenSize = std::min<uint32_t>(callerSize, static_cast<uint32_t>(sizeof(*outStats)));
+    std::memset(outStats, 0, writtenSize);
+    outStats->structSize = writtenSize;
     auto inst = AcquireActive();
     if (!inst) return;
 
@@ -2871,6 +2879,10 @@ static void Core_GetStats(NeoDesmumeMetalStats* outStats) {
     std::snprintf(outStats->fiStatus, sizeof(outStats->fiStatus), "%s", inst->fiStatus);
     std::snprintf(outStats->gpuDeviceName, sizeof(outStats->gpuDeviceName), "%s",
                   inst->gpuDeviceName.c_str());
+    if (writtenSize >= offsetof(NeoDesmumeMetalStats, presentGpuMs) + sizeof(outStats->presentGpuMs)) {
+        outStats->presentGpuMs = (inst->presentGpuMs > 0.01 && inst->presentGpuMs < 200.0)
+            ? inst->presentGpuMs : -1.0;
+    }
 }
 
 static void Core_NotifyMemoryPressure(int level) {

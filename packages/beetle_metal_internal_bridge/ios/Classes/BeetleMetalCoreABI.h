@@ -316,6 +316,7 @@ typedef struct NeoBeetleMetalMetrics {
     uint8_t  hdr_active;
     char     fi_status[64];
     char     gpu_name[64];
+    float    present_gpu_ms;         // Constant-work Present/FI GPU pass (ms) for DVFS @max; <=0 if unavailable
 } NeoBeetleMetalMetrics;
 
 // Per-port controller compatibility & SIO telemetry snapshot

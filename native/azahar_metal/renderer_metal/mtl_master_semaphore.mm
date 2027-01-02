@@ -88,7 +88,9 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
     }];
 }
 
-id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3ds_commit) {
+id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3ds_commit,
+                                       id present_ts_heap, u64 present_ts_freq,
+                                       std::shared_ptr<std::atomic<bool>> present_ts_busy) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         MTL4CommitOptions* opts = [[MTL4CommitOptions alloc] init];
@@ -115,6 +117,29 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3
                                                                (tick > 0) || is_3ds_commit);
                 }
             }
+            if (present_ts_heap && present_ts_freq > 0) {
+                NSData* tsData = [(id<MTL4CounterHeap>)present_ts_heap
+                    resolveCounterRange:NSMakeRange(0, 2)];
+                if (tsData && tsData.length >= 2u * sizeof(MTL4TimestampHeapEntry)) {
+                    const auto* entries =
+                        reinterpret_cast<const MTL4TimestampHeapEntry*>(tsData.bytes);
+                    const u64 t0 = entries[0].timestamp;
+                    const u64 t1 = entries[1].timestamp;
+                    if (t0 != 0 && t1 > t0) {
+                        const double dt_ns = static_cast<double>(t1 - t0) *
+                                             (1.0e9 / static_cast<double>(present_ts_freq));
+                        if (dt_ns > 1.0e4 && dt_ns < 2.0e8) {
+                            auto& m = self->instance.Metrics();
+                            m.gpu_present_time_ns.fetch_add(static_cast<u64>(dt_ns),
+                                                            std::memory_order_relaxed);
+                            m.gpu_present_samples.fetch_add(1u, std::memory_order_relaxed);
+                        }
+                    }
+                }
+            }
+            if (present_ts_busy) {
+                present_ts_busy->store(false, std::memory_order_release);
+            }
             if (tick > 0) {
                 self->NotifyCompleted(tick);
             }
@@ -126,6 +151,9 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick, bool record_gpu_time, bool is_3
     (void)tick;
     (void)record_gpu_time;
     (void)is_3ds_commit;
+    (void)present_ts_heap;
+    (void)present_ts_freq;
+    (void)present_ts_busy;
 #endif
     return nil;
 }

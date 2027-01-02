@@ -148,6 +148,7 @@ typedef struct NeoAzaharMetalStats {
   uint64_t jit_cpu_flushes;   /* Instruction-cache flushes on Dynarmic code */
   uint64_t jit_shader_blocks; /* Live PICA shader JIT allocations inside W^X arena */
   double interpolated_fps;    /* Synthetic intermediate frames presented / s (0 when FI off) */
+  double present_gpu_ms;      /* Constant-work Present/FI GPU pass (ms) for DVFS @max; <=0 if unavailable */
 } NeoAzaharMetalStats;
 
 typedef struct NeoAzaharMetalAPI {

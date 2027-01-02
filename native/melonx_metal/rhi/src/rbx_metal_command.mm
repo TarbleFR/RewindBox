@@ -1461,8 +1461,17 @@ static void AttachMetal4CommitFeedback(
     uint64_t cmdSeq,
     uint64_t signalVal,
     uint64_t preloadTag,
-    const char *origin) API_AVAILABLE(ios(26.0), macos(26.0)) {
-    if (!opts) return;
+    const char *origin,
+    bool isPresent = false,
+    id presentTsHeap = nil,
+    bool presentTsHasStart = false,
+    uint64_t presentTsFreq = 0ull,
+    std::shared_ptr<std::atomic<bool>> presentTsBusy = {},
+    uint64_t presentConfigKey = 0ull) API_AVAILABLE(ios(26.0), macos(26.0)) {
+    if (!opts) {
+        if (presentTsBusy) presentTsBusy->store(false, std::memory_order_release);
+        return;
+    }
     if (state) {
         state->inFlightHandlers.fetch_add(1u, std::memory_order_acq_rel);
     }
@@ -1493,6 +1502,66 @@ static void AttachMetal4CommitFeedback(
             }
         }
         if (state) {
+            if (fb && !fb.error) {
+                if (!isPresent) {
+                    const CFTimeInterval s = fb.GPUStartTime;
+                    const CFTimeInterval e = fb.GPUEndTime;
+                    if (e > s && s > 0.0) {
+                        const double dt = e - s;
+                        if (dt > 1e-5 && dt < 0.5) {
+                            state->frameGpuAccumNs.fetch_add(static_cast<uint64_t>(dt * 1.0e9),
+                                                             std::memory_order_relaxed);
+                        }
+                    }
+                } else {
+                    uint64_t cbNs = 0ull;
+                    double presMs = -1.0;
+                    if (presentTsHeap && presentTsFreq > 0ull) {
+                        NSData *tsData = [(id<MTL4CounterHeap>)presentTsHeap
+                            resolveCounterRange:NSMakeRange(0, 3)];
+                        if (tsData && tsData.length >= 3u * sizeof(MTL4TimestampHeapEntry)) {
+                            const auto *entries =
+                                reinterpret_cast<const MTL4TimestampHeapEntry *>(tsData.bytes);
+                            const uint64_t t0 = entries[0].timestamp;
+                            const uint64_t t1 = entries[1].timestamp;
+                            const uint64_t t2 = entries[2].timestamp;
+                            const double ticksToNs = 1.0e9 / static_cast<double>(presentTsFreq);
+                            if (t1 != 0ull && t2 > t1) {
+                                const double pMs = static_cast<double>(t2 - t1) * ticksToNs * 1e-6;
+                                if (pMs > 0.01 && pMs < 200.0) {
+                                    presMs = pMs;
+                                }
+                            }
+                            if (presentTsHasStart && t0 != 0ull && t2 > t0) {
+                                const double totCbNs = static_cast<double>(t2 - t0) * ticksToNs;
+                                if (totCbNs > 1.0e4 && totCbNs < 5.0e8) {
+                                    cbNs = static_cast<uint64_t>(totCbNs);
+                                }
+                            }
+                        }
+                    }
+                    const uint64_t prevAccumNs =
+                        state->frameGpuAccumNs.exchange(0ull, std::memory_order_relaxed);
+                    if (cbNs > 0ull || prevAccumNs > 0ull) {
+                        const double totalMs = static_cast<double>(prevAccumNs + cbNs) * 1e-6;
+                        if (totalMs > 0.01 && totalMs < 200.0) {
+                            const double prev = state->lastFrameGpuMs.load(std::memory_order_relaxed);
+                            const double next = (prev > 0.01) ? (prev * 0.75 + totalMs * 0.25) : totalMs;
+                            state->lastFrameGpuMs.store(next, std::memory_order_relaxed);
+                        }
+                    }
+                    if (presMs > 0.01) {
+                        const double prevP = state->lastPresentPassMs.load(std::memory_order_relaxed);
+                        const double nextP = (prevP > 0.01) ? (prevP * 0.75 + presMs * 0.25) : presMs;
+                        state->lastPresentPassMs.store(nextP, std::memory_order_relaxed);
+                        state->lastPresentConfigKey.store(presentConfigKey, std::memory_order_relaxed);
+                    }
+                    state->lastGpuTimingUpdateNs.store(NowSteadyNs(), std::memory_order_relaxed);
+                }
+            }
+            if (presentTsBusy) {
+                presentTsBusy->store(false, std::memory_order_release);
+            }
             if (m4Tick > 0ull) {
                 uint64_t prev = state->m4CompletedTick.load(std::memory_order_relaxed);
                 while (m4Tick > prev &&
@@ -1510,6 +1579,8 @@ static void AttachMetal4CommitFeedback(
                 std::lock_guard<std::mutex> hlk(state->handlersMutex);
                 state->handlersCv.notify_all();
             }
+        } else if (presentTsBusy) {
+            presentTsBusy->store(false, std::memory_order_release);
         }
     }];
 }
@@ -1804,6 +1875,10 @@ bool InitMetal4RuntimeLocked(DeviceContext *ctx) {
 
             ctx->m4Slots.clear();
             ctx->m4Slots.reserve(static_cast<size_t>(kMetal4SlotCount));
+            ctx->m4TimestampFreq = 0ull;
+            if ([ctx->device respondsToSelector:@selector(queryTimestampFrequency)]) {
+                ctx->m4TimestampFreq = static_cast<uint64_t>([ctx->device queryTimestampFrequency]);
+            }
             bool slotsOk = true;
             for (int i = 0; i < kMetal4SlotCount; ++i) {
                 id<MTL4CommandAllocator> alloc = [ctx->device newCommandAllocator];
@@ -1959,10 +2034,14 @@ void ShutdownMetal4RuntimeLocked(DeviceContext *ctx) {
             if (slot.allocator != nil) {
                 [(id<MTL4CommandAllocator>)slot.allocator reset];
             }
+            slot.tsHeap = nil;
+            slot.tsBusy.reset();
+            slot.tsStartStamped = false;
         }
     }
 #endif
     ctx->m4Slots.clear();
+    ctx->m4TimestampFreq = 0ull;
     ctx->m4SlotCursor = 0;
     ctx->activeM4Slot = -1;
     ctx->activeCmd4 = nil;
@@ -2168,9 +2247,27 @@ static bool AcquireMetal4SlotLocked(DeviceContext *ctx, int *outSlot, id *outCb4
         id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)slot.cmdbuf;
         if (!alloc || !cb) return false;
         slot.inUse = true;
+        slot.tsStartStamped = false;
         ctx->m4SlotCursor = (chosen + 1) % slotCount;
         [alloc reset];
         [cb beginCommandBufferWithAllocator:alloc];
+        if (ctx->m4TimestampFreq > 0ull) {
+            if (!slot.tsHeap) {
+                MTL4CounterHeapDescriptor *hdesc = [[MTL4CounterHeapDescriptor alloc] init];
+                hdesc.type = MTL4CounterHeapTypeTimestamp;
+                hdesc.count = 3u;
+                NSError *herr = nil;
+                slot.tsHeap = [ctx->device newCounterHeapWithDescriptor:hdesc error:&herr];
+                if (slot.tsHeap && !slot.tsBusy) {
+                    slot.tsBusy = std::make_shared<std::atomic<bool>>(false);
+                }
+            }
+            if (slot.tsHeap && slot.tsBusy && !slot.tsBusy->load(std::memory_order_acquire)) {
+                [(id<MTL4CounterHeap>)slot.tsHeap invalidateCounterRange:NSMakeRange(0, 3)];
+                [cb writeTimestampIntoHeap:(id<MTL4CounterHeap>)slot.tsHeap atIndex:0];
+                slot.tsStartStamped = true;
+            }
+        }
         if (outSlot) *outSlot = chosen;
         if (outCb4) *outCb4 = cb;
         return true;
@@ -2194,7 +2291,13 @@ static rbx_metal_status_t CommitActiveOrSlotM4Locked(
     uint64_t *outM4Tick,
     uint64_t waitBeforeCommitTick = 0ull,
     int preloadSlotIdx = -1,
-    id preloadCb4Raw = nil) {
+    id preloadCb4Raw = nil,
+    bool isPresent = false,
+    id presentTsHeap = nil,
+    bool presentTsHasStart = false,
+    uint64_t presentTsFreq = 0ull,
+    std::shared_ptr<std::atomic<bool>> presentTsBusy = {},
+    uint64_t presentConfigKey = 0ull) {
     if (outM4Tick) *outM4Tick = 0ull;
 #if RBX_HAS_METAL4_SDK
     if (!ctx || !ctx->queue4 || !cb4Raw || slotIdx < 0 || static_cast<size_t>(slotIdx) >= ctx->m4Slots.size()) {
@@ -2218,8 +2321,12 @@ static rbx_metal_status_t CommitActiveOrSlotM4Locked(
         MTL4CommitOptions *opts = [[MTL4CommitOptions alloc] init];
         bool semOwned = acquiredFrameSem;
         acquiredFrameSem = false;
+        if (presentTsHeap && presentTsBusy) {
+            presentTsBusy->store(true, std::memory_order_release);
+        }
         AttachMetal4CommitFeedback(
-            opts, ctx->asyncState, frameSem, semOwned, m4Tick, cmdSeq, signalVal, preloadTag, origin);
+            opts, ctx->asyncState, frameSem, semOwned, m4Tick, cmdSeq, signalVal, preloadTag, origin,
+            isPresent, presentTsHeap, presentTsHasStart, presentTsFreq, presentTsBusy, presentConfigKey);
 
         id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)ctx->queue4;
         if (waitBeforeCommitTick > 0ull && ctx->timelineEvent4) {
@@ -2294,6 +2401,8 @@ static rbx_metal_status_t CommitActiveOrSlotM4Locked(
     (void)preloadTag; (void)drawable; (void)targetPresentNs;
     (void)frameSem; (void)acquiredFrameSem; (void)origin; (void)waitBeforeCommitTick;
     (void)preloadSlotIdx; (void)preloadCb4Raw;
+    (void)isPresent; (void)presentTsHeap; (void)presentTsHasStart;
+    (void)presentTsFreq; (void)presentTsBusy; (void)presentConfigKey;
 #endif
     return RBX_METAL_ERR_UNSUPPORTED;
 }
@@ -3496,6 +3605,17 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
     [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
         if (state) {
             NoteCommandBufferErrorLockedOrAsync(state, completed, "cmdBuffer");
+            if (completed.status == MTLCommandBufferStatusCompleted) {
+                const CFTimeInterval s = completed.GPUStartTime;
+                const CFTimeInterval e = completed.GPUEndTime;
+                if (e > s && s > 0.0) {
+                    const double dt = e - s;
+                    if (dt > 1e-5 && dt < 0.5) {
+                        state->frameGpuAccumNs.fetch_add(static_cast<uint64_t>(dt * 1.0e9),
+                                                         std::memory_order_relaxed);
+                    }
+                }
+            }
             AdvanceCompletedSeq(state, cmdSeq);
             AdvanceCompletedSync(state, signalVal);
             if (state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
@@ -4066,12 +4186,37 @@ rbx_metal_status_t CommitMetal4PresentLocked(
         ctx->m4PendingPassTexKeys.clear();
         ctx->m4PendingPassTexOverflow = false;
 
+        id presentTsHeap = nil;
+        std::shared_ptr<std::atomic<bool>> presentTsBusy;
+        bool presentTsHasStart = false;
+        uint64_t presentTsFreq = 0ull;
+        const uint64_t presentCfgKey =
+            (static_cast<uint64_t>(dw & 0xFFFFu)) |
+            (static_cast<uint64_t>(dh & 0xFFFFu) << 16) |
+            (static_cast<uint64_t>(ctx->presentUpscalerMode & 0x3u) << 32) |
+            (static_cast<uint64_t>((ctx->metalFxScaler != nil && ctx->metalFxOutTex != nil) ? 1u : 0u) << 34) |
+            (1ull << 35);
+
         if (pso && srcTex && uniforms && uniformsSize > 0ull) {
             uint64_t uAddr = 0ull;
             if (!CopyInlineToArgRingLocked(ctx, uniforms, uniformsSize, &uAddr)) {
                 DiscardMetal4SlotLocked(ctx, slotIdx);
                 ctx->m4ActiveDirtyStages = 0u;
                 return RBX_METAL_ERR_OOM;
+            }
+            if (slotIdx >= 0 && static_cast<size_t>(slotIdx) < ctx->m4Slots.size() &&
+                ctx->m4TimestampFreq > 0ull) {
+                auto &slot = ctx->m4Slots[static_cast<size_t>(slotIdx)];
+                if (slot.tsHeap && slot.tsBusy && !slot.tsBusy->load(std::memory_order_acquire)) {
+                    if (!slot.tsStartStamped) {
+                        [(id<MTL4CounterHeap>)slot.tsHeap invalidateCounterRange:NSMakeRange(0, 3)];
+                    }
+                    [cb4 writeTimestampIntoHeap:(id<MTL4CounterHeap>)slot.tsHeap atIndex:1];
+                    presentTsHeap = slot.tsHeap;
+                    presentTsBusy = slot.tsBusy;
+                    presentTsHasStart = slot.tsStartStamped;
+                    presentTsFreq = ctx->m4TimestampFreq;
+                }
             }
             MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
             rp.colorAttachments[0].texture = drawable.texture;
@@ -4096,6 +4241,9 @@ rbx_metal_status_t CommitMetal4PresentLocked(
             }
             [enc4 drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
             [enc4 endEncoding];
+            if (presentTsHeap) {
+                [cb4 writeTimestampIntoHeap:(id<MTL4CounterHeap>)presentTsHeap atIndex:2];
+            }
             ctx->m4ActiveDirtyStages |= kM4StageFragment;
         }
 
@@ -4105,7 +4253,10 @@ rbx_metal_status_t CommitMetal4PresentLocked(
         rbx_metal_status_t st = CommitActiveOrSlotM4Locked(
             ctx, slotIdx, cb4, cmdSeq, signalVal, 0ull,
             pso ? drawable : nil,
-            targetPresentNs, frameSem, acquiredInFlightSem, "m4Present", &m4Tick, waitBeforeTick);
+            targetPresentNs, frameSem, acquiredInFlightSem, "m4Present", &m4Tick, waitBeforeTick,
+            -1, nil,
+            /*isPresent=*/(pso != nil),
+            presentTsHeap, presentTsHasStart, presentTsFreq, presentTsBusy, presentCfgKey);
         if (st == RBX_METAL_OK) {
             rbx_metal::StampQueriesOnCommitLocked(ctx, cmdSeq, m4Tick);
             if (waitBeforeTick > 0ull) {

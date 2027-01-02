@@ -943,8 +943,15 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   uint32_t _vtFiW;
   uint32_t _vtFiH;
 
-  // Self-calibrated DVFS clock-scale estimator fed by the final present CB.
+  // Self-calibrated DVFS clock-scale estimator fed by the final present CB,
+  // plus a phase-locked 120-frame reference ring mirroring _gpuSamples.
   RBGpuDvfsEstimator *_gpuDvfsEstimator;
+  double _dvfsRefSamples[LIBRETRO_GPU_SAMPLES];
+  NSUInteger _dvfsRefCount;
+  NSUInteger _dvfsRefNext;
+  uint64_t _dvfsRefGeneration;
+  uint64_t _dvfsRefConfigKey;
+  BOOL _dvfsRefHasConfig;
 }
 
 - (nullable instancetype)initWithLayer:(CAMetalLayer *)layer {
@@ -2596,7 +2603,7 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
                             [owner recordGPUTimeMs:totalGpuMs generation:generation];
                           }
                           if (ok && canSampleDvfsRef && finalCbGpuMs > 0.0) {
-                            [owner recordDvfsReferenceMs:finalCbGpuMs configKey:dvfsConfigKey];
+                            [owner recordDvfsReferenceMs:finalCbGpuMs configKey:dvfsConfigKey generation:generation];
                           }
                           [owner completeSlangActivation:slangCompletion
                                          encodingFailure:slangEncodingFailure
@@ -4441,14 +4448,40 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(LibretroMetal4Runtime *
   return MedianOf(samples, count);
 }
 
-- (void)recordDvfsReferenceMs:(double)milliseconds configKey:(uint64_t)configKey {
+- (void)recordDvfsReferenceMs:(double)milliseconds configKey:(uint64_t)configKey generation:(uint64_t)generation {
+  if (!(milliseconds > 0.0) || !isfinite(milliseconds)) return;
   [_gpuDvfsEstimator recordReferencePassMs:milliseconds configKey:configKey];
+  os_unfair_lock_lock(&_lock);
+  if (generation == _gpuGeneration) {
+    if (!_dvfsRefHasConfig || _dvfsRefGeneration != generation || _dvfsRefConfigKey != configKey) {
+      _dvfsRefCount = 0;
+      _dvfsRefNext = 0;
+      _dvfsRefGeneration = generation;
+      _dvfsRefConfigKey = configKey;
+      _dvfsRefHasConfig = YES;
+    }
+    _dvfsRefSamples[_dvfsRefNext] = milliseconds;
+    _dvfsRefNext = (_dvfsRefNext + 1) % LIBRETRO_GPU_SAMPLES;
+    if (_dvfsRefCount < LIBRETRO_GPU_SAMPLES) _dvfsRefCount++;
+  }
+  os_unfair_lock_unlock(&_lock);
 }
 
 - (double)gpuEffectiveMaxClockMilliseconds {
-  const double rawGpuMs = self.gpuMilliseconds;
+  double rawSamples[LIBRETRO_GPU_SAMPLES];
+  double refSamples[LIBRETRO_GPU_SAMPLES];
+  os_unfair_lock_lock(&_lock);
+  const NSUInteger rawCount = _gpuSampleCount;
+  memcpy(rawSamples, _gpuSamples, rawCount * sizeof(double));
+  const NSUInteger refCount = (_dvfsRefHasConfig && _dvfsRefGeneration == _gpuGeneration) ? _dvfsRefCount : 0u;
+  if (refCount > 0u) {
+    memcpy(refSamples, _dvfsRefSamples, refCount * sizeof(double));
+  }
+  os_unfair_lock_unlock(&_lock);
+  const double rawGpuMs = MedianOf(rawSamples, rawCount);
   if (!(rawGpuMs > 0.0) || !isfinite(rawGpuMs)) return -1.0;
-  return [_gpuDvfsEstimator effectiveGpuMsForRawGpuMs:rawGpuMs];
+  const double refGpuMs = (refCount > 0u) ? MedianOf(refSamples, refCount) : -1.0;
+  return [_gpuDvfsEstimator effectiveGpuMsForRawGpuMs:rawGpuMs referenceMs:refGpuMs];
 }
 
 - (double)measureLastFrameGPUTime:(NSUInteger)iterations {

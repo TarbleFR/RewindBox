@@ -494,6 +494,7 @@ void MetalPresenter::Present(id<MTLTexture> gliden64Tex, uint32_t srcW, uint32_t
     if (runtime_->SharedEvent()) {
         [cb encodeSignalEvent:runtime_->SharedEvent() value:presSig];
     }
+    runtime_->AttachPresentCompletedHandler(cb);
     [cb commit];
 
     if (mainDrawable) {

@@ -659,6 +659,14 @@ public:
     double LastGpuMs() const {
         return presentState_ ? presentState_->lastGpuMs.load(std::memory_order_relaxed) : 0.0;
     }
+    double LastPresentRefGpuMs() const {
+        if (!presentState_) return 0.0;
+        const double composeMs = presentState_->lastComposeGpuMs.load(std::memory_order_relaxed);
+        if (composeMs > 0.01 && composeMs < 200.0) {
+            return composeMs;
+        }
+        return presentState_->lastGpuMs.load(std::memory_order_relaxed);
+    }
     double Last3DGpuMs() const {
         return state3D_ ? state3D_->lastGpuMs.load(std::memory_order_relaxed) : 0.0;
     }
@@ -1697,6 +1705,7 @@ public:
                                 const uint64_t ns = uint64_t(dt * 1e9);
                                 const uint64_t totalNs =
                                     ps->frameGpuNs[bucket].fetch_add(ns, std::memory_order_relaxed) + ns;
+                                ps->lastComposeGpuMs.store(0.0, std::memory_order_relaxed);
                                 ps->lastGpuMs.store(double(totalNs) * 1e-6, std::memory_order_relaxed);
                             }
                         }
@@ -2122,6 +2131,7 @@ private:
         std::atomic<uint64_t> frameGpuNs[16]{};
         std::atomic<bool> faulted{false};
         std::atomic<double> lastGpuMs{0.0};
+        std::atomic<double> lastComposeGpuMs{0.0};
         std::atomic<uint64_t> q4SumNs{0};
         std::atomic<uint64_t> q4Count{0};
         std::atomic<uint64_t> q4MaxNs{0};
@@ -2145,6 +2155,7 @@ private:
                         reinterpret_cast<const MTL4TimestampHeapEntry*>(data.bytes);
                     const double ticksToNs = 1e9 / double(freq);
                     bool anyValid = false;
+                    uint64_t composeNs = 0;
                     for (uint32_t i = 0; i < tsSnap.count; ++i) {
                         const auto& sp = tsSnap.spans[i];
                         if (sp.startIdx < tsSnap.tsUsed && sp.endIdx < tsSnap.tsUsed &&
@@ -2152,11 +2163,21 @@ private:
                             const uint64_t t0 = entries[sp.startIdx].timestamp;
                             const uint64_t t1 = entries[sp.endIdx].timestamp;
                             if (t0 != 0 && t1 > t0) {
-                                ps->stageNs[sp.stage].fetch_add(
-                                    uint64_t(double(t1 - t0) * ticksToNs),
-                                    std::memory_order_relaxed);
+                                const uint64_t spanNs = uint64_t(double(t1 - t0) * ticksToNs);
+                                ps->stageNs[sp.stage].fetch_add(spanNs, std::memory_order_relaxed);
+                                if (sp.stage == uint8_t(GpuPresPassStage::Compose)) {
+                                    composeNs += spanNs;
+                                }
                                 anyValid = true;
                             }
+                        }
+                    }
+                    if (composeNs > 0) {
+                        const double curMs = double(composeNs) * 1e-6;
+                        if (curMs > 0.01 && curMs < 200.0) {
+                            const double prev = ps->lastComposeGpuMs.load(std::memory_order_relaxed);
+                            const double next = (prev > 0.01) ? (prev * 0.75 + curMs * 0.25) : curMs;
+                            ps->lastComposeGpuMs.store(next, std::memory_order_relaxed);
                         }
                     }
                     if (anyValid) {

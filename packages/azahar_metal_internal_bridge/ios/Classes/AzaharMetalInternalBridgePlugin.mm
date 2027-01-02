@@ -26,6 +26,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <mach/mach.h>
@@ -1479,6 +1480,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     AzaharMetalSkinOverlay* _skinOverlay;
     RBAzaharMetalOverlayView* _overlayView;
     RBPerformanceHudView* _perfOverlay;
+    RBGpuDvfsEstimator* _gpuDvfsEstimator;
     RBTranslationSessionHandle* _translationSession;
     UILabel* _toastLabel;
     NSTimer* _hudTimer;
@@ -1713,6 +1715,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     _perfOverlay.accessibilityIdentifier = @"azahar-metal-perf-overlay";
     _perfOverlay.hidden = !self.showHud;
     [self.view addSubview:_perfOverlay];
+    _gpuDvfsEstimator = [[RBGpuDvfsEstimator alloc] init];
 
     _toastLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _toastLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
@@ -1824,6 +1827,9 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
     _overlayView.hudActive = visible;
     if (visible) {
         [self refreshHud];
+    } else {
+        [_perfOverlay reset];
+        [_gpuDvfsEstimator reset];
     }
     if (persist) {
         [self persistDisplaySettings];
@@ -2330,6 +2336,7 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
 
     NeoAzaharMetalStats st{};
     st.size = sizeof(NeoAzaharMetalStats);
+    st.present_gpu_ms = -1.0;
     if (!_api->get_stats(&st)) return;
 
     if (wantOverlay) {
@@ -2337,7 +2344,30 @@ static RBPerformanceHudSnapshot* AzaharMetalMakeHudSnapshot(const NeoAzaharMetal
             (_proMotionLink != nil && !_proMotionLink.paused && _observedDisplayHz > 1.0)
                 ? _observedDisplayHz
                 : 60.0;
-        [_perfOverlay updateWithSnapshot:AzaharMetalMakeHudSnapshot(&st, refreshHz)];
+        RBPerformanceHudSnapshot* hudSnap = AzaharMetalMakeHudSnapshot(&st, refreshHz);
+        if (std::isfinite(st.present_gpu_ms) && st.present_gpu_ms > 0.0 &&
+            hudSnap.gpuMs > 0.0 && (st.native_fps >= 5.0 || st.system_fps >= 5.0)) {
+            const CGFloat scale =
+                self.view.window.windowScene.screen.scale > 0.0
+                    ? self.view.window.windowScene.screen.scale
+                    : (self.view.contentScaleFactor > 0.0 ? self.view.contentScaleFactor : 1.0);
+            const uint32_t outW = (uint32_t)llround(self.view.bounds.size.width * scale);
+            const uint32_t outH = (uint32_t)llround(self.view.bounds.size.height * scale);
+            const uint64_t cfgKey =
+                ((uint64_t)(outW & 0xFFFFu)) |
+                ((uint64_t)(outH & 0xFFFFu) << 16) |
+                ((uint64_t)(st.resolution_scale & 0xFu) << 32) |
+                ((uint64_t)(self.layoutMode & 0xFu) << 36) |
+                ((uint64_t)((st.flags & NEO_N3DS_STAT_METALFX_SPATIAL_ACTIVE) ? 1u : 0u) << 40) |
+                ((uint64_t)((st.flags & NEO_N3DS_STAT_FI_ACTIVE) ? 1u : 0u) << 41) |
+                ((uint64_t)((st.flags & NEO_N3DS_STAT_METAL4_ACTIVE) ? 1u : 0u) << 42) |
+                ((uint64_t)(self.swapScreens ? 1u : 0u) << 43);
+            [_gpuDvfsEstimator recordReferencePassMs:st.present_gpu_ms configKey:cfgKey];
+            hudSnap.gpuEffectiveMaxClockMs =
+                [_gpuDvfsEstimator effectiveGpuMsForRawGpuMs:hudSnap.gpuMs
+                                                 referenceMs:st.present_gpu_ms];
+        }
+        [_perfOverlay updateWithSnapshot:hudSnap];
     }
     if (wantTelemetry && fns.emitEvent && st.guest_frames > 0) {
         NSString* cpuMode = (st.flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE) ? @"dynarmic"

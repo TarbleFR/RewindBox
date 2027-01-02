@@ -248,8 +248,11 @@ inline constexpr uint32_t kM4StageAll                      = kM4StageVertex | kM
 struct Metal4CommandSlot {
     id allocator = nil;   // id<MTL4CommandAllocator>
     id cmdbuf = nil;      // id<MTL4CommandBuffer>
+    id tsHeap = nil;      // id<MTL4CounterHeap> (3 timestamps: cb_start, pres_start, pres_end)
+    std::shared_ptr<std::atomic<bool>> tsBusy;
     uint64_t retireTick = 0ull;
     bool inUse = false;
+    bool tsStartStamped = false;
 };
 
 struct Metal4WorkerCompilerSlot {
@@ -856,6 +859,11 @@ struct AsyncDeviceState {
     std::atomic<uint64_t> lastMemoryWarningTrimNs{0};
     std::atomic<uint32_t> activeCompiles{0};
     std::atomic<uint64_t> lastCompileEndNs{0};
+    std::atomic<uint64_t> frameGpuAccumNs{0};
+    std::atomic<double> lastFrameGpuMs{-1.0};
+    std::atomic<double> lastPresentPassMs{-1.0};
+    std::atomic<uint64_t> lastPresentConfigKey{0};
+    std::atomic<uint64_t> lastGpuTimingUpdateNs{0};
     dispatch_semaphore_t inFlightFramesSem = nil;
     std::atomic<bool> destroyed{false};
 };
@@ -1012,6 +1020,7 @@ struct DeviceContext {
     id cachedRpDesc4 = nil;           // MTL4RenderPassDescriptor *
     id attachedLayerResidency4 = nil; // id<MTLResidencySet> from CAMetalLayer attached to queue4
     std::vector<Metal4CommandSlot> m4Slots;
+    uint64_t m4TimestampFreq = 0ull;
     int m4SlotCursor = 0;
     bool m4FellBackToMetal3 = false;
     int activeM4Slot = -1;
@@ -2256,6 +2265,9 @@ id<MTLRenderPipelineState> GetOrCreateBlitPipelineExLocked(
 id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt);
 void ReleaseMetalFxStateLocked(DeviceContext *ctx);
 uint32_t QueryHostDisplayMaxHz(CAMetalLayer *layer);
+uint64_t NowSteadyNs() noexcept;
+void RegisterActiveAsyncState(const std::shared_ptr<AsyncDeviceState> &state);
+void UnregisterActiveAsyncState(const std::shared_ptr<AsyncDeviceState> &state);
 
 } // namespace rbx_metal
 

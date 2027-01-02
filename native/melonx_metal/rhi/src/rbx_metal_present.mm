@@ -354,6 +354,28 @@ static void AttachPresentCompletedHandler(
         }
         if (state) {
             rbx_metal::NoteCommandBufferErrorLockedOrAsync(state, completed, "present");
+            if (completed.status == MTLCommandBufferStatusCompleted) {
+                const CFTimeInterval s = completed.GPUStartTime;
+                const CFTimeInterval e = completed.GPUEndTime;
+                if (e > s && s > 0.0) {
+                    const double dt = e - s;
+                    if (dt > 1e-5 && dt < 0.5) {
+                        const uint64_t prevAccumNs =
+                            state->frameGpuAccumNs.exchange(0ull, std::memory_order_relaxed);
+                        const double totalMs =
+                            dt * 1000.0 + static_cast<double>(prevAccumNs) * 1e-6;
+                        if (totalMs > 0.01 && totalMs < 200.0) {
+                            const double prev = state->lastFrameGpuMs.load(std::memory_order_relaxed);
+                            const double next = (prev > 0.01) ? (prev * 0.75 + totalMs * 0.25) : totalMs;
+                            state->lastFrameGpuMs.store(next, std::memory_order_relaxed);
+                        }
+                        // Metal 3 merges 3D + Present into one CB without per-pass timestamp.
+                        state->lastPresentPassMs.store(-1.0, std::memory_order_relaxed);
+                        state->lastGpuTimingUpdateNs.store(rbx_metal::NowSteadyNs(),
+                                                           std::memory_order_relaxed);
+                    }
+                }
+            }
             rbx_metal::AdvanceCompletedSeq(state, cmdSeq);
             rbx_metal::AdvanceCompletedSync(state, signalVal);
             if (state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {

@@ -778,11 +778,15 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
           }
         }
       }
-      if (refSource != 0u) {
+      if (refSource != 0u && nativeFps >= 5.0) {
         if (!self.gpuDvfsEstimator) self.gpuDvfsEstimator = [[RBGpuDvfsEstimator alloc] init];
-        const CGSize viewSz = self.viewController.view ? self.viewController.view.bounds.size : CGSizeZero;
-        const uint64_t vw = (uint64_t)llround(fmax(0.0, (double)viewSz.width));
-        const uint64_t vh = (uint64_t)llround(fmax(0.0, (double)viewSz.height));
+        UIView *hostView = self.viewController.view;
+        const CGSize viewSz = hostView ? hostView.bounds.size : CGSizeZero;
+        CGFloat dispScale = hostView.window.windowScene.screen.scale;
+        if (!(dispScale > 0.0)) dispScale = hostView ? hostView.contentScaleFactor : 1.0;
+        if (!(dispScale > 0.0)) dispScale = 1.0;
+        const uint64_t vw = (uint64_t)llround(fmax(0.0, (double)(viewSz.width * dispScale)));
+        const uint64_t vh = (uint64_t)llround(fmax(0.0, (double)(viewSz.height * dispScale)));
         const uint64_t scaleX100 = (uint64_t)llround(fmax(0.0, scale) * 100.0);
         const uint64_t modeBits =
             (refSource & 0x7u) |
@@ -792,7 +796,7 @@ static BOOL S2ArmJsonBool(NSDictionary<NSString *, id> *dict, NSString *key, BOO
         cfgKey = cfgKey * 1315423911ull ^ scaleX100;
         cfgKey = cfgKey * 1315423911ull ^ (vw << 16) ^ vh;
         [self.gpuDvfsEstimator recordReferencePassMs:refPassMs configKey:cfgKey];
-        snap.gpuEffectiveMaxClockMs = [self.gpuDvfsEstimator effectiveGpuMsForRawGpuMs:snap.gpuMs];
+        snap.gpuEffectiveMaxClockMs = [self.gpuDvfsEstimator effectiveGpuMsForRawGpuMs:snap.gpuMs referenceMs:refPassMs];
       }
     }
     snap.frameMs = S2ArmJsonDouble(stats, @"frame_ms", -1.0);

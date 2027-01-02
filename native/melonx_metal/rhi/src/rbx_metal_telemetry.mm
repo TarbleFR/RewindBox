@@ -7,7 +7,62 @@
 #include <cstdio>
 #include <cstring>
 
+namespace rbx_metal {
+namespace {
+std::mutex g_liveGpuTimingMutex;
+std::weak_ptr<AsyncDeviceState> g_liveGpuTimingState;
+} // namespace
+
+uint64_t NowSteadyNs() noexcept {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+void RegisterActiveAsyncState(const std::shared_ptr<AsyncDeviceState> &state) {
+    std::lock_guard<std::mutex> lk(g_liveGpuTimingMutex);
+    g_liveGpuTimingState = state;
+}
+
+void UnregisterActiveAsyncState(const std::shared_ptr<AsyncDeviceState> &state) {
+    std::lock_guard<std::mutex> lk(g_liveGpuTimingMutex);
+    if (auto cur = g_liveGpuTimingState.lock(); cur && cur == state) {
+        g_liveGpuTimingState.reset();
+    }
+}
+} // namespace rbx_metal
+
 extern "C" {
+
+__attribute__((visibility("default"), used))
+int32_t neostation_melonx_live_gpu_timing(
+    double *out_gpu_ms,
+    double *out_present_gpu_ms,
+    uint64_t *out_config_key) {
+    if (out_gpu_ms) *out_gpu_ms = -1.0;
+    if (out_present_gpu_ms) *out_present_gpu_ms = -1.0;
+    if (out_config_key) *out_config_key = 0ull;
+    std::shared_ptr<rbx_metal::AsyncDeviceState> st;
+    {
+        std::lock_guard<std::mutex> lk(rbx_metal::g_liveGpuTimingMutex);
+        st = rbx_metal::g_liveGpuTimingState.lock();
+    }
+    if (!st || st->destroyed.load(std::memory_order_acquire)) {
+        return 0;
+    }
+    const uint64_t updatedNs = st->lastGpuTimingUpdateNs.load(std::memory_order_relaxed);
+    if (updatedNs == 0ull) {
+        return 0;
+    }
+    const uint64_t nowNs = rbx_metal::NowSteadyNs();
+    if (nowNs >= updatedNs && (nowNs - updatedNs) > 2500000000ull) {
+        return 0;
+    }
+    if (out_gpu_ms) *out_gpu_ms = st->lastFrameGpuMs.load(std::memory_order_relaxed);
+    if (out_present_gpu_ms) *out_present_gpu_ms = st->lastPresentPassMs.load(std::memory_order_relaxed);
+    if (out_config_key) *out_config_key = st->lastPresentConfigKey.load(std::memory_order_relaxed);
+    return 1;
+}
 
 rbx_metal_status_t rbx_metal_get_memory_stats(
     rbx_metal_device_t device,

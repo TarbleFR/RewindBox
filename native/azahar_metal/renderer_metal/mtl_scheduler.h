@@ -269,6 +269,8 @@ private:
     struct CmdSlot4 {
         id allocator{nil};
         id cmdbuf{nil};
+        id ts_heap{nil};
+        std::shared_ptr<std::atomic<bool>> ts_busy;
         u64 tick{0};
     };
     int AcquireSlot4();
@@ -287,8 +289,10 @@ private:
     }
     double ComputePacedPresentTime(double pace_period_s) noexcept;
     void CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable,
-                     double pace_period_s = 0.0);
+                     double pace_period_s = 0.0, bool measure_present_ts = false);
     void DiscardActiveSlot4();
+
+    u64 ts_freq4{0};
 
     id<MTLCommandBuffer> active_cmdbuf{nil};
     id<MTLCommandBuffer> last_present_cmdbuf{nil};

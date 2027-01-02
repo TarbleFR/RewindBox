@@ -2615,6 +2615,7 @@ rbx_metal_status_t rbx_metal_device_create(
             std::lock_guard<std::mutex> lock(g_devicesMutex);
             id = g_nextDeviceId++;
             ctxSp->asyncState->selfDeviceId.store(id, std::memory_order_release);
+            rbx_metal::RegisterActiveAsyncState(ctxSp->asyncState);
             rbx_metal::DeviceContext *rawPtr = ctxSp.get();
             g_devices.push_back(DeviceSlot{id, std::move(ctxSp)});
             if (g_devices.size() == 1u) {
@@ -2676,6 +2677,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
     }
     rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) return;
+    rbx_metal::UnregisterActiveAsyncState(ctx->asyncState);
 
     id<MTLDevice> mtlDevForLog = nil;
     uint64_t allocBefore = 0ull;

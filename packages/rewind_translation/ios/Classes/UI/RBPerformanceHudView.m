@@ -871,4 +871,30 @@ static double RBDvfsMedian3(double a, double b, double c) {
     return (isfinite(effective) && effective > 0.0) ? effective : -1.0;
 }
 
+- (double)effectiveGpuMsForRawGpuMs:(double)rawGpuMs referenceMs:(double)currentReferenceMs {
+    if (!isfinite(rawGpuMs) || rawGpuMs <= 0.0) {
+        return -1.0;
+    }
+    if (!isfinite(currentReferenceMs) ||
+        currentReferenceMs < RBDvfsMinValidRefMs ||
+        currentReferenceMs > RBDvfsMaxValidRefMs) {
+        return [self effectiveGpuMsForRawGpuMs:rawGpuMs];
+    }
+    os_unfair_lock_lock(&_lock);
+    const BOOL ready = (_sampleCount >= RBDvfsWarmupSamples && _referenceFloorMs > 0.0);
+    const double floorMs = ready ? _referenceFloorMs : 0.0;
+    os_unfair_lock_unlock(&_lock);
+    if (!ready || !(floorMs > 0.0)) {
+        return -1.0;
+    }
+    double scale = currentReferenceMs / floorMs;
+    if (!isfinite(scale) || scale < RBDvfsMinScale) {
+        scale = RBDvfsMinScale;
+    } else if (scale > RBDvfsMaxScale) {
+        scale = RBDvfsMaxScale;
+    }
+    const double effective = rawGpuMs / scale;
+    return (isfinite(effective) && effective > 0.0) ? effective : -1.0;
+}
+
 @end

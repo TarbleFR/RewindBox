@@ -1173,6 +1173,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     DesmumeMetalSkinOverlay* _skinOverlay;
     RBDesmumeMetalOverlayView* _overlayView;
     RBPerformanceHudView* _perfOverlay;
+    RBGpuDvfsEstimator* _gpuDvfsEstimator;
     UILabel* _toastLabel;
     NSTimer* _hudTimer;
     CADisplayLink* _proMotionLink;
@@ -1529,6 +1530,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     _perfOverlay.localeIdentifier = self.localeTag;
     _perfOverlay.hidden = !self.showHud;
     [self.view addSubview:_perfOverlay];
+    _gpuDvfsEstimator = [[RBGpuDvfsEstimator alloc] init];
 
     _toastLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _toastLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
@@ -2063,6 +2065,7 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
 
     NeoDesmumeMetalStats st{};
     st.structSize = sizeof(st);
+    st.presentGpuMs = -1.0;
     _api->get_stats(&st);
 
     if (wantOverlay) {
@@ -2071,6 +2074,23 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
             (_proMotionLink != nil && !_proMotionLink.paused && _observedDisplayHz > 1.0)
                 ? _observedDisplayHz
                 : 60.0;
+        const BOOL hasPresentProbe =
+            (st.structSize >= offsetof(NeoDesmumeMetalStats, presentGpuMs) + sizeof(st.presentGpuMs)) &&
+            std::isfinite(st.presentGpuMs) && st.presentGpuMs > 0.0;
+        if (hasPresentProbe && hudSnap.gpuMs > 0.0 && st.nativeFps >= 5.0) {
+            const uint64_t cfgKey =
+                ((uint64_t)(st.outputWidth & 0xFFFFu)) |
+                ((uint64_t)(st.outputHeight & 0xFFFFu) << 16) |
+                ((uint64_t)(self.graphicsConfig.postFilter & 0xFu) << 32) |
+                ((uint64_t)(self.graphicsConfig.layoutMode & 0xFu) << 36) |
+                ((uint64_t)(st.metalfxSpatialActive ? 1u : 0u) << 40) |
+                ((uint64_t)(st.fiActive ? 1u : 0u) << 41) |
+                ((uint64_t)(st.metal4Active ? 1u : 0u) << 42) |
+                ((uint64_t)(st.rendererMode & 0x3u) << 43);
+            [_gpuDvfsEstimator recordReferencePassMs:st.presentGpuMs configKey:cfgKey];
+            hudSnap.gpuEffectiveMaxClockMs =
+                [_gpuDvfsEstimator effectiveGpuMsForRawGpuMs:hudSnap.gpuMs referenceMs:st.presentGpuMs];
+        }
         [_perfOverlay updateWithSnapshot:hudSnap];
     }
     if (wantTelemetry && st.totalFrames > 0) {
@@ -2126,6 +2146,10 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
     self.showHud = !self.showHud;
     _perfOverlay.hidden = !self.showHud;
     _overlayView.hudActive = self.showHud;
+    if (!self.showHud) {
+        [_perfOverlay reset];
+        [_gpuDvfsEstimator reset];
+    }
     [self emitSettingsChanged];
 }
 
@@ -2932,6 +2956,10 @@ static RBPerformanceHudSnapshot* DesmumeMetalMakeHudSnapshot(const NeoDesmumeMet
         s.showHud = !s.showHud;
         s->_perfOverlay.hidden = !s.showHud;
         s->_overlayView.hudActive = s.showHud;
+        if (!s.showHud) {
+            [s->_perfOverlay reset];
+            [s->_gpuDvfsEstimator reset];
+        }
         [s emitSettingsChanged];
         [s reloadMenuData];
     }]];

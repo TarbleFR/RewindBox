@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1457,8 +1458,14 @@ static void ApiFreeRGBA(uint8_t* ptr) {
 
 static void ApiGetStats(NeoMupenMetalStats* outStats) {
     if (!outStats) return;
-    std::memset(outStats, 0, sizeof(*outStats));
-    outStats->struct_size = sizeof(*outStats);
+    const uint32_t baseSize = static_cast<uint32_t>(
+        offsetof(NeoMupenMetalStats, fi_status) + sizeof(outStats->fi_status));
+    const uint32_t callerSize = outStats->struct_size;
+    const uint32_t writtenSize = (callerSize >= baseSize)
+        ? std::min<uint32_t>(callerSize, static_cast<uint32_t>(sizeof(*outStats)))
+        : baseSize;
+    std::memset(outStats, 0, writtenSize);
+    outStats->struct_size = writtenSize;
     auto* st = MupenMetal::gEngine;
     if (!st) return;
 
@@ -1500,6 +1507,12 @@ static void ApiGetStats(NeoMupenMetalStats* outStats) {
     snprintf(outStats->rom_internal_name, sizeof(outStats->rom_internal_name), "%s", st->romInternalName);
     snprintf(outStats->rom_crc, sizeof(outStats->rom_crc), "%s", st->romCrc);
     snprintf(outStats->fi_status, sizeof(outStats->fi_status), "%s", st->fiStatus);
+    if (writtenSize >= offsetof(NeoMupenMetalStats, present_gpu_ms) + sizeof(outStats->present_gpu_ms)) {
+        const double gMs = st->runtime ? st->runtime->LastGpuMs() : -1.0;
+        const double pMs = st->runtime ? st->runtime->LastPresentGpuMs() : -1.0;
+        outStats->gpu_ms = (gMs > 0.01 && gMs < 200.0) ? gMs : -1.0;
+        outStats->present_gpu_ms = (pMs > 0.01 && pMs < 200.0) ? pMs : -1.0;
+    }
 }
 
 static void ApiNotifyMemoryPressure(int level) {

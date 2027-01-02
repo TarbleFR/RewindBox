@@ -39,6 +39,7 @@ struct PerfSnapshot {
     double frame_p99_ms{0.0};
     double cpu_ms{0.0};
     double gpu_ms{0.0};
+    double present_gpu_ms{0.0};
     double ram_mb{0.0};
     int thermal_state{0};
     u32 resolution_scale{1};
@@ -103,6 +104,7 @@ private:
         double avg_gpu_ms{0.0};
         double avg_gpu_3ds_ms{0.0};
         double avg_fi_gpu_ms{0.0};
+        double avg_present_gpu_ms{0.0};
         double avg_async_nd_ms{0.0};
         u64 d_async_nd_cnt{0};
         double avg_passes{0.0};
@@ -235,6 +237,8 @@ private:
     u64 prev_pso_fallback{0};
     u64 prev_gpu_time_ns{0};
     u64 prev_gpu_3ds_time_ns{0};
+    u64 prev_gpu_present_ns{0};
+    u64 prev_gpu_present_samples{0};
     u64 prev_async_nd_ns{0};
     u64 prev_async_nd_count{0};
     u64 prev_gpu_cmdbufs{0};

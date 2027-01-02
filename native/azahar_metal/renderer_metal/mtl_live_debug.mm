@@ -136,6 +136,7 @@ void LiveDebugLogger::WriterLoop() {
                             snapshot.frame_p99_ms = w.p99;
                             snapshot.cpu_ms = w.avg_cpu_ms;
                             snapshot.gpu_ms = w.avg_gpu_ms;
+                            snapshot.present_gpu_ms = w.avg_present_gpu_ms;
                             snapshot.ram_mb = ram_mb;
                             snapshot.thermal_state = thermal;
                             snapshot.resolution_scale = resolution_scale;
@@ -569,6 +570,8 @@ void LiveDebugLogger::ResetWindow(LiveMetrics& metrics, Core::System& system) {
     metrics.pica_logic_op_mask.store(0, std::memory_order_relaxed);
     prev_gpu_time_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
     prev_gpu_3ds_time_ns = metrics.gpu_3ds_time_ns.load(std::memory_order_relaxed);
+    prev_gpu_present_ns = metrics.gpu_present_time_ns.load(std::memory_order_relaxed);
+    prev_gpu_present_samples = metrics.gpu_present_samples.load(std::memory_order_relaxed);
     prev_async_nd_ns = metrics.async_nd_ns.load(std::memory_order_relaxed);
     prev_async_nd_count = metrics.async_nd_count.load(std::memory_order_relaxed);
     prev_gpu_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
@@ -673,6 +676,8 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
         metrics.pica_logic_op_mask.exchange(0, std::memory_order_relaxed);
     const u64 cur_gpu_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
     const u64 cur_gpu_3ds_ns = metrics.gpu_3ds_time_ns.load(std::memory_order_relaxed);
+    const u64 cur_gpu_pres_ns = metrics.gpu_present_time_ns.load(std::memory_order_relaxed);
+    const u64 cur_gpu_pres_samples = metrics.gpu_present_samples.load(std::memory_order_relaxed);
     const u64 cur_async_nd_ns = metrics.async_nd_ns.load(std::memory_order_relaxed);
     const u64 cur_async_nd_cnt = metrics.async_nd_count.load(std::memory_order_relaxed);
     const u64 cur_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
@@ -691,6 +696,8 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     const u64 d_wait_ns = cur_wait_ns - prev_sync_wait_ns;
     const u64 d_gpu_ns = cur_gpu_ns - prev_gpu_time_ns;
     const u64 d_gpu_3ds_ns = cur_gpu_3ds_ns - prev_gpu_3ds_time_ns;
+    const u64 d_gpu_pres_ns = cur_gpu_pres_ns - prev_gpu_present_ns;
+    const u64 d_gpu_pres_samples = cur_gpu_pres_samples - prev_gpu_present_samples;
     const u64 d_async_nd_ns = cur_async_nd_ns - prev_async_nd_ns;
     const u64 d_async_nd_cnt = cur_async_nd_cnt - prev_async_nd_count;
     const u64 d_pso_hits = cur_pso_hits - prev_pso_hits;
@@ -745,6 +752,15 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
                        : 0.0;
     item.window.avg_fi_gpu_ms =
         std::max(0.0, item.window.avg_gpu_ms - item.window.avg_gpu_3ds_ms);
+    const bool fi_now = metrics.fi_active.load(std::memory_order_relaxed);
+    if (fi_now && item.window.avg_fi_gpu_ms > 0.01) {
+        item.window.avg_present_gpu_ms = item.window.avg_fi_gpu_ms;
+    } else if (d_gpu_pres_samples > 0) {
+        item.window.avg_present_gpu_ms =
+            static_cast<double>(d_gpu_pres_ns) / 1.0e6 / static_cast<double>(d_gpu_pres_samples);
+    } else {
+        item.window.avg_present_gpu_ms = 0.0;
+    }
     item.window.avg_async_nd_ms =
         (d_async_nd_cnt > 0)
             ? (static_cast<double>(d_async_nd_ns) / 1.0e6 / static_cast<double>(d_async_nd_cnt))
@@ -865,6 +881,8 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     prev_pso_fallback = cur_pso_fallback;
     prev_gpu_time_ns = cur_gpu_ns;
     prev_gpu_3ds_time_ns = cur_gpu_3ds_ns;
+    prev_gpu_present_ns = cur_gpu_pres_ns;
+    prev_gpu_present_samples = cur_gpu_pres_samples;
     prev_async_nd_ns = cur_async_nd_ns;
     prev_async_nd_count = cur_async_nd_cnt;
     prev_gpu_cmdbufs = cur_cmdbufs;

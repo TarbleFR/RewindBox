@@ -125,9 +125,24 @@ Scheduler::Scheduler(const Instance& instance_)
                         slots4[i].allocator = [dev newCommandAllocator];
                         slots4[i].cmdbuf = [dev newCommandBuffer];
                     }
+                    if ([dev respondsToSelector:@selector(queryTimestampFrequency)]) {
+                        ts_freq4 = static_cast<u64>([dev queryTimestampFrequency]);
+                    }
+                    MTL4CounterHeapDescriptor* ts_hdesc = nil;
+                    if (ts_freq4 > 0) {
+                        ts_hdesc = [[MTL4CounterHeapDescriptor alloc] init];
+                        ts_hdesc.type = MTL4CounterHeapTypeTimestamp;
+                        ts_hdesc.count = 2;
+                    }
                     for (u32 i = 0; i < kPresentSlotCount4; ++i) {
                         present_slots4[i].allocator = [dev newCommandAllocator];
                         present_slots4[i].cmdbuf = [dev newCommandBuffer];
+                        if (ts_hdesc) {
+                            NSError* herr = nil;
+                            present_slots4[i].ts_heap =
+                                [dev newCounterHeapWithDescriptor:ts_hdesc error:&herr];
+                            present_slots4[i].ts_busy = std::make_shared<std::atomic<bool>>(false);
+                        }
                     }
                     for (u32 i = 0; i < kPrePassSlotCount4; ++i) {
                         prepass_slots4[i].allocator = [dev newCommandAllocator];
@@ -196,6 +211,8 @@ Scheduler::~Scheduler() {
         for (auto& s : present_slots4) {
             s.cmdbuf = nil;
             s.allocator = nil;
+            s.ts_heap = nil;
+            s.ts_busy.reset();
         }
         for (auto& s : prepass_slots4) {
             s.cmdbuf = nil;
@@ -423,7 +440,7 @@ double Scheduler::ComputePacedPresentTime(double pace_period_s) noexcept {
 }
 
 void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable,
-                            double pace_period_s) {
+                            double pace_period_s, bool measure_present_ts) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         if (slot_idx < 0) return;
@@ -472,10 +489,20 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
         } else {
             [(id<MTL4CommandBuffer>)cb endCommandBuffer];
             instance.CommitResidencyIfNeeded();
+            id ts_heap = nil;
+            std::shared_ptr<std::atomic<bool>> ts_busy;
+            if (measure_present_ts && ts_freq4 > 0 && present_slots4[slot_idx].ts_heap &&
+                present_slots4[slot_idx].ts_busy) {
+                ts_heap = present_slots4[slot_idx].ts_heap;
+                ts_busy = present_slots4[slot_idx].ts_busy;
+                ts_busy->store(true, std::memory_order_release);
+            }
             // Exclude drawable-waited commits from RecordGpuInterval so [q4 waitForDrawable:]
-            // VSync pacing never poisons reported GPU busy time.
+            // VSync pacing never poisons reported GPU busy time; pure Present pass duration is
+            // resolved via MTL4CounterHeap timestamps when stamped around encode_present.
             MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(
-                master_semaphore->MakeCommitOptions4(tick, drawable == nil));
+                master_semaphore->MakeCommitOptions4(tick, drawable == nil, false, ts_heap,
+                                                     ts_heap ? ts_freq4 : 0u, ts_busy));
             if (drawable) {
                 [q4 waitForDrawable:drawable];
             }
@@ -502,6 +529,7 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
     (void)tick;
     (void)drawable;
     (void)pace_period_s;
+    (void)measure_present_ts;
 #endif
 }
 
@@ -923,15 +951,33 @@ void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
             const int p_idx = AcquirePresentSlot4();
             if (p_idx < 0) return;
             id p_cb = present_slots4[p_idx].cmdbuf;
+            bool stamped_ts = false;
 #if RB_HAS_METAL4_SDK
             if (@available(iOS 26.0, *)) {
                 ((id<MTL4CommandBuffer>)p_cb).label = @"AzaharMetal.PresentCmdBuf4";
+                id heap = present_slots4[p_idx].ts_heap;
+                const auto& busy = present_slots4[p_idx].ts_busy;
+                if (heap && ts_freq4 > 0 && busy && !busy->load(std::memory_order_acquire)) {
+                    [(id<MTL4CounterHeap>)heap invalidateCounterRange:NSMakeRange(0, 2)];
+                    [(id<MTL4CommandBuffer>)p_cb writeTimestampIntoHeap:(id<MTL4CounterHeap>)heap
+                                                                atIndex:0];
+                    stamped_ts = true;
+                }
             }
 #endif
             if (encode_present) {
                 encode_present(p_cb);
             }
-            CommitSlot4(p_idx, 0, drawable, pace_period_s);
+#if RB_HAS_METAL4_SDK
+            if (stamped_ts) {
+                if (@available(iOS 26.0, *)) {
+                    [(id<MTL4CommandBuffer>)p_cb
+                        writeTimestampIntoHeap:(id<MTL4CounterHeap>)present_slots4[p_idx].ts_heap
+                                       atIndex:1];
+                }
+            }
+#endif
+            CommitSlot4(p_idx, 0, drawable, pace_period_s, stamped_ts);
         }
         return;
     }
@@ -979,6 +1025,12 @@ void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
             const CFTimeInterval end = completed.GPUEndTime;
             if (end > start && start > 0.0) {
                 inst->Metrics().RecordGpuInterval(start, end);
+                const double dt_ns = (end - start) * 1.0e9;
+                if (dt_ns > 1.0e4 && dt_ns < 2.0e8) {
+                    inst->Metrics().gpu_present_time_ns.fetch_add(static_cast<u64>(dt_ns),
+                                                                  std::memory_order_relaxed);
+                    inst->Metrics().gpu_present_samples.fetch_add(1u, std::memory_order_relaxed);
+                }
             }
             drain->Release();
         }];

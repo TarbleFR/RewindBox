@@ -181,10 +181,13 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
       refPassMs = presentCommitMs;
       refSource = 2u;
     }
-    if (refSource != 0u) {
+    if (refSource != 0u && fps >= 5.0) {
       const CGSize viewSz = self.superview ? self.superview.bounds.size : CGSizeZero;
-      const uint64_t vw = (uint64_t)std::llround(std::max(0.0, (double)viewSz.width));
-      const uint64_t vh = (uint64_t)std::llround(std::max(0.0, (double)viewSz.height));
+      CGFloat dispScale = self.window.windowScene.screen.scale;
+      if (!(dispScale > 0.0)) dispScale = self.contentScaleFactor;
+      if (!(dispScale > 0.0)) dispScale = 1.0;
+      const uint64_t vw = (uint64_t)std::llround(std::max(0.0, (double)(viewSz.width * dispScale)));
+      const uint64_t vh = (uint64_t)std::llround(std::max(0.0, (double)(viewSz.height * dispScale)));
       const uint64_t rw = validSize ? (uint64_t)std::llround(width) : 0u;
       const uint64_t rh = validSize ? (uint64_t)std::llround(height) : 0u;
       const uint64_t modeBits =
@@ -196,7 +199,7 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
       cfgKey = cfgKey * 1315423911ull ^ (rw << 16) ^ rh;
       cfgKey = cfgKey * 1315423911ull ^ (vw << 16) ^ vh;
       [_gpuDvfsEstimator recordReferencePassMs:refPassMs configKey:cfgKey];
-      hud.gpuEffectiveMaxClockMs = [_gpuDvfsEstimator effectiveGpuMsForRawGpuMs:gpuMs];
+      hud.gpuEffectiveMaxClockMs = [_gpuDvfsEstimator effectiveGpuMsForRawGpuMs:gpuMs referenceMs:refPassMs];
     }
   }
   if (average > 0) {

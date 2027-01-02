@@ -184,6 +184,7 @@ typedef struct NeoDesmumeMetalStats {
     char rendererTag[24];
     char fiStatus[64];
     char gpuDeviceName[64];
+    double presentGpuMs;           // Constant-work Compose/Present GPU pass (ms) for DVFS @max; <=0 if unavailable
 } NeoDesmumeMetalStats;
 
 // 3D & 2D texture remastering filter mode (ABI numeric values preserved; 0/1 redirect to Anime4K HD)

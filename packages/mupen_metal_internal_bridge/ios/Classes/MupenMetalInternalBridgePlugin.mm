@@ -766,6 +766,7 @@ static void MupenMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) {
     UIView* _renderPlaceholder;
     RBMupenMetalOverlayView* _overlay;
     RBPerformanceHudView* _perfOverlay;
+    RBGpuDvfsEstimator* _gpuDvfsEstimator;
     UILabel* _toastLabel;
     NSTimer* _hudTimer;
     CADisplayLink* _proMotionLink;
@@ -853,6 +854,7 @@ static void MupenMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) {
     _perfOverlay.localeIdentifier = self.localeTag;
     _perfOverlay.hidden = !self.showHud;
     [self.view addSubview:_perfOverlay];
+    _gpuDvfsEstimator = [[RBGpuDvfsEstimator alloc] init];
 
     _toastLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _toastLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
@@ -1212,6 +1214,10 @@ static void MupenMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) {
     self.showHud = !self.showHud;
     _perfOverlay.hidden = !self.showHud;
     _overlay.hudActive = self.showHud;
+    if (!self.showHud) {
+        [_perfOverlay reset];
+        [_gpuDvfsEstimator reset];
+    }
     if (self.onSettingsChanged) {
         self.onSettingsChanged(@{@"event": @"settingsChanged", @"showHud": @(self.showHud)});
     }
@@ -1226,7 +1232,15 @@ static void MupenMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) {
 
     NeoMupenMetalStats st{};
     st.struct_size = sizeof(st);
+    st.gpu_ms = -1.0;
+    st.present_gpu_ms = -1.0;
     _api->get_stats(&st);
+
+    const BOOL hasGpuTiming =
+        (st.struct_size >= offsetof(NeoMupenMetalStats, present_gpu_ms) + sizeof(st.present_gpu_ms));
+    const double rawGpuMs = (hasGpuTiming && std::isfinite(st.gpu_ms) && st.gpu_ms > 0.0) ? st.gpu_ms : -1.0;
+    const double refPresentMs =
+        (hasGpuTiming && std::isfinite(st.present_gpu_ms) && st.present_gpu_ms > 0.0) ? st.present_gpu_ms : -1.0;
 
     const double targetFps = st.is_pal ? 50.0 : 60.0;
     const double speedPct = (targetFps > 1.0 && st.native_fps > 0.0)
@@ -1234,7 +1248,7 @@ static void MupenMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) {
                                 : 0.0;
 
     if (wantTelemetry) {
-        NSDictionary* payload = @{
+        NSMutableDictionary* payload = [@{
             @"rom_name": st.rom_internal_name[0] ? @(st.rom_internal_name) : @"",
             @"rom_crc": st.rom_crc[0] ? @(st.rom_crc) : @"",
             @"native_fps": @(round(st.native_fps * 100.0) / 100.0),
@@ -1257,7 +1271,10 @@ static void MupenMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) {
             @"jit_active": @(st.jit_active != 0),
             @"cpu_mode": st.cpu_mode_name[0] ? @(st.cpu_mode_name) : @"",
             @"rsp_mode": st.rsp_mode_name[0] ? @(st.rsp_mode_name) : @"",
-        };
+        } mutableCopy];
+        if (rawGpuMs > 0.0) {
+            payload[@"gpu_ms"] = @(round(rawGpuMs * 1000.0) / 1000.0);
+        }
         NSData* d = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingSortedKeys error:nil];
         if (d) {
             NSString* js = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
@@ -1284,6 +1301,20 @@ static void MupenMetalSetGameOrientationMask(UIInterfaceOrientationMask mask) {
     snap.cpuModeText = st.jit_active ? @"JIT"
                                      : (self.graphicsConfig.cpu_mode == NEO_N64_CPU_PURE_INTERP ? @"INT" : @"CINT");
     snap.graphicsApiText = st.metal4_active ? @"M4" : @"M3";
+    snap.gpuMs = rawGpuMs;
+    if (rawGpuMs > 0.0 && refPresentMs > 0.0 && st.native_fps >= 5.0) {
+        const uint64_t cfgKey =
+            ((uint64_t)(st.output_width & 0xFFFFu)) |
+            ((uint64_t)(st.output_height & 0xFFFFu) << 16) |
+            ((uint64_t)(self.graphicsConfig.post_filter & 0xFu) << 32) |
+            ((uint64_t)(self.graphicsConfig.aspect_mode & 0xFu) << 36) |
+            ((uint64_t)(st.metalfx_spatial_active ? 1u : 0u) << 40) |
+            ((uint64_t)(st.fi_active ? 1u : 0u) << 41) |
+            ((uint64_t)(st.metal4_active ? 1u : 0u) << 42);
+        [_gpuDvfsEstimator recordReferencePassMs:refPresentMs configKey:cfgKey];
+        snap.gpuEffectiveMaxClockMs =
+            [_gpuDvfsEstimator effectiveGpuMsForRawGpuMs:rawGpuMs referenceMs:refPresentMs];
+    }
     snap.frameMs = st.frame_time_ms > 0.0 ? st.frame_time_ms : -1.0;
     snap.p99Ms = st.frame_time_p95_ms > 0.0 ? st.frame_time_p95_ms : -1.0;
     snap.ramMb = st.memory_footprint_mb > 0 ? (double)st.memory_footprint_mb : [RBPerformanceHudView processFootprintMB];

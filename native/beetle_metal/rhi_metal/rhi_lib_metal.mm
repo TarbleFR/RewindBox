@@ -38,6 +38,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -5417,6 +5418,30 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
             m.frametime_p99_ms = float(sorted[std::min(sorted.size() - 1, sorted.size() * 99 / 100)]);
         }
 
+        const double asyncPresGpuAvgMs = (gMtl.winAsyncPresGpuSamples > 0u)
+            ? (gMtl.winAsyncPresGpuMsSum / double(gMtl.winAsyncPresGpuSamples)) : 0.0;
+        const BeetleMetal::GpuPassWindowSnapshot gp = gMtl.rt.TakeGpuPassWindow();
+        const double invGp = (gp.sampleCount > 0u) ? (1.0 / double(gp.sampleCount)) : 0.0;
+        {
+            double presRefMs = 0.0;
+            if (gp.timestampAvailable && gp.sampleCount > 0u) {
+                const double presStageMs = gp.stageMs[(size_t)BeetleMetal::GpuPassStage::Present] * invGp;
+                const double fiStageMs = gp.stageMs[(size_t)BeetleMetal::GpuPassStage::FrameInterp] * invGp;
+                if (m.fi_active && fiStageMs > 0.01) {
+                    presRefMs = fiStageMs;
+                } else if (presStageMs > 0.01) {
+                    presRefMs = presStageMs;
+                }
+            }
+            if (presRefMs <= 0.01 && gp.sampleCount > 0u && gp.presentCbGpuMs > 0.0) {
+                presRefMs = gp.presentCbGpuMs * invGp;
+            }
+            if (presRefMs <= 0.01 && asyncPresGpuAvgMs > 0.01) {
+                presRefMs = asyncPresGpuAvgMs;
+            }
+            m.present_gpu_ms = (presRefMs > 0.01 && presRefMs < 200.0) ? float(presRefMs) : -1.0f;
+        }
+
         if (gMtl.logFile) {
             char isoBuf[40];
             FormatUtcIsoNow(isoBuf, sizeof(isoBuf));
@@ -5496,8 +5521,6 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
             const double emuRemMs    = std::max(0.0, cpuAvgMs - finTotAvgMs - lrAvgMs - interpAvgMs - cdAvgMs);
             const double asyncNdAvgMs = (gMtl.winAsyncNdCount > 0u)
                 ? (gMtl.winAsyncNdMs / double(gMtl.winAsyncNdCount)) : 0.0;
-            const double asyncPresGpuAvgMs = (gMtl.winAsyncPresGpuSamples > 0u)
-                ? (gMtl.winAsyncPresGpuMsSum / double(gMtl.winAsyncPresGpuSamples)) : 0.0;
             std::fprintf(gMtl.logFile,
                 "%s [session=%s] [rb-phases] frames=%u cpu_avg=%.2f lightrec=%.2f interp=%.2f fb=%u "
                 "cd=%.2f(%u) rhi=%.2f texcls=%.2f enc=%.2f wait=%.2f "
@@ -5524,8 +5547,6 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
                 presEncMs, commitAvgMs, finOthAvgMs, emuRemMs,
                 gMtl.winAsyncNdCount, asyncNdAvgMs, gMtl.winAsyncNdMaxMs, asyncPresGpuAvgMs);
 
-            const BeetleMetal::GpuPassWindowSnapshot gp = gMtl.rt.TakeGpuPassWindow();
-            const double invGp = (gp.sampleCount > 0u) ? (1.0 / double(gp.sampleCount)) : 0.0;
             auto texFilterName = [](uint32_t v) -> const char* {
                 switch (v) {
                     case NEO_PS1_TEXFILTER_NEAREST:  return "nearest";
@@ -5594,8 +5615,6 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
                 gp.drawableWaitGapMs * invGp,
                 gp.spanWallMs * invGp);
             std::fflush(gMtl.logFile);
-        } else {
-            gMtl.rt.ResetGpuPassWindow();
         }
 
         gMtl.winStartMs = (uint64_t)now;
@@ -7686,7 +7705,14 @@ void rhi_metal_host_reset_metrics_window(void) {
 void rhi_metal_host_get_metrics(NeoBeetleMetalMetrics* out_metrics) {
     if (!out_metrics) return;
     std::lock_guard<std::mutex> lock(gMtl.metricsMutex);
-    *out_metrics = gMtl.latestMetrics;
+    const uint32_t baseSize = static_cast<uint32_t>(
+        offsetof(NeoBeetleMetalMetrics, gpu_name) + sizeof(out_metrics->gpu_name));
+    const uint32_t callerSize = out_metrics->struct_size;
+    const uint32_t copySize = (callerSize >= baseSize)
+        ? std::min<uint32_t>(callerSize, static_cast<uint32_t>(sizeof(NeoBeetleMetalMetrics)))
+        : baseSize;
+    std::memcpy(out_metrics, &gMtl.latestMetrics, copySize);
+    out_metrics->struct_size = copySize;
 }
 
 int rhi_metal_host_capture_screenshot(uint8_t** out_rgba, uint32_t* out_w, uint32_t* out_h) {

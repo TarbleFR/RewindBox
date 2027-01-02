@@ -50,6 +50,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <mach/mach.h>
@@ -1064,6 +1065,7 @@ static inline NSString* BMLoc(NSString* _Nullable localeTag, NSString* fr, NSStr
     RBTranslationSessionHandle* _translationSession;
     UIButton* _menuButton;
     RBPerformanceHudView* _perfOverlay;
+    RBGpuDvfsEstimator* _gpuDvfsEstimator;
     UILabel* _toastLabel;
     NSTimer* _hudTimer;
     CADisplayLink* _proMotionLink;
@@ -1275,6 +1277,7 @@ static inline NSString* BMLoc(NSString* _Nullable localeTag, NSString* fr, NSStr
     _perfOverlay.accessibilityIdentifier = @"beetle-metal-perf-overlay";
     _perfOverlay.hidden = (self.graphicsConfig.show_hud == 0);
     [self.view addSubview:_perfOverlay];
+    _gpuDvfsEstimator = [[RBGpuDvfsEstimator alloc] init];
 
     // Always-visible 44x44 RewindBox standard floating menu button (top-most in z-order!)
     _menuButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -1790,6 +1793,7 @@ static const int kBeetleMetalStateSlots = 5;
         [self refreshHud];
     } else {
         [_perfOverlay reset];
+        [_gpuDvfsEstimator reset];
     }
     if (self.api && self.instance) {
         self.api->update_graphics_config(self.instance, &cfg);
@@ -2236,6 +2240,8 @@ static const int kBeetleMetalStateSlots = 5;
     if (!wantOverlay && !wantTelemetry) return;
 
     NeoBeetleMetalMetrics m{};
+    m.struct_size = sizeof(m);
+    m.present_gpu_ms = -1.0f;
     self.api->get_metrics(self.instance, &m);
     const uint32_t reqScale = self.graphicsConfig.resolution_scale_x100;
     const uint32_t minPsxH = (m.is_interlaced != 0) ? 400u : 200u;
@@ -2385,6 +2391,24 @@ static const int kBeetleMetalStateSlots = 5;
     snap.cpuModeText = m.jit_active ? @"JIT" : @"INT";
     snap.graphicsApiText = (m.renderer_mode != 0) ? @"SW" : (isM4 ? @"M4" : @"M3");
     snap.gpuMs = (std::isfinite(m.gpu_ms) && m.gpu_ms > 0.0f) ? (double)m.gpu_ms : -1.0;
+    const BOOL hasPresentProbe =
+        (m.struct_size >= offsetof(NeoBeetleMetalMetrics, present_gpu_ms) + sizeof(m.present_gpu_ms)) &&
+        std::isfinite(m.present_gpu_ms) && m.present_gpu_ms > 0.0f;
+    if (hasPresentProbe && snap.gpuMs > 0.0 && (snap.fps >= 5.0 || m.presented_fps >= 5.0f)) {
+        const uint64_t cfgKey =
+            ((uint64_t)(m.output_width & 0xFFFFu)) |
+            ((uint64_t)(m.output_height & 0xFFFFu) << 16) |
+            ((uint64_t)(self.graphicsConfig.post_filter & 0xFu) << 32) |
+            ((uint64_t)(self.graphicsConfig.smaa_preset & 0xFu) << 36) |
+            ((uint64_t)(m.metalfx_spatial_active ? 1u : 0u) << 40) |
+            ((uint64_t)(fiWindowActive ? 1u : 0u) << 41) |
+            ((uint64_t)(m.hdr_active ? 1u : 0u) << 42) |
+            ((uint64_t)(isM4 ? 1u : 0u) << 43) |
+            ((uint64_t)(m.renderer_mode & 0x3u) << 44);
+        [_gpuDvfsEstimator recordReferencePassMs:(double)m.present_gpu_ms configKey:cfgKey];
+        snap.gpuEffectiveMaxClockMs =
+            [_gpuDvfsEstimator effectiveGpuMsForRawGpuMs:snap.gpuMs referenceMs:(double)m.present_gpu_ms];
+    }
     snap.frameMs = (std::isfinite(m.cpu_ms) && m.cpu_ms > 0.0f) ? (double)m.cpu_ms : -1.0;
     snap.p99Ms = (std::isfinite(m.frametime_p99_ms) && m.frametime_p99_ms > 0.0f) ? (double)m.frametime_p99_ms : -1.0;
     snap.ramMb = m.resident_memory_mb;

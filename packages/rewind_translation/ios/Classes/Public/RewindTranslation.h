@@ -299,6 +299,12 @@ FOUNDATION_EXPORT void RBLiveTelemetryC_EndSession(uint64_t generation);
 /// when uncalibrated or when `rawGpuMs` is invalid (never invents a value).
 - (double)effectiveGpuMsForRawGpuMs:(double)rawGpuMs;
 
+/// Phase-locked variant: uses the calibrated `referenceFloorMs` with an explicit
+/// `currentReferenceMs` measured over the same averaging/median window as `rawGpuMs`
+/// (`dvfsScale = clamp(currentReferenceMs / referenceFloorMs, 1.0, 10.0)`), avoiding
+/// transition lag when `rawGpuMs` is a rolling window average or median.
+- (double)effectiveGpuMsForRawGpuMs:(double)rawGpuMs referenceMs:(double)currentReferenceMs;
+
 @end
 
 // =============================================================================

@@ -246,6 +246,8 @@ typedef struct NeoMupenMetalStats {
     char     rom_internal_name[32];
     char     rom_crc[24];
     char     fi_status[64];
+    double   gpu_ms;                 // Measured Metal GPU time per frame (3D + Present, ms); <=0 if unavailable
+    double   present_gpu_ms;         // Constant-work Present/Spatial/FI GPU pass (ms) for DVFS @max; <=0 if unavailable
 } NeoMupenMetalStats;
 
 // Main engine dispatch table exported via NeoMupenMetal_GetAPI(NEO_MUPEN_METAL_ABI_VERSION)

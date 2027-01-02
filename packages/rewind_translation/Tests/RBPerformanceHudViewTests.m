@@ -382,6 +382,14 @@ static UILabel *RBTestFindLabelWithIdentifier(UIView *root, NSString *identifier
     XCTAssertEqualWithAccuracy(est.referenceFloorMs, 0.50, 1e-6);
     XCTAssertEqualWithAccuracy(est.dvfsScale, 1.0, 1e-6);
 
+    // Phase-locked reference variant computes exact matched-window scale without EMA lag.
+    [est recordReferencePassMs:0.25 configKey:cfgB];
+    [est recordReferencePassMs:0.25 configKey:cfgB];
+    [est recordReferencePassMs:0.25 configKey:cfgB];
+    XCTAssertEqualWithAccuracy([est effectiveGpuMsForRawGpuMs:12.0 referenceMs:1.50], 2.0, 1e-3);
+    XCTAssertEqualWithAccuracy([est effectiveGpuMsForRawGpuMs:12.0 referenceMs:0.25], 12.0, 1e-3);
+    XCTAssertEqualWithAccuracy([est effectiveGpuMsForRawGpuMs:12.0 referenceMs:5.00], 1.2, 1e-3); // clamped 10x
+
     // Explicit reset clears calibration cleanly.
     [est reset];
     XCTAssertFalse(est.isCalibrated);

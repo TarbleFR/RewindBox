@@ -336,6 +336,7 @@ uint64_t MetalContextImpl::allocRingBytes(size_t bytes, size_t alignment, void**
                 [m_cmdBuf encodeSignalEvent:m_runtime->SharedEvent() value:sig];
             }
             m_ringWaitValues[m_ringSlot] = sig;
+            if (m_runtime) m_runtime->Attach3DCompletedHandler(m_cmdBuf);
             [m_cmdBuf commit];
             m_cmdBuf = nil;
         }
@@ -528,6 +529,7 @@ id<MTLTexture> MetalContextImpl::finishFrameAndGetDefaultTexture(uint64_t* outSy
         }
         m_ringWaitValues[m_ringSlot] = sig;
         if (outSyncValue) *outSyncValue = sig;
+        if (m_runtime) m_runtime->Attach3DCompletedHandler(m_cmdBuf);
         [m_cmdBuf commit];
         m_cmdBuf = nil;
     } else if (outSyncValue) {
@@ -548,6 +550,7 @@ id<MTLTexture> MetalContextImpl::finishFrameAndGetDefaultTexture(uint64_t* outSy
 void MetalContextImpl::flushPendingWorkBlocking() {
     endRenderEncoder();
     if (m_cmdBuf) {
+        if (m_runtime) m_runtime->Attach3DCompletedHandler(m_cmdBuf);
         [m_cmdBuf commit];
         [m_cmdBuf waitUntilCompleted];
         m_cmdBuf = nil;
@@ -1342,6 +1345,7 @@ bool MetalContextImpl::readTextureRegionSync(uint32_t handle, s32 x, s32 y, u32 
    destinationBytesPerRow:rowBytes
  destinationBytesPerImage:totalBytes];
     [blit endEncoding];
+    if (m_runtime) m_runtime->Attach3DCompletedHandler(m_cmdBuf);
     [m_cmdBuf commit];
     [m_cmdBuf waitUntilCompleted];
     m_cmdBuf = nil;

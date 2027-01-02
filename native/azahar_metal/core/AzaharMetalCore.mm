@@ -2771,6 +2771,10 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
                              sizeof(out->interpolated_fps)) {
             out->interpolated_fps = 0.0;
         }
+        if (out->size >= offsetof(NeoAzaharMetalStats, present_gpu_ms) +
+                             sizeof(out->present_gpu_ms)) {
+            out->present_gpu_ms = -1.0;
+        }
         return g_session.running.load(std::memory_order_acquire) ? 1 : 0;
     }
 
@@ -2830,6 +2834,11 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
     if (out->size >= offsetof(NeoAzaharMetalStats, interpolated_fps) +
                          sizeof(out->interpolated_fps)) {
         out->interpolated_fps = snap.interpolated_fps;
+    }
+    if (out->size >= offsetof(NeoAzaharMetalStats, present_gpu_ms) +
+                         sizeof(out->present_gpu_ms)) {
+        out->present_gpu_ms =
+            (snap.present_gpu_ms > 0.01 && snap.present_gpu_ms < 200.0) ? snap.present_gpu_ms : -1.0;
     }
     return 1;
 }
