@@ -2863,11 +2863,6 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                     ctx->m4CiOpq.fetch_add(1u, std::memory_order_relaxed);
                 } else {
                     ctx->m4CiRaw.fetch_add(1u, std::memory_order_relaxed);
-                    if ((preRawStages & kM4StageDispatch) != 0u) {
-                        ctx->m4CiRawD2B.fetch_add(1u, std::memory_order_relaxed);
-                    } else {
-                        ctx->m4CiRawB2B.fetch_add(1u, std::memory_order_relaxed);
-                    }
                 }
             } else {
                 ctx->m4CiWar.fetch_add(1u, std::memory_order_relaxed);
@@ -2996,11 +2991,6 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                 ctx->m4CiOpq.fetch_add(1u, std::memory_order_relaxed);
             } else {
                 ctx->m4CiRaw.fetch_add(1u, std::memory_order_relaxed);
-                if ((rawStages & kM4StageDispatch) != 0u) {
-                    ctx->m4CiRawD2B.fetch_add(1u, std::memory_order_relaxed);
-                } else {
-                    ctx->m4CiRawB2B.fetch_add(1u, std::memory_order_relaxed);
-                }
             }
         } else {
             ctx->m4CiWar.fetch_add(1u, std::memory_order_relaxed);
@@ -3206,15 +3196,6 @@ void PrepareM4ComputeDispatchBarrierLocked(
                 ctx->m4CiOpq.fetch_add(1u, std::memory_order_relaxed);
             } else {
                 ctx->m4CiRaw.fetch_add(1u, std::memory_order_relaxed);
-                if ((rawStages & kM4StageDispatch) != 0u) {
-                    if ((ctx->m4ComputeEncExplicitBarrierAfter & kM4StageDispatch) != 0u) {
-                        ctx->m4CiRawD2DExp.fetch_add(1u, std::memory_order_relaxed);
-                    } else {
-                        ctx->m4CiRawD2D.fetch_add(1u, std::memory_order_relaxed);
-                    }
-                } else {
-                    ctx->m4CiRawB2D.fetch_add(1u, std::memory_order_relaxed);
-                }
             }
         } else {
             ctx->m4CiWar.fetch_add(1u, std::memory_order_relaxed);
@@ -4917,11 +4898,6 @@ bool EncodeInternalComputeDispatchLocked(
                             ctx->m4CiOpq.fetch_add(1u, std::memory_order_relaxed);
                         } else {
                             ctx->m4CiRaw.fetch_add(1u, std::memory_order_relaxed);
-                            if ((rawStages & kM4StageDispatch) != 0u) {
-                                ctx->m4CiRawD2D.fetch_add(1u, std::memory_order_relaxed);
-                            } else {
-                                ctx->m4CiRawB2D.fetch_add(1u, std::memory_order_relaxed);
-                            }
                         }
                     } else {
                         ctx->m4CiWar.fetch_add(1u, std::memory_order_relaxed);
@@ -7766,6 +7742,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_buffer(
             ctx->inPassHasUntrackedStageBinds = true;
             ctx->m4RenderEncWroteBuffer = true;
             if (!ctx->inPassShadowBufHandles.empty()) {
+                ctx->m4SplitStage.fetch_add(1u, std::memory_order_relaxed);
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 return RBX_METAL_ERR_PIPELINE;
             }
@@ -8667,6 +8644,7 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
             ctx->inPassHasUntrackedStageBinds = true;
             ctx->m4RenderEncWroteBuffer = true;
             if (!ctx->inPassShadowBufHandles.empty()) {
+                ctx->m4SplitStage.fetch_add(1u, std::memory_order_relaxed);
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 sa.shaderHandle = 0u;
                 sa.usedReadRes.clear();
@@ -8875,6 +8853,9 @@ static rbx_metal::InPassShadowLookup ResolveInPassBufferForReadLocked(
             }
         }
     }
+    if (lk == rbx_metal::InPassShadowLookup::Partial && ctx) {
+        ctx->m4ShadowPartialMiss.fetch_add(1u, std::memory_order_relaxed);
+    }
     return lk;
 }
 
@@ -8952,6 +8933,7 @@ static bool PrepareBoundVertexBuffersForDrawLocked(
             auto lk = ResolveInPassBufferForReadLocked(
                 ctx, rec, drawOff, drawSpan, &sBuf, &sAddr, &sOff, nullptr);
             if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                ctx->m4SplitVb.fetch_add(1u, std::memory_order_relaxed);
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 return false;
             }
@@ -8963,6 +8945,7 @@ static bool PrepareBoundVertexBuffersForDrawLocked(
                 } else {
                     uint64_t fullSpan = rel + drawSpan;
                     if (fullSpan > rbx_metal::kInPassShadowMaxWriteBytes) {
+                        ctx->m4SplitVb.fetch_add(1u, std::memory_order_relaxed);
                         rbx_metal::EndActiveEncodersLocked(ctx);
                         return false;
                     }
@@ -8972,6 +8955,7 @@ static bool PrepareBoundVertexBuffersForDrawLocked(
                     auto mlk = ResolveInPassBufferForReadLocked(
                         ctx, rec, vb.offset, fullSpan, &mBuf, &mAddr, &mOff, nullptr);
                     if (mlk != rbx_metal::InPassShadowLookup::Covered || !mBuf) {
+                        ctx->m4SplitVb.fetch_add(1u, std::memory_order_relaxed);
                         rbx_metal::EndActiveEncodersLocked(ctx);
                         return false;
                     }
@@ -9004,6 +8988,7 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
         return true;
     }
     if (ctx->inPassHasUntrackedStageBinds) {
+        ctx->m4SplitSync.fetch_add(1u, std::memory_order_relaxed);
         rbx_metal::EndActiveEncodersLocked(ctx);
         return false;
     }
@@ -9015,6 +9000,7 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
                 auto &recSet = ctx->inPassBoundSets[stIdx][s];
                 if (!recSet.valid || recSet.argBufSlot > 30u) continue;
                 if (!recSet.directOk || recSet.bufEntriesOverflow || !recSet.srcBytes) {
+                    ctx->m4SplitSync.fetch_add(1u, std::memory_order_relaxed);
                     rbx_metal::EndActiveEncodersLocked(ctx);
                     return false;
                 }
@@ -9030,6 +9016,7 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
                     if (bit == ctx->buffers.end() || bit->second.inPassShadows.empty()) continue;
                     if (e.isWritable != 0u) {
                         if (rbx_metal::HasOverlappingInPassShadowLocked(bit->second, e.offset, e.span)) {
+                            ctx->m4SplitSync.fetch_add(1u, std::memory_order_relaxed);
                             rbx_metal::EndActiveEncodersLocked(ctx);
                             return false;
                         }
@@ -9041,11 +9028,13 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
                     auto lk = ResolveInPassBufferForReadLocked(
                         ctx, bit->second, e.offset, e.span, &sBuf, &sAddr, &sOff, nullptr);
                     if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                        ctx->m4SplitSync.fetch_add(1u, std::memory_order_relaxed);
                         rbx_metal::EndActiveEncodersLocked(ctx);
                         return false;
                     }
                     if (lk == rbx_metal::InPassShadowLookup::Covered && sBuf) {
                         if (static_cast<size_t>(e.byteOffset) + sizeof(uint64_t) > recSet.alignedBytes) {
+                            ctx->m4SplitSync.fetch_add(1u, std::memory_order_relaxed);
                             rbx_metal::EndActiveEncodersLocked(ctx);
                             return false;
                         }
@@ -9068,6 +9057,7 @@ static bool SyncInPassShadowsForDrawLocked(rbx_metal::DeviceContext *ctx) {
                     if (!rbx_metal::AllocateArgSpaceLocked(
                             ctx, recSet.alignedBytes, recSet.alignBytes, &newBuf, &newOff) ||
                         !newBuf) {
+                        ctx->m4SplitSync.fetch_add(1u, std::memory_order_relaxed);
                         rbx_metal::EndActiveEncodersLocked(ctx);
                         return false;
                     }
@@ -9686,6 +9676,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                             mtlBufAddr = bit->second.gpuAddress;
                                             effOffset = static_cast<NSUInteger>(it.offset);
                                         } else {
+                                            ctx->m4SplitStage.fetch_add(1u, std::memory_order_relaxed);
                                             rbx_metal::EndActiveEncodersLocked(ctx);
                                             if (out_render_pass_active) *out_render_pass_active = 0u;
                                             return RBX_METAL_OK;
@@ -9706,6 +9697,7 @@ static rbx_metal_status_t ApplyStageBatchLocked(
                                             mtlBufAddr = bit->second.gpuAddress;
                                             effOffset = static_cast<NSUInteger>(it.offset);
                                         } else {
+                                            ctx->m4SplitStage.fetch_add(1u, std::memory_order_relaxed);
                                             rbx_metal::EndActiveEncodersLocked(ctx);
                                             if (out_render_pass_active) *out_render_pass_active = 0u;
                                             return RBX_METAL_OK;
@@ -10215,6 +10207,7 @@ static rbx_metal_status_t ExecuteDrawIndexedLocked(
             ctx, it->second, index_offset, static_cast<uint64_t>(effIndexCount) * idxAlign,
             &sBuf, &sAddr, &sOff, &sSpanClamp);
         if (lk == rbx_metal::InPassShadowLookup::Partial) {
+            ctx->m4SplitIdx.fetch_add(1u, std::memory_order_relaxed);
             rbx_metal::EndActiveEncodersLocked(ctx);
             return RBX_METAL_ERR_PIPELINE;
         }
@@ -10460,6 +10453,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
             auto lk = ResolveInPassBufferForReadLocked(
                 ctx, it->second, indirect_offset, 16ull, &sBuf, &sAddr, &sOff, nullptr);
             if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                ctx->m4SplitIdx.fetch_add(1u, std::memory_order_relaxed);
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 return RBX_METAL_ERR_PIPELINE;
             }
@@ -10555,6 +10549,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
             auto lk = ResolveInPassBufferForReadLocked(
                 ctx, ibIt->second, index_offset, ibLen, &sBuf, &sAddr, &sOff, &sSpanClamp);
             if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                ctx->m4SplitIdx.fetch_add(1u, std::memory_order_relaxed);
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 return RBX_METAL_ERR_PIPELINE;
             }
@@ -10575,6 +10570,7 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
             auto lk = ResolveInPassBufferForReadLocked(
                 ctx, indIt->second, indirect_offset, 20ull, &sBuf, &sAddr, &sOff, nullptr);
             if (lk == rbx_metal::InPassShadowLookup::Partial) {
+                ctx->m4SplitIdx.fetch_add(1u, std::memory_order_relaxed);
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 return RBX_METAL_ERR_PIPELINE;
             }

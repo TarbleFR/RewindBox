@@ -2412,6 +2412,9 @@ rbx_metal_status_t rbx_metal_buffer_write_ex(
                     ctx, it->second, offset, size, completedSeq, completedM4Tick) ||
                 dstMayAliasTex ||
                 dstOverlapsNonAliasTex;
+            if (hadRenderEnc) {
+                ctx->m4SplitBufWrite.fetch_add(1u, std::memory_order_relaxed);
+            }
             if (!ctx->inPassShadowBufHandles.empty()) {
                 if (hadComputeEnc) {
                     if (ctx->inPassShadowTotalBytes + size > rbx_metal::kInPassShadowMaxTotalBytes) {

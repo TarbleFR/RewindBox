@@ -1114,16 +1114,18 @@ struct DeviceContext {
     std::atomic<uint64_t> m4CiExp{0};
     std::atomic<uint64_t> m4CiOpq{0};
     std::atomic<uint64_t> m4CiRaw{0};
-    std::atomic<uint64_t> m4CiRawB2D{0};
-    std::atomic<uint64_t> m4CiRawD2D{0};
-    std::atomic<uint64_t> m4CiRawD2DExp{0};
-    std::atomic<uint64_t> m4CiRawD2B{0};
-    std::atomic<uint64_t> m4CiRawB2B{0};
     std::atomic<uint64_t> m4CiWar{0};
     std::atomic<uint64_t> m4RqR{0};
     std::atomic<uint64_t> m4RqC{0};
     std::atomic<uint64_t> m4RqB{0};
     std::atomic<uint64_t> m4RqP{0};
+    // [temp-probe] Seg 113 mid-pass render-pass split attribution: bw/vb/st/sy/ix/rp.
+    std::atomic<uint64_t> m4SplitBufWrite{0};
+    std::atomic<uint64_t> m4SplitVb{0};
+    std::atomic<uint64_t> m4SplitStage{0};
+    std::atomic<uint64_t> m4SplitSync{0};
+    std::atomic<uint64_t> m4SplitIdx{0};
+    std::atomic<uint64_t> m4ShadowPartialMiss{0};
     std::atomic<uint64_t> m4SlotWaits{0};
     std::atomic<uint64_t> m4SlotWaitUs{0};
     uint32_t featureFlags = 0u;

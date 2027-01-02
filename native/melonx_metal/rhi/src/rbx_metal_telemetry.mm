@@ -138,16 +138,17 @@ int32_t rbx_metal_format_memory_summary(
     uint64_t m4CiExp = 0ull;
     uint64_t m4CiOpq = 0ull;
     uint64_t m4CiRaw = 0ull;
-    uint64_t m4CiRawB2D = 0ull;
-    uint64_t m4CiRawD2D = 0ull;
-    uint64_t m4CiRawD2DExp = 0ull;
-    uint64_t m4CiRawD2B = 0ull;
-    uint64_t m4CiRawB2B = 0ull;
     uint64_t m4CiWar = 0ull;
     uint64_t m4RqR = 0ull;
     uint64_t m4RqC = 0ull;
     uint64_t m4RqB = 0ull;
     uint64_t m4RqP = 0ull;
+    uint64_t m4SplitBufWrite = 0ull;
+    uint64_t m4SplitVb = 0ull;
+    uint64_t m4SplitStage = 0ull;
+    uint64_t m4SplitSync = 0ull;
+    uint64_t m4SplitIdx = 0ull;
+    uint64_t m4ShadowPartialMiss = 0ull;
     uint64_t m4SlotWaits = 0ull;
     uint64_t m4SlotWaitUs = 0ull;
     uint32_t archShards = 0u;
@@ -183,16 +184,17 @@ int32_t rbx_metal_format_memory_summary(
         m4CiExp = ctx->m4CiExp.load(std::memory_order_relaxed);
         m4CiOpq = ctx->m4CiOpq.load(std::memory_order_relaxed);
         m4CiRaw = ctx->m4CiRaw.load(std::memory_order_relaxed);
-        m4CiRawB2D = ctx->m4CiRawB2D.load(std::memory_order_relaxed);
-        m4CiRawD2D = ctx->m4CiRawD2D.load(std::memory_order_relaxed);
-        m4CiRawD2DExp = ctx->m4CiRawD2DExp.load(std::memory_order_relaxed);
-        m4CiRawD2B = ctx->m4CiRawD2B.load(std::memory_order_relaxed);
-        m4CiRawB2B = ctx->m4CiRawB2B.load(std::memory_order_relaxed);
         m4CiWar = ctx->m4CiWar.load(std::memory_order_relaxed);
         m4RqR = ctx->m4RqR.load(std::memory_order_relaxed);
         m4RqC = ctx->m4RqC.load(std::memory_order_relaxed);
         m4RqB = ctx->m4RqB.load(std::memory_order_relaxed);
         m4RqP = ctx->m4RqP.load(std::memory_order_relaxed);
+        m4SplitBufWrite = ctx->m4SplitBufWrite.load(std::memory_order_relaxed);
+        m4SplitVb = ctx->m4SplitVb.load(std::memory_order_relaxed);
+        m4SplitStage = ctx->m4SplitStage.load(std::memory_order_relaxed);
+        m4SplitSync = ctx->m4SplitSync.load(std::memory_order_relaxed);
+        m4SplitIdx = ctx->m4SplitIdx.load(std::memory_order_relaxed);
+        m4ShadowPartialMiss = ctx->m4ShadowPartialMiss.load(std::memory_order_relaxed);
         m4SlotWaits = ctx->m4SlotWaits.load(std::memory_order_relaxed);
         m4SlotWaitUs = ctx->m4SlotWaitUs.load(std::memory_order_relaxed);
         archShards = ctx->archiveShardsLoaded;
@@ -226,7 +228,7 @@ int32_t rbx_metal_format_memory_summary(
         "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
         "shaders=%u pso=%u (shared=%u archiveHit=%u archiveMiss=%u); draws=%u dropDraw=%u compute=%u present=%u; "
         "trims=%u (%.1f MiB); metal4=%u/%u m4=%llu/%llu m4Fb=%u m4PFb=%u m4SlotW=%llu/%.1f mfx=%u/%u hz=%u; "
-        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u mb=%llu/%llu/%llu/%llu ci=%llu/%llu/%llu/%llu cir=%llu/%llu/%llu/%llu/%llu rq=%llu/%llu/%llu/%llu",
+        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u mb=%llu/%llu/%llu/%llu ci=%llu/%llu/%llu/%llu rq=%llu/%llu/%llu/%llu sp=%llu/%llu/%llu/%llu/%llu/%llu",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
         s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
@@ -258,15 +260,16 @@ int32_t rbx_metal_format_memory_summary(
         static_cast<unsigned long long>(m4CiOpq),
         static_cast<unsigned long long>(m4CiRaw),
         static_cast<unsigned long long>(m4CiWar),
-        static_cast<unsigned long long>(m4CiRawB2D),
-        static_cast<unsigned long long>(m4CiRawD2D),
-        static_cast<unsigned long long>(m4CiRawD2DExp),
-        static_cast<unsigned long long>(m4CiRawD2B),
-        static_cast<unsigned long long>(m4CiRawB2B),
         static_cast<unsigned long long>(m4RqR),
         static_cast<unsigned long long>(m4RqC),
         static_cast<unsigned long long>(m4RqB),
-        static_cast<unsigned long long>(m4RqP));
+        static_cast<unsigned long long>(m4RqP),
+        static_cast<unsigned long long>(m4SplitBufWrite),
+        static_cast<unsigned long long>(m4SplitVb),
+        static_cast<unsigned long long>(m4SplitStage),
+        static_cast<unsigned long long>(m4SplitSync),
+        static_cast<unsigned long long>(m4SplitIdx),
+        static_cast<unsigned long long>(m4ShadowPartialMiss));
 
     if (written < 0) return -1;
     if (output && capacity > 0) {
