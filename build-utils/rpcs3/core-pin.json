@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 1016,
- "note": "RPCS3 Core 1016 = Core 1015 + Seg 59 / IPA 1012 GTA V anti-stagnation revert of 9aaaa19 + P0 Metal 4 GfxMiB readback leak & rings_full=24 cascade fixes + Cell SPU/PPU ARM64 pre-transform chunk inlining/EarlyCSE & word-aligned 16xi8 SHUFB/Select REV32 folding + zero-cost Snow Road taint diagnostic (15 existing canonical files, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen 1bb0b26257dcba38 (new \u2014 isolated ARM64 PPU cache rebuild), SPU codegen 6f2aa1b5e2daf438 (new \u2014 isolated ARM64 SPU cache rebuild), archive_format_version=15 preserved, SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF): (73759be, MTLTexture.h + MTLTextureCache.h/.cpp): mandatory 2-IPA revert of 9aaaa19 (0 effect on copies/f across IPA 1011 & IPA 1012: 53-72/f vs 56-67/f Core 1013); (abc81e9+51d8c2f, MTLTextureCache.h/.cpp + MTLCommandContext.cpp): add bounded thread-safe m_download shared buffer pool (16 KiB Apple Silicon page buckets, <= 16 MiB / 32 buffers, resident in m_residency with safe_after=last_submitted+2 eliminating ~95/s new_buffer/residency_commit churn), recycle m_download at end of imp_flush()/dma_abort()/create(), sweep unlocked dirty/flushed DMA-only sections (exists()==false) in on_frame_end() via m_live_download_sections (closes +202.5 MiB GfxMiB monotonic leak), and raise max_command_buffer_pool 16->32; (cfb0f20, MTLGSRender.h/.cpp): boost ring_attrib 64->96 MiB and ring_transform_constants 16->32 MiB while trimming oversized small rings (-26 MiB permanent GfxMiB), log exact exhausted ring name, and call release_all() on all sibling rings after wait_idle() to stop rings_full=24 exhaustion cascades; (218dc9c, CPUTranslator.h + SPULLVMRecompiler.cpp + SPUARM64Lowering.h): mark pure registered SPU pseudo-intrinsic declarations ReadNone+NoUnwind and run 2-pass __spu-cx chunk inlining (4x weighted pseudo-calls) + EarlyCSE/DSE/ADCE BEFORE run_transforms(f) so spu_thread::gpr[] forwarding unlocks spu_classify_fp()/isKnownNeverNaN() across chunk boundaries; extend fold_word_lane_reversals() (active on SPU + PPU AltiVec/VMX) to word-aligned <16 x i8> ShuffleVectorInst (SHUFB/ROTQBYI/SHLQBYI) and <16 x i8> SelectInst; (103e11a, MTLPipelineCache.h + MTLFragmentProgram.h/.cpp + MTLProgramBuffer.h/.cpp + MTLGSRender.cpp + mtl_m5_unit_test.cpp): add out_fail_closed to bitpack_tainted_outputs and log fp_tainted/fp_failclosed/fp_tainted_f16 in COREPROF METAL (0 per-draw cost, no 5th speculative Snow fix). Compilation & verification: reuses MoltenVK dep 52107629429 (source 5aba309c, libMoltenVK.a d19d3a42, host bridge f1adbcca), RPCS3 Metal renderer checks run 53240049055 (success, 14/14, shader stack + offline iOS MSL + iOS 26 SDK compile + 944191 M4 + 142 M5 + 224 texture format checks + Metal 4 GPU probe), Private IPA artifact protection run 53240048975 (success, 12/12 x 3 OS), RPCS3 Core run 53240049076 (source e01c1f96e, job 164872954913, 22/22 executed steps success, 1 skipped, build-only; hostTests: not-run; ABI 30 / 92 exports identical; 139/139 markers; PPU=1bb0b26257dcba38 SPU=6f2aa1b5e2daf438). non mesur\u00e9 sur iPhone.",
+ "build": 1017,
+ "note": "RPCS3 Core 1017 = Core 1016 + Seg 60 / IPA 1013 GTA V double-wall CPU SPU LLVM + GPU Metal 4 structural lot (14 existing canonical files, 0 new files, 538 postimages, ABI 30/92 unchanged, PPU codegen 1bb0b26257dcba38 (unchanged), SPU codegen f6dee39bb3e1b2b0 (new \u2014 isolated ARM64 SPU cache rebuild), archive_format_version bumped 15->16, SPU Safe, PPU LLVM Extended, Vulkan default, FrameGen OFF): (e2eea77, MTLFragmentProgram.h/.cpp + MTLGSRender.cpp + MTLPipelineCache.h + MTLProgramBuffer.h/.cpp + mtl_m5_unit_test.cpp): remove completed 1-shot Snow Road probe 103e11a (Seg 60 measured fp_tainted=5 fp_failclosed=2 fp_tainted_f16=0); (bf02636, SPULLVMRecompiler.cpp): run pre-transform EarlyCSE+DSE+ADCE on ALL GHC SPU functions (removing <=256 raw inst cap so medium/large hot kernels forward gpr[] roundtrips before chunk inlining and run_transforms), defer FCGT/FS/CFLTS/CFLTU only when not already proven fast at translation time (strict-dominance: preserves SELB/BRZ/AND match_expr while lowering unknown operands to single NEON FCMGT/FSUB/FCVTZS/FCVTZU after EarlyCSE+inlining), and extend spu_classify_fp() soundly through PHINode (cycle-safe inductive guard), InsertElementInst, spu_fs, and deferred spu_fc* compare masks; (92235a3, MTLVertexProgram.cpp + MTLDraw.cpp + MTLPipelineCache.h + mtl_m5_unit_test.cpp): promote DrawParametersBuffer from unsized device SSBO + VS push_constants_block to bounded uniform DrawParametersBuffer { draw_parameters_t draw_parameters[1]; } (constant address space, per-subdraw aligned binding in ring_vertex_layout), drop VS push_constant_buffer_slot bind and skip FS push_constant_buffer_slot when !fragment_reads_push_constants(), bump archive_format_version 15->16; (1413c31, MTLGSRender.h/.cpp + MTLTextureCache.h/.cpp + MTLVertexBuffers.cpp): cache one whole-section byteswapped copy (<=2 MiB) inside ring_attrib keyed by (m_fence, m_attrib_ring_epoch) so draws 2..10 reading slices of an in-flight GPU vertex readback section (GTA V Snow Road 0xc2704600) reuse it inside the active TBDR render pass with 0 compute_blit, 0 bswap dispatch, and 0 TBDR pass splits. Compilation & verification: reuses MoltenVK dep 52107629429 (source 5aba309c, libMoltenVK.a d19d3a42, host bridge f1adbcca), RPCS3 Metal renderer checks run 53268707895 on 32375427b (success, 14/14, shader stack + 5 offline iOS MSL 3.2 programs + iOS 26 SDK compile + 944191 M4 + 140 M5 + 224 texture format checks + 6 test-emitted MSL libs + Metal 4 GPU probe), Private IPA artifact protection run 53267900606 (success, 12/12 x 3 OS), RPCS3 Core run 53267900613 (source e4de1d561, job 164961506172, 22/22 executed steps success, 1 skipped, build-only; hostTests: not-run; ABI 30 / 92 exports identical; 139/139 markers; PPU=1bb0b26257dcba38 SPU=f6dee39bb3e1b2b0). non mesur\u00e9 sur iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -19,13 +19,13 @@
     "Provision host build tools and compute compiler cache key",
     "Restore compiler objects of the same frozen recipe",
     "Restore eviction-proof object cache seed if Actions cache missed",
-    "Authenticate the Core 1016 source closure and the native dependency",
+    "Authenticate the Core 1017 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 1016",
-    "Verify the actual binary and write its Core 1016 identity",
+    "Compile and link the actual iPhone Core 1017",
+    "Verify the actual binary and write its Core 1017 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 1016 without an application delivery",
+    "Upload the verified Core 1017 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Pack eviction-proof object cache seed",
     "Upload eviction-proof object cache seed",
@@ -33,31 +33,31 @@
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "e01c1f96ece3ab57ca2cb797f0190179055daead",
-   "run": 53240049076,
+   "source": "e4de1d561228ff8add794dccb50be86ec0e1bdb5",
+   "run": 53267900613,
    "attempt": 1,
-   "job": 164872954913,
-   "artifact": 18442533254,
-   "name": "RPCS3Core-1016-e01c1f96ece3ab57ca2cb797f0190179055daead",
-   "bytes": 31747683,
-   "sha256": "aa2e02c3b644089faf913e55ecf58ba0e7c4ac7ab2c1d4949494267f49ca135e",
-   "expiresAt": "2027-02-01T03:19:13Z"
+   "job": 164961506172,
+   "artifact": 18453243568,
+   "name": "RPCS3Core-1017-e4de1d561228ff8add794dccb50be86ec0e1bdb5",
+   "bytes": 31756971,
+   "sha256": "613cd4b20dd9e257778360bff20c4171895b1e0c6ae51993011f3e72854dafc0",
+   "expiresAt": "2027-02-01T07:54:12Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core1016",
-  "dylibBytes": 83614512,
-  "dylibSha256": "003b5173ed8997e0ef0a3848f4d51fc93e31c968c106c03f4e3c9b0c38d5a569",
-  "identitySha256": "0cd7a95a590816aed30f08c7d0f19554abfcb71ce2fc9241412509e4849544e9",
+  "type": "rpcs3-ios-core1017",
+  "dylibBytes": 83644696,
+  "dylibSha256": "29ddf2f9c4baa048b20079dd681692e816c53d3bf7121a26580fd14471732b1e",
+  "identitySha256": "d430a458882d332c20e93e6d1c92bb0442e04d18aa1e740b4a093f04ec298375",
   "proofMember": "core610-proof.json",
-  "proofSha256": "47508eb217f387ed63d2039dba87d423129610f8a2d9ed15b4657eb85f7359da",
-  "payloadFingerprint": "878dde7710a1c2c7d40d3e1facaf1e51dfc196e49c495d14891a585b54049439"
+  "proofSha256": "53a2f3f2b1394ea88c364cc2ddd27eceadbbc50db1196acbbc28ed570d5894cf",
+  "payloadFingerprint": "d471cd23e36b149fe371045a2d68f16f4db6151d0ff7d3d6bf3d1fb77f6227cf"
  },
  "canonical": {
-  "patchSha256": "ee84ae14be881bfe056589f3f9d5236708c6336e382a7961119d4d9414f44129",
+  "patchSha256": "32a44a322f43942ed64772e39c19280dee283af0ed91f54ff9b75002ed3d14fe",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -164,7 +164,7 @@
  },
  "codegen": {
   "PPU": "1bb0b26257dcba38",
-  "SPU": "6f2aa1b5e2daf438"
+  "SPU": "f6dee39bb3e1b2b0"
  },
  "host": {
   "path": "packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm",
@@ -317,9 +317,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "3ffaba203c49dab5986066fa12437c4770a2fb91",
-  "run": 53221142309,
-  "artifact": 18433543599,
-  "payloadFingerprint": "7d01eea2b829132f1a4578cca6c0fa17ffa474a4d33de5ed44dbc52305fb670d"
+  "source": "e01c1f96ece3ab57ca2cb797f0190179055daead",
+  "run": 53240049076,
+  "artifact": 18442533254,
+  "payloadFingerprint": "878dde7710a1c2c7d40d3e1facaf1e51dfc196e49c495d14891a585b54049439"
  }
 }
