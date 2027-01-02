@@ -111,6 +111,38 @@ private final class MeloNXProMotionProxy: NSObject {
     @objc func tick() {}
 }
 
+#if canImport(rewind_translation)
+private enum MeloNXLiveGpuTimingBridge {
+    typealias Fn = @convention(c) (UnsafeMutablePointer<Double>?, UnsafeMutablePointer<Double>?, UnsafeMutablePointer<UInt64>?) -> Int32
+    static let queryFn: Fn? = {
+        let name = "neostation_melonx_live_gpu_timing"
+        let candidates: [URL?] = [
+            Bundle.main.privateFrameworksURL?.appendingPathComponent("MeloNXCore.framework/MeloNXCore"),
+            Bundle(for: MeloNXMetalSessionViewController.self).privateFrameworksURL?.appendingPathComponent("MeloNXCore.framework/MeloNXCore")
+        ]
+        for url in candidates {
+            guard let path = url?.path,
+                  let handle = dlopen(path, RTLD_NOLOAD | RTLD_LOCAL),
+                  let sym = dlsym(handle, name) else { continue }
+            return unsafeBitCast(sym, to: Fn.self)
+        }
+        if let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) {
+            return unsafeBitCast(sym, to: Fn.self)
+        }
+        return nil
+    }()
+
+    static func query() -> (gpuMs: Double, presentGpuMs: Double, configKey: UInt64)? {
+        guard let fn = queryFn else { return nil }
+        var gpuMs: Double = -1.0
+        var presentMs: Double = -1.0
+        var cfgKey: UInt64 = 0
+        guard fn(&gpuMs, &presentMs, &cfgKey) != 0 else { return nil }
+        return (gpuMs, presentMs, cfgKey)
+    }
+}
+#endif
+
 private final class MeloNXMetalSurface: UIView {
     override class var layerClass: AnyClass { MeloNXObservedMetalLayer.self }
     var metalLayer: MeloNXObservedMetalLayer { layer as! MeloNXObservedMetalLayer }
@@ -895,7 +927,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
                         }
                     }
                 }
-                if preferMetal, let timing = self.runtime?.liveGpuTiming() {
+                if preferMetal, self.generation != nil, let timing = MeloNXLiveGpuTimingBridge.query() {
                     if timing.gpuMs.isFinite && timing.gpuMs > 0 {
                         snap.gpuMs = timing.gpuMs
                         if timing.presentGpuMs.isFinite && timing.presentGpuMs > 0 && snap.fps >= 5.0 {
