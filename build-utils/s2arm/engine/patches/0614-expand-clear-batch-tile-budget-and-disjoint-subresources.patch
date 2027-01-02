@@ -1,0 +1,235 @@
+From 0af37d3a23b17fa51238349aeddbe55a1429067b Mon Sep 17 00:00:00 2001
+From: RewindBox <dev@rewindbox.local>
+Date: Sat, 2 Jan 2027 03:03:20 +0100
+Subject: [PATCH] 0614: expand clear-batch tile budget to 64 B/px on Apple4+
+ and allow disjoint color subresources
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m        | 64 ++++++++++++++++++++++++---
+ graphics/nvn/gfx/nvn/rb_clear_batch.h | 60 ++++++++++++++++++++++---
+ 2 files changed, 111 insertions(+), 13 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index e27ccab..8fa47db 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2528,6 +2528,7 @@ enum { RB_BATCH_SHAPE, RB_BATCH_EXPOSURE, RB_BATCH_BACKING, RB_BATCH_LAYOUT, RB_
+ static _Atomic uint64_t g_rb_mrt_reason[RB_BATCH_REASON_COUNT];
+ static _Atomic uint64_t g_rb_mrt_shape_why[5];   // 0=other 1=proj 2=view 3=tex 4=virt
+ static _Atomic uint64_t g_rb_mrt_layout_why[5];  // 0=other 1=heap 2=dim 3=fmt/ds 4=add
++static _Atomic uint64_t g_rb_mrt_add_why[6];     // 0=other 1=fmt 2=budget 3=depth 4=dim 5=alias (patch 0614)
+ static _Atomic uint64_t g_rb_mrt_cut, g_rb_mrt_no_landing, g_rb_mrt_batch, g_rb_mrt_no_plan;
+ static _Atomic uint64_t g_rb_mrt_no_descriptor, g_rb_mrt_private_loads, g_rb_mrt_private_barriers;
+ static _Atomic uint64_t g_rb_live_classes[3], g_rb_live_stores, g_rb_live_bytes, g_rb_plane_load_bytes, g_rb_clear_barriers;
+@@ -12323,7 +12324,7 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+              (unsigned long long)atomic_load(&g_rb_live_bytes), (unsigned long long)atomic_load(&g_rb_plane_load_bytes),
+              (unsigned long long)atomic_load(&g_rb_clear_barriers));
+         if (rb_tile_enabled(RB_TILE_MRT))
+-            MLOG("[tbdr] MRT cumulative frame=%llu segment_cut=%llu no_adjacent_landing=%llu projected_clear_pairs=%llu rejected_plan=%llu rejected_encoder=%llu shape=%llu shape_sub=%llu/%llu/%llu/%llu/%llu exposure=%llu backing=%llu layout=%llu layout_sub=%llu/%llu/%llu/%llu/%llu private_sibling_load=%llu private_sibling_entry_saved=%llu",
++            MLOG("[tbdr] MRT cumulative frame=%llu segment_cut=%llu no_adjacent_landing=%llu projected_clear_pairs=%llu rejected_plan=%llu rejected_encoder=%llu shape=%llu shape_sub=%llu/%llu/%llu/%llu/%llu exposure=%llu backing=%llu layout=%llu layout_sub=%llu/%llu/%llu/%llu/%llu add_sub=%llu/%llu/%llu/%llu/%llu private_sibling_load=%llu private_sibling_entry_saved=%llu",
+                  frame,(unsigned long long)atomic_load(&g_rb_mrt_cut),(unsigned long long)atomic_load(&g_rb_mrt_no_landing),
+                  (unsigned long long)atomic_load(&g_rb_mrt_batch),(unsigned long long)atomic_load(&g_rb_mrt_no_plan),
+                  (unsigned long long)atomic_load(&g_rb_mrt_no_descriptor),(unsigned long long)atomic_load(&g_rb_mrt_reason[RB_BATCH_SHAPE]),
+@@ -12335,6 +12336,9 @@ void nvn_be_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+                  (unsigned long long)atomic_load(&g_rb_mrt_layout_why[0]),(unsigned long long)atomic_load(&g_rb_mrt_layout_why[1]),
+                  (unsigned long long)atomic_load(&g_rb_mrt_layout_why[2]),(unsigned long long)atomic_load(&g_rb_mrt_layout_why[3]),
+                  (unsigned long long)atomic_load(&g_rb_mrt_layout_why[4]),
++                 (unsigned long long)atomic_load(&g_rb_mrt_add_why[1]),(unsigned long long)atomic_load(&g_rb_mrt_add_why[2]),
++                 (unsigned long long)atomic_load(&g_rb_mrt_add_why[3]),(unsigned long long)atomic_load(&g_rb_mrt_add_why[4]),
++                 (unsigned long long)atomic_load(&g_rb_mrt_add_why[5]),
+                  (unsigned long long)atomic_load(&g_rb_mrt_private_loads),
+                  (unsigned long long)atomic_load(&g_rb_mrt_private_barriers));
+     }
+@@ -34597,9 +34601,36 @@ static unsigned rb_clear_color_bytes(MTLPixelFormat fmt) {
+     case MTLPixelFormatRGBA16Float: case MTLPixelFormatRGBA16Unorm: case MTLPixelFormatRGBA16Snorm:
+     case MTLPixelFormatRGBA16Uint: case MTLPixelFormatRGBA16Sint:
+     case MTLPixelFormatRG32Float: case MTLPixelFormatRG32Uint: case MTLPixelFormatRG32Sint: return 8;
++    case MTLPixelFormatRGBA32Float: case MTLPixelFormatRGBA32Uint: case MTLPixelFormatRGBA32Sint: return 16;
+     default: return 0;
+     }
+ }
++// RewindBox (patch 0614): on Apple GPU Family 4+ (guaranteed >= 64 B/px MRT color tile budget),
++// allow 16 B/px color formats (RGBA32Float/Uint/Sint), up to 64 B/px combined clear-batch tile
++// footprint, and disjoint (level, slice) color subresources of the same backing texture.
++// Seg 120 rejected 3,051/3,051 remaining clear pairs (300/300 per window) in layout_sub[4].
++// Opt-out: S2A_RB_CLEAR_BATCH_64B=0.
++static int rb_clear_batch_64b_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_CLEAR_BATCH_64B");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static unsigned rb_clear_batch_max_bytes(void) {
++    if (!rb_clear_batch_64b_on()) return 32u;
++    if (!g_dev) return 32u;
++    static _Atomic int cap = 0;
++    int c = atomic_load_explicit(&cap, memory_order_relaxed);
++    if (!c) {
++        c = [g_dev supportsFamily:MTLGPUFamilyApple4] ? 64 : 32;
++        atomic_store_explicit(&cap, c, memory_order_relaxed);
++    }
++    return (unsigned)c;
++}
+ typedef struct {
+     rb_clear_batch planes;
+     lc_group group;
+@@ -34608,7 +34639,8 @@ typedef struct {
+     id<MTLTexture> native[9];
+     uintptr_t heap[9];
+     uint16_t level[9], slice[9];
+-    uint8_t stencil, shape_sub, layout_sub;
++    uint16_t plane_lv[9], plane_sl[9];
++    uint8_t stencil, shape_sub, layout_sub, add_sub;
+ } RBClearPlan;
+ static int rb_clear_reject(RBClearPlan *plan, int reason) {
+     plan->reject = reason;
+@@ -34693,12 +34725,18 @@ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots
+         // exclusive rh_place() targets when no two planes in the combined pass share the same MTLHeap.
+         id<MTLHeap> heap = native.heap;
+         uintptr_t heap_ptr = 0;
++        const int wide_batch = rb_clear_batch_64b_on();
+         if (heap) {
+             if (!relax_shape || !rb_is_exclusive_rh_heap(native))
+                 return rb_clear_layout_fail(plan, 1);
+             heap_ptr = (uintptr_t)(__bridge void *)heap;
++            const uintptr_t nptr = (uintptr_t)(__bridge void *)native;
+             for (unsigned k = 0; k < plan->planes.count; k++)
+-                if (plan->heap[k] == heap_ptr) return rb_clear_layout_fail(plan, 1);
++                if (plan->heap[k] == heap_ptr &&
++                    !(wide_batch && !depth && !plan->planes.planes[k].depth &&
++                      plan->planes.planes[k].backing == nptr &&
++                      (plan->plane_lv[k] != lv || plan->plane_sl[k] != sl)))
++                    return rb_clear_layout_fail(plan, 1);
+         }
+         const uint32_t nw = (uint32_t)mip_extent(native.width, lv), nh = (uint32_t)mip_extent(native.height, lv);
+         const uint32_t tw = (uint32_t)mip_extent(t->d.width, lv), th = (uint32_t)mip_extent(t->d.height, lv);
+@@ -34713,9 +34751,20 @@ static int rb_clear_include(RBClearPlan *plan, const lc_group *g, int same_slots
+         } else {
+             bytes = rb_clear_color_bytes(native.pixelFormat);
+         }
++        const unsigned max_total = rb_clear_batch_max_bytes();
++        const unsigned max_plane = max_total >= 64u ? 16u : 8u;
+         rb_clear_plane p={(uintptr_t)t->mem,t->L.size,(uintptr_t)(__bridge void *)native,tw,th,bytes,depth};
+-        if (!rb_clear_batch_add(&plan->planes,p)) return rb_clear_layout_fail(plan, 4);
+-        plan->heap[plan->planes.count - 1] = heap_ptr;
++        uint8_t add_why = 0;
++        if (!rb_clear_batch_add_ex(&plan->planes, p, max_plane, max_total, lv, sl,
++                                   wide_batch ? plan->plane_lv : NULL,
++                                   wide_batch ? plan->plane_sl : NULL, &add_why)) {
++            if (!plan->add_sub) plan->add_sub = add_why;
++            return rb_clear_layout_fail(plan, 4);
++        }
++        const unsigned pidx = plan->planes.count - 1;
++        plan->heap[pidx] = heap_ptr;
++        plan->plane_lv[pidx] = lv;
++        plan->plane_sl[pidx] = sl;
+         if (depth) {
+             plan->group.rt.depth=t; plan->group.rt.has_dview=view; plan->group.rt.dview=*v;
+             plan->group.clear_d=g->clear_d; plan->group.clear_s=g->clear_s; plan->group.cd=g->cd; plan->group.cs=g->cs;
+@@ -34880,8 +34929,11 @@ static int rb_clear_combine_run(const lc_group *groups, int start, int count) {
+             atomic_fetch_add_explicit(&g_rb_mrt_reason[partial.reject],1,memory_order_relaxed);
+             if (partial.reject == RB_BATCH_SHAPE && partial.shape_sub < 5)
+                 atomic_fetch_add_explicit(&g_rb_mrt_shape_why[partial.shape_sub],1,memory_order_relaxed);
+-            else if (partial.reject == RB_BATCH_LAYOUT && partial.layout_sub < 5)
++            else if (partial.reject == RB_BATCH_LAYOUT && partial.layout_sub < 5) {
+                 atomic_fetch_add_explicit(&g_rb_mrt_layout_why[partial.layout_sub],1,memory_order_relaxed);
++                if (partial.layout_sub == 4 && partial.add_sub < 6)
++                    atomic_fetch_add_explicit(&g_rb_mrt_add_why[partial.add_sub],1,memory_order_relaxed);
++            }
+         }
+     }
+     if (!accepted) {
+diff --git a/graphics/nvn/gfx/nvn/rb_clear_batch.h b/graphics/nvn/gfx/nvn/rb_clear_batch.h
+index 4aea91c..6056f57 100644
+--- a/graphics/nvn/gfx/nvn/rb_clear_batch.h
++++ b/graphics/nvn/gfx/nvn/rb_clear_batch.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
++#include <stddef.h>
+ #include <stdint.h>
+ 
+ typedef struct {
+@@ -14,16 +15,55 @@ typedef struct {
+     unsigned count, colors, depths, bytes;
+ } rb_clear_batch;
+ 
+-// All attachments are ordinary single-sample, level-zero planes checked by the
+-// caller. The conservative byte limit also bounds the tile footprint of the MRT.
+-static inline int rb_clear_batch_add(rb_clear_batch *b, rb_clear_plane p) {
++// All attachments are ordinary single-sample planes checked by the caller.
++// Extended helper supports Apple4+ 64 B/px tile budgets, 16 B/px color formats,
++// disjoint (level, slice) color subresources on the same backing texture, and
++// exact failure classification (1=fmt 2=budget 3=depth 4=dim 5=alias).
++enum {
++    RB_CLEAR_ADD_OK = 0,
++    RB_CLEAR_ADD_FMT = 1,
++    RB_CLEAR_ADD_BUDGET = 2,
++    RB_CLEAR_ADD_DEPTH = 3,
++    RB_CLEAR_ADD_DIM = 4,
++    RB_CLEAR_ADD_ALIAS = 5,
++};
++static inline int rb_clear_batch_add_ex(rb_clear_batch *b, rb_clear_plane p,
++                                        unsigned max_plane_bytes, unsigned max_total_bytes,
++                                        uint16_t level, uint16_t slice,
++                                        const uint16_t *prev_levels, const uint16_t *prev_slices,
++                                        uint8_t *fail_why) {
++    if (fail_why) *fail_why = RB_CLEAR_ADD_OK;
+     if (!p.start || !p.size || p.size > UINT64_MAX-p.start || !p.backing ||
+-        !p.width || !p.height || !p.bytes || p.bytes>8 || b->bytes+p.bytes>32 ||
+-        b->count>=9 || (p.depth ? b->depths!=0 : b->colors>=8)) return 0;
++        !p.width || !p.height) return 0;
++    if (!p.bytes || p.bytes > max_plane_bytes) {
++        if (fail_why) *fail_why = RB_CLEAR_ADD_FMT;
++        return 0;
++    }
++    if (p.depth && b->depths != 0) {
++        if (fail_why) *fail_why = RB_CLEAR_ADD_DEPTH;
++        return 0;
++    }
++    if (b->bytes + p.bytes > max_total_bytes || b->count >= 9 || (!p.depth && b->colors >= 8)) {
++        if (fail_why) *fail_why = RB_CLEAR_ADD_BUDGET;
++        return 0;
++    }
+     for (unsigned i=0; i<b->count; i++) {
+         const rb_clear_plane *q=&b->planes[i];
+-        if (q->width!=p.width || q->height!=p.height || q->backing==p.backing ||
+-            (q->start<p.start+p.size && p.start<q->start+q->size)) return 0;
++        if (q->width!=p.width || q->height!=p.height) {
++            if (fail_why) *fail_why = RB_CLEAR_ADD_DIM;
++            return 0;
++        }
++        if (q->backing==p.backing) {
++            if (prev_levels && prev_slices && !p.depth && !q->depth &&
++                (prev_levels[i] != level || prev_slices[i] != slice))
++                continue;
++            if (fail_why) *fail_why = RB_CLEAR_ADD_ALIAS;
++            return 0;
++        }
++        if (q->start<p.start+p.size && p.start<q->start+q->size) {
++            if (fail_why) *fail_why = RB_CLEAR_ADD_ALIAS;
++            return 0;
++        }
+     }
+     b->planes[b->count++]=p;
+     if (p.depth) b->depths++; else b->colors++;
+@@ -31,6 +71,12 @@ static inline int rb_clear_batch_add(rb_clear_batch *b, rb_clear_plane p) {
+     return 1;
+ }
+ 
++// All attachments are ordinary single-sample, level-zero planes checked by the
++// caller. The conservative byte limit also bounds the tile footprint of the MRT.
++static inline int rb_clear_batch_add(rb_clear_batch *b, rb_clear_plane p) {
++    return rb_clear_batch_add_ex(b, p, 8u, 32u, 0, 0, NULL, NULL, NULL);
++}
++
+ static inline int rb_clear_disjoint_masks(unsigned targets, unsigned first, unsigned second) {
+     return targets && !(targets & ~0x1ffu) && first && second && !(first & second) &&
+            (first | second)==targets;
+-- 
+2.55.0.windows.5
+
