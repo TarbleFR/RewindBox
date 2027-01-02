@@ -1,0 +1,253 @@
+From 31f8680da231ae0f1754b7e5d590554edab8aa17 Mon Sep 17 00:00:00 2001
+From: RewindBox <dev@rewindbox.local>
+Date: Sat, 2 Jan 2027 07:43:10 +0100
+Subject: [PATCH] 0618: skip static-zero UVX/LB arena/rmu churn in args_s2 and
+ add draw/feedback hotpath guards
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 71 ++++++++++++++++++++++------------
+ 1 file changed, 47 insertions(+), 24 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8e97bc9..0c8d7d5 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2259,6 +2259,7 @@ static void rb_ph_op(uint32_t op); static void rb_ph_sub_begin(void); static voi
+ static _Atomic uint64_t g_rb_lc_rel_epoch;
+ static uint64_t g_rb_lc_rel_seen;
+ static void rb_lc_prune_released(void);
++static void vc_stat(void);
+ void nvn_be_sub_begin(void) {
+     rb_ph_sub_begin();   // RewindBox (lean 0329): [rb-submit-phases], when this submission's frame is sampled
+     rb_sub_open(1);   // RewindBox (patch 0071): a submission is open (waits for the pressure handler's idle release, rb_press_release)
+@@ -2272,7 +2273,7 @@ void nvn_be_sub_begin(void) {
+ #endif
+     rb_fair_sample();
+     rb_audit_sub_begin();   // RewindBox (patch 0322)
+-    g_sub_serial++; g_pkg_epoch++; g_sub_vgen = nvn_sparse_gen(); wd_sub_begin(); g_seg = 0; g_sub_phys_cuts = 0; seg_clk_put(g_sclk); g_sclk = NULL; rc_retire(); g_rc_npend = 0; g_rc_skip = 0;   // RewindBox (patch 0031): g_sub_vgen
++    g_sub_serial++; vc_stat(); g_pkg_epoch++; g_sub_vgen = nvn_sparse_gen(); wd_sub_begin(); g_seg = 0; g_sub_phys_cuts = 0; seg_clk_put(g_sclk); g_sclk = NULL; rc_retire(); g_rc_npend = 0; g_rc_skip = 0;   // RewindBox (patch 0031 / 0618): g_sub_vgen, vc_stat once per submission
+     { uint64_t rb_cf = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+       if (rb_cf != g_cut_phys_frame) { g_cut_phys_frame = rb_cf; g_frame_phys_cuts = 0; g_frame_committed_draws = 0; } }
+     g_sub_draw0 = g_stat_draw;
+@@ -19893,7 +19894,6 @@ static inline int rb_vs_has_int_in(__unsafe_unretained NvShader *vs) {
+     return vs->rb_vs_int_has;
+ }
+ static void vconv_bind(id en, NvShader *vs, int tf, const p_draw *dw, const p_draw_idx *di) {   // tf: a transform feedback capture (no shadow inputs)
+-    vc_stat();
+     if (rb_draw_fast_on() && (S.rb_vattr_conv_flags & 1u) && !(S.rb_vattr_conv_flags & 2u)) {
+         if (!(S.rb_vattr_conv_flags & 4u) || !rb_vs_has_int_in(vs)) return;
+     }
+@@ -26234,9 +26234,10 @@ static int dc_samp(const nvn_rbind *b, int st) {   // the guest texture this sam
+     int f = g_treg[tid].t.d.format;
+     return f > 0 && f <= NVN_FMT_MAX && nvn_fmt_info_table[f].depth && nvn_fmt_info_table[f].kind == NVN_FMT_UNORM;
+ }
++static uint64_t g_rb_lb_zero_gpu;
+ static uint64_t lb_fill(NvShader *sh, int nvn_stage) {
+     static id<MTLBuffer> zero; static uint64_t zero_gpu; static float q[NVN_REFL_MAXARG];
+-    if (!zero) { zero = [g_dev newBufferWithLength:sizeof q options:MTLResourceStorageModeShared]; res_add(zero); zero_gpu = zero.gpuAddress; }
++    if (!zero) { zero = [g_dev newBufferWithLength:sizeof q options:MTLResourceStorageModeShared]; res_add(zero); zero_gpu = zero.gpuAddress; g_rb_lb_zero_gpu = zero_gpu; }
+     if (sh->rb_lb_empty) return zero_gpu;
+     if (!g_lb_emu && rb_lb_exact_on() && !atomic_load_explicit(&g_rb_unorm_depth_n, memory_order_acquire)) return zero_gpu;
+     int top = -1, span = -1;   // q[0 .. top] written this draw (zeros between the entries that are set); span = LB_DC + the largest sampler member id: every
+@@ -26808,6 +26809,7 @@ struct rb_s2_sh_deps {
+     uint64_t shandle_mask, shandle_samp_mask, shandle_valid;
+     uint64_t cbuf_slot_mask, ubolen_mask;
+     uint64_t lb_dep, lb_slot_mask, lb_uhandle_mask, lb_uhandle_full32_mask;
++    uint64_t uvx_mask, lb_all_mask;
+     uint64_t support_pass_dep;
+     uint64_t arr_mask, unb_mask;
+     uint64_t *last_slots;
+@@ -26818,7 +26820,7 @@ struct rb_s2_sh_deps {
+     uint32_t last_uhandle[64];
+     uint32_t last_slots_bytes;
+     uint16_t ssbo_used, last_cbuf_arena_mask, cbuf_has_mask, cbuf_valid_mask;
+-    uint8_t  lb_any, last_slots_valid;
++    uint8_t  lb_any, last_slots_valid, last_lb_arena;
+ };
+ static void rb_s2_deps_free(rb_s2_sh_deps *dp) {
+     if (dp) { free(dp->last_slots); free(dp); }
+@@ -26874,6 +26876,16 @@ static int rb_args_s2_eq_filter_on(void) {
+     if (v < 0) { const char *e = getenv("S2A_RB_ARGS_S2_EQ_FILTER"); v = !(e && !strcmp(e, "0")); }
+     return v;
+ }
++// RewindBox (patch 0618): omit static-zero NVN_RB_UVX and NVN_RB_LB (!last_lb_arena)
++// from cross-arena rebuild masks and g_rmu lock checks in args_s2, and guard per-draw
++// hotpath no-ops in fb_prepare_/draw_impl. Opt-out: S2A_RB_ARGS_STATIC_ZERO=0.
++static int g_rb_args_static_zero = -1;
++static inline int rb_args_static_zero_on(void) {
++    if (__builtin_expect(g_rb_args_static_zero >= 0, 1)) return g_rb_args_static_zero;
++    const char *e = getenv("S2A_RB_ARGS_STATIC_ZERO");
++    g_rb_args_static_zero = !(e && !strcmp(e, "0"));
++    return g_rb_args_static_zero;
++}
+ static inline uint64_t rb_shandle_key(const nvn_rbind *b, int nvn_stage) {
+     if (b->kind == NVN_RB_SAMP) return b->reg < 128 ? (S.samp[nvn_stage][b->reg] >> 20) : 0ull;
+     if (b->kind == NVN_RB_SAMPT) return b->reg < NTEX ? S.tex[nvn_stage][b->reg] : 0ull;
+@@ -27001,10 +27013,11 @@ static uint8_t rb_shader_arg_flags(__unsafe_unretained NvShader *sh) {
+                         }
+                         break;
+                     case NVN_RB_UVX:
+-                        // RewindBox (patch 0471): rb_args_s2_can guarantees g_wd <= 0 && !g_wd_uvx && g_wd_uvext <= 0
+-                        // and !sh->rb_ab_had_uvx, where uvx_fill always returns zero_gpu without touching g_rmu.
++                        // RewindBox (patch 0471 / 0618): rb_args_s2_can guarantees g_wd <= 0 && !g_wd_uvx && g_wd_uvext <= 0
++                        // and !sh->rb_ab_had_uvx, where uvx_fill always returns static zero_gpu without touching g_rmu or the arena.
++                        dp->uvx_mask |= bit;
+                         if (!exact) dp->always_dep |= bit;
+-                        dp->arena_dep |= bit;
++                        if (!exact || !rb_args_static_zero_on()) dp->arena_dep |= bit;
+                         break;
+                     case NVN_RB_GMEM:
+                         dp->gmem_dep |= bit;
+@@ -27027,10 +27040,12 @@ static uint8_t rb_shader_arg_flags(__unsafe_unretained NvShader *sh) {
+                         dp->arena_dep |= bit;
+                         break;
+                     case NVN_RB_LB:
+-                        dp->arena_dep |= bit;
++                        dp->lb_all_mask |= bit;
+                         if (exact) {
+                             lb_dep |= bit;
++                            if (!rb_args_static_zero_on()) dp->arena_dep |= bit;
+                         } else {
++                            dp->arena_dep |= bit;
+                             dp->reg_dep |= bit; dp->pool_base_dep |= bit; dp->handle_slot_mask |= bit;
+                             for (int r = 0; r < 16; r++) dp->ubo_dep[r] |= bit;
+                         }
+@@ -27565,6 +27580,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     const uint64_t rb_ubd0 = g_ubd_gen;
+     const int rb_npend0 = g_npend;
+     int rb_s2_need_rmu = 0;
++    int rb_lb_arena_new = ((rb_part || rb_s2_part) && rb_deps) ? (int)rb_deps->last_lb_arena : 0;
+     uint64_t rb_s2_mask = 0;
+     const int rb_s2_fast = rb_s2_part && sh->rf.nb <= 64;
+     if (rb_s2_part) {
+@@ -27575,6 +27591,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             uint64_t bm = rb_deps->always_dep;
+             if (rb_s2_cross_arena) {
+                 bm |= rb_deps->arena_dep;
++                if (rb_deps->last_lb_arena) bm |= rb_deps->lb_all_mask;
+                 uint16_t cam = rb_deps->last_cbuf_arena_mask;
+                 while (cam) { int r = __builtin_ctz(cam); cam &= (uint16_t)(cam - 1); bm |= rb_deps->ubo_dep[r]; }
+             }
+@@ -27736,7 +27753,12 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+             }
+             rb_s2_mask = bm;
+             any_work = bm != 0;
+-            rb_s2_need_rmu = (bm & rb_deps->rmu_mask) != 0;
++            uint64_t rb_rmu_m = rb_deps->rmu_mask;
++            if (rb_args_static_zero_on()) {
++                rb_rmu_m &= ~rb_deps->uvx_mask;
++                if (sh->rb_lb_empty || (rb_lb_fast && !rb_unorm_any)) rb_rmu_m &= ~rb_deps->lb_all_mask;
++            }
++            rb_s2_need_rmu = (bm & rb_rmu_m) != 0;
+             skipped_b = (uint64_t)sh->rf.nb - (uint64_t)__builtin_popcountll(bm);
+         } else {
+             for (int i = 0; i < sh->rf.nb; i++) {
+@@ -27829,7 +27851,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+         int reg = b->reg, aid = b->aid;
+         if (b->kind == NVN_RB_GEOMETRY) { slots[aid] = g_geo_bind[reg]; continue; }
+         if (b->kind == NVN_RB_UVX) { slots[aid] = uvx_fill(sh, nvn_stage); continue; }   // S2Arm widen 16:9 sampling remap (see uvx_fill)
+-        if (b->kind == NVN_RB_LB) { slots[aid] = lb_fill(sh, nvn_stage); continue; }   // S2Arm #800 sampler LOD bias in the shader (see lb_fill)
++        if (b->kind == NVN_RB_LB) { uint64_t lg = lb_fill(sh, nvn_stage); slots[aid] = lg; if (rb_deps) rb_lb_arena_new = (lg != g_rb_lb_zero_gpu); continue; }   // S2Arm #800 sampler LOD bias in the shader (see lb_fill)
+         if (b->kind == NVN_RB_UBOLEN) { ul_aid = aid; p65_ul = 1; continue; }   // #1204 T1 uniform bounds table: filled after the loop, once the CBUF branch knows what each pointer has behind it
+         if (b->kind == NVN_RB_SBSZ) { slots[aid] = len_fill(sh, nvn_stage, b->kind, NULL); continue; }   // #1204 T1 bounds tables (see len_fill)
+         if (b->kind == NVN_RB_CBUF) {
+@@ -28333,6 +28355,7 @@ static int encode_args_(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, i
+     sh->rb_ab_gmem_sub = g_gscan_sub; sh->rb_ab_gmem_gen = g_gmem_gen; sh->rb_ab_gmem_rgen = g_gmem_built_rgen;
+     sh->rb_ab_sbw = g_sbw_gen; sh->rb_ab_pend = g_pend_gen; sh->rb_ab_npend = g_npend; sh->rb_ab_ubd = g_ubd_gen; sh->rb_ab_ubd_seq = g_ubd_seq; sh->rb_ab_wr = g_wr_epoch;
+     if (rb_deps) {
++        rb_deps->last_lb_arena = (uint8_t)rb_lb_arena_new;
+         if (!rb_s2_part) {
+             rb_deps->uhandle_valid = 0;
+             rb_deps->shandle_valid = 0;
+@@ -33447,12 +33470,12 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+     g_draw_seq++; g_fb_n = 0; g_fbt.on = 0; g_fbt.fn = nil; g_fb_want_load = 0;
+     fsig_tex_reset();   // RewindBox (patch 0067): the textures this draw samples are noted from here (fsig_tex_note)
+     {   // a draw that may write depth / stencil leaves the pre-draw snapshot readable during this draw and stales after it (upstream a6f629e7c; strict keeps pre-stale)
+-        dsnap_flush_after();
+-        const unsigned before = dsnap_bits();
++        if (__builtin_expect(g_dsnap.after_d | g_dsnap.after_s, 0)) dsnap_flush_after();
+         const int strict = rb_dsnap_strict();
+-        rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
+-        if (S.ds.dt && S.ds.df == NVN_DEPTH_FUNC_NEVER) dd.depth_write = 0;
+-        if (R.rt.depth) {
++        const unsigned before = strict ? dsnap_bits() : 0;
++        if (R.rt.depth && (strict || (S.ds.dt && S.ds.dw) || S.ds.st)) {
++            rb_dsnap_draw dd = {S.ds.dt, S.ds.dw, S.ds.st, S.st_wmask[0], S.st_wmask[1], {S.ds.fail_f, S.ds.zfail_f, S.ds.zpass_f, S.ds.fail_b, S.ds.zfail_b, S.ds.zpass_b}};
++            if (S.ds.dt && S.ds.df == NVN_DEPTH_FUNC_NEVER) dd.depth_write = 0;
+             const uint64_t dser = R.rt.depth->serial, dlo = R.rt.depth->mem ? (uint64_t)(uintptr_t)R.rt.depth->mem : 0, dsz = R.rt.depth->L.size;
+             if (rb_dsnap_stales(&dd, strict, 0)) {
+                 if (strict) rb_dsnap_cache_stale_tex(g_dsnap.m, dser, dlo, dsz, 1, 1);
+@@ -33466,7 +33489,7 @@ static void fb_prepare_(NvProg *pr) {   // RewindBox (patch 0324): the body; fb_
+     if (!g_enc) memset(g_fb_dirty, 0, sizeof g_fb_dirty);   // no pass open: the last one ended and its writes are in memory (g_fb_dirty is only reset when a pass opens; a stale 1 sent the first self-sampling draw of the next pass to ④)
+     if (g_fbc.forcing) { g_fbt.on = 1; memcpy(g_fbt.fx, g_fbc.fx, sizeof g_fbt.fx); g_fbt.fbmask = g_fbc.fbmask; memcpy(g_fbt.lmap, g_fbc.lmap, 8); g_fbt.fn = g_fbc.fn; return; }   // 双画检查的第二遍：强制 ⑤
+     if (g_fb_rebind) { if (!rb_fb_dirty_narrow_on()) args_dirty_all(); g_fb_rebind = 0; }   // the previous draw had a substituted binding: re-encode with the original bindings this time. RewindBox (patch 0324): by fb_prepare, the fragment stage, when the substitution changed
+-    tex3d_prepare(pr);   // RewindBox (patch 0630): 3D copies of 2D textures read through 3D slots
++    if (__builtin_expect(pr && pr->sh[1] && pr->sh[1]->t3d != 1, 0)) tex3d_prepare(pr);   // RewindBox (patch 0630 / 0618): 3D copies of 2D textures read through 3D slots
+     if (!pr || !pr->sh[1] || (!R.rt.n && !R.rt.depth) || g_fz.active || g_defer_replaying) return;
+     NvShader *fs = pr->sh[1];
+     int listed;
+@@ -36969,7 +36992,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     if (!(rb_caps & RB_DCAP_READY) || (rb_caps & RB_DCAP_GS_CHECK)) draw_gs_check(pr);   // a geometry stage left with no function (see prog_fold_gs)
+     if (S.rast_discard) { if (g_nlc) lc_land_why(RB_LC_WHY_OTHER); if (!S.tf_on && sx_draw(pr, dw, di)) return; tf_draw(pr, dw, di); return; }   // the vertex stage only: transform feedback capture, a vertex shader's storage writes (sx_draw), or nothing (tf_draw)
+     if (g_nubd && (g_enc || ubd_lazy()) && ubd_conflict(pr, dw, di)) { g_ubd_conflicts++; rp_end(); ubd_land(); }   // land the deferred inline updates before this draw (see ubd_conflict)
+-    if (zskip_can_draw(pr)) {   // Zero-source skip: the output is always 0, writing 0 over 0, so this draw changes no result (see zskip_can_draw)
++    if (__builtin_expect(tbdr_on(), 0) && zskip_can_draw(pr)) {   // Zero-source skip: the output is always 0, writing 0 over 0, so this draw changes no result (see zskip_can_draw)
+         g_zskip_count++; { static int once; if (!once++) MLOG("zero-source skip: first case pass %llu", g_stat_pass + 1); }
+         PD("N %llu zero-source draw skipped", g_stat_pass + 1); return; }
+     if (rb_caps & RB_DCAP_READY) { g_gmem_draws_all++; if (rb_caps & RB_DCAP_GMEM) g_gmem_draws++; } else gmem_count_draw(pr);
+@@ -37003,7 +37026,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+                      if (nsk) MLOG("DM_NVN_SKIP_FS: dropping the draws of %d fragment shaders (diagnostic; the picture is wrong)", nsk); }
+       if (g_ub_n > 0 && pr->sh[1] && !g_defer_replaying && ub_skip(pr->sh[1]->key)) return;   // In-process alternating measurement: this phase drops this class
+       if (nsk && pr->sh[1] && !g_defer_replaying) for (int i = 0; i < nsk; i++) if (!strncmp(pr->sh[1]->key, sk[i], strlen(sk[i]))) return;
+-      if (ms_draw(pr)) return; }
++      if (__builtin_expect(!g_ms_init || g_ms_key[0] != 0, 0) && ms_draw(pr)) return; }
+     // Diagnostic DM_NVN_DRAW_MAX=<n> (frame replay, graphics/nvn/docs/frame_replay.md): draws past the n-th of a frame are dropped, and the n-th logs its program, blend state and targets
+     //   (DM_NVN_DRAWLOG=1: every draw up to the n-th logs it; DM_NVN_DRAW_SKIP=a-b drops the a-th to b-th draws of a frame) --
+     //   bisecting n on a replayed frame finds the draw that puts a wrong pixel on screen in seconds per step
+@@ -37122,7 +37145,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     __unsafe_unretained id<MTLRenderPipelineState> ps = cur_ps;
+     if (!ps && g_first_skipped) { g_first_skipped = 0; first_skip_note(); PD("Z %llu draw skipped: its pipeline compiles in the background (vertex %s fragment %s)", g_stat_pass, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-"); rb_cover_undrawn(rb_cov_wait, en); return; }
+     if (!ps) { BAD_ERR(); PD("Z %llu draw skipped: no render pipeline (vertex %s fragment %s)", g_stat_pass, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-"); rb_cover_undrawn(rb_cov_wait, en); return; }
+-    draw_widen(pr, dw, di);   // S2Arm widen: this draw's mode and rewritten uniforms (see draw_widen)
++    if (__builtin_expect(g_wd != 0 || g_wd_restore, 0)) draw_widen(pr, dw, di);   // S2Arm widen: this draw's mode and rewritten uniforms (see draw_widen)
+     // The widen core samples textures too (World War Z: "texture upgraded to allow format views" right after the core sampled it); an upgrade there ends the pass before any state is set
+     //   on en. Same retry as after the binding below
+     if (g_enc != en) { static int again_wd; if (again_wd < 2) { again_wd++; draw(dw, di); again_wd--; return; } RED_ONCE(136, "a draw's binding ended its render pass again on the retry; the draw is skipped"); return; }
+@@ -37134,13 +37157,13 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         memset(g_wd_push, 0, sizeof g_wd_push); }
+     if (g_vcap_hit) { g_vcap_hit = 0; FILE *vf = fopen(g_vcap_path, "a"); if (vf) { fprintf(vf, "# widen mode %d push d %.6f threshold² %.6f shrink %.6f (vs_push: pushed when t² > threshold², and without shrink t² < threshold² × 1.012)\n", g_wd_mode, g_wd_push[0], g_wd_push[1], g_wd_push[2]); fclose(vf); } }   // DM_NVN_VCAP: this draw's push (vcap_draw)
+     if (g_wd_side_on || g_wd_row_on) wd_page_clear(en);   // S2Arm widen: a 16:9 page starts at this draw; its side strips are cleared before any of this draw's state is set (the clear resets it)
+-    { uint32_t r5[5]; if (wd_p2_want_self(R.has_rt && R.rt.n > 0 ? R.rt.color[0] : NULL, r5)) wd_p2_self_clear(en, r5); }   // S2Arm widen: fallback sentinel in the world target's side bands when the game did not clear it this frame
++    if (__builtin_expect(g_wd > 0, 0)) { uint32_t r5[5]; if (wd_p2_want_self(R.has_rt && R.rt.n > 0 ? R.rt.color[0] : NULL, r5)) wd_p2_self_clear(en, r5); }   // S2Arm widen: fallback sentinel in the world target's side bands when the game did not clear it this frame
+     if (ps != g_enc_pso) { enc_r_pso(en, ps); g_enc_pso = ps; }
+     enc_r_half_mask(en, cur_ps_round);
+     if (!draw_pass_state(en, pr->sh[1])) { rb_cover_undrawn(rb_cov_wait, en); return; }   // depth-stencil / viewport / scissor / cull / ... (shared with tess_draw ④): 0 = this draw draws nothing
+-    alpha_ref_bind(en, pr->sh[1]);   // gap family 34
++    if (__builtin_expect(pr->sh[1] && pr->sh[1]->has_atms, 0)) alpha_ref_bind(en, pr->sh[1]);   // gap family 34
+     if (!g_mtk.on) bind_vbufs(en);   // a task / mesh draw fetches no vertices
+-    if (pr->sh[0]) vconv_bind(en, pr->sh[0], 0, dw, di);   // integer inputs fed float-type formats or 8 / 16-bit integers of the other sign (see vconv_ncomp, vconv_int)
++    if (pr->sh[0] && __builtin_expect(!rb_draw_fast_on() || (S.rb_vattr_conv_flags & 7u) != 1u, 0)) vconv_bind(en, pr->sh[0], 0, dw, di);   // integer inputs fed float-type formats or 8 / 16-bit integers of the other sign (see vconv_ncomp, vconv_int)
+     g_kd_force = kd_draw(pr, dw, di);
+     if (pr->sh[0]) encode_args(en, pr->sh[0], 0, 1);
+     if (g_enc == en && pr->sh[1]) encode_args(en, pr->sh[1], 1, 0);
+@@ -37226,7 +37249,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     rr_snap(dw,di);
+ #endif
+     udc_note_draw(pr);
+-    swrite_note(pr);
++    if (__builtin_expect(!g_pass_swrite, 0)) swrite_note(pr);
+     fb_note_draw(pr);
+     RB_PH_AT(RB_PH_ENCODE);   // RewindBox (lean 0329): [rb-submit-phases], the draw's encode, to its end
+     if (g_mtk.on) { mtk_encode(en); return; }   // a task / mesh draw (nvn_geometry.inc)
+@@ -37235,7 +37258,7 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+         return;
+     }
+     if (dw && dw->tfc) { if (g_tfd_args) enc_r_draw_indirect(en, mp, g_tfd_args); return; }   // DrawTransformFeedback: the arguments tfd_args made (nvn_geometry.inc)
+-    rb_bi_note(pr->sh[0], dw, di);   // RewindBox (patch 0066): an indirect draw's base instance, read once its submission has run
++    if (__builtin_expect((dw && dw->ind) || (di && di->ind), 0)) rb_bi_note(pr->sh[0], dw, di); else g_rbb_last.on = 0;   // RewindBox (patch 0066 / 0618): an indirect draw's base instance, read once its submission has run
+     // A draw with 0 primitives (the game does send count=0) draws no pixels, so skip encoding; Metal requires the count to be non-zero, otherwise the validation layer aborts on the spot (measured on the camp / wilderness / combat pages)
+     draw_emit(en, mp, prim, dw, di, mdx);
+     // RewindBox (patch 0460): once a full-screen covering first draw (rb_cover_load) actually emits,
+-- 
+2.55.0.windows.5
+
