@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 53269660377,
-  "job": 164967053455,
+  "run": 53281207615,
+  "job": 165004132922,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18453159471,
-  "name": "DesmumeMetalCore-32b9a75266792553ce9c11aedbdacd4d0ef487d7",
-  "bytes": 1852938,
-  "sha256": "23d2626c55287ea9fe4e1c09f2598ff9dea9235bdab61b468437b24f2c391d2a",
-  "expiresAt": "2027-01-16T08:07:03Z",
+  "artifact": 18458862037,
+  "name": "DesmumeMetalCore-3603f0b5de20641c7168df05ebdc4edea459c3e7",
+  "bytes": 1855736,
+  "sha256": "d50be69593a65bde8cdaa9189def7f0874193d9b714471dffa0eee8fdd382484",
+  "expiresAt": "2027-01-16T09:58:32Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "9906d677371cd4801de24c3b015d358a049636536f10b72c6636633757e1e706",
-      "bytes": 5265928
+      "sha256": "d3999b094eb4bff367f38b55a7b1649acd5dd0f38750da498a4bcdcb883b2f26",
+      "bytes": 5265992
     }
   },
   "metallib": {
     "sha256": "1e2c550991d792b9c61ec88b67386e86d7fd093402e60675efff903016ad9917",
     "bytes": 749359
   },
-  "packagedFingerprint": "0f171ee7b8c887368b732e64c42c5b1c4a7f386713e53a2b9e490d9139fe7554",
+  "packagedFingerprint": "a78a6fc2215c2f28fd7bb5a4f153408bb702c57a02cfb3f90e63fd0516db5db5",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 53233088332,
-    "artifact": 18438254734,
-    "packagedFingerprint": "efd93351df107c1ba23ef8245d80f06f7efa914d8d1358138338ae2e81a3ab2f",
-    "reason": "Fix HG/SS w3d synchronous GPU stall (CanRenderStayInFlight GPU-Direct), skip empty actor MXAO passes & depth store, and add Pokemon DS dynamic 2048px shadow profile calibrated for tilted billboards & top-down outdoor scenes"
+    "run": 53269660377,
+    "artifact": 18453159471,
+    "packagedFingerprint": "0f171ee7b8c887368b732e64c42c5b1c4a7f386713e53a2b9e490d9139fe7554",
+    "reason": "Seg 68 Rayman DS: continuous 2048px 5-tap PCF shadows, ceiling/HUD filter, full limbless silhouette casting, skip flickering actor MXAO"
   }
 }
