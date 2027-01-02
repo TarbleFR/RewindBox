@@ -116,7 +116,6 @@ struct alignas(16) Vec128 {
 struct alignas(16) IrVal {
     Vec128 v{};
     u32 flags = 0; // NZCV in [31:28], carry in bit 1, overflow in bit 0, or GE mask in full u32
-    Vec128 extra{}; // Upper 128-bit vector for GetUpperFromOp if ever emitted
 
     u32 u32_val() const { return static_cast<u32>(v.lo); }
     u64 u64_val() const { return v.lo; }
@@ -804,20 +803,25 @@ enum class ArgKind : u8 {
 };
 
 struct CompiledArg {
-    ArgKind kind = ArgKind::None;
+    union {
+        u64 imm;
+        std::array<u8, 8> coproc;
+        std::array<u16, 4> table_slots;
+    };
     u16 slot = 0;
-    u64 imm = 0;
-    std::array<u8, 8> coproc{};
-    std::array<u16, 4> table_slots{};
+    ArgKind kind = ArgKind::None;
     u8 table_count = 0;
+
+    CompiledArg() : imm(0) {}
 };
+static_assert(sizeof(CompiledArg) == 16);
 
 struct CompiledOp {
     IR::Opcode op = IR::Opcode::Void;
     u16 dst = 0;
     u8 argc = 0;
     u8 aux = 0; // Op-specific compile-time metadata (e.g. GetNZ/GetNZCV source width & producer)
-    std::array<CompiledArg, 5> args{};
+    std::array<CompiledArg, 4> args{};
 };
 
 enum class TermKind : u8 {
@@ -833,12 +837,19 @@ enum class TermKind : u8 {
     Interpret,
 };
 
+struct CompiledBlock;
+
 struct CompiledTerm {
     TermKind kind = TermKind::ReturnToDispatch;
     IR::Cond cond = IR::Cond::AL;
+    bool upper_changed = false;
+    u32 next_pc = 0;
+    u32 next_upper = 0;
     u64 next_location = 0;
     u16 then_idx = 0;
     u16 else_idx = 0;
+    mutable const CompiledBlock *linked = nullptr;
+    mutable u32 linked_epoch = 0;
 };
 
 struct CompiledBlock {
@@ -846,9 +857,19 @@ struct CompiledBlock {
     u64 end_location = 0;
     u32 pc_start = 0;
     u32 pc_end = 0;
+    FP::FPCR fpcr{};
+    FP::FPCR asimd_fpcr{};
+    u32 end_upper = 0;
+    u32 bx_upper_without_t = 0;
+    bool end_upper_changed = false;
     IR::Cond entry_cond = IR::Cond::AL;
     bool has_cond_failed = false;
+    bool cond_failed_upper_changed = false;
+    u32 cond_failed_pc = 0;
+    u32 cond_failed_upper = 0;
     u64 cond_failed_location = 0;
+    mutable const CompiledBlock *cond_failed_linked = nullptr;
+    mutable u32 cond_failed_epoch = 0;
     bool has_bx_write_pc = false;
     u16 num_slots = 1;
     std::vector<CompiledOp> ops;
@@ -910,7 +931,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
 
     std::vector<IrVal> slots;
 
-    static constexpr size_t L1_SIZE = 1024;
+    static constexpr size_t L1_SIZE = 2048;
     static constexpr size_t L1_MASK = L1_SIZE - 1;
     struct L1Entry {
         u64 key = 0;
@@ -918,6 +939,12 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
     };
     std::array<L1Entry, L1_SIZE> l1_cache{};
     std::unordered_map<u64, std::unique_ptr<CompiledBlock>> block_cache;
+    u32 cache_epoch = 1;
+
+    struct LinkSlot {
+        const CompiledBlock **target = nullptr;
+        u32 *epoch = nullptr;
+    };
 
     static constexpr size_t MAX_CACHED_BLOCKS = 32768;
 
@@ -990,20 +1017,42 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
         return insn;
     }
 
+    inline bool is_addr_valid_fast(const MemState &mem, u32 addr) const {
+        if (addr < mem.host_page_size)
+            return false;
+        const u32 page_num = addr >> 12;
+        const u32 word_idx = page_num >> 5;
+        const auto &words = mem.allocator.words;
+        if (word_idx >= words.size())
+            return false;
+        const u32 word = std::atomic_ref(const_cast<u32 &>(words[word_idx])).load(std::memory_order_relaxed);
+        return (word & (0x80000000u >> (page_num & 31u))) == 0;
+    }
+
+    inline uint8_t *host_ptr_fast(const MemState &mem, u32 addr) const {
+        return mem.use_page_table ? (mem.page_table[addr >> 12] + addr) : (mem.memory.get() + addr);
+    }
+
     template <typename T>
-    T mem_read(u32 addr) {
-        if (invalid_access("read", addr))
+    inline T mem_read(u32 addr) {
+        const MemState &mem = *parent->mem;
+        if (!is_addr_valid_fast(mem, addr)) [[unlikely]] {
+            invalid_access("read", addr);
             return 0;
+        }
         T val{};
-        std::memcpy(&val, Ptr<T>(addr).get(*parent->mem), sizeof(T));
+        std::memcpy(&val, host_ptr_fast(mem, addr), sizeof(T));
         return val;
     }
 
     template <typename T>
-    void mem_write(u32 addr, T val) {
-        if (invalid_access("write", addr))
+    inline void mem_write(u32 addr, T val) {
+        const MemState &mem = *parent->mem;
+        if (!is_addr_valid_fast(mem, addr)) [[unlikely]] {
+            invalid_access("write", addr);
             return;
-        std::memcpy(Ptr<T>(addr).get(*parent->mem), &val, sizeof(T));
+        }
+        std::memcpy(host_ptr_fast(mem, addr), &val, sizeof(T));
     }
 
     template <typename T>
@@ -1081,6 +1130,15 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
         }
     }
 
+    void bump_cache_epoch() {
+        ++cache_epoch;
+        if (cache_epoch == 0) {
+            block_cache.clear();
+            clear_l1();
+            cache_epoch = 1;
+        }
+    }
+
     void perform_pending_invalidations() {
         if (!cache_invalidate_pending.exchange(false, std::memory_order_acq_rel))
             return;
@@ -1095,10 +1153,12 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
         if (clear_all) {
             block_cache.clear();
             clear_l1();
+            bump_cache_epoch();
             return;
         }
         if (ranges.empty())
             return;
+        bool erased_any = false;
         for (auto it = block_cache.begin(); it != block_cache.end();) {
             const CompiledBlock &b = *it->second;
             bool hit = false;
@@ -1108,49 +1168,61 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
                     break;
                 }
             }
-            if (hit)
+            if (hit) {
                 it = block_cache.erase(it);
-            else
+                erased_any = true;
+            } else {
                 ++it;
+            }
         }
         clear_l1();
+        if (erased_any)
+            bump_cache_epoch();
     }
 
-    u16 lower_terminal(const IR::Terminal &term, std::vector<CompiledTerm> &out) {
+    u16 lower_terminal(const IR::Terminal &term, u32 block_old_upper, std::vector<CompiledTerm> &out) {
         const u16 idx = static_cast<u16>(out.size());
         out.emplace_back();
+        auto fill_next = [&](u64 next_loc) {
+            const A32::LocationDescriptor next_desc{IR::LocationDescriptor{next_loc}};
+            const u32 next_upper = static_cast<u32>(next_desc.SetSingleStepping(false).UniqueHash() >> 32) & ~2u;
+            out[idx].next_location = next_loc;
+            out[idx].next_pc = next_desc.PC();
+            out[idx].next_upper = next_upper;
+            out[idx].upper_changed = (next_upper != block_old_upper);
+        };
         if (boost::get<IR::Term::Invalid>(&term)) {
             out[idx].kind = TermKind::Invalid;
         } else if (boost::get<IR::Term::ReturnToDispatch>(&term)) {
             out[idx].kind = TermKind::ReturnToDispatch;
         } else if (auto *lb = boost::get<IR::Term::LinkBlock>(&term)) {
             out[idx].kind = TermKind::LinkBlock;
-            out[idx].next_location = lb->next.Value();
+            fill_next(lb->next.Value());
         } else if (auto *lbf = boost::get<IR::Term::LinkBlockFast>(&term)) {
             out[idx].kind = TermKind::LinkBlockFast;
-            out[idx].next_location = lbf->next.Value();
+            fill_next(lbf->next.Value());
         } else if (boost::get<IR::Term::PopRSBHint>(&term)) {
             out[idx].kind = TermKind::PopRSBHint;
         } else if (boost::get<IR::Term::FastDispatchHint>(&term)) {
             out[idx].kind = TermKind::FastDispatchHint;
         } else if (auto *interp = boost::get<IR::Term::Interpret>(&term)) {
             out[idx].kind = TermKind::Interpret;
-            out[idx].next_location = interp->next.Value();
+            fill_next(interp->next.Value());
         } else if (auto *it = boost::get<IR::Term::If>(&term)) {
-            const u16 t = lower_terminal(it->then_, out);
-            const u16 e = lower_terminal(it->else_, out);
+            const u16 t = lower_terminal(it->then_, block_old_upper, out);
+            const u16 e = lower_terminal(it->else_, block_old_upper, out);
             out[idx].kind = TermKind::If;
             out[idx].cond = it->if_;
             out[idx].then_idx = t;
             out[idx].else_idx = e;
         } else if (auto *cb = boost::get<IR::Term::CheckBit>(&term)) {
-            const u16 t = lower_terminal(cb->then_, out);
-            const u16 e = lower_terminal(cb->else_, out);
+            const u16 t = lower_terminal(cb->then_, block_old_upper, out);
+            const u16 e = lower_terminal(cb->else_, block_old_upper, out);
             out[idx].kind = TermKind::CheckBit;
             out[idx].then_idx = t;
             out[idx].else_idx = e;
         } else if (auto *ch = boost::get<IR::Term::CheckHalt>(&term)) {
-            const u16 e = lower_terminal(ch->else_, out);
+            const u16 e = lower_terminal(ch->else_, block_old_upper, out);
             out[idx].kind = TermKind::CheckHalt;
             out[idx].else_idx = e;
         }
@@ -1166,6 +1238,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             const IR::Inst *inst = val.GetInstRecursive();
             if (inst && inst->GetOpcode() == IR::Opcode::VectorTable) {
                 a.kind = ArgKind::TableSlots;
+                a.table_slots = {};
                 u8 cnt = 0;
                 for (size_t i = 0; i < 4; ++i) {
                     const IR::Value tv = inst->GetArg(i);
@@ -1246,6 +1319,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
         if (block_cache.size() >= MAX_CACHED_BLOCKS) {
             block_cache.clear();
             clear_l1();
+            bump_cache_epoch();
         }
 
         const A32::LocationDescriptor desc{IR::LocationDescriptor{loc_hash}};
@@ -1264,14 +1338,29 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
         Opt::IdentityRemovalPass(ir_block);
 
         auto cb = std::make_unique<CompiledBlock>();
+        const A32::LocationDescriptor start_desc{ir_block.Location()};
+        const A32::LocationDescriptor end_desc{ir_block.EndLocation()};
+        const u32 old_upper = static_cast<u32>(start_desc.SetSingleStepping(false).UniqueHash() >> 32);
+        const u32 end_upper_raw = static_cast<u32>(end_desc.SetSingleStepping(false).UniqueHash() >> 32);
+
         cb->location = ir_block.Location().Value();
         cb->end_location = ir_block.EndLocation().Value();
-        cb->pc_start = A32::LocationDescriptor{ir_block.Location()}.PC();
-        cb->pc_end = A32::LocationDescriptor{ir_block.EndLocation()}.PC();
+        cb->pc_start = start_desc.PC();
+        cb->pc_end = end_desc.PC();
+        cb->fpcr = FP::FPCR{start_desc.FPSCR().Value()};
+        cb->asimd_fpcr = cb->fpcr.ASIMDStandardValue();
+        cb->end_upper = end_upper_raw & ~2u;
+        cb->end_upper_changed = (cb->end_upper != old_upper);
+        cb->bx_upper_without_t = end_upper_raw & 0xFFFFFFFCu;
         cb->entry_cond = ir_block.GetCondition();
         cb->has_cond_failed = ir_block.HasConditionFailedLocation();
-        if (cb->has_cond_failed)
+        if (cb->has_cond_failed) {
+            const A32::LocationDescriptor cf_desc{ir_block.ConditionFailedLocation()};
             cb->cond_failed_location = ir_block.ConditionFailedLocation().Value();
+            cb->cond_failed_pc = cf_desc.PC();
+            cb->cond_failed_upper = static_cast<u32>(cf_desc.SetSingleStepping(false).UniqueHash() >> 32) & ~2u;
+            cb->cond_failed_upper_changed = (cb->cond_failed_upper != old_upper);
+        }
 
         std::unordered_map<const IR::Inst *, u16> inst_slot;
         inst_slot.reserve(ir_block.size() + 4);
@@ -1324,7 +1413,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
         }
 
         cb->num_slots = next_slot;
-        cb->root_term = lower_terminal(ir_block.GetTerminal(), cb->terms);
+        cb->root_term = lower_terminal(ir_block.GetTerminal(), old_upper, cb->terms);
 
         const CompiledBlock *raw = cb.get();
         block_cache.emplace(loc_hash, std::move(cb));
@@ -1343,36 +1432,31 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
     inline const Vec128 &arg_vec(const CompiledArg &a) const { return slots[a.slot].v; }
 
     inline FP::FPCR block_fpcr(const CompiledBlock &blk, bool fpcr_controlled) const {
-        const FP::FPCR cur{A32::LocationDescriptor{IR::LocationDescriptor{blk.location}}.FPSCR().Value()};
-        return fpcr_controlled ? cur : cur.ASIMDStandardValue();
+        return fpcr_controlled ? blk.fpcr : blk.asimd_fpcr;
     }
 
     inline void merge_fpsr(const FP::FPSR &delta) {
         state.fpsr |= (delta.Value() & 0x0800009Fu);
     }
 
-    static inline u32 upper_descriptor_from_location(u64 loc_hash) {
-        return static_cast<u32>(
-            A32::LocationDescriptor{IR::LocationDescriptor{loc_hash}}.SetSingleStepping(false).UniqueHash() >> 32);
-    }
-
-    void set_upper_from_location(u64 new_loc, u64 old_loc) {
-        const u32 old_upper = upper_descriptor_from_location(old_loc);
-        const u32 new_upper = upper_descriptor_from_location(new_loc) & ~2u;
-        if (old_upper != new_upper)
-            state.upper_location_descriptor = new_upper;
-    }
-
-    bool eval_terminal(const CompiledBlock &blk, u16 term_idx, u64 &next_loc_out) {
+    bool eval_terminal(const CompiledBlock &blk, u16 term_idx, u64 &next_loc_out,
+                       const CompiledBlock *&next_blk_out, LinkSlot &link_slot_out) {
         const CompiledTerm &t = blk.terms[term_idx];
         switch (t.kind) {
         case TermKind::LinkBlock:
         case TermKind::LinkBlockFast:
-            set_upper_from_location(t.next_location, blk.location);
-            state.regs[15] = A32::LocationDescriptor{IR::LocationDescriptor{t.next_location}}.PC();
+            if (t.upper_changed)
+                state.upper_location_descriptor = t.next_upper;
+            state.regs[15] = t.next_pc;
             if (halt_flags.load(std::memory_order_acquire) != 0)
                 return false;
             next_loc_out = t.next_location;
+            if (t.linked_epoch == cache_epoch && t.linked) {
+                next_blk_out = t.linked;
+            } else {
+                next_blk_out = nullptr;
+                link_slot_out = {&t.linked, &t.linked_epoch};
+            }
             return true;
         case TermKind::ReturnToDispatch:
         case TermKind::PopRSBHint:
@@ -1380,18 +1464,23 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             if (halt_flags.load(std::memory_order_acquire) != 0)
                 return false;
             next_loc_out = state.GetLocationDescriptor().Value();
+            next_blk_out = nullptr;
+            link_slot_out = {};
             return true;
         case TermKind::If:
-            return eval_terminal(blk, eval_cond(t.cond, state.cpsr_nzcv) ? t.then_idx : t.else_idx, next_loc_out);
+            return eval_terminal(blk, eval_cond(t.cond, state.cpsr_nzcv) ? t.then_idx : t.else_idx,
+                                 next_loc_out, next_blk_out, link_slot_out);
         case TermKind::CheckBit:
-            return eval_terminal(blk, check_bit ? t.then_idx : t.else_idx, next_loc_out);
+            return eval_terminal(blk, check_bit ? t.then_idx : t.else_idx,
+                                 next_loc_out, next_blk_out, link_slot_out);
         case TermKind::CheckHalt:
             if (halt_flags.load(std::memory_order_acquire) != 0)
                 return false;
-            return eval_terminal(blk, t.else_idx, next_loc_out);
+            return eval_terminal(blk, t.else_idx, next_loc_out, next_blk_out, link_slot_out);
         case TermKind::Interpret:
-            set_upper_from_location(t.next_location, blk.location);
-            state.regs[15] = A32::LocationDescriptor{IR::LocationDescriptor{t.next_location}}.PC();
+            if (t.upper_changed)
+                state.upper_location_descriptor = t.next_upper;
+            state.regs[15] = t.next_pc;
             halted = true;
             return false;
         case TermKind::Invalid:
@@ -1401,23 +1490,31 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
     }
 
     // Executes one compiled block; returns true to continue running at next_loc_out.
-    bool execute_block(const CompiledBlock &blk, u64 &next_loc_out) {
+    bool execute_block(const CompiledBlock &blk, u64 &next_loc_out,
+                       const CompiledBlock *&next_blk_out, LinkSlot &link_slot_out) {
         if (blk.entry_cond != IR::Cond::AL && !eval_cond(blk.entry_cond, state.cpsr_nzcv)) {
             if (blk.has_cond_failed) {
-                set_upper_from_location(blk.cond_failed_location, blk.location);
-                state.regs[15] = A32::LocationDescriptor{IR::LocationDescriptor{blk.cond_failed_location}}.PC();
+                if (blk.cond_failed_upper_changed)
+                    state.upper_location_descriptor = blk.cond_failed_upper;
+                state.regs[15] = blk.cond_failed_pc;
                 if (halt_flags.load(std::memory_order_acquire) != 0)
                     return false;
                 next_loc_out = blk.cond_failed_location;
+                if (blk.cond_failed_epoch == cache_epoch && blk.cond_failed_linked) {
+                    next_blk_out = blk.cond_failed_linked;
+                } else {
+                    next_blk_out = nullptr;
+                    link_slot_out = {&blk.cond_failed_linked, &blk.cond_failed_epoch};
+                }
                 return true;
             }
             return false;
         }
 
-        if (slots.size() < blk.num_slots)
+        if (slots.size() < blk.num_slots) [[unlikely]]
             slots.resize(blk.num_slots + 64);
 
-        const FP::FPCR cur_fpcr{A32::LocationDescriptor{IR::LocationDescriptor{blk.location}}.FPSCR().Value()};
+        const FP::FPCR cur_fpcr = blk.fpcr;
 
         for (const CompiledOp &op : blk.ops) {
             IrVal &dst = slots[op.dst];
@@ -1550,16 +1647,14 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             }
             case IR::Opcode::A32BXWritePC: {
                 const u32 new_pc = arg_u32(op.args[0]);
-                const u32 upper_without_t = static_cast<u32>(
-                    (A32::LocationDescriptor{IR::LocationDescriptor{blk.end_location}}.SetSingleStepping(false).UniqueHash() >> 32) & 0xFFFFFFFEull);
                 const bool thumb = (new_pc & 1u) != 0;
                 state.regs[15] = new_pc & (thumb ? 0xFFFFFFFEu : 0xFFFFFFFCu);
-                state.upper_location_descriptor = (upper_without_t & ~2u) | (thumb ? 1u : 0u);
+                state.upper_location_descriptor = blk.bx_upper_without_t | (thumb ? 1u : 0u);
                 break;
             }
             case IR::Opcode::A32UpdateUpperLocationDescriptor:
-                if (!blk.has_bx_write_pc)
-                    set_upper_from_location(blk.end_location, blk.location);
+                if (!blk.has_bx_write_pc && blk.end_upper_changed)
+                    state.upper_location_descriptor = blk.end_upper;
                 break;
             case IR::Opcode::A32CallSupervisor:
                 handle_svc(arg_u32(op.args[0]));
@@ -1606,7 +1701,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
                 dst.v.lo = op.aux ? nz_flags64(arg_u64(op.args[0])) : nz_flags32(arg_u32(op.args[0]));
                 break;
             case IR::Opcode::GetUpperFromOp:
-                dst.v = slots[op.args[0].slot].extra;
+                dst.v = Vec128::zero();
                 break;
             case IR::Opcode::GetLowerFromOp:
                 dst.v = slots[op.args[0].slot].v;
@@ -3129,7 +3224,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             }
         }
 
-        return eval_terminal(blk, blk.root_term, next_loc_out);
+        return eval_terminal(blk, blk.root_term, next_loc_out, next_blk_out, link_slot_out);
     }
 
 public:
@@ -3152,14 +3247,28 @@ public:
         perform_pending_invalidations();
         if (halt_flags.load(std::memory_order_acquire) == 0) {
             u64 loc = state.GetLocationDescriptor().Value();
+            const CompiledBlock *blk = get_or_compile(loc);
             while (halt_flags.load(std::memory_order_acquire) == 0) {
-                if (cache_invalidate_pending.load(std::memory_order_acquire))
+                if (cache_invalidate_pending.load(std::memory_order_acquire)) [[unlikely]] {
                     perform_pending_invalidations();
-                const CompiledBlock *blk = get_or_compile(loc);
+                    blk = get_or_compile(loc);
+                }
                 u64 next_loc = 0;
-                if (!execute_block(*blk, next_loc))
+                const CompiledBlock *next_blk = nullptr;
+                LinkSlot link_slot{};
+                if (!execute_block(*blk, next_loc, next_blk, link_slot))
                     break;
                 loc = next_loc;
+                if (next_blk) [[likely]] {
+                    blk = next_blk;
+                } else {
+                    const u32 ep_before = cache_epoch;
+                    blk = get_or_compile(loc);
+                    if (link_slot.target && cache_epoch == ep_before) {
+                        *link_slot.target = blk;
+                        *link_slot.epoch = ep_before;
+                    }
+                }
             }
         }
         halt_flags.exchange(0, std::memory_order_acq_rel);
@@ -3178,7 +3287,9 @@ public:
             A32::LocationDescriptor{state.GetLocationDescriptor()}.SetSingleStepping(true);
         const CompiledBlock *blk = get_or_compile(step_desc.UniqueHash());
         u64 unused_next = 0;
-        execute_block(*blk, unused_next);
+        const CompiledBlock *unused_blk = nullptr;
+        LinkSlot unused_link{};
+        execute_block(*blk, unused_next, unused_blk, unused_link);
         halt_flags.fetch_and(~HALT_INTERNAL, std::memory_order_acq_rel);
 
         const u32 nid = svc_called ? mem_read<u32>(get_pc() + 4) : 0;
