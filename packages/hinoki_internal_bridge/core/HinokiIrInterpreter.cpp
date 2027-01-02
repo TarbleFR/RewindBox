@@ -816,6 +816,7 @@ struct CompiledOp {
     IR::Opcode op = IR::Opcode::Void;
     u16 dst = 0;
     u8 argc = 0;
+    u8 aux = 0; // Op-specific compile-time metadata (e.g. GetNZ/GetNZCV source width & producer)
     std::array<CompiledArg, 5> args{};
 };
 
@@ -884,6 +885,7 @@ struct InterpCP15 {
 class HinokiIrInterpreterCPU final : public CPUInterface {
     CPUState *parent;
     std::size_t core_id;
+    std::size_t monitor_core_id;
     bool cpu_opt;
 
     Dynarmic::Backend::Arm64::A32JitState state{};
@@ -983,7 +985,9 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             }
             return std::nullopt;
         }
-        return *Ptr<u32>(addr).get(mem);
+        u32 insn = 0;
+        std::memcpy(&insn, Ptr<u32>(addr).get(mem), sizeof(u32));
+        return insn;
     }
 
     template <typename T>
@@ -1004,7 +1008,8 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
 
     template <typename T>
     T mem_read_excl(u32 addr) {
-        return shared_interp_monitor().ReadAndMark<T>(core_id, addr, [&]() -> T {
+        state.exclusive_state = 1;
+        return shared_interp_monitor().ReadAndMark<T>(monitor_core_id, addr, [&]() -> T {
             return mem_read<T>(addr);
         });
     }
@@ -1018,8 +1023,11 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
 
     template <typename T>
     u32 do_excl_write(u32 addr, T val) {
+        if (!state.exclusive_state)
+            return 1u;
+        state.exclusive_state = 0;
         const bool ok = shared_interp_monitor().DoExclusiveOperation<T>(
-            core_id, addr, [&](T expected) -> bool {
+            monitor_core_id, addr, [&](T expected) -> bool {
                 return mem_write_excl<T>(addr, val, expected);
             });
         return ok ? 0u : 1u;
@@ -1291,6 +1299,23 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
                 cop.dst = next_slot++;
                 inst_slot[&inst] = cop.dst;
             }
+            if (op == IR::Opcode::GetNZFromOp) {
+                cop.aux = (inst.GetArg(0).GetType() == IR::Type::U64) ? 1u : 0u;
+            } else if (op == IR::Opcode::GetNZCVFromOp) {
+                const IR::Value a0 = inst.GetArg(0);
+                if (!a0.IsImmediate() && !a0.IsEmpty()) {
+                    const IR::Inst *prod_inst = a0.GetInstRecursive();
+                    const IR::Opcode prod = prod_inst ? prod_inst->GetOpcode() : IR::Opcode::Void;
+                    if (prod == IR::Opcode::Add32 || prod == IR::Opcode::Sub32 ||
+                        prod == IR::Opcode::Add64 || prod == IR::Opcode::Sub64) {
+                        cop.aux = 2u;
+                    } else {
+                        cop.aux = (a0.GetType() == IR::Type::U64) ? 1u : 0u;
+                    }
+                } else {
+                    cop.aux = (a0.GetType() == IR::Type::U64) ? 1u : 0u;
+                }
+            }
             const size_t nargs = std::min<size_t>(inst.NumArgs(), cop.args.size());
             cop.argc = static_cast<u8>(nargs);
             for (size_t i = 0; i < nargs; ++i)
@@ -1326,10 +1351,16 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
         state.fpsr |= (delta.Value() & 0x0800009Fu);
     }
 
-    void set_upper_from_location(u64 loc_hash) {
-        const u32 new_upper = static_cast<u32>(
-            A32::LocationDescriptor{IR::LocationDescriptor{loc_hash}}.SetSingleStepping(false).UniqueHash() >> 32) & ~2u;
-        state.upper_location_descriptor = new_upper;
+    static inline u32 upper_descriptor_from_location(u64 loc_hash) {
+        return static_cast<u32>(
+            A32::LocationDescriptor{IR::LocationDescriptor{loc_hash}}.SetSingleStepping(false).UniqueHash() >> 32);
+    }
+
+    void set_upper_from_location(u64 new_loc, u64 old_loc) {
+        const u32 old_upper = upper_descriptor_from_location(old_loc);
+        const u32 new_upper = upper_descriptor_from_location(new_loc) & ~2u;
+        if (old_upper != new_upper)
+            state.upper_location_descriptor = new_upper;
     }
 
     bool eval_terminal(const CompiledBlock &blk, u16 term_idx, u64 &next_loc_out) {
@@ -1337,7 +1368,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
         switch (t.kind) {
         case TermKind::LinkBlock:
         case TermKind::LinkBlockFast:
-            set_upper_from_location(t.next_location);
+            set_upper_from_location(t.next_location, blk.location);
             state.regs[15] = A32::LocationDescriptor{IR::LocationDescriptor{t.next_location}}.PC();
             if (halt_flags.load(std::memory_order_acquire) != 0)
                 return false;
@@ -1359,7 +1390,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
                 return false;
             return eval_terminal(blk, t.else_idx, next_loc_out);
         case TermKind::Interpret:
-            set_upper_from_location(t.next_location);
+            set_upper_from_location(t.next_location, blk.location);
             state.regs[15] = A32::LocationDescriptor{IR::LocationDescriptor{t.next_location}}.PC();
             halted = true;
             return false;
@@ -1373,7 +1404,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
     bool execute_block(const CompiledBlock &blk, u64 &next_loc_out) {
         if (blk.entry_cond != IR::Cond::AL && !eval_cond(blk.entry_cond, state.cpsr_nzcv)) {
             if (blk.has_cond_failed) {
-                set_upper_from_location(blk.cond_failed_location);
+                set_upper_from_location(blk.cond_failed_location, blk.location);
                 state.regs[15] = A32::LocationDescriptor{IR::LocationDescriptor{blk.cond_failed_location}}.PC();
                 if (halt_flags.load(std::memory_order_acquire) != 0)
                     return false;
@@ -1528,7 +1559,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             }
             case IR::Opcode::A32UpdateUpperLocationDescriptor:
                 if (!blk.has_bx_write_pc)
-                    set_upper_from_location(blk.end_location);
+                    set_upper_from_location(blk.end_location, blk.location);
                 break;
             case IR::Opcode::A32CallSupervisor:
                 handle_svc(arg_u32(op.args[0]));
@@ -1565,10 +1596,14 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
                 dst.v.lo = slots[op.args[0].slot].flags;
                 break;
             case IR::Opcode::GetNZCVFromOp:
-                dst.v.lo = slots[op.args[0].slot].flags & 0xF0000000u;
+                if (op.aux == 2u) {
+                    dst.v.lo = slots[op.args[0].slot].flags & 0xF0000000u;
+                } else {
+                    dst.v.lo = (op.aux == 1u) ? nz_flags64(arg_u64(op.args[0])) : nz_flags32(arg_u32(op.args[0]));
+                }
                 break;
             case IR::Opcode::GetNZFromOp:
-                dst.v.lo = slots[op.args[0].slot].flags & 0xC0000000u;
+                dst.v.lo = op.aux ? nz_flags64(arg_u64(op.args[0])) : nz_flags32(arg_u32(op.args[0]));
                 break;
             case IR::Opcode::GetUpperFromOp:
                 dst.v = slots[op.args[0].slot].extra;
@@ -3035,7 +3070,8 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
 
             // -------- A32 Memory & Exclusives --------
             case IR::Opcode::A32ClearExclusive:
-                shared_interp_monitor().ClearProcessor(core_id);
+                state.exclusive_state = 0;
+                shared_interp_monitor().ClearProcessor(monitor_core_id);
                 break;
             case IR::Opcode::A32ReadMemory8:  dst.v.lo = mem_read<u8>(arg_u32(op.args[1])); break;
             case IR::Opcode::A32ReadMemory16: dst.v.lo = mem_read<u16>(arg_u32(op.args[1])); break;
@@ -3100,6 +3136,7 @@ public:
     HinokiIrInterpreterCPU(CPUState *state_in, std::size_t processor_id, bool cpu_opt_in)
         : parent(state_in)
         , core_id(processor_id)
+        , monitor_core_id(std::min<std::size_t>(processor_id, MAX_CORE_COUNT - 1))
         , cpu_opt(cpu_opt_in)
         , translate_cb(this) {
         slots.resize(256);
@@ -3220,7 +3257,8 @@ public:
     bool get_log_mem() override { return log_mem; }
 
     void clear_exclusive() override {
-        shared_interp_monitor().ClearProcessor(core_id);
+        state.exclusive_state = 0;
+        shared_interp_monitor().ClearProcessor(monitor_core_id);
     }
 
     std::size_t processor_id() const override { return core_id; }
@@ -3231,6 +3269,8 @@ public:
         break_ = false;
         svc_called = false;
         wild_jump_logged = false;
+        state.exclusive_state = 0;
+        shared_interp_monitor().ClearProcessor(monitor_core_id);
     }
 };
 
