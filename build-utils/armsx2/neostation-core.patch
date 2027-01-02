@@ -881,6 +881,1575 @@ index 61ec67e..d1452aa 100644
  }
  
  R5900cpu intCpu =
+diff --git a/pcsx2/VU0microInterp.cpp b/pcsx2/VU0microInterp.cpp
+index 705429d..fdb7bf0 100644
+--- a/pcsx2/VU0microInterp.cpp
++++ b/pcsx2/VU0microInterp.cpp
+@@ -8,175 +8,460 @@
+ #include "microVU_Divtrace.h"
+ #include "vu_capture.h"
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <cfenv>
+ #include <cstring>
+ 
+ extern void _vuFlushAll(VURegs* VU);
++extern FnPtr_VuVoid VU0ResolveUpperOpcode(u32 code);
++extern FnPtr_VuVoid VU0ResolveLowerOpcode(u32 code);
+ 
+-static void _vu0ExecUpper(VURegs* VU, u32* ptr)
+-{
+-	VU->code = ptr[1];
+-	IdebugUPPER(VU0);
+-	VU0_UPPER_OPCODE[VU->code & 0x3f]();
+-}
++int vu0branch = 0;
+ 
+-static void _vu0ExecLower(VURegs* VU, u32* ptr)
++namespace
+ {
+-	VU->code = ptr[0];
+-	IdebugLOWER(VU0);
+-	VU0_LOWER_OPCODE[VU->code >> 25]();
+-}
++	static constexpr u32 VU0_PAIR_SLOTS = VU0_PROGSIZE / 8u;
++	static_assert(VU0_PAIR_SLOTS == 512u);
+ 
+-int vu0branch = 0;
+-static void _vu0Exec(VURegs* VU)
+-{
+-	_VURegsNum lregs;
+-	_VURegsNum uregs;
+-	u32* ptr;
+-	bool stopbit = false;
++	enum PairFlags : u8
++	{
++		PAIR_VALID = 1u << 0,
++		PAIR_E = 1u << 1,
++		PAIR_M = 1u << 2,
++		PAIR_D = 1u << 3,
++		PAIR_T = 1u << 4,
++		PAIR_I = 1u << 5,
++		PAIR_DISCARD = 1u << 6,
++		PAIR_HAS_FMAC = 1u << 7,
++	};
++
++	struct DecodedVU0Pair
++	{
++		u64 raw_pair = 0;
++		_VURegsNum uregs{};
++		_VURegsNum lregs{};
++		FnPtr_VuVoid upper_fn = nullptr;
++		FnPtr_VuVoid lower_fn = nullptr;
++		u8 vfreg = 0;
++		u8 vireg = 0;
++		u8 flags = 0;
++		u8 is_branch = 0;
++	};
++
++	static DecodedVU0Pair s_vu0_pairs[VU0_PAIR_SLOTS];
++
++	static __noinline void DecodeVU0Pair(DecodedVU0Pair& out, u64 raw_pair, u32 lower, u32 upper)
++	{
++		out = {};
++		out.raw_pair = raw_pair;
++
++		VU0.code = upper;
++		VU0regs_UPPER_OPCODE[upper & 0x3fu](&out.uregs);
++		out.upper_fn = VU0ResolveUpperOpcode(upper);
++
++		u8 flags = PAIR_VALID;
++		if (upper & 0x40000000u)
++			flags |= PAIR_E;
++		if (upper & 0x20000000u)
++			flags |= PAIR_M;
++		if (upper & 0x10000000u)
++			flags |= PAIR_D;
++		if (upper & 0x08000000u)
++			flags |= PAIR_T;
++
++		if (upper & 0x80000000u)
++		{
++			flags |= PAIR_I;
++		}
++		else
++		{
++			VU0.code = lower;
++			out.lregs.cycles = 0;
++			VU0regs_LOWER_OPCODE[lower >> 25](&out.lregs);
++			out.lower_fn = VU0ResolveLowerOpcode(lower);
++			out.is_branch = (out.lregs.pipe == VUPIPE_BRANCH) ? 1 : 0;
++
++			if (out.uregs.VFwrite)
++			{
++				if (out.lregs.VFwrite == out.uregs.VFwrite)
++					flags |= PAIR_DISCARD;
++				if (out.lregs.VFread0 == out.uregs.VFwrite || out.lregs.VFread1 == out.uregs.VFwrite)
++					out.vfreg = static_cast<u8>(out.uregs.VFwrite);
++			}
++			if (out.uregs.VIread & (1u << REG_CLIP_FLAG))
++			{
++				if (out.lregs.VIwrite & (1u << REG_CLIP_FLAG))
++					flags |= PAIR_DISCARD;
++				if (out.lregs.VIread & (1u << REG_CLIP_FLAG))
++					out.vireg = REG_CLIP_FLAG;
++			}
++		}
+ 
+-	ptr = (u32*)&VU->Micro[VU->VI[REG_TPC].UL];
+-	VU->VI[REG_TPC].UL += 8;
++		if (out.uregs.pipe == VUPIPE_FMAC || out.lregs.pipe == VUPIPE_FMAC)
++			flags |= PAIR_HAS_FMAC;
+ 
+-	if (ptr[1] & 0x40000000) // E flag
++		out.flags = flags;
++	}
++
++	static __fi bool vu0FMACflush(VURegs* VU)
+ 	{
+-		VU->ebit = 2;
++		bool didflush = false;
++		for (int i = VU->fmacreadpos; VU->fmaccount > 0; i = (i + 1) & 3)
++		{
++			if ((VU->cycle - VU->fmac[i].sCycle) < VU->fmac[i].Cycle)
++				return didflush;
++
++			if (VU->fmac[i].flagreg & (1 << REG_CLIP_FLAG))
++				VU->VI[REG_CLIP_FLAG].UL = VU->fmac[i].clipflag;
++
++			if (VU->fmac[i].flagreg & (1 << REG_STATUS_FLAG))
++				VU->VI[REG_STATUS_FLAG].UL = (VU->VI[REG_STATUS_FLAG].UL & 0x30) | (VU->fmac[i].statusflag & 0xFC0) | (VU->fmac[i].statusflag & 0xF);
++			else
++				VU->VI[REG_STATUS_FLAG].UL = (VU->VI[REG_STATUS_FLAG].UL & 0xFF0) | (VU->fmac[i].statusflag & 0x3C0) | (VU->fmac[i].statusflag & 0xF);
++			VU->VI[REG_MAC_FLAG].UL = VU->fmac[i].macflag;
++
++			VU->fmacreadpos = (VU->fmacreadpos + 1) & 3;
++			VU->fmaccount--;
++			didflush = true;
++		}
++		return didflush;
+ 	}
+-	if (ptr[1] & 0x20000000 && VU == &VU0) // M flag
++
++	static __fi bool vu0IALUflush(VURegs* VU)
+ 	{
+-		VU->flags |= VUFLAG_MFLAGSET;
+-		//		Console.WriteLn("fixme: M flag set");
++		bool didflush = false;
++		for (int i = VU->ialureadpos; VU->ialucount > 0; i = (i + 1) & 3)
++		{
++			if ((VU->cycle - VU->ialu[i].sCycle) < VU->ialu[i].Cycle)
++				return didflush;
++
++			VU->ialureadpos = (VU->ialureadpos + 1) & 3;
++			VU->ialucount--;
++			didflush = true;
++		}
++		return didflush;
+ 	}
+-	if (ptr[1] & 0x10000000) // D flag
++
++	static __fi bool vu0FDIVflush(VURegs* VU)
+ 	{
+-		if (VU0.VI[REG_FBRST].UL & 0x4)
++		if ((VU->cycle - VU->fdiv.sCycle) >= VU->fdiv.Cycle)
+ 		{
+-			VU0.VI[REG_VPU_STAT].UL |= 0x2;
+-			hwIntcIrq(INTC_VU0);
+-			stopbit = true;
++			VU->fdiv.enable = 0;
++			VU->VI[REG_Q].UL = VU->fdiv.reg.UL;
++			VU->VI[REG_STATUS_FLAG].UL = (VU->VI[REG_STATUS_FLAG].UL & 0xFCF) | (VU->fdiv.statusflag & 0xC30);
++			return true;
+ 		}
++		return false;
+ 	}
+-	if (ptr[1] & 0x08000000) // T flag
++
++	static __fi bool vu0EFUflush(VURegs* VU)
+ 	{
+-		if (VU0.VI[REG_FBRST].UL & 0x8)
++		if ((VU->cycle - VU->efu.sCycle) >= VU->efu.Cycle)
+ 		{
+-			VU0.VI[REG_VPU_STAT].UL |= 0x4;
+-			hwIntcIrq(INTC_VU0);
+-			stopbit = true;
++			VU->efu.enable = 0;
++			VU->VI[REG_P].UL = VU->efu.reg.UL;
++			return true;
+ 		}
++		return false;
+ 	}
+ 
+-	VU->code = ptr[1];
+-	VU0regs_UPPER_OPCODE[VU->code & 0x3f](&uregs);
++	static __fi void vu0TestPipes(VURegs* VU)
++	{
++		if (VU->fmaccount != 0 || VU->fdiv.enable != 0 || VU->efu.enable != 0 || VU->ialucount != 0)
++		{
++			bool flushed;
++			do
++			{
++				flushed = false;
++				if (VU->fmaccount > 0)
++					flushed |= vu0FMACflush(VU);
++				if (VU->fdiv.enable != 0)
++					flushed |= vu0FDIVflush(VU);
++				if (VU->efu.enable != 0)
++					flushed |= vu0EFUflush(VU);
++				if (VU->ialucount > 0)
++					flushed |= vu0IALUflush(VU);
++			} while (flushed);
++		}
++	}
+ 
+-	u64 cyclesBeforeOp = VU0.cycle - 1;
++	static __fi void vu0FMACTestStallReg(VURegs* VU, u32 reg, u32 xyzw)
++	{
++		u32 i = 0;
++		for (int currentpipe = VU->fmacreadpos; i < VU->fmaccount; currentpipe = (currentpipe + 1) & 3, i++)
++		{
++			if ((VU->cycle - VU->fmac[currentpipe].sCycle) >= VU->fmac[currentpipe].Cycle)
++				continue;
+ 
+-	_vuTestUpperStalls(VU, &uregs);
++			if ((VU->fmac[currentpipe].regupper == reg && (VU->fmac[currentpipe].xyzwupper & xyzw)) ||
++				(VU->fmac[currentpipe].reglower == reg && (VU->fmac[currentpipe].xyzwlower & xyzw)))
++			{
++				const u64 newCycle = VU->fmac[currentpipe].Cycle + VU->fmac[currentpipe].sCycle;
++				if (newCycle > VU->cycle)
++					VU->cycle = newCycle;
++			}
++		}
++	}
+ 
+-	/* check upper flags */
+-	if (ptr[1] & 0x80000000) // I flag
++	static __fi void vu0TestFMACStalls(VURegs* VU, const _VURegsNum& regsn)
+ 	{
+-		_vuTestPipes(VU);
++		if (VU->fmaccount == 0)
++			return;
++		if (regsn.VFread0)
++			vu0FMACTestStallReg(VU, regsn.VFread0, regsn.VFr0xyzw);
++		if (regsn.VFread1)
++			vu0FMACTestStallReg(VU, regsn.VFread1, regsn.VFr1xyzw);
++	}
+ 
+-		if (VU->VIBackupCycles > 0)
+-			VU->VIBackupCycles -= std::min((u8)(VU0.cycle - cyclesBeforeOp), VU->VIBackupCycles);
++	static __fi void vu0TestLowerStalls(VURegs* VU, const _VURegsNum& regsn)
++	{
++		switch (regsn.pipe)
++		{
++			case VUPIPE_FMAC:
++				vu0TestFMACStalls(VU, regsn);
++				break;
++			case VUPIPE_FDIV:
++				vu0TestFMACStalls(VU, regsn);
++				if (VU->fdiv.enable != 0)
++				{
++					const u64 newCycle = VU->fdiv.Cycle + VU->fdiv.sCycle;
++					if (newCycle > VU->cycle)
++						VU->cycle = newCycle;
++				}
++				break;
++			case VUPIPE_EFU:
++				vu0TestFMACStalls(VU, regsn);
++				if (VU->efu.enable != 0)
++				{
++					VU->efu.Cycle -= 1;
++					const u64 newCycle = VU->efu.sCycle + VU->efu.Cycle;
++					if (newCycle > VU->cycle)
++						VU->cycle = newCycle;
++				}
++				break;
++			default:
++				break;
++		}
+ 
+-		_vu0ExecUpper(VU, ptr);
++		if (VU->ialucount > 0 && (regsn.VIread & ~1u) != 0)
++		{
++			u32 i = 0;
++			for (int currentpipe = VU->ialureadpos; i < VU->ialucount; currentpipe = (currentpipe + 1) & 3, i++)
++			{
++				if ((VU->cycle - VU->ialu[currentpipe].sCycle) >= VU->ialu[currentpipe].Cycle)
++					continue;
++				if (VU->ialu[currentpipe].reg & regsn.VIread & ~1u)
++				{
++					const u64 newCycle = VU->ialu[currentpipe].Cycle + VU->ialu[currentpipe].sCycle;
++					if (newCycle > VU->cycle)
++						VU->cycle = newCycle;
++				}
++			}
++		}
++	}
+ 
+-		VU->VI[REG_I].UL = ptr[0];
+-		memset(&lregs, 0, sizeof(lregs));
++	static __fi void vu0AddFMACStalls(VURegs* VU, const _VURegsNum& regsn, bool isUpper)
++	{
++		const int i = VU->fmacwritepos;
++		VU->fmac[i].sCycle = VU->cycle;
++		VU->fmac[i].Cycle = 4;
++		if (isUpper)
++		{
++			VU->fmac[i].regupper = regsn.VFwrite;
++			VU->fmac[i].xyzwupper = regsn.VFwxyzw;
++			VU->fmac[i].flagreg = regsn.VIwrite;
++		}
++		else
++		{
++			VU->fmac[i].reglower = regsn.VFwrite;
++			VU->fmac[i].xyzwlower = regsn.VFwxyzw;
++			VU->fmac[i].flagreg |= regsn.VIwrite;
++		}
++		VU->fmac[i].macflag = VU->macflag;
++		VU->fmac[i].statusflag = VU->statusflag;
++		VU->fmac[i].clipflag = VU->clipflag;
+ 	}
+-	else
++
++	static __fi void vu0AddLowerStalls(VURegs* VU, const _VURegsNum& regsn)
+ 	{
+-		VECTOR _VF;
+-		VECTOR _VFc;
+-		REG_VI _VI;
+-		REG_VI _VIc;
+-		int vfreg = 0;
+-		int vireg = 0;
+-		int discard = 0;
++		switch (regsn.pipe)
++		{
++			case VUPIPE_FMAC:
++				vu0AddFMACStalls(VU, regsn, false);
++				break;
++			case VUPIPE_FDIV:
++				if (regsn.VIwrite & (1 << REG_Q))
++				{
++					VU->fdiv.enable = 1;
++					VU->fdiv.sCycle = VU->cycle;
++					VU->fdiv.Cycle = regsn.cycles;
++					VU->fdiv.reg.F = VU->q.F;
++					VU->fdiv.statusflag = VU->statusflag;
++				}
++				break;
++			case VUPIPE_EFU:
++				if (regsn.VIwrite & (1 << REG_P))
++				{
++					VU->efu.enable = 1;
++					VU->efu.sCycle = VU->cycle;
++					VU->efu.Cycle = regsn.cycles;
++					VU->efu.reg.UL = VU->p.UL;
++				}
++				break;
++			case VUPIPE_IALU:
++				if (regsn.cycles != 0)
++				{
++					const int i = VU->ialuwritepos;
++					VU->ialu[i].sCycle = VU->cycle;
++					VU->ialu[i].Cycle = regsn.cycles;
++					VU->ialu[i].reg = regsn.VIwrite;
++					VU->ialuwritepos = (VU->ialuwritepos + 1) & 3;
++					VU->ialucount++;
++				}
++				break;
++			default:
++				break;
++		}
++	}
++} // namespace
+ 
+-		VU->code = ptr[0];
+-		lregs.cycles = 0;
+-		VU0regs_LOWER_OPCODE[VU->code >> 25](&lregs);
+-		_vuTestLowerStalls(VU, &lregs);
++static __fi void _vu0Exec(VURegs* VU)
++{
++	const u32 tpc = VU->VI[REG_TPC].UL & VU0_PROGMASK;
++	const u32* const ptr = reinterpret_cast<const u32*>(&VU->Micro[tpc]);
++	VU->VI[REG_TPC].UL = tpc + 8u;
+ 
+-		_vuTestPipes(VU);
+-		if (VU->VIBackupCycles > 0)
+-			VU->VIBackupCycles -= std::min((u8)(VU0.cycle - cyclesBeforeOp), VU->VIBackupCycles);
+-		vu0branch = lregs.pipe == VUPIPE_BRANCH;
++	u64 raw_pair;
++	std::memcpy(&raw_pair, ptr, sizeof(raw_pair));
++	const u32 lower = ptr[0];
++	const u32 upper = ptr[1];
++
++	DecodedVU0Pair& pair = s_vu0_pairs[tpc >> 3];
++	if ((pair.flags & PAIR_VALID) == 0 || pair.raw_pair != raw_pair) [[unlikely]]
++		DecodeVU0Pair(pair, raw_pair, lower, upper);
++
++	const u8 pflags = pair.flags;
++	bool stopbit = false;
+ 
+-		if (uregs.VFwrite)
++	if (pflags & (PAIR_E | PAIR_M | PAIR_D | PAIR_T)) [[unlikely]]
++	{
++		if (pflags & PAIR_E)
++			VU->ebit = 2;
++		if ((pflags & PAIR_M) && VU == &VU0)
++			VU->flags |= VUFLAG_MFLAGSET;
++		if (pflags & PAIR_D)
+ 		{
+-			if (lregs.VFwrite == uregs.VFwrite)
+-			{
+-				//				Console.Warning("*PCSX2*: Warning, VF write to the same reg in both lower/upper cycle");
+-				discard = 1;
+-			}
+-			if (lregs.VFread0 == uregs.VFwrite ||
+-				lregs.VFread1 == uregs.VFwrite)
++			if (VU0.VI[REG_FBRST].UL & 0x4)
+ 			{
+-				//				Console.WriteLn("saving reg %d at pc=%x", i, VU->VI[REG_TPC].UL);
+-				_VF = VU->VF[uregs.VFwrite];
+-				vfreg = uregs.VFwrite;
++				VU0.VI[REG_VPU_STAT].UL |= 0x2;
++				hwIntcIrq(INTC_VU0);
++				stopbit = true;
+ 			}
+ 		}
+-		if (uregs.VIread & (1 << REG_CLIP_FLAG))
++		if (pflags & PAIR_T)
+ 		{
+-			if (lregs.VIwrite & (1 << REG_CLIP_FLAG))
++			if (VU0.VI[REG_FBRST].UL & 0x8)
+ 			{
+-				//Console.Warning("*PCSX2*: Warning, VI write to the same reg in both lower/upper cycle");
+-				discard = 1;
+-			}
+-			if (lregs.VIread & (1 << REG_CLIP_FLAG))
+-			{
+-				_VI = VU0.VI[REG_CLIP_FLAG];
+-				vireg = REG_CLIP_FLAG;
++				VU0.VI[REG_VPU_STAT].UL |= 0x4;
++				hwIntcIrq(INTC_VU0);
++				stopbit = true;
+ 			}
+ 		}
++	}
++
++	const _VURegsNum& uregs = pair.uregs;
++	const _VURegsNum& lregs = pair.lregs;
++	const u64 cyclesBeforeOp = VU0.cycle - 1;
++
++	if (uregs.pipe == VUPIPE_FMAC)
++		vu0TestFMACStalls(VU, uregs);
++
++	if (pflags & PAIR_I)
++	{
++		vu0TestPipes(VU);
++
++		if (VU->VIBackupCycles > 0)
++			VU->VIBackupCycles -= std::min(static_cast<u8>(VU0.cycle - cyclesBeforeOp), VU->VIBackupCycles);
++
++		if (pair.upper_fn) [[likely]]
++		{
++			VU->code = upper;
++			IdebugUPPER(VU0);
++			pair.upper_fn();
++		}
+ 
+-		_vu0ExecUpper(VU, ptr);
++		VU->VI[REG_I].UL = lower;
++	}
++	else
++	{
++		vu0TestLowerStalls(VU, lregs);
++		vu0TestPipes(VU);
+ 
+-		if (discard == 0)
++		if (VU->VIBackupCycles > 0)
++			VU->VIBackupCycles -= std::min(static_cast<u8>(VU0.cycle - cyclesBeforeOp), VU->VIBackupCycles);
++		vu0branch = pair.is_branch;
++
++		VECTOR _VF;
++		REG_VI _VI;
++		const u8 vfreg = pair.vfreg;
++		const u8 vireg = pair.vireg;
++		if (vfreg) [[unlikely]]
++			_VF = VU->VF[vfreg];
++		if (vireg) [[unlikely]]
++			_VI = VU0.VI[REG_CLIP_FLAG];
++
++		if (pair.upper_fn) [[likely]]
+ 		{
+-			if (vfreg)
++			VU->code = upper;
++			IdebugUPPER(VU0);
++			pair.upper_fn();
++		}
++
++		if ((pflags & PAIR_DISCARD) == 0) [[likely]]
++		{
++			VECTOR _VFc;
++			REG_VI _VIc;
++			if (vfreg) [[unlikely]]
+ 			{
+ 				_VFc = VU->VF[vfreg];
+ 				VU->VF[vfreg] = _VF;
+ 			}
+-			if (vireg)
++			if (vireg) [[unlikely]]
+ 			{
+ 				_VIc = VU->VI[vireg];
+ 				VU->VI[vireg] = _VI;
+ 			}
+ 
+-			_vu0ExecLower(VU, ptr);
+-
+-			if (vfreg)
++			if (pair.lower_fn) [[likely]]
+ 			{
+-				VU->VF[vfreg] = _VFc;
++				VU->code = lower;
++				IdebugLOWER(VU0);
++				pair.lower_fn();
+ 			}
+-			if (vireg)
+-			{
++
++			if (vfreg) [[unlikely]]
++				VU->VF[vfreg] = _VFc;
++			if (vireg) [[unlikely]]
+ 				VU->VI[vireg] = _VIc;
+-			}
+ 		}
+ 	}
+ 
+-	if (uregs.pipe == VUPIPE_FMAC || lregs.pipe == VUPIPE_FMAC)
+-		_vuClearFMAC(VU);
++	if (pflags & PAIR_HAS_FMAC)
++	{
++		VU->fmac[VU->fmacwritepos] = {};
++		VU->fmaccount++;
++	}
+ 
+-	_vuAddUpperStalls(VU, &uregs);
+-	_vuAddLowerStalls(VU, &lregs);
++	if (uregs.pipe == VUPIPE_FMAC)
++		vu0AddFMACStalls(VU, uregs, true);
++	if (lregs.pipe != VUPIPE_NONE)
++		vu0AddLowerStalls(VU, lregs);
+ 
+-	// A D- or T-bit stop cannot land between a branch and its delay slot, so
+-	// on a branch the countdown gets the extra pair the E bit gets. One
+-	// already running keeps its own schedule.
+-	if (stopbit)
+-		VU->ebit = (VU->ebit == 0 && lregs.pipe == VUPIPE_BRANCH) ? 2 : 1;
++	if (stopbit) [[unlikely]]
++		VU->ebit = (VU->ebit == 0 && pair.is_branch != 0) ? 2 : 1;
+ 
+-	if (VU->branch > 0)
++	if (VU->branch > 0) [[unlikely]]
+ 	{
+ 		if (VU->branch-- == 1)
+ 		{
+@@ -192,7 +477,7 @@ static void _vu0Exec(VURegs* VU)
+ 		}
+ 	}
+ 
+-	if (VU->ebit > 0)
++	if (VU->ebit > 0) [[unlikely]]
+ 	{
+ 		if (VU->ebit-- == 1)
+ 		{
+@@ -203,8 +488,7 @@ static void _vu0Exec(VURegs* VU)
+ 		}
+ 	}
+ 
+-	// Progress the write position of the FMAC pipeline by one place
+-	if (uregs.pipe == VUPIPE_FMAC || lregs.pipe == VUPIPE_FMAC)
++	if (pflags & PAIR_HAS_FMAC)
+ 		VU->fmacwritepos = (VU->fmacwritepos + 1) & 3;
+ }
+ 
+@@ -214,6 +498,7 @@ void vu0Exec(VURegs* VU)
+ 	VU->cycle++;
+ 	_vu0Exec(VU);
+ 
++#ifdef PCSX2_DEVBUILD
+ 	if (VU->VI[0].UL != 0)
+ 		DbgCon.Error("VI[0] != 0!!!!\n");
+ 	if (VU->VF[0].f.x != 0.0f)
+@@ -224,6 +509,7 @@ void vu0Exec(VURegs* VU)
+ 		DbgCon.Error("VF[0].z != 0.0!!!!\n");
+ 	if (VU->VF[0].f.w != 1.0f)
+ 		DbgCon.Error("VF[0].w != 1.0!!!!\n");
++#endif
+ }
+ 
+ // --------------------------------------------------------------------------------------
+@@ -247,6 +533,7 @@ void InterpVU0::Reset()
+ 	VU0.ialuwritepos = 0;
+ 	VU0.ialureadpos = 0;
+ 	VU0.ialucount = 0;
++	std::memset(s_vu0_pairs, 0, sizeof(s_vu0_pairs));
+ }
+ void InterpVU0::SetStartPC(u32 startPC)
+ {
+@@ -266,16 +553,12 @@ void InterpVU0::Execute(u32 cycles)
+ 	VU0.flags &= ~VUFLAG_MFLAGSET;
+ 
+ #ifdef PCSX2_RECOMPILER_TESTS
+-	// Live-game capture probe — mirror of the mVU JIT-side probe in mVUexecute
+-	// (microVU-arm64.cpp) and the VU1 interp probe. Micro-mode VU0 programs
+-	// only; COP2 macro-mode single ops don't route through here (same as JIT
+-	// side). No-op unless PCSX2_VU_CAPTURE_DIR / PCSX2_VU_RANK_OUT is set.
+ 	vu_capture::MaybeCapture(0, VU0.VI[REG_TPC].UL & 0xff8, cycles,
+ 		(const u8*)VU0.Micro, VU0_PROGSIZE,
+ 		(const u8*)VU0.Mem, VU0_MEMSIZE, VU0);
+ #endif
+ 
+-	u64 startcycles = VU0.cycle;
++	const u64 startcycles = VU0.cycle;
+ 	while ((VU0.cycle - startcycles) < cycles)
+ 	{
+ 		if (!(VU0.VI[REG_VPU_STAT].UL & 0x1))
+@@ -292,14 +575,9 @@ void InterpVU0::Execute(u32 cycles)
+ 			break;
+ 
+ #ifdef PCSX2_RECOMPILER_TESTS
+-		// REG_TPC was shifted to byte-PC at function entry; already a byte addr.
+ 		const u32 dt_pre_xPC = VU0.VI[REG_TPC].UL;
+-#endif
+ 		vu0Exec(&VU0);
+ 
+-#ifdef PCSX2_RECOMPILER_TESTS
+-		// vudivtrace: snapshot VU0 architectural state after each interp op.
+-		// Test-hook-only; release builds drop the per-op probe entirely.
+ 		if (mvu_divtrace::g_enabled.load(std::memory_order_relaxed)
+ 			&& mvu_divtrace::g_vu_index == 0
+ 			&& mvu_divtrace::g_interp_op_idx < mvu_divtrace::g_interp_fps.size())
+@@ -316,6 +594,9 @@ void InterpVU0::Execute(u32 cycles)
+ 			}
+ 			++mvu_divtrace::g_interp_op_idx;
+ 		}
++#else
++		VU0.cycle++;
++		_vu0Exec(&VU0);
+ #endif
+ 	}
+ 	VU0.VI[REG_TPC].UL >>= 3;
+diff --git a/pcsx2/VU1microInterp.cpp b/pcsx2/VU1microInterp.cpp
+index b459af8..941b0e6 100644
+--- a/pcsx2/VU1microInterp.cpp
++++ b/pcsx2/VU1microInterp.cpp
+@@ -11,12 +11,15 @@
+ #include "microVU_Divtrace.h"
+ #include "vu_capture.h"
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <cfenv>
+ #include <cstring>
+ 
+ extern void _vuFlushAll(VURegs* VU);
+ extern void _vuXGKICKFlush(VURegs* VU);
++extern FnPtr_VuVoid VU1ResolveUpperOpcode(u32 code);
++extern FnPtr_VuVoid VU1ResolveLowerOpcode(u32 code);
+ 
+ void _vu1ExecUpper(VURegs* VU, u32* ptr)
+ {
+@@ -34,154 +37,448 @@ void _vu1ExecLower(VURegs* VU, u32* ptr)
+ 
+ int vu1branch = 0;
+ 
+-static void _vu1Exec(VURegs* VU)
++namespace
+ {
+-	_VURegsNum lregs;
+-	_VURegsNum uregs;
+-	u32* ptr;
+-	bool stopbit = false;
++	static constexpr u32 VU1_PAIR_SLOTS = VU1_PROGSIZE / 8u;
++	static_assert(VU1_PAIR_SLOTS == 2048u);
++
++	enum PairFlags : u8
++	{
++		PAIR_VALID = 1u << 0,
++		PAIR_E = 1u << 1,
++		PAIR_D = 1u << 2,
++		PAIR_T = 1u << 3,
++		PAIR_I = 1u << 4,
++		PAIR_DISCARD = 1u << 5,
++		PAIR_HAS_FMAC = 1u << 6,
++		PAIR_IS_BRANCH = 1u << 7,
++	};
++
++	struct DecodedVU1Pair
++	{
++		u64 raw_pair = 0;
++		_VURegsNum uregs{};
++		_VURegsNum lregs{};
++		FnPtr_VuVoid upper_fn = nullptr;
++		FnPtr_VuVoid lower_fn = nullptr;
++		u8 vfreg = 0;
++		u8 vireg = 0;
++		u8 flags = 0;
++	};
++
++	static DecodedVU1Pair s_vu1_pairs[VU1_PAIR_SLOTS];
++
++	static __noinline void DecodeVU1Pair(DecodedVU1Pair& out, u64 raw_pair, u32 lower, u32 upper)
++	{
++		out = {};
++		out.raw_pair = raw_pair;
++
++		VU1.code = upper;
++		VU1regs_UPPER_OPCODE[upper & 0x3fu](&out.uregs);
++		out.upper_fn = VU1ResolveUpperOpcode(upper);
++
++		u8 flags = PAIR_VALID;
++		if (upper & 0x40000000u)
++			flags |= PAIR_E;
++		if (upper & 0x10000000u)
++			flags |= PAIR_D;
++		if (upper & 0x08000000u)
++			flags |= PAIR_T;
++
++		if (upper & 0x80000000u)
++		{
++			flags |= PAIR_I;
++		}
++		else
++		{
++			VU1.code = lower;
++			out.lregs.cycles = 0;
++			VU1regs_LOWER_OPCODE[lower >> 25](&out.lregs);
++			out.lower_fn = VU1ResolveLowerOpcode(lower);
++
++			if (out.uregs.VFwrite)
++			{
++				if (out.lregs.VFwrite == out.uregs.VFwrite)
++					flags |= PAIR_DISCARD;
++				if (out.lregs.VFread0 == out.uregs.VFwrite || out.lregs.VFread1 == out.uregs.VFwrite)
++					out.vfreg = static_cast<u8>(out.uregs.VFwrite);
++			}
++			if (out.uregs.VIwrite & (1u << REG_CLIP_FLAG))
++			{
++				if (out.lregs.VIwrite & (1u << REG_CLIP_FLAG))
++					flags |= PAIR_DISCARD;
++				if (out.lregs.VIread & (1u << REG_CLIP_FLAG))
++					out.vireg = REG_CLIP_FLAG;
++			}
++		}
++
++		if (out.uregs.pipe == VUPIPE_FMAC || out.lregs.pipe == VUPIPE_FMAC)
++			flags |= PAIR_HAS_FMAC;
++		if (out.lregs.pipe == VUPIPE_BRANCH)
++			flags |= PAIR_IS_BRANCH;
+ 
+-	ptr = (u32*)&VU->Micro[VU->VI[REG_TPC].UL];
+-	VU->VI[REG_TPC].UL += 8;
++		out.flags = flags;
++	}
+ 
+-	if (ptr[1] & 0x40000000) // E flag
++	// Inline pipe helpers matching VUops.cpp exactly (eliminates 6 cross-TU calls/cycle under LTO=OFF).
++	static __fi bool vu1FMACflush(VURegs* VU)
+ 	{
+-		VU->ebit = 2;
++		bool didflush = false;
++		for (int i = VU->fmacreadpos; VU->fmaccount > 0; i = (i + 1) & 3)
++		{
++			if ((VU->cycle - VU->fmac[i].sCycle) < VU->fmac[i].Cycle)
++				return didflush;
++
++			if (VU->fmac[i].flagreg & (1 << REG_CLIP_FLAG))
++				VU->VI[REG_CLIP_FLAG].UL = VU->fmac[i].clipflag;
++
++			if (VU->fmac[i].flagreg & (1 << REG_STATUS_FLAG))
++				VU->VI[REG_STATUS_FLAG].UL = (VU->VI[REG_STATUS_FLAG].UL & 0x30) | (VU->fmac[i].statusflag & 0xFC0) | (VU->fmac[i].statusflag & 0xF);
++			else
++				VU->VI[REG_STATUS_FLAG].UL = (VU->VI[REG_STATUS_FLAG].UL & 0xFF0) | (VU->fmac[i].statusflag & 0x3C0) | (VU->fmac[i].statusflag & 0xF);
++			VU->VI[REG_MAC_FLAG].UL = VU->fmac[i].macflag;
++
++			VU->fmacreadpos = (VU->fmacreadpos + 1) & 3;
++			VU->fmaccount--;
++			didflush = true;
++		}
++		return didflush;
++	}
++
++	static __fi bool vu1IALUflush(VURegs* VU)
++	{
++		bool didflush = false;
++		for (int i = VU->ialureadpos; VU->ialucount > 0; i = (i + 1) & 3)
++		{
++			if ((VU->cycle - VU->ialu[i].sCycle) < VU->ialu[i].Cycle)
++				return didflush;
++
++			VU->ialureadpos = (VU->ialureadpos + 1) & 3;
++			VU->ialucount--;
++			didflush = true;
++		}
++		return didflush;
+ 	}
+-	if (ptr[1] & 0x10000000) // D flag
++
++	static __fi bool vu1FDIVflush(VURegs* VU)
+ 	{
+-		if (VU0.VI[REG_FBRST].UL & 0x400)
++		if ((VU->cycle - VU->fdiv.sCycle) >= VU->fdiv.Cycle)
+ 		{
+-			VU0.VI[REG_VPU_STAT].UL |= 0x200;
+-			hwIntcIrq(INTC_VU1);
+-			stopbit = true;
++			VU->fdiv.enable = 0;
++			VU->VI[REG_Q].UL = VU->fdiv.reg.UL;
++			VU->VI[REG_STATUS_FLAG].UL = (VU->VI[REG_STATUS_FLAG].UL & 0xFCF) | (VU->fdiv.statusflag & 0xC30);
++			return true;
+ 		}
++		return false;
+ 	}
+-	if (ptr[1] & 0x08000000) // T flag
++
++	static __fi bool vu1EFUflush(VURegs* VU)
+ 	{
+-		if (VU0.VI[REG_FBRST].UL & 0x800)
++		if ((VU->cycle - VU->efu.sCycle) >= VU->efu.Cycle)
+ 		{
+-			VU0.VI[REG_VPU_STAT].UL |= 0x400;
+-			hwIntcIrq(INTC_VU1);
+-			stopbit = true;
++			VU->efu.enable = 0;
++			VU->VI[REG_P].UL = VU->efu.reg.UL;
++			return true;
+ 		}
++		return false;
+ 	}
+ 
+-	//VUM_LOG("VU->cycle = %d (flags st=%x;mac=%x;clip=%x,q=%f)", VU->cycle, VU->statusflag, VU->macflag, VU->clipflag, VU->q.F);
++	static __fi void vu1TestPipes(VURegs* VU)
++	{
++		if (VU->fmaccount != 0 || VU->fdiv.enable != 0 || VU->efu.enable != 0 || VU->ialucount != 0)
++		{
++			bool flushed;
++			do
++			{
++				flushed = false;
++				if (VU->fmaccount > 0)
++					flushed |= vu1FMACflush(VU);
++				if (VU->fdiv.enable != 0)
++					flushed |= vu1FDIVflush(VU);
++				if (VU->efu.enable != 0)
++					flushed |= vu1EFUflush(VU);
++				if (VU->ialucount > 0)
++					flushed |= vu1IALUflush(VU);
++			} while (flushed);
++		}
+ 
+-	VU->code = ptr[1];
+-	VU1regs_UPPER_OPCODE[VU->code & 0x3f](&uregs);
++		if (VU1.xgkickenable) [[unlikely]]
++			_vuXGKICKTransfer((VU1.cycle - VU1.xgkicklastcycle) - 1, false);
++	}
+ 
+-	u32 cyclesBeforeOp = VU1.cycle-1;
++	static __fi void vu1FMACTestStallReg(VURegs* VU, u32 reg, u32 xyzw)
++	{
++		u32 i = 0;
++		for (int currentpipe = VU->fmacreadpos; i < VU->fmaccount; currentpipe = (currentpipe + 1) & 3, i++)
++		{
++			if ((VU->cycle - VU->fmac[currentpipe].sCycle) >= VU->fmac[currentpipe].Cycle)
++				continue;
+ 
+-	_vuTestUpperStalls(VU, &uregs);
++			if ((VU->fmac[currentpipe].regupper == reg && (VU->fmac[currentpipe].xyzwupper & xyzw)) ||
++				(VU->fmac[currentpipe].reglower == reg && (VU->fmac[currentpipe].xyzwlower & xyzw)))
++			{
++				const u64 newCycle = VU->fmac[currentpipe].Cycle + VU->fmac[currentpipe].sCycle;
++				if (newCycle > VU->cycle)
++					VU->cycle = newCycle;
++			}
++		}
++	}
+ 
+-	/* check upper flags */
+-	if (ptr[1] & 0x80000000) // I Flag (Lower op is a float)
++	static __fi void vu1TestFMACStalls(VURegs* VU, const _VURegsNum& regsn)
+ 	{
+-		_vuTestPipes(VU);
++		if (VU->fmaccount == 0)
++			return;
++		if (regsn.VFread0)
++			vu1FMACTestStallReg(VU, regsn.VFread0, regsn.VFr0xyzw);
++		if (regsn.VFread1)
++			vu1FMACTestStallReg(VU, regsn.VFread1, regsn.VFr1xyzw);
++	}
+ 
+-		if (VU->VIBackupCycles > 0)
+-			VU->VIBackupCycles -= std::min((u8)(VU1.cycle - cyclesBeforeOp), VU->VIBackupCycles);
++	static __fi void vu1TestLowerStalls(VURegs* VU, const _VURegsNum& regsn)
++	{
++		switch (regsn.pipe)
++		{
++			case VUPIPE_FMAC:
++				vu1TestFMACStalls(VU, regsn);
++				break;
++			case VUPIPE_FDIV:
++				vu1TestFMACStalls(VU, regsn);
++				if (VU->fdiv.enable != 0)
++				{
++					const u64 newCycle = VU->fdiv.Cycle + VU->fdiv.sCycle;
++					if (newCycle > VU->cycle)
++						VU->cycle = newCycle;
++				}
++				break;
++			case VUPIPE_EFU:
++				vu1TestFMACStalls(VU, regsn);
++				if (VU->efu.enable != 0)
++				{
++					VU->efu.Cycle -= 1;
++					const u64 newCycle = VU->efu.sCycle + VU->efu.Cycle;
++					if (newCycle > VU->cycle)
++						VU->cycle = newCycle;
++				}
++				break;
++			default:
++				break;
++		}
+ 
+-		_vu1ExecUpper(VU, ptr);
++		if (VU->ialucount > 0 && (regsn.VIread & ~1u) != 0)
++		{
++			u32 i = 0;
++			for (int currentpipe = VU->ialureadpos; i < VU->ialucount; currentpipe = (currentpipe + 1) & 3, i++)
++			{
++				if ((VU->cycle - VU->ialu[currentpipe].sCycle) >= VU->ialu[currentpipe].Cycle)
++					continue;
++				if (VU->ialu[currentpipe].reg & regsn.VIread & ~1u)
++				{
++					const u64 newCycle = VU->ialu[currentpipe].Cycle + VU->ialu[currentpipe].sCycle;
++					if (newCycle > VU->cycle)
++						VU->cycle = newCycle;
++				}
++			}
++		}
++	}
+ 
+-		VU->VI[REG_I].UL = ptr[0];
+-		//Lower not used, set to 0 to fill in the FMAC stall gap
+-		//Could probably get away with just running upper stalls, but lets not tempt fate.
+-		memset(&lregs, 0, sizeof(lregs));
++	static __fi void vu1AddFMACStalls(VURegs* VU, const _VURegsNum& regsn, bool isUpper)
++	{
++		const int i = VU->fmacwritepos;
++		VU->fmac[i].sCycle = VU->cycle;
++		VU->fmac[i].Cycle = 4;
++		if (isUpper)
++		{
++			VU->fmac[i].regupper = regsn.VFwrite;
++			VU->fmac[i].xyzwupper = regsn.VFwxyzw;
++			VU->fmac[i].flagreg = regsn.VIwrite;
++		}
++		else
++		{
++			VU->fmac[i].reglower = regsn.VFwrite;
++			VU->fmac[i].xyzwlower = regsn.VFwxyzw;
++			VU->fmac[i].flagreg |= regsn.VIwrite;
++		}
++		VU->fmac[i].macflag = VU->macflag;
++		VU->fmac[i].statusflag = VU->statusflag;
++		VU->fmac[i].clipflag = VU->clipflag;
+ 	}
+-	else
++
++	static __fi void vu1AddLowerStalls(VURegs* VU, const _VURegsNum& regsn)
+ 	{
+-		VECTOR _VF;
+-		VECTOR _VFc;
+-		REG_VI _VI;
+-		REG_VI _VIc;
+-		int vfreg = 0;
+-		int vireg = 0;
+-		int discard = 0;
++		switch (regsn.pipe)
++		{
++			case VUPIPE_FMAC:
++				vu1AddFMACStalls(VU, regsn, false);
++				break;
++			case VUPIPE_FDIV:
++				if (regsn.VIwrite & (1 << REG_Q))
++				{
++					VU->fdiv.enable = 1;
++					VU->fdiv.sCycle = VU->cycle;
++					VU->fdiv.Cycle = regsn.cycles;
++					VU->fdiv.reg.F = VU->q.F;
++					VU->fdiv.statusflag = VU->statusflag;
++				}
++				break;
++			case VUPIPE_EFU:
++				if (regsn.VIwrite & (1 << REG_P))
++				{
++					VU->efu.enable = 1;
++					VU->efu.sCycle = VU->cycle;
++					VU->efu.Cycle = regsn.cycles;
++					VU->efu.reg.UL = VU->p.UL;
++				}
++				break;
++			case VUPIPE_IALU:
++				if (regsn.cycles != 0)
++				{
++					const int i = VU->ialuwritepos;
++					VU->ialu[i].sCycle = VU->cycle;
++					VU->ialu[i].Cycle = regsn.cycles;
++					VU->ialu[i].reg = regsn.VIwrite;
++					VU->ialuwritepos = (VU->ialuwritepos + 1) & 3;
++					VU->ialucount++;
++				}
++				break;
++			default:
++				break;
++		}
++	}
++} // namespace
+ 
+-		VU->code = ptr[0];
+-		lregs.cycles = 0;
+-		VU1regs_LOWER_OPCODE[VU->code >> 25](&lregs);
++static __fi void _vu1Exec(VURegs* VU)
++{
++	const u32 tpc = VU->VI[REG_TPC].UL & VU1_PROGMASK;
++	const u32* const ptr = reinterpret_cast<const u32*>(&VU->Micro[tpc]);
++	VU->VI[REG_TPC].UL = tpc + 8u;
+ 
+-		_vuTestLowerStalls(VU, &lregs);
+-		_vuTestPipes(VU);
++	u64 raw_pair;
++	std::memcpy(&raw_pair, ptr, sizeof(raw_pair));
++	const u32 lower = ptr[0];
++	const u32 upper = ptr[1];
+ 
+-		if (VU->VIBackupCycles > 0)
+-			VU->VIBackupCycles-= std::min((u8)(VU1.cycle- cyclesBeforeOp), VU->VIBackupCycles);
++	DecodedVU1Pair& pair = s_vu1_pairs[tpc >> 3];
++	if ((pair.flags & PAIR_VALID) == 0 || pair.raw_pair != raw_pair) [[unlikely]]
++		DecodeVU1Pair(pair, raw_pair, lower, upper);
+ 
+-		if (uregs.VFwrite)
++	const u8 pflags = pair.flags;
++	bool stopbit = false;
++
++	if (pflags & (PAIR_E | PAIR_D | PAIR_T)) [[unlikely]]
++	{
++		if (pflags & PAIR_E)
++			VU->ebit = 2;
++		if (pflags & PAIR_D)
+ 		{
+-			if (lregs.VFwrite == uregs.VFwrite)
++			if (VU0.VI[REG_FBRST].UL & 0x400)
+ 			{
+-				//Console.Warning("*PCSX2*: Warning, VF write to the same reg in both lower/upper cycle pc=%x", VU->VI[REG_TPC].UL);
+-				discard = 1;
+-			}
+-			if (lregs.VFread0 == uregs.VFwrite ||
+-				lregs.VFread1 == uregs.VFwrite)
+-			{
+-				//Console.WriteLn("saving reg %d at pc=%x", uregs.VFwrite, VU->VI[REG_TPC].UL);
+-				_VF = VU->VF[uregs.VFwrite];
+-				vfreg = uregs.VFwrite;
++				VU0.VI[REG_VPU_STAT].UL |= 0x200;
++				hwIntcIrq(INTC_VU1);
++				stopbit = true;
+ 			}
+ 		}
+-		if (uregs.VIwrite & (1 << REG_CLIP_FLAG))
++		if (pflags & PAIR_T)
+ 		{
+-			if (lregs.VIwrite & (1 << REG_CLIP_FLAG))
+-			{
+-				//Console.Warning("*PCSX2*: Warning, VI write to the same reg in both lower/upper cyclepc=%x", VU->VI[REG_TPC].UL);
+-				discard = 1;
+-			}
+-			if (lregs.VIread & (1 << REG_CLIP_FLAG))
++			if (VU0.VI[REG_FBRST].UL & 0x800)
+ 			{
+-				//Console.Warning("*PCSX2*: Warning, VI read same cycle as write pc=%x", VU->VI[REG_TPC].UL);
+-				_VI = VU->VI[REG_CLIP_FLAG];
+-				vireg = REG_CLIP_FLAG;
++				VU0.VI[REG_VPU_STAT].UL |= 0x400;
++				hwIntcIrq(INTC_VU1);
++				stopbit = true;
+ 			}
+ 		}
++	}
++
++	const _VURegsNum& uregs = pair.uregs;
++	const _VURegsNum& lregs = pair.lregs;
++	const u32 cyclesBeforeOp = static_cast<u32>(VU1.cycle - 1);
++
++	if (uregs.pipe == VUPIPE_FMAC)
++		vu1TestFMACStalls(VU, uregs);
++
++	if (pflags & PAIR_I)
++	{
++		vu1TestPipes(VU);
++
++		if (VU->VIBackupCycles > 0)
++			VU->VIBackupCycles -= std::min(static_cast<u8>(VU1.cycle - cyclesBeforeOp), VU->VIBackupCycles);
++
++		if (pair.upper_fn) [[likely]]
++		{
++			VU->code = upper;
++			IdebugUPPER(VU1);
++			pair.upper_fn();
++		}
+ 
+-		_vu1ExecUpper(VU, ptr);
++		VU->VI[REG_I].UL = lower;
++	}
++	else
++	{
++		vu1TestLowerStalls(VU, lregs);
++		vu1TestPipes(VU);
++
++		if (VU->VIBackupCycles > 0)
++			VU->VIBackupCycles -= std::min(static_cast<u8>(VU1.cycle - cyclesBeforeOp), VU->VIBackupCycles);
++
++		VECTOR _VF;
++		REG_VI _VI;
++		const u8 vfreg = pair.vfreg;
++		const u8 vireg = pair.vireg;
++		if (vfreg) [[unlikely]]
++			_VF = VU->VF[vfreg];
++		if (vireg) [[unlikely]]
++			_VI = VU->VI[REG_CLIP_FLAG];
++
++		if (pair.upper_fn) [[likely]]
++		{
++			VU->code = upper;
++			IdebugUPPER(VU1);
++			pair.upper_fn();
++		}
+ 
+-		if (discard == 0)
++		if ((pflags & PAIR_DISCARD) == 0) [[likely]]
+ 		{
+-			if (vfreg)
++			VECTOR _VFc;
++			REG_VI _VIc;
++			if (vfreg) [[unlikely]]
+ 			{
+ 				_VFc = VU->VF[vfreg];
+ 				VU->VF[vfreg] = _VF;
+ 			}
+-			if (vireg)
++			if (vireg) [[unlikely]]
+ 			{
+ 				_VIc = VU->VI[vireg];
+ 				VU->VI[vireg] = _VI;
+ 			}
+ 
+-			_vu1ExecLower(VU, ptr);
+-
+-			if (vfreg)
++			if (pair.lower_fn) [[likely]]
+ 			{
+-				VU->VF[vfreg] = _VFc;
++				VU->code = lower;
++				IdebugLOWER(VU1);
++				pair.lower_fn();
+ 			}
+-			if (vireg)
+-			{
++
++			if (vfreg) [[unlikely]]
++				VU->VF[vfreg] = _VFc;
++			if (vireg) [[unlikely]]
+ 				VU->VI[vireg] = _VIc;
+-			}
+ 		}
+ 	}
+-	// Clear an FMAC read for use
+-	if (uregs.pipe == VUPIPE_FMAC || lregs.pipe == VUPIPE_FMAC)
+-		_vuClearFMAC(VU);
+ 
+-	_vuAddUpperStalls(VU, &uregs);
+-	_vuAddLowerStalls(VU, &lregs);
++	if (pflags & PAIR_HAS_FMAC)
++	{
++		VU->fmac[VU->fmacwritepos] = {};
++		VU->fmaccount++;
++	}
++
++	if (uregs.pipe == VUPIPE_FMAC)
++		vu1AddFMACStalls(VU, uregs, true);
++	if (lregs.pipe != VUPIPE_NONE)
++		vu1AddLowerStalls(VU, lregs);
+ 
+-	// A D- or T-bit stop cannot land between a branch and its delay slot, so
+-	// on a branch the countdown gets the extra pair the E bit gets. One
+-	// already running keeps its own schedule.
+-	if (stopbit)
+-		VU->ebit = (VU->ebit == 0 && lregs.pipe == VUPIPE_BRANCH) ? 2 : 1;
++	if (stopbit) [[unlikely]]
++		VU->ebit = (VU->ebit == 0 && (pflags & PAIR_IS_BRANCH) != 0) ? 2 : 1;
+ 
+-	if (VU->branch > 0)
++	if (VU->branch > 0) [[unlikely]]
+ 	{
+ 		if (VU->branch-- == 1)
+ 		{
+@@ -189,7 +486,6 @@ static void _vu1Exec(VURegs* VU)
+ 
+ 			if (VU->takedelaybranch)
+ 			{
+-				//DevCon.Warning("VU1 - Branch/Jump in Delay Slot");
+ 				VU->branch = 1;
+ 				VU->branchpc = VU->delaybranchpc;
+ 				VU->takedelaybranch = false;
+@@ -197,7 +493,7 @@ static void _vu1Exec(VURegs* VU)
+ 		}
+ 	}
+ 
+-	if (VU->ebit > 0)
++	if (VU->ebit > 0) [[unlikely]]
+ 	{
+ 		if (VU->ebit-- == 1)
+ 		{
+@@ -206,18 +502,14 @@ static void _vu1Exec(VURegs* VU)
+ 			VU0.VI[REG_VPU_STAT].UL &= ~0x100;
+ 			vif1Regs.stat.VEW = false;
+ 
+-			if(VU1.xgkickenable)
++			if (VU1.xgkickenable)
+ 				_vuXGKICKTransfer(0, true);
+-			// In instant VU mode, VU1 goes WAY ahead of the CPU, making the XGKick fall way behind
+-			// We also have some code to update it in VIF Unpacks too, since in some games (Aggressive Inline) overwrite the XGKick data
+-			// VU currently flushes XGKICK on end, so this isn't needed, yet
+ 			if (INSTANT_VU1)
+ 				VU1.xgkicklastcycle = cpuRegs.cycle;
+ 		}
+ 	}
+ 
+-	// Progress the write position of the FMAC pipeline by one place
+-	if (uregs.pipe == VUPIPE_FMAC || lregs.pipe == VUPIPE_FMAC)
++	if (pflags & PAIR_HAS_FMAC)
+ 		VU->fmacwritepos = (VU->fmacwritepos + 1) & 3;
+ }
+ 
+@@ -226,6 +518,7 @@ void vu1Exec(VURegs* VU)
+ 	VU->cycle++;
+ 	_vu1Exec(VU);
+ 
++#ifdef PCSX2_DEVBUILD
+ 	if (VU->VI[0].UL != 0)
+ 		DbgCon.Error("VI[0] != 0!!!!\n");
+ 	if (VU->VF[0].f.x != 0.0f)
+@@ -236,6 +529,7 @@ void vu1Exec(VURegs* VU)
+ 		DbgCon.Error("VF[0].z != 0.0!!!!\n");
+ 	if (VU->VF[0].f.w != 1.0f)
+ 		DbgCon.Error("VF[0].w != 1.0!!!!\n");
++#endif
+ }
+ 
+ InterpVU1 CpuIntVU1;
+@@ -255,6 +549,7 @@ void InterpVU1::Reset()
+ 	VU1.ialuwritepos = 0;
+ 	VU1.ialureadpos = 0;
+ 	VU1.ialucount = 0;
++	std::memset(s_vu1_pairs, 0, sizeof(s_vu1_pairs));
+ }
+ 
+ void InterpVU1::SetStartPC(u32 startPC)
+@@ -280,18 +575,12 @@ void InterpVU1::Execute(u32 cycles)
+ #endif
+ 
+ #ifdef PCSX2_RECOMPILER_TESTS
+-	// Live-game capture probe — mirror of the mVU JIT-side probe in
+-	// mVUexecute (microVU-arm64.cpp). Lets a full-interpreter boot still dump
+-	// VU programs from games that crash under JIT before reaching VU-heavy
+-	// code, so the captures can be replayed through pcsx2-vurunner --diff.
+-	// No-op unless PCSX2_VU_CAPTURE_DIR / PCSX2_VU_RANK_OUT is set. REG_TPC is
+-	// already byte-PC here (shifted at function entry above); mask to match the JIT key.
+ 	vu_capture::MaybeCapture(1, VU1.VI[REG_TPC].UL & 0x3ff8, cycles,
+ 		(const u8*)VU1.Micro, VU1_PROGSIZE,
+ 		(const u8*)VU1.Mem, VU1_MEMSIZE, VU1);
+ #endif
+ 
+-	u64 startcycles = VU1.cycle;
++	const u64 startcycles = VU1.cycle;
+ 
+ 	while ((VU1.cycle - startcycles) < cycles)
+ 	{
+@@ -305,17 +594,9 @@ void InterpVU1::Execute(u32 cycles)
+ 			break;
+ 		}
+ #ifdef PCSX2_RECOMPILER_TESTS
+-		// Capture xPC of the op we're ABOUT to execute, for divtrace alignment.
+-		// REG_TPC was shifted to byte-PC at function entry,
+-		// so it already holds the byte address — do NOT shift again.
+ 		const u32 dt_pre_xPC = VU1.VI[REG_TPC].UL;
+-#endif
+ 		Step();
+ 
+-#ifdef PCSX2_RECOMPILER_TESTS
+-		// vudivtrace: snapshot VU1 architectural state after each interp op
+-		// so the driver can compare against the JIT's per-op snapshot stream.
+-		// Test-hook-only; release builds drop the per-op probe entirely.
+ 		if (mvu_divtrace::g_enabled.load(std::memory_order_relaxed)
+ 			&& mvu_divtrace::g_vu_index == 1
+ 			&& mvu_divtrace::g_interp_op_idx < mvu_divtrace::g_interp_fps.size())
+@@ -332,6 +613,9 @@ void InterpVU1::Execute(u32 cycles)
+ 			}
+ 			++mvu_divtrace::g_interp_op_idx;
+ 		}
++#else
++		VU1.cycle++;
++		_vu1Exec(&VU1);
+ #endif
+ 	}
+ 	// TPC wraps: a stop after the last pair leaves pair 0, not 0x800.
+diff --git a/pcsx2/VUops.cpp b/pcsx2/VUops.cpp
+index 8728f5b..7fa800c 100644
+--- a/pcsx2/VUops.cpp
++++ b/pcsx2/VUops.cpp
+@@ -640,9 +640,138 @@ static __fi void applyBinaryMACOpBroadcast(VURegs* VU, u32 bc)
+ 	VU_STAT_UPDATE(VU, sticky);
+ }
+ 
++#ifndef PCSX2_RECOMPILER_TESTS
++#if defined(__clang__)
++#pragma clang fp contract(off)
++#endif
++
++static __fi float vuBitsToFloat(u32 bits)
++{
++	float f;
++	std::memcpy(&f, &bits, sizeof(f));
++	return f;
++}
++
++static __fi u32 vuFloatToBits(float f)
++{
++	u32 bits;
++	std::memcpy(&bits, &f, sizeof(bits));
++	return bits;
++}
++
++// Fast hardware-float VU FMAC paths for normal finite operands.
++// Any top-binade input (exp == 255), overflow to exp == 255, or subnormal underflow
++// falls back automatically to exact EeFpuModel so saturation, sticky flags, and
++// edge-case bit precision stay intact while avoiding 4-12 preserve_all cross-TU
++// calls per vector instruction.
++static __fi VuMacValue vuFastAddSub(u32 a, u32 b, bool issub)
++{
++	const u32 ea = a & 0x7F800000u;
++	const u32 eb = b & 0x7F800000u;
++	if (ea == 0x7F800000u || eb == 0x7F800000u) [[unlikely]]
++		return vuMacValue(EeFpuModel::AddSub(a, b, issub));
++
++	const u32 af = (ea == 0) ? (a & 0x80000000u) : a;
++	const u32 bf = (eb == 0) ? (b & 0x80000000u) : b;
++	const float fa = vuBitsToFloat(af);
++	const float fb = vuBitsToFloat(bf);
++	const float fr = issub ? (fa - fb) : (fa + fb);
++	const u32 rb = vuFloatToBits(fr);
++	const u32 er = rb & 0x7F800000u;
++	if (er == 0x7F800000u) [[unlikely]]
++		return vuMacValue(EeFpuModel::AddSub(a, b, issub));
++	if (er == 0)
++	{
++		if ((rb & 0x7FFFFFFFu) != 0 ||
++			(ea != 0 && eb != 0 && (af & 0x7FFFFFFFu) != (bf & 0x7FFFFFFFu))) [[unlikely]]
++		{
++			return vuMacValue(EeFpuModel::AddSub(a, b, issub));
++		}
++		return {rb, false, false, 0};
++	}
++	return {rb, false, false, 0};
++}
++
++static __fi VuMacValue vuFastMul(u32 fs, u32 ft)
++{
++	const u32 ea = fs & 0x7F800000u;
++	const u32 eb = ft & 0x7F800000u;
++	if (ea == 0x7F800000u || eb == 0x7F800000u) [[unlikely]]
++		return vuMacValue(EeFpuModel::Mul(fs, ft));
++	if (ea == 0 || eb == 0)
++		return {(fs ^ ft) & 0x80000000u, false, false, 0};
++
++	const float fr = vuBitsToFloat(fs) * vuBitsToFloat(ft);
++	const u32 rb = vuFloatToBits(fr);
++	const u32 er = rb & 0x7F800000u;
++	if (er == 0 || er == 0x7F800000u) [[unlikely]]
++		return vuMacValue(EeFpuModel::Mul(fs, ft));
++	return {rb, false, false, 0};
++}
++
++static __fi VuMacValue vuFastMulAccumulate(u32 acc, u32 fs, u32 ft, bool issub)
++{
++	const u32 ea = acc & 0x7F800000u;
++	const u32 es = fs & 0x7F800000u;
++	const u32 et = ft & 0x7F800000u;
++	if (ea == 0x7F800000u || es == 0x7F800000u || et == 0x7F800000u) [[unlikely]]
++	{
++		const EeFpuModel::Accumulate r = EeFpuModel::MulAccumulate(acc, fs, ft, issub);
++		return vuMacValue(r.result, vuProductSticky(r.product));
++	}
++
++	u32 prod_bits;
++	u32 prod_sticky;
++	if (es == 0 || et == 0)
++	{
++		prod_bits = (fs ^ ft) & 0x80000000u;
++		prod_sticky = ((prod_bits >> 30) & 0x2u) | 0x1u;
++	}
++	else
++	{
++		const float fp = vuBitsToFloat(fs) * vuBitsToFloat(ft);
++		prod_bits = vuFloatToBits(fp);
++		const u32 ep = prod_bits & 0x7F800000u;
++		if (ep == 0 || ep == 0x7F800000u) [[unlikely]]
++		{
++			const EeFpuModel::Accumulate r = EeFpuModel::MulAccumulate(acc, fs, ft, issub);
++			return vuMacValue(r.result, vuProductSticky(r.product));
++		}
++		prod_sticky = (prod_bits >> 30) & 0x2u;
++	}
++
++	const u32 accf = (ea == 0) ? (acc & 0x80000000u) : acc;
++	const float fa = vuBitsToFloat(accf);
++	const float fp = vuBitsToFloat(prod_bits);
++	const float fr = issub ? (fa - fp) : (fa + fp);
++	const u32 rb = vuFloatToBits(fr);
++	const u32 er = rb & 0x7F800000u;
++	if (er == 0x7F800000u) [[unlikely]]
++	{
++		const EeFpuModel::Accumulate r = EeFpuModel::MulAccumulate(acc, fs, ft, issub);
++		return vuMacValue(r.result, vuProductSticky(r.product));
++	}
++	if (er == 0)
++	{
++		if ((rb & 0x7FFFFFFFu) != 0 ||
++			(ea != 0 && (prod_bits & 0x7F800000u) != 0 && (accf & 0x7FFFFFFFu) != (prod_bits & 0x7FFFFFFFu))) [[unlikely]]
++		{
++			const EeFpuModel::Accumulate r = EeFpuModel::MulAccumulate(acc, fs, ft, issub);
++			return vuMacValue(r.result, vuProductSticky(r.product));
++		}
++		return {rb, false, false, prod_sticky};
++	}
++	return {rb, false, false, prod_sticky};
++}
++#endif
++
+ static __fi VuMacValue _vuOpADD(u32 fs, u32 ft)
+ {
++#ifndef PCSX2_RECOMPILER_TESTS
++	return vuFastAddSub(fs, ft, false);
++#else
+ 	return vuMacValue(EeFpuModel::AddSub(fs, ft, false));
++#endif
+ }
+ 
+ static __fi void _vuADD(VURegs* VU)
+@@ -689,7 +818,11 @@ static __fi void _vuADDAw(VURegs* VU) { vuADDAbc(VU, VU->VF[_Ft_].i.w); }
+ 
+ static __fi VuMacValue _vuOpSUB(u32 fs, u32 ft)
+ {
++#ifndef PCSX2_RECOMPILER_TESTS
++	return vuFastAddSub(fs, ft, true);
++#else
+ 	return vuMacValue(EeFpuModel::AddSub(fs, ft, true));
++#endif
+ }
+ 
+ static __fi void _vuSUB(VURegs* VU)
+@@ -728,7 +861,11 @@ static __fi void _vuSUBAw(VURegs* VU) { vuSUBAbc(VU, VU->VF[_Ft_].i.w); }
+ 
+ static __fi VuMacValue _vuOpMUL(u32 fs, u32 ft)
+ {
++#ifndef PCSX2_RECOMPILER_TESTS
++	return vuFastMul(fs, ft);
++#else
+ 	return vuMacValue(EeFpuModel::Mul(fs, ft));
++#endif
+ }
+ 
+ static __fi void _vuMUL(VURegs* VU)
+@@ -792,8 +929,12 @@ static __fi void applyTernaryMACOpBroadcast(VURegs* VU, u32 bc)
+ 
+ static __fi VuMacValue _vuOpMADD(u32 acc, u32 fs, u32 ft)
+ {
++#ifndef PCSX2_RECOMPILER_TESTS
++	return vuFastMulAccumulate(acc, fs, ft, false);
++#else
+ 	const EeFpuModel::Accumulate r = EeFpuModel::MulAccumulate(acc, fs, ft, false);
+ 	return vuMacValue(r.result, vuProductSticky(r.product));
++#endif
+ }
+ 
+ static __fi void _vuMADD(VURegs* VU)
+@@ -832,8 +973,12 @@ static __fi void _vuMADDAw(VURegs* VU) { vuMADDAbc(VU, VU->VF[_Ft_].i.w); }
+ 
+ static __fi VuMacValue _vuOpMSUB(u32 acc, u32 fs, u32 ft)
+ {
++#ifndef PCSX2_RECOMPILER_TESTS
++	return vuFastMulAccumulate(acc, fs, ft, true);
++#else
+ 	const EeFpuModel::Accumulate r = EeFpuModel::MulAccumulate(acc, fs, ft, true);
+ 	return vuMacValue(r.result, vuProductSticky(r.product));
++#endif
+ }
+ 
+ static __fi void _vuMSUB(VURegs* VU)
+@@ -4110,6 +4255,49 @@ _vuTablesPre(VU1, VU1)
+ _vuTablesMess(VU1, FnPtr_VuVoid)
+ _vuTablesPost(VU1, VU1)
+ 
++#define _vuResolveFuncs(PREFIX) \
++FnPtr_VuVoid PREFIX##ResolveUpperOpcode(u32 code) \
++{ \
++	const u32 lo = code & 0x3fu; \
++	FnPtr_VuVoid fn; \
++	switch (lo) \
++	{ \
++		case 0x3c: fn = PREFIX##_UPPER_FD_00_TABLE[(code >> 6) & 0x1fu]; break; \
++		case 0x3d: fn = PREFIX##_UPPER_FD_01_TABLE[(code >> 6) & 0x1fu]; break; \
++		case 0x3e: fn = PREFIX##_UPPER_FD_10_TABLE[(code >> 6) & 0x1fu]; break; \
++		case 0x3f: fn = PREFIX##_UPPER_FD_11_TABLE[(code >> 6) & 0x1fu]; break; \
++		default:   fn = PREFIX##_UPPER_OPCODE[lo]; break; \
++	} \
++	return (fn == PREFIX##MI_NOP) ? nullptr : fn; \
++} \
++FnPtr_VuVoid PREFIX##ResolveLowerOpcode(u32 code) \
++{ \
++	const u32 top = code >> 25; \
++	FnPtr_VuVoid fn; \
++	if (top == 0x40u) \
++	{ \
++		const u32 lo = code & 0x3fu; \
++		switch (lo) \
++		{ \
++			case 0x3c: fn = PREFIX##LowerOP_T3_00_OPCODE[(code >> 6) & 0x1fu]; break; \
++			case 0x3d: fn = PREFIX##LowerOP_T3_01_OPCODE[(code >> 6) & 0x1fu]; break; \
++			case 0x3e: fn = PREFIX##LowerOP_T3_10_OPCODE[(code >> 6) & 0x1fu]; break; \
++			case 0x3f: fn = PREFIX##LowerOP_T3_11_OPCODE[(code >> 6) & 0x1fu]; break; \
++			default:   fn = PREFIX##LowerOP_OPCODE[lo]; break; \
++		} \
++	} \
++	else \
++	{ \
++		fn = PREFIX##_LOWER_OPCODE[top]; \
++	} \
++	if (fn == PREFIX##MI_MOVE && ((code >> 16) & 0x1fu) == 0) \
++		return nullptr; \
++	return fn; \
++}
++
++_vuResolveFuncs(VU0)
++_vuResolveFuncs(VU1)
++
+ _vuRegsTables(VU0, VU0regs, FnPtr_VuRegsN)
+ _vuRegsTables(VU1, VU1regs, FnPtr_VuRegsN)
+ 
 diff --git a/pcsx2/no-jit-improvements.cpp b/pcsx2/no-jit-improvements.cpp
 index 3e74095..9137f7f 100644
 --- a/pcsx2/no-jit-improvements.cpp
