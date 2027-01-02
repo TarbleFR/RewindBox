@@ -1,0 +1,1428 @@
+diff --git a/rpcs3/Emu/CPU/CPUTranslator.h b/rpcs3/Emu/CPU/CPUTranslator.h
+index 353f459..dcbff40 100644
+--- a/rpcs3/Emu/CPU/CPUTranslator.h
++++ b/rpcs3/Emu/CPU/CPUTranslator.h
+@@ -4409,6 +4409,11 @@ public:
+ 		}
+ 	}
+ 
++	bool has_registered_intrinsic(std::string_view name) const noexcept
++	{
++		return m_intrinsics.find(name) != m_intrinsics.end();
++	}
++
+ 	// Finalize processing
+ 	void run_transforms(llvm::Function&);
+ 
+diff --git a/rpcs3/Emu/Cell/SPUARM64Lowering.h b/rpcs3/Emu/Cell/SPUARM64Lowering.h
+index edbe40c..9cb95df 100644
+--- a/rpcs3/Emu/Cell/SPUARM64Lowering.h
++++ b/rpcs3/Emu/Cell/SPUARM64Lowering.h
+@@ -1127,7 +1127,7 @@ inline Constant* word_reverse_constant(Constant* c)
+ 		}
+ 		return ConstantVector::get(lanes);
+ 	}
+-	if (n == 16 && elem->isIntegerTy(8))
++	if (n == 16 && (elem->isIntegerTy(8) || elem->isIntegerTy(1)))
+ 	{
+ 		SmallVector<Constant*, 16> lanes;
+ 		for (unsigned w = 0; w < 4; ++w)
+@@ -1463,6 +1463,48 @@ inline unsigned fold_word_lane_reversals(Function& function)
+ 							return true;
+ 						}
+ 					}
++					// Core 1016: handle <16 x i8> SHUFB constant-lane select (scalar i1 or word-uniform constant <16 x i1>).
++					if (byte_lanes(sel->getType()))
++					{
++						Value* cond = sel->getCondition();
++						if (cond->getType()->isIntegerTy(1))
++						{
++							req_operands.push_back(sel->getTrueValue());
++							req_operands.push_back(sel->getFalseValue());
++							return true;
++						}
++						if (auto* cvec = dyn_cast<Constant>(cond))
++						{
++							const auto* cty = dyn_cast<FixedVectorType>(cvec->getType());
++							if (cty && cty->getNumElements() == 16 && cty->getElementType()->isIntegerTy(1))
++							{
++								bool word_uniform = true;
++								for (unsigned w = 0; w < 4 && word_uniform; ++w)
++								{
++									Constant* b0 = cvec->getAggregateElement(w * 4u);
++									if (!b0)
++									{
++										word_uniform = false;
++										break;
++									}
++									for (unsigned b = 1; b < 4; ++b)
++									{
++										if (cvec->getAggregateElement(w * 4u + b) != b0)
++										{
++											word_uniform = false;
++											break;
++										}
++									}
++								}
++								if (word_uniform && word_reverse_constant(cvec))
++								{
++									req_operands.push_back(sel->getTrueValue());
++									req_operands.push_back(sel->getFalseValue());
++									return true;
++								}
++							}
++						}
++					}
+ 					return false;
+ 				}
+ 				if (auto* call = dyn_cast<CallInst>(inst))
+@@ -1511,6 +1553,55 @@ inline unsigned fold_word_lane_reversals(Function& function)
+ 						if (uses1) req_operands.push_back(shuf->getOperand(1));
+ 						return true;
+ 					}
++					// Core 1016: accept word-aligned <16 x i8> shuffles (emitted by constant-mask SHUFB splats/swizzles,
++					// ROTQBYI/SHLQBYI by 4/8/12, and PPU AltiVec vperm) so LQD -> SHUFB -> FMA -> STQD chains fold to REV32.
++					if (byte_lanes(shuf->getType()) &&
++						byte_lanes(shuf->getOperand(0)->getType()) &&
++						byte_lanes(shuf->getOperand(1)->getType()) &&
++						shuf->getShuffleMask().size() == 16)
++					{
++						const auto mask = shuf->getShuffleMask();
++						bool uses0 = false, uses1 = false;
++						bool word_aligned = true;
++						for (unsigned w = 0; w < 4 && word_aligned; ++w)
++						{
++							const int m0 = mask[w * 4u];
++							if (m0 < 0)
++							{
++								for (unsigned b = 1; b < 4; ++b)
++								{
++									if (mask[w * 4u + b] >= 0)
++									{
++										word_aligned = false;
++										break;
++									}
++								}
++								continue;
++							}
++							if (m0 >= 32 || (m0 & 3) != 0)
++							{
++								word_aligned = false;
++								break;
++							}
++							for (unsigned b = 1; b < 4; ++b)
++							{
++								if (mask[w * 4u + b] != m0 + static_cast<int>(b))
++								{
++									word_aligned = false;
++									break;
++								}
++							}
++							if (m0 < 16) uses0 = true;
++							else uses1 = true;
++						}
++						if (word_aligned)
++						{
++							marks_32bit = true;
++							if (uses0) req_operands.push_back(shuf->getOperand(0));
++							if (uses1) req_operands.push_back(shuf->getOperand(1));
++							return true;
++						}
++					}
+ 					return false;
+ 				}
+ 				return false;
+@@ -1787,27 +1878,60 @@ inline unsigned fold_word_lane_reversals(Function& function)
+ 					else if (auto* shuf = dyn_cast<ShuffleVectorInst>(inst))
+ 					{
+ 						const auto orig_mask = shuf->getShuffleMask();
+-						SmallVector<int, 4> new_mask(4, -1);
+-						bool uses0 = false, uses1 = false;
+-						for (unsigned i = 0; i < 4; ++i)
++						if (orig_mask.size() == 4)
+ 						{
+-							const int m = orig_mask[3u - i];
+-							if (m < 0)
+-								new_mask[i] = -1;
+-							else if (m < 4)
++							SmallVector<int, 4> new_mask(4, -1);
++							bool uses0 = false, uses1 = false;
++							for (unsigned i = 0; i < 4; ++i)
+ 							{
+-								new_mask[i] = 3 - m;
+-								uses0 = true;
++								const int m = orig_mask[3u - i];
++								if (m < 0)
++									new_mask[i] = -1;
++								else if (m < 4)
++								{
++									new_mask[i] = 3 - m;
++									uses0 = true;
++								}
++								else
++								{
++									new_mask[i] = 11 - m;
++									uses1 = true;
++								}
+ 							}
+-							else
++							Value* op0 = uses0 ? get_mapped(shuf->getOperand(0)) : PoisonValue::get(shuf->getType());
++							Value* op1 = uses1 ? get_mapped(shuf->getOperand(1)) : PoisonValue::get(shuf->getType());
++							rebuilt = ir.CreateShuffleVector(op0, op1, new_mask);
++						}
++						else
++						{
++							SmallVector<int, 16> new_mask(16, -1);
++							bool uses0 = false, uses1 = false;
++							for (unsigned i = 0; i < 4; ++i)
+ 							{
+-								new_mask[i] = 11 - m;
+-								uses1 = true;
++								const int m0 = orig_mask[(3u - i) * 4u];
++								if (m0 < 0)
++									continue;
++								const int src_word = m0 / 4;
++								int dst_src_word = 0;
++								if (src_word < 4)
++								{
++									dst_src_word = 3 - src_word;
++									uses0 = true;
++								}
++								else
++								{
++									dst_src_word = 11 - src_word;
++									uses1 = true;
++								}
++								for (unsigned b = 0; b < 4; ++b)
++								{
++									new_mask[i * 4u + b] = dst_src_word * 4 + static_cast<int>(b);
++								}
+ 							}
++							Value* op0 = uses0 ? get_mapped(shuf->getOperand(0)) : PoisonValue::get(shuf->getType());
++							Value* op1 = uses1 ? get_mapped(shuf->getOperand(1)) : PoisonValue::get(shuf->getType());
++							rebuilt = ir.CreateShuffleVector(op0, op1, new_mask);
+ 						}
+-						Value* op0 = uses0 ? get_mapped(shuf->getOperand(0)) : PoisonValue::get(shuf->getType());
+-						Value* op1 = uses1 ? get_mapped(shuf->getOperand(1)) : PoisonValue::get(shuf->getType());
+-						rebuilt = ir.CreateShuffleVector(op0, op1, new_mask);
+ 					}
+ 					mapped[inst] = rebuilt;
+ 				}
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index 25fce1a..85dc0a4 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -5010,24 +5010,23 @@ public:
+ 			fpm_arm64_post.addPass(ADCEPass());
+ #endif
+ 
+-			// Core 1013: lower SPU pseudo-intrinsics (spu_fm/spu_fma/spu_fms/spu_fnms/spu_fceq/spu_fi/...) and
+-			// ARM64 byte-order patterns BEFORE bounded __spu-cx inlining; previously pseudo-calls failed
+-			// !sub_fn->isIntrinsic() in is_inline_safe_chunk, rejecting every FP/vector helper chunk.
++			// Core 1016: mark all pure registered SPU pseudo-intrinsic declarations (spu_fm/spu_fma/spu_fms/spu_fnms/
++			// spu_fceq/spu_fcmeq/spu_fcmgt/spu_fi/spu_frest/spu_frsqest/spu_re/spu_rsqrte/spu_orx/spu_rotqbybi/...)
++			// as ReadNone + NoUnwind before pre-inline cleanup and __spu-cx inlining. Inlining & EarlyCSE/DSE THEN
++			// forward spu_thread::gpr[] stores into loads across chunk boundaries BEFORE run_transforms() expands the
++			// pseudo-intrinsics, exposing constant/finite/zero FP operands to spu_classify_fp() and fma32x4().
+ 			for (auto& f : *m_module)
+ 			{
+-				run_transforms(f);
+-#ifdef ARCH_ARM64
+-				lower_spu_variable_insertions(f);
+-				spu_llvm::arm64::fold_byte_reversals(f);
+-				spu_llvm::arm64::fold_single_source_tables(f);
+-				spu_llvm::arm64::fold_constant_tables(f);
+-				spu_llvm::arm64::fold_wide_comparison_reversals(f);
+-				spu_llvm::arm64::fold_word_lane_reversals(f);
+-#endif
++				if (f.isDeclaration() && has_registered_intrinsic({f.getName().data(), f.getName().size()}))
++				{
++					f.setDoesNotAccessMemory();
++					f.setDoesNotThrow();
++				}
+ 			}
+ 
+-			// Core 998 + Core 1013: bounded intra-module inlining of small/medium internal __spu-cx chunks before
+-			// main pass pipeline so SROA/EarlyCSE/GVN/DSE eliminate spu_thread::gpr[] spill/reload roundtrips.
++			// Core 998 + Core 1013 + Core 1016: bounded intra-module inlining of small/medium internal __spu-cx chunks
++			// BEFORE run_transforms() and main pass pipeline so EarlyCSE/DSE forward spu_thread::gpr[] roundtrips into
++			// direct SSA values before FP pseudo-intrinsic lowering and SROA/GVN/LICM.
+ 			if (g_cfg.core.spu_llvm_pipeline == spu_llvm_pipeline_type::upstream)
+ 			{
+ 				// CFG-preserving pre-inline cleanup shrinks raw dead loads/stores/bitcasts without breaking
+@@ -5051,6 +5050,28 @@ public:
+ 					}
+ 				}
+ 
++				auto weighted_inst_count = [&](const llvm::Function* fn) -> u32
++				{
++					u32 count = 0;
++					for (const auto& bb : *fn)
++					{
++						for (const auto& inst : bb)
++						{
++							if (const auto* ci = llvm::dyn_cast<llvm::CallInst>(&inst))
++							{
++								if (const llvm::Function* sub_fn = ci->getCalledFunction();
++									sub_fn && sub_fn->isDeclaration() && has_registered_intrinsic({sub_fn->getName().data(), sub_fn->getName().size()}))
++								{
++									count += 4;
++									continue;
++								}
++							}
++							++count;
++						}
++					}
++					return count;
++				};
++
+ 				auto is_inline_safe_chunk = [&](const llvm::Function* caller, const llvm::Function* callee, const llvm::CallInst* ci) -> bool
+ 				{
+ 					if (!callee || callee == caller || callee == main_func || callee == m_test_state || callee == m_dispatch)
+@@ -5067,10 +5088,14 @@ public:
+ 						return false;
+ 					if (callee->isVarArg() || callee->getFunctionType() != caller->getFunctionType())
+ 						return false;
+-					// Core 1002 + Core 1013 + Core 1014: cover medium FP/vector/loop helper chunks post-lowering.
+-					if (callee->size() > 12 || callee->getInstructionCount() > 160)
++					// Core 1002 + Core 1013 + Core 1014 + Core 1016: cover medium FP/vector/loop helper chunks while
++					// weighting unexpanded spu_* pseudo-intrinsics 4x so post-expansion code never bloats L1I.
++					if (callee->size() > 12)
+ 						return false;
+-					if (caller->getInstructionCount() + callee->getInstructionCount() > 768)
++					const u32 callee_w = weighted_inst_count(callee);
++					if (callee_w > 160)
++						return false;
++					if (weighted_inst_count(caller) + callee_w > 768)
+ 						return false;
+ 					for (const auto& bb : *callee)
+ 					{
+@@ -5083,7 +5108,9 @@ public:
+ 								if (sub_ci->isInlineAsm() || sub_ci->isMustTailCall())
+ 									return false;
+ 								const llvm::Function* sub_fn = sub_ci->getCalledFunction();
+-								if (!sub_fn || !sub_fn->isIntrinsic())
++								const bool is_spu_pseudo = sub_fn && sub_fn->isDeclaration() &&
++									has_registered_intrinsic({sub_fn->getName().data(), sub_fn->getName().size()});
++								if (!sub_fn || (!sub_fn->isIntrinsic() && !is_spu_pseudo))
+ 								{
+ 									// Core 1014: non-tail PreserveAll/PreserveMost helpers (m_test_state, m_spu_memcpy_pa, cold DMA/channel)
+ 									// are valid mid-block inside GHC callers, unblocking inlining of loop/DMA __spu-cx chunks.
+@@ -5198,10 +5225,32 @@ public:
+ 					{
+ 						restore_ghc_tail_returns(*fn);
+ 						fam.invalidate(*fn, llvm::PreservedAnalyses::none());
++						// Forward spu_thread::gpr[] store->load roundtrips across inlined chunk boundaries
++						// BEFORE run_transforms() lowers spu_fm/spu_fma/spu_fms/spu_fnms/spu_fceq/spu_fi.
++						fpm_pre_inline.run(*fn, fam);
++						fam.invalidate(*fn, llvm::PreservedAnalyses::none());
+ 					}
+ 				}
+ 			}
+ 
++			// Lower SPU pseudo-intrinsics (now seeing inlined + CSE-forwarded SSA operands), run GHC frame
++			// preservation on the final call graph, and apply ARM64 byte-order patterns before main fpm.
++			for (auto& f : *m_module)
++			{
++				if (f.isDeclaration())
++					continue;
++				run_transforms(f);
++#ifdef ARCH_ARM64
++				lower_spu_variable_insertions(f);
++				spu_llvm::arm64::fold_byte_reversals(f);
++				spu_llvm::arm64::fold_single_source_tables(f);
++				spu_llvm::arm64::fold_constant_tables(f);
++				spu_llvm::arm64::fold_wide_comparison_reversals(f);
++				spu_llvm::arm64::fold_word_lane_reversals(f);
++#endif
++				fam.invalidate(f, llvm::PreservedAnalyses::none());
++			}
++
+ 			for (const auto& func : m_functions)
+ 			{
+ 				const auto f = func.second.fn ? func.second.fn : func.second.chunk;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
+index e480fb0..e5bbdab 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
+@@ -22,7 +22,7 @@ namespace mtl
+ {
+ 	namespace
+ 	{
+-		constexpr usz max_command_buffer_pool = 16;
++		constexpr usz max_command_buffer_pool = 32;
+ 
+ #ifdef RPCS3_IOS
+ 		std::atomic<command_context*> g_ios_active_ctx{nullptr};
+diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+index 7c2e49e..09ecf93 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+@@ -632,7 +632,10 @@ namespace mtl
+ 			? std::string_view(source).substr(fs_main_pos, main_pos - fs_main_pos)
+ 			: std::string_view{};
+ 		const bool has_32bit_exports = (prog.ctrl & CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS) != 0;
+-		const u32 tainted_outputs = pipeline_cache::bitpack_tainted_outputs(fs_body, has_32bit_exports, decompiler.properties.has_pkg);
++		bool fail_closed = false;
++		const u32 tainted_outputs = pipeline_cache::bitpack_tainted_outputs(fs_body, has_32bit_exports, decompiler.properties.has_pkg, &fail_closed);
++		tainted_outputs_mask = tainted_outputs;
++		tainted_fail_closed = fail_closed;
+ 		std::string pre_rop;
+ 		std::string post_rop;
+ 		const bool need_post_rop =
+diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h
+index a44594c..c858a8a 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h
++++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h
+@@ -82,6 +82,8 @@ namespace mtl
+ 		std::vector<glsl::program_input> inputs;
+ 		std::vector<u32> constant_offsets;
+ 		std::array<u32, 4> output_color_masks{ {} };
++		u32 tainted_outputs_mask = 0;
++		bool tainted_fail_closed = false;
+ 
+ 		std::string glsl_source;
+ 		mutable std::vector<u32> spirv;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+index f69583e..5f031b8 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+@@ -50,21 +50,21 @@ namespace mtl
+ 
+ 	namespace
+ 	{
+-		// Ring sizes: the Vulkan renderer's initial sizes (VKGSRenderTypes.hpp), which it can grow; these rings
+-		// make room by waiting for the GPU instead (counted).
++		// Core 1016: rebalance static rings for high-draw scenes (GTA V Snow Road 1634 draws/f hit 24 exhaustions):
++		// boost attrib (64->96 MiB) and transform constants (16->32 MiB) while trimming oversized small rings (-26 MiB net).
+ 		constexpr usz ring_sizes_mb[] =
+ 		{
+-			64, // attrib (persistent + volatile vertex streams)
++			96, // attrib (persistent + volatile vertex streams)
+ 			16, // index
+-			16, // vertex env
+-			16, // vertex layout (draw parameters)
+-			16, // fragment env
+-			16, // fragment texture params
++			4,  // vertex env (96 B/update)
++			6,  // vertex layout (168 B/subdraw)
++			4,  // fragment env (32 B/update)
++			8,  // fragment texture params (768 B/update)
+ 			16, // fragment constants
+-			16, // transform constants
+-			16, // raster env (stipple)
+-			16, // instancing
+-			8,  // push constants
++			32, // transform constants (up to 8 KiB/draw when indexed)
++			2,  // raster env (128 B stipple)
++			4,  // instancing
++			2,  // push constants (mostly static zero buffer since Core 1014)
+ 			64, // texture upload (VK_TEXTURE_UPLOAD_RING_BUFFER_SIZE_M)
+ 		};
+ 
+@@ -213,13 +213,13 @@ void MTLGSRender::on_init_thread()
+ 	for (u32 index = 0; index < ring_count; ++index)
+ 	{
+ 		m_rings[index].create(m_device, mtl::ring_sizes_mb[index] * 0x100000, mtl::ring_names[index]);
+-		m_rings[index].on_exhausted = [this](usz size) { return on_ring_exhausted(size); };
++		m_rings[index].on_exhausted = [this, index](usz size) { return on_ring_exhausted(index, size); };
+ 		m_commands.make_permanent_resident(m_rings[index].buffer);
+ 	}
+ 
+ 	m_texel_buffer_alignment = std::max<u64>(mtl::texture_buffer_alignment(m_device, mtl::pixel_format::r8_uint), 16);
+-	m_texel_window_size = m_rings[ring_attrib].size();
+ 	m_attrib_full_view = mtl::new_texture_buffer(m_rings[ring_attrib].buffer, mtl::pixel_format::r8_uint, 0, m_rings[ring_attrib].size());
++	m_texel_window_size = m_attrib_full_view ? m_rings[ring_attrib].size() : std::min<u64>(m_rings[ring_attrib].size(), 64ull << 20);
+ 	if (m_attrib_full_view)
+ 	{
+ 		m_attrib_full_view_id = mtl::texture_resource_id(m_attrib_full_view);
+@@ -598,10 +598,11 @@ void MTLGSRender::flush_command_queue(bool wait)
+ 	m_render_pass_has_visibility_buffer = false;
+ }
+ 
+-bool MTLGSRender::on_ring_exhausted(usz size)
++bool MTLGSRender::on_ring_exhausted(u32 exhausted_ring, usz size)
+ {
+ 	mtl::counters().ring_exhaustions.fetch_add(1, std::memory_order_relaxed);
+-	rsx_log.warning("Metal: a ring needs %llu bytes: submitting and waiting for the GPU", static_cast<u64>(size));
++	const char* const name = (exhausted_ring < ring_count) ? mtl::ring_names[exhausted_ring] : "unknown";
++	rsx_log.warning("Metal: ring '%s' needs %llu bytes: submitting and waiting for the GPU", name, static_cast<u64>(size));
+ 
+ 	{
+ #ifdef RPCS3_IOS
+@@ -611,10 +612,17 @@ bool MTLGSRender::on_ring_exhausted(usz size)
+ 		m_commands.wait_idle();
+ 	}
+ 
+-	// grow() then frees the whole exhausted ring from its PUT position, so the rest of this frame may write over
+-	// space that a frame slot's saved GET still describes as older data: restoring such a GET at a later
+-	// begin_frame() would hand this frame's in-flight data out again. No slot restores its saved positions; each
+-	// ring reclaims space again from the next frame end recorded after this point.
++	// Core 1016: the GPU is completely idle after wait_idle(), so release all OTHER rings now (grow() resets
++	// exhausted_ring on return). Previously clearing slot.positions_valid without releasing the other 11 rings
++	// prevented begin_frame() from advancing their GET positions and triggered a multi-ring exhaustion cascade.
++	for (u32 index = 0; index < ring_count; ++index)
++	{
++		if (index != exhausted_ring)
++		{
++			m_rings[index].release_all();
++		}
++	}
++
+ 	for (frame_slot& slot : m_frames)
+ 	{
+ 		slot.positions_valid = false;
+@@ -1067,7 +1075,8 @@ void MTLGSRender::report_counters()
+ 		"skipped_vertices=%llu cull_both=%llu textures_failed=%llu clears=%llu logic_ops=%llu queries_unmeasured=%llu | "
+ 		"surfaces=%llu released=%llu invalidated_live=%llu cleared=%llu inherited=%llu transfers_todo=%llu loads_todo=%llu writes_todo=%llu | vp=%llu fp=%llu "
+ 		"glsl_fail=%llu msl_fail=%llu lib_fail=%llu pipelines=%llu pipeline_fail=%llu | submits=%llu early=%llu waits=%llu "
+-		"slow_waits=%llu rings_full=%llu r_enc=%llu r_rsx=%llu r_aux=%llu c_enc=%llu q_bar=%llu q_bar_exec=%llu e_bar=%llu",
++		"slow_waits=%llu rings_full=%llu r_enc=%llu r_rsx=%llu r_aux=%llu c_enc=%llu q_bar=%llu q_bar_exec=%llu e_bar=%llu | "
++		"fp_tainted=%llu fp_failclosed=%llu fp_tainted_f16=%llu",
+ 		load(c.frames_presented), load(c.frames_from_surface), load(c.frames_from_guest_memory), load(c.frames_without_source), load(c.drawable_misses),
+ 		load(c.draws_rendered), load(c.draws_skipped_program), load(c.draws_skipped_no_vertices), load(c.draws_cull_both_faces),
+ 		load(c.textures_not_bound), load(c.clears), load(c.logic_ops_not_applied), load(c.occlusion_queries_not_measured),
+@@ -1077,7 +1086,8 @@ void MTLGSRender::report_counters()
+ 		load(p.translation_failures), load(p.library_failures), load(p.pipelines), load(p.pipeline_failures),
+ 		load(q.submissions), load(q.early_submissions), load(q.waits), load(q.slow_waits), load(c.ring_exhaustions),
+ 		load(q.encoders_render), load(q.encoders_render_rsx), load(q.encoders_render_aux), load(q.encoders_compute),
+-		load(q.queue_barriers), load(q.queue_barriers_exec), load(q.encoder_barriers));
++		load(q.queue_barriers), load(q.queue_barriers_exec), load(q.encoder_barriers),
++		load(p.fp_tainted), load(p.fp_failclosed), load(p.fp_tainted_f16));
+ 
+ 	// M3.1 textures: done and not executed yet, on a second line.
+ 	rsx_log.notice("COREPROF METAL textures bound=%llu failed=%llu images=%llu alloc_fail=%llu views=%llu view_fail=%llu uploads=%llu upload_mb=%llu "
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+index ddeaf44..2d431df 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.h
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+@@ -209,7 +209,7 @@ private:
+ 	void begin_frame();
+ 	void submit_frame(const mtl::object& source, const mtl::object& source_root, u32 display_width, u32 display_height, f32 uv_scale_x, f32 uv_scale_y);
+ 	void flush_command_queue(bool wait);
+-	bool on_ring_exhausted(usz size);
++	bool on_ring_exhausted(u32 exhausted_ring, usz size);
+ 	void report_counters();
+ 	// REWINDBOX_METAL_TIMED_REPORT_906: the COREPROF METAL lines every 5 s, from flip() and from do_local_task() (so a
+ 	// renderer that stopped presenting still reports), plus the drain state line.
+diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+index 2cf6541..2a3814f 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+@@ -356,8 +356,21 @@ namespace mtl::pipeline_cache
+ 	// that may carry packed integer bits via uintBitsToFloat() or _builtin_pkg() and must skip float sanitization.
+ 	// Conservative (monotone fixed-point + fail-closed 0xF on non-rN escape) so bitpacked outputs are never altered
+ 	// while unrelated HDR color outputs in the same MRT shader remain sanitized.
+-	inline u32 bitpack_tainted_outputs(std::string_view fs_body, bool has_32bit_exports, bool has_pkg) noexcept
++	inline u32 bitpack_tainted_outputs(std::string_view fs_body, bool has_32bit_exports, bool has_pkg, bool* out_fail_closed = nullptr) noexcept
+ 	{
++		if (out_fail_closed)
++		{
++			*out_fail_closed = false;
++		}
++		const auto fail_closed = [&]() noexcept -> u32
++		{
++			if (out_fail_closed)
++			{
++				*out_fail_closed = true;
++			}
++			return 0xFu;
++		};
++
+ 		if (!has_32bit_exports)
+ 		{
+ 			return 0u;
+@@ -368,7 +381,7 @@ namespace mtl::pipeline_cache
+ 			(fs_body.find("_builtin_pkg(") != std::string_view::npos);
+ 		if (!has_source)
+ 		{
+-			return has_pkg ? 0xFu : 0u;
++			return has_pkg ? fail_closed() : 0u;
+ 		}
+ 
+ 		const auto is_ident_char = [](char c) noexcept -> bool
+@@ -506,7 +519,7 @@ namespace mtl::pipeline_cache
+ 					if (stmt.find("uintBitsToFloat(") != std::string_view::npos ||
+ 						stmt.find("_builtin_pkg(") != std::string_view::npos)
+ 					{
+-						return 0xFu;
++						return fail_closed();
+ 					}
+ 					continue;
+ 				}
+@@ -556,7 +569,7 @@ namespace mtl::pipeline_cache
+ 					}
+ 					if (stmt_count >= max_stmts)
+ 					{
+-						return 0xFu;
++						return fail_closed();
+ 					}
+ 					stmts[stmt_count++] = { static_cast<u8>(reg), rhs };
+ 				}
+@@ -569,11 +582,11 @@ namespace mtl::pipeline_cache
+ 				{
+ 					if (expr_reads_tainted(rhs, 0ull, 0ull))
+ 					{
+-						return 0xFu;
++						return fail_closed();
+ 					}
+ 					if (stmt_count >= max_stmts)
+ 					{
+-						return 0xFu;
++						return fail_closed();
+ 					}
+ 					stmts[stmt_count++] = { 0xFFu, rhs };
+ 				}
+@@ -624,7 +637,7 @@ namespace mtl::pipeline_cache
+ 			{
+ 				if (stmts[i].dst_reg == 0xFFu && expr_reads_tainted(stmts[i].rhs, tainted_r, tainted_h))
+ 				{
+-					return 0xFu;
++					return fail_closed();
+ 				}
+ 			}
+ 		}
+diff --git a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
+index aa216b7..f8235c6 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
+@@ -198,6 +198,33 @@ namespace mtl
+ 					g_counters.pipelines++;
+ 					// M5
+ 					(g_build_origin.load(std::memory_order_relaxed) == pipeline_build_origin::boot ? g_counters.boot_pipelines : g_counters.draw_pipelines)++;
++					if (fragmentProgramData.tainted_outputs_mask != 0u)
++					{
++						bool has_tainted_f16 = false;
++						for (u32 index = 0; index < props.color_count && index < props.color.size(); ++index)
++						{
++							if ((fragmentProgramData.tainted_outputs_mask & (1u << index)) == 0u || props.color[index].write_mask == 0u)
++							{
++								continue;
++							}
++							switch (static_cast<pixel_format>(props.color[index].format))
++							{
++							case pixel_format::r16_float:
++							case pixel_format::rg16_float:
++							case pixel_format::rgba16_float:
++							case pixel_format::rg11b10_float:
++							case pixel_format::rgb9e5_float:
++								has_tainted_f16 = true;
++								break;
++							default:
++								break;
++							}
++						}
++						if (has_tainted_f16)
++						{
++							g_counters.fp_tainted_f16++;
++						}
++					}
+ 				}
+ 				else
+ 				{
+@@ -404,6 +431,14 @@ namespace mtl
+ 		fragmentProgramData.Decompile(RSXFP, g_environment.caps);
+ 		fragmentProgramData.id = static_cast<u32>(ID);
+ 		g_counters.fragment_programs++;
++		if (fragmentProgramData.tainted_outputs_mask != 0u)
++		{
++			g_counters.fp_tainted++;
++		}
++		if (fragmentProgramData.tainted_fail_closed)
++		{
++			g_counters.fp_failclosed++;
++		}
+ 	}
+ 
+ 	void MTLTraits::recompile_vertex_program(const RSXVertexProgram& RSXVP, vertex_program_type& vertexProgramData, usz ID)
+diff --git a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.h b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.h
+index 4a2cbd0..831cedf 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.h
++++ b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.h
+@@ -50,6 +50,10 @@ namespace mtl
+ 		// M5: pipelines built by the boot precompile of the program cache, and by draws (cache misses)
+ 		std::atomic<u64> boot_pipelines{0};
+ 		std::atomic<u64> draw_pipelines{0};
++		// Core 1016: 1-shot Snow Road attribution (zero per-draw cost; updated only on FP decompile / pipeline build).
++		std::atomic<u64> fp_tainted{0};
++		std::atomic<u64> fp_failclosed{0};
++		std::atomic<u64> fp_tainted_f16{0};
+ 	};
+ 
+ 	pipeline_counters& get_pipeline_counters();
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTexture.h b/rpcs3/Emu/RSX/Metal/MTLTexture.h
+index b92acf7..d460519 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTexture.h
++++ b/rpcs3/Emu/RSX/Metal/MTLTexture.h
+@@ -121,29 +121,6 @@ namespace mtl
+ 		u64 m_key = 0;
+ 	};
+ 
+-	struct single_copy_stamp
+-	{
+-		u64 src_uid = 0;
+-		u64 src_gen = 0;
+-		pixel_format src_format = pixel_format::invalid;
+-		rsx::format_class src_class = rsx::RSX_FORMAT_CLASS_COLOR;
+-		component_map src_layout = default_component_map;
+-		u16 src_x = 0;
+-		u16 src_y = 0;
+-		u16 src_w = 0;
+-		u16 src_h = 0;
+-		u16 dst_x = 0;
+-		u16 dst_y = 0;
+-		u16 dst_w = 0;
+-		u16 dst_h = 0;
+-		u16 dst_z = 0;
+-		u8 level = 0;
+-		u32 xform = 0;
+-		bool valid = false;
+-
+-		bool operator==(const single_copy_stamp&) const = default;
+-	};
+-
+ 	class image
+ 	{
+ 	public:
+@@ -181,16 +158,7 @@ namespace mtl
+ 		storage_mode storage() const noexcept { return m_storage; }
+ 		u64 uid() const noexcept { return m_uid; }
+ 		u64 write_generation() const noexcept { return m_write_generation; }
+-		void mark_modified() const noexcept
+-		{
+-			++m_write_generation;
+-			m_copy_stamp.valid = false;
+-		}
+-		void set_copy_stamp(const single_copy_stamp& stamp) const noexcept { m_copy_stamp = stamp; }
+-		bool matches_copy_stamp(const single_copy_stamp& stamp) const noexcept
+-		{
+-			return stamp.valid && m_copy_stamp.valid && m_copy_stamp == stamp;
+-		}
++		void mark_modified() const noexcept { ++m_write_generation; }
+ 		u64 estimated_byte_size() const noexcept { return m_estimated_bytes; }
+ 		bool matches_descriptor(const texture_descriptor& d) const noexcept;
+ 		u32 aspect() const;
+@@ -218,7 +186,6 @@ namespace mtl
+ 		u64 m_last_view_key = 0;
+ 		u64 m_uid = 0;
+ 		mutable u64 m_write_generation = 1;
+-		mutable single_copy_stamp m_copy_stamp{};
+ 		storage_mode m_storage = storage_mode::private_;
+ 		u64 m_estimated_bytes = 0;
+ 	};
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+index e430b87..62986e4 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+@@ -128,24 +128,9 @@ namespace mtl
+ 			// CELL560_DEFERRED_COMMIT: new GPU contents replace bytes nobody accessed.
+ 			this->drop_deferred_commit();
+ #endif
+-			// Even if we are managing the same vram section, we cannot guarantee contents are static
+-			if (m_download)
+-			{
+-				if (auto ctx = get_command_context(); !ctx || m_fence > ctx->completed())
+-				{
+-					release_dma_resources();
+-				}
+-				else
+-				{
+-					m_fence = 0;
+-					m_converted = false;
+-					m_mode = readback_mode::none;
+-				}
+-			}
+-			else
+-			{
+-				release_dma_resources();
+-			}
++			// Even if we are managing the same vram section, we cannot guarantee contents are static.
++			// Always recycle m_download through safe_after = last_submitted + 2 so any in-flight GPU vertex reader finishes first.
++			release_dma_resources();
+ 			synchronized = false;
+ 			flushed = false;
+ 			sync_timestamp = 0ull;
+@@ -166,13 +151,20 @@ namespace mtl
+ 	{
+ 		if (m_download)
+ 		{
+-			// A copy may still be writing it.
+-			if (auto ctx = get_command_context())
+-			{
+-				ctx->dispose(std::move(m_download), true);
+-			}
++			object old_buf = std::move(m_download);
++			const u64 old_size = m_download_size;
+ 			m_download.reset();
+ 			m_download_size = 0;
++
++			if (auto* tc = static_cast<mtl::texture_cache*>(m_tex_cache))
++			{
++				tc->unregister_download_section(this);
++				tc->recycle_download_buffer(std::move(old_buf), old_size, get_command_context());
++			}
++			else if (auto ctx = get_command_context())
++			{
++				ctx->dispose(std::move(old_buf), true);
++			}
+ 		}
+ 
+ 		m_fence = 0;
+@@ -182,12 +174,10 @@ namespace mtl
+ 
+ 	void cached_texture_section::dma_abort()
+ 	{
+-		// A reset after a bad prediction: the next sync, if any, records a new copy.
++		// A reset after a bad prediction: release any unused readback buffer back to the pool.
+ 		ensure(synchronized);
+ 		ensure(!flushed);
+-		m_fence = 0;
+-		m_converted = false;
+-		m_mode = readback_mode::none;
++		release_dma_resources();
+ 	}
+ 
+ 	void cached_texture_section::destroy()
+@@ -459,16 +449,40 @@ namespace mtl
+ 		m_scratch_offset = (mode == readback_mode::copy) ? 0 : output_size;
+ 		m_stencil_offset = output_size + plane_size;
+ 
+-		if (!m_download || m_download_size < required)
++		auto* const tc = static_cast<mtl::texture_cache*>(m_tex_cache);
++		const bool can_reuse_own = m_download && m_download_size >= required && m_fence == 0;
++		if (!can_reuse_own)
+ 		{
+ 			if (m_download)
+ 			{
+-				cmd.dispose(std::move(m_download), true);
++				object old_buf = std::move(m_download);
++				const u64 old_size = m_download_size;
++				m_download.reset();
++				m_download_size = 0;
++				if (tc)
++				{
++					tc->recycle_download_buffer(std::move(old_buf), old_size, &cmd);
++				}
++				else
++				{
++					cmd.dispose(std::move(old_buf), true);
++				}
++			}
++			if (tc)
++			{
++				m_download = tc->acquire_download_buffer(cmd, required, m_download_size);
+ 			}
+-			m_download_size = utils::align<u64>(required, 4096);
+-			m_download = new_buffer(cmd.device(), m_download_size, storage_mode::shared);
+-			ensure(m_download, "Metal: readback buffer allocation failed");
+-			cmd.make_resident(m_download);
++			else
++			{
++				m_download_size = utils::align<u64>(required, 16384);
++				m_download = new_buffer(cmd.device(), m_download_size, storage_mode::shared);
++				ensure(m_download, "Metal: readback buffer allocation failed");
++				cmd.make_resident(m_download);
++			}
++		}
++		if (tc)
++		{
++			tc->register_download_section(this);
+ 		}
+ 
+ 		const region area{ { static_cast<u32>(src_area.x1), static_cast<u32>(src_area.y1), 0 }, { area_width, area_height, 1 } };
+@@ -663,6 +677,11 @@ namespace mtl
+ 		}
+ 
+ 		u8* base = finish_readback();
++		struct dma_release_guard
++		{
++			cached_texture_section* sec;
++			~dma_release_guard() { sec->release_dma_resources(); }
++		} release_after_flush{ this };
+ 		const auto valid_range = get_confirmed_range();
+ 
+ 		if (const auto tiled_region = rsx::get_current_renderer()->get_tiled_memory_region(valid_range))
+@@ -726,9 +745,15 @@ namespace mtl
+ 
+ 	void texture_cache::clear()
+ 	{
++		// Destroy all sections first while pool & live-section mutexes are still alive, then release all pooled objects.
++		baseclass::clear();
++		{
++			std::lock_guard lock(m_live_downloads_mutex);
++			m_live_download_sections.clear();
++		}
++
+ 		std::deque<std::pair<u64, std::unique_ptr<mtl::image>>> discarded_in_flight;
+ 		std::vector<std::unique_ptr<mtl::image>> discarded_ready;
+-		std::vector<dynamic_subresource_entry> discarded_dynamic = std::move(m_dynamic_subresource_pool);
+ 		{
+ 			std::lock_guard lock(m_recycle_mutex);
+ 			discarded_in_flight = std::move(m_in_flight_recycled);
+@@ -736,13 +761,200 @@ namespace mtl
+ 			m_recycled_bytes = 0;
+ 		}
+ 		// Destroy outside m_recycle_mutex so ~image() -> m_commands.dispose(...) never runs under it.
+-		discarded_dynamic.clear();
+ 		discarded_in_flight.clear();
+ 		discarded_ready.clear();
+-		baseclass::clear();
++
++		std::deque<pooled_download_buffer> discarded_dl_in_flight;
++		std::vector<pooled_download_buffer> discarded_dl_ready;
++		{
++			std::lock_guard lock(m_download_pool_mutex);
++			discarded_dl_in_flight = std::move(m_in_flight_downloads);
++			discarded_dl_ready = std::move(m_ready_downloads);
++			m_download_pool_bytes = 0;
++		}
++		if (command_context* ctx = get_command_context())
++		{
++			for (auto& entry : discarded_dl_in_flight)
++			{
++				ctx->dispose(std::move(entry.buffer), true);
++			}
++			for (auto& entry : discarded_dl_ready)
++			{
++				ctx->dispose(std::move(entry.buffer), true);
++			}
++		}
++		discarded_dl_in_flight.clear();
++		discarded_dl_ready.clear();
+ 		m_live_texture_bytes.store(0, std::memory_order_relaxed);
+ 	}
+ 
++	object texture_cache::acquire_download_buffer(command_context& cmd, u64 required, u64& out_size)
++	{
++		// Align to 16 KiB Apple Silicon iOS VM page granularity so repeated readbacks hit exact pool buckets.
++		const u64 aligned = utils::align<u64>(std::max<u64>(required, 16384ull), 16384ull);
++		const u64 done = cmd.completed();
++		object reused;
++		{
++			std::lock_guard lock(m_download_pool_mutex);
++			while (!m_in_flight_downloads.empty() && m_in_flight_downloads.front().safe_after <= done)
++			{
++				m_ready_downloads.push_back(std::move(m_in_flight_downloads.front()));
++				m_in_flight_downloads.pop_front();
++			}
++
++			usz best_idx = umax;
++			u64 best_size = umax;
++			const u64 max_accept = aligned * 2ull;
++			for (usz i = 0; i < m_ready_downloads.size(); ++i)
++			{
++				const u64 sz = m_ready_downloads[i].size;
++				if (sz >= aligned && sz <= max_accept && sz < best_size)
++				{
++					best_size = sz;
++					best_idx = i;
++					if (sz == aligned)
++					{
++						break;
++					}
++				}
++			}
++
++			if (best_idx != umax)
++			{
++				reused = std::move(m_ready_downloads[best_idx].buffer);
++				out_size = m_ready_downloads[best_idx].size;
++				m_download_pool_bytes = (m_download_pool_bytes >= out_size) ? (m_download_pool_bytes - out_size) : 0;
++				m_ready_downloads[best_idx] = std::move(m_ready_downloads.back());
++				m_ready_downloads.pop_back();
++			}
++		}
++
++		if (reused)
++		{
++			return reused;
++		}
++
++		out_size = aligned;
++		object created = new_buffer(cmd.device(), aligned, storage_mode::shared);
++		ensure(created, "Metal: readback buffer allocation failed");
++		cmd.make_resident(created);
++		return created;
++	}
++
++	void texture_cache::recycle_download_buffer(object buffer, u64 size, command_context* ctx)
++	{
++		if (!buffer)
++		{
++			return;
++		}
++
++		constexpr usz max_pooled_downloads = 32;
++		constexpr u64 max_pooled_download_bytes = 16ull << 20;
++		constexpr u64 max_single_download_bytes = 4ull << 20;
++
++		bool pooled = false;
++		if (ctx && size > 0 && size <= max_single_download_bytes)
++		{
++			const u64 safe_after = ctx->last_submitted() + 2;
++			std::lock_guard lock(m_download_pool_mutex);
++			if ((m_in_flight_downloads.size() + m_ready_downloads.size()) < max_pooled_downloads &&
++				(m_download_pool_bytes + size) <= max_pooled_download_bytes)
++			{
++				m_in_flight_downloads.push_back({ std::move(buffer), size, safe_after });
++				m_download_pool_bytes += size;
++				pooled = true;
++			}
++		}
++
++		if (!pooled && ctx)
++		{
++			ctx->dispose(std::move(buffer), true);
++		}
++	}
++
++	void texture_cache::drain_download_pool(command_context& ctx, u64 completed_fence)
++	{
++		constexpr usz max_ready_downloads = 24;
++		constexpr u64 max_ready_bytes = 12ull << 20;
++
++		std::vector<object> evicted;
++		{
++			std::lock_guard lock(m_download_pool_mutex);
++			while (!m_in_flight_downloads.empty() && m_in_flight_downloads.front().safe_after <= completed_fence)
++			{
++				m_ready_downloads.push_back(std::move(m_in_flight_downloads.front()));
++				m_in_flight_downloads.pop_front();
++			}
++
++			while ((m_ready_downloads.size() > max_ready_downloads || m_download_pool_bytes > max_ready_bytes) && !m_ready_downloads.empty())
++			{
++				const u64 sz = m_ready_downloads.front().size;
++				m_download_pool_bytes = (m_download_pool_bytes >= sz) ? (m_download_pool_bytes - sz) : 0;
++				evicted.push_back(std::move(m_ready_downloads.front().buffer));
++				m_ready_downloads.erase(m_ready_downloads.begin());
++			}
++		}
++
++		for (object& buf : evicted)
++		{
++			ctx.dispose(std::move(buf), true);
++		}
++	}
++
++	void texture_cache::register_download_section(cached_texture_section* sec)
++	{
++		if (!sec)
++		{
++			return;
++		}
++		std::lock_guard lock(m_live_downloads_mutex);
++		if (std::find(m_live_download_sections.begin(), m_live_download_sections.end(), sec) == m_live_download_sections.end())
++		{
++			m_live_download_sections.push_back(sec);
++		}
++	}
++
++	void texture_cache::unregister_download_section(cached_texture_section* sec)
++	{
++		if (!sec)
++		{
++			return;
++		}
++		std::lock_guard lock(m_live_downloads_mutex);
++		if (auto it = std::find(m_live_download_sections.begin(), m_live_download_sections.end(), sec); it != m_live_download_sections.end())
++		{
++			*it = m_live_download_sections.back();
++			m_live_download_sections.pop_back();
++		}
++	}
++
++	void texture_cache::sweep_stale_download_sections()
++	{
++		std::vector<cached_texture_section*> snapshot;
++		{
++			std::lock_guard lock(m_live_downloads_mutex);
++			if (m_live_download_sections.empty())
++			{
++				return;
++			}
++		}
++
++		writer_lock cache_lock(m_cache_mutex);
++		{
++			std::lock_guard lock(m_live_downloads_mutex);
++			snapshot = m_live_download_sections;
++		}
++		for (cached_texture_section* sec : snapshot)
++		{
++			// Reclaim m_download on dirty or flushed unlocked sections — especially dma-only sections
++			// where exists() == false prevents purge_unreleased_sections() from ever calling destroy().
++			if (!sec->is_locked() && (sec->is_dirty() || sec->is_flushed()))
++			{
++				sec->release_dma_resources();
++			}
++		}
++	}
++
+ 	void texture_cache::drain_recycled_images(u64 completed_fence)
+ 	{
+ 		constexpr usz max_recycled_count = 128;
+@@ -1049,46 +1261,6 @@ namespace mtl
+ 		return transferred;
+ 	}
+ 
+-	namespace
+-	{
+-		single_copy_stamp make_single_copy_stamp(const texture_cache::copy_region_descriptor& section, const mtl::image* dst)
+-		{
+-			single_copy_stamp stamp{};
+-			if (!section.src || (dst && (section.src == dst || dst->samples() > 1)) || section.src->samples() > 1)
+-			{
+-				return stamp;
+-			}
+-			if (const auto* rtt = try_as_rtt(section.src))
+-			{
+-				if (rtt->has_pending_clear() ||
+-					(rtt->state_flags & rsx::surface_state_flags::erase_bkgnd) ||
+-					!rtt->old_contents.empty() ||
+-					(rtt->msaa_flags & rsx::surface_state_flags::require_resolve))
+-				{
+-					return stamp;
+-				}
+-			}
+-			stamp.src_uid = section.src->uid();
+-			stamp.src_gen = section.src->write_generation();
+-			stamp.src_format = section.src->format();
+-			stamp.src_class = section.src->format_class();
+-			stamp.src_layout = section.src->native_component_map;
+-			stamp.src_x = section.src_x;
+-			stamp.src_y = section.src_y;
+-			stamp.src_w = section.src_w;
+-			stamp.src_h = section.src_h;
+-			stamp.dst_x = section.dst_x;
+-			stamp.dst_y = section.dst_y;
+-			stamp.dst_w = section.dst_w;
+-			stamp.dst_h = section.dst_h;
+-			stamp.dst_z = section.dst_z;
+-			stamp.level = section.level;
+-			stamp.xform = static_cast<u32>(section.xform);
+-			stamp.valid = true;
+-			return stamp;
+-		}
+-	}
+-
+ 	image_view* texture_cache::create_temporary_subresource_view_impl(command_context& cmd, mtl::image* source, texture_type type,
+ 		u32 gcm_format, u16 w, u16 h, u16 d, u8 mips, const rsx::texture_channel_remap_t& remap_vector, const copy_region_descriptor* copy)
+ 	{
+@@ -1130,19 +1302,11 @@ namespace mtl
+ 			}
+ 
+ 			rsx::simple_array<copy_region_descriptor> region = { *copy };
+-			const u32 copied = copy_transfer_regions_impl(cmd, image.get(), region);
+-			if (!copied && covers)
++			if (!copy_transfer_regions_impl(cmd, image.get(), region) && covers)
+ 			{
+ 				// Nothing was copied (counted where it was refused): zeros rather than uninitialised memory.
+ 				clear_image(cmd, *m_upload_heap, image.get());
+ 			}
+-			else if (copied == 1)
+-			{
+-				if (const auto stamp = make_single_copy_stamp(*copy, image.get()); stamp.valid)
+-				{
+-					image->set_copy_stamp(stamp);
+-				}
+-			}
+ 		}
+ 
+ 		auto view = image->get_view(remap_vector);
+@@ -1160,129 +1324,6 @@ namespace mtl
+ 	{
+ 		ensure(desc.sections_to_copy.size() == 1);
+ 		const auto& section = desc.sections_to_copy.front();
+-
+-		// Core 1014: pool do_not_cache dynamic subresources keyed by (src_uid, write_generation, rect, format, layout)
+-		// so consecutive draws sampling an unchanged cyclic FBO avoid closing the active TBDR pass and re-copying.
+-		if (desc.do_not_cache)
+-		{
+-			const auto stamp = make_single_copy_stamp(section, nullptr);
+-			if (stamp.valid)
+-			{
+-				for (auto& entry : m_dynamic_subresource_pool)
+-				{
+-					if (!entry.image)
+-					{
+-						continue;
+-					}
+-					if (entry.gcm_format == desc.gcm_format && entry.width == desc.width && entry.height == desc.height &&
+-						entry.image->matches_copy_stamp(stamp))
+-					{
+-						if (auto* view = entry.image->get_view(desc.remap))
+-						{
+-							entry.in_draw_refs++;
+-							entry.last_used = ++m_dynamic_subresource_clock;
+-							return view;
+-						}
+-					}
+-				}
+-
+-				constexpr usz max_dynamic_pool = 16;
+-				usz matched_idx = umax;
+-				u64 oldest_match = umax;
+-				usz evict_idx = umax;
+-				u64 oldest_any = umax;
+-				for (usz idx = 0; idx < m_dynamic_subresource_pool.size(); ++idx)
+-				{
+-					const auto& entry = m_dynamic_subresource_pool[idx];
+-					if (entry.in_draw_refs != 0 || !entry.image)
+-					{
+-						continue;
+-					}
+-					if (entry.gcm_format == desc.gcm_format && entry.width == desc.width && entry.height == desc.height &&
+-						entry.last_used < oldest_match)
+-					{
+-						oldest_match = entry.last_used;
+-						matched_idx = idx;
+-					}
+-					if (entry.last_used < oldest_any)
+-					{
+-						oldest_any = entry.last_used;
+-						evict_idx = idx;
+-					}
+-				}
+-
+-				if (matched_idx == umax && (m_dynamic_subresource_pool.size() < max_dynamic_pool || evict_idx != umax))
+-				{
+-					auto acquired = acquire_recycled_image(cmd, desc.gcm_format, texture_type::type_2d, desc.width, desc.height, 1, 1);
+-					if (!acquired)
+-					{
+-						return nullptr;
+-					}
+-					if (m_dynamic_subresource_pool.size() < max_dynamic_pool)
+-					{
+-						matched_idx = m_dynamic_subresource_pool.size();
+-						m_dynamic_subresource_pool.push_back({});
+-					}
+-					else
+-					{
+-						matched_idx = evict_idx;
+-					}
+-					auto& entry = m_dynamic_subresource_pool[matched_idx];
+-					entry.image = std::move(acquired);
+-					entry.gcm_format = desc.gcm_format;
+-					entry.width = desc.width;
+-					entry.height = desc.height;
+-					entry.in_draw_refs = 0;
+-				}
+-
+-				if (matched_idx != umax)
+-				{
+-					auto& entry = m_dynamic_subresource_pool[matched_idx];
+-					mtl::image* dst = entry.image.get();
+-					component_map swizzle = default_component_map;
+-					if (!section.src || dst->format() != section.src->format())
+-					{
+-						argb_map remap{};
+-						if (get_component_mapping(desc.gcm_format, remap))
+-						{
+-							swizzle = { remap[1], remap[2], remap[3], remap[0] };
+-						}
+-					}
+-					else
+-					{
+-						swizzle = section.src->native_component_map;
+-					}
+-					dst->set_name(fmt::format("Dynamic temp view, fmt=0x%x", desc.gcm_format));
+-					dst->set_native_component_layout(swizzle);
+-
+-					const bool covers = section.dst_x == 0 && section.dst_y == 0 && section.dst_w == dst->width() && section.dst_h == dst->height() &&
+-						dst->mipmaps() == 1 && dst->layers() == 1;
+-					if (!covers)
+-					{
+-						clear_image(cmd, *m_upload_heap, dst);
+-					}
+-					rsx::simple_array<copy_region_descriptor> region = { section };
+-					const u32 copied = copy_transfer_regions_impl(cmd, dst, region);
+-					if (!copied && covers)
+-					{
+-						clear_image(cmd, *m_upload_heap, dst);
+-					}
+-					else if (copied == 1)
+-					{
+-						dst->set_copy_stamp(stamp);
+-					}
+-
+-					if (auto* view = dst->get_view(desc.remap))
+-					{
+-						entry.in_draw_refs++;
+-						entry.last_used = ++m_dynamic_subresource_clock;
+-						return view;
+-					}
+-					return nullptr;
+-				}
+-			}
+-		}
+-
+ 		return create_temporary_subresource_view_impl(cmd, section.src, texture_type::type_2d,
+ 			desc.gcm_format, desc.width, desc.height, 1, 1, desc.remap, &section);
+ 	}
+@@ -1484,19 +1525,7 @@ namespace mtl
+ 		{
+ 			return;
+ 		}
+-		mtl::image* const target = view->image();
+-		for (auto& entry : m_dynamic_subresource_pool)
+-		{
+-			if (entry.image.get() == target)
+-			{
+-				if (entry.in_draw_refs > 0)
+-				{
+-					--entry.in_draw_refs;
+-				}
+-				return;
+-			}
+-		}
+-		std::unique_ptr<mtl::image> image(target);
++		std::unique_ptr<mtl::image> image(view->image());
+ 		if (command_context* ctx = get_command_context(); ctx &&
+ 			image->texture &&
+ 			image->storage() == storage_mode::private_ &&
+@@ -1521,28 +1550,7 @@ namespace mtl
+ 
+ 	void texture_cache::update_image_contents(command_context& cmd, image_view* dst_view, const deferred_subresource& desc)
+ 	{
+-		mtl::image* const dst = dst_view ? dst_view->image() : nullptr;
+-		if (!dst)
+-		{
+-			return;
+-		}
+-		// Core 1014: skip redundant copy_image_dynamic copies when the single source image's write_generation
+-		// and copy descriptor match the last copy stamped into dst, keeping the active TBDR render pass open.
+-		if (desc.sections_to_copy.size() == 1)
+-		{
+-			const auto stamp = make_single_copy_stamp(desc.sections_to_copy.front(), dst);
+-			if (dst->matches_copy_stamp(stamp))
+-			{
+-				return;
+-			}
+-			const u32 copied = copy_transfer_regions_impl(cmd, dst, desc.sections_to_copy);
+-			if (copied == 1 && stamp.valid)
+-			{
+-				dst->set_copy_stamp(stamp);
+-			}
+-			return;
+-		}
+-		copy_transfer_regions_impl(cmd, dst, desc.sections_to_copy);
++		copy_transfer_regions_impl(cmd, dst_view->image(), desc.sections_to_copy);
+ 	}
+ 
+ 	cached_texture_section* texture_cache::create_new_texture(command_context& cmd, const utils::address_range32& rsx_range, u16 width, u16 height, u16 depth, u16 mipmaps, u32 pitch,
+@@ -2466,9 +2474,13 @@ namespace mtl
+ 
+ 	void texture_cache::on_frame_end()
+ 	{
++		sweep_stale_download_sections();
++
+ 		if (command_context* ctx = get_command_context())
+ 		{
+-			drain_recycled_images(ctx->completed());
++			const u64 done = ctx->completed();
++			drain_recycled_images(done);
++			drain_download_pool(*ctx, done);
+ 		}
+ 
+ 		trim_sections();
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+index fb3bae5..0136386 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+@@ -195,24 +195,27 @@ namespace mtl
+ 		u32 m_dma_batch_depth = 0;   // inside prepare_for_dma_transfers .. cleanup_after_dma_transfers (lock held)
+ 		std::atomic<u64> m_live_texture_bytes{0};
+ 		std::mutex m_recycle_mutex;
+-		struct dynamic_subresource_entry
+-		{
+-			std::unique_ptr<mtl::image> image;
+-			u32 gcm_format = 0;
+-			u16 width = 0;
+-			u16 height = 0;
+-			u64 last_used = 0;
+-			u32 in_draw_refs = 0;
+-		};
+-
+ 		std::deque<std::pair<u64, std::unique_ptr<mtl::image>>> m_in_flight_recycled;
+ 		std::vector<std::unique_ptr<mtl::image>> m_recycled_images;
+-		std::vector<dynamic_subresource_entry> m_dynamic_subresource_pool;
+-		u64 m_dynamic_subresource_clock = 0;
+ 		u64 m_recycled_bytes = 0;
+ 
++		struct pooled_download_buffer
++		{
++			object buffer;
++			u64 size = 0;
++			u64 safe_after = 0;
++		};
++		std::mutex m_download_pool_mutex;
++		std::deque<pooled_download_buffer> m_in_flight_downloads;
++		std::vector<pooled_download_buffer> m_ready_downloads;
++		u64 m_download_pool_bytes = 0;
++		std::mutex m_live_downloads_mutex;
++		std::vector<cached_texture_section*> m_live_download_sections;
++
+ 		void clear();
+ 		void drain_recycled_images(u64 completed_fence);
++		void drain_download_pool(command_context& ctx, u64 completed_fence);
++		void sweep_stale_download_sections();
+ 		std::unique_ptr<mtl::image> acquire_recycled_image(command_context& cmd, u32 gcm_format, texture_type type, u16 width, u16 height, u16 depth, u8 mips);
+ 
+ 		component_map apply_component_mapping_flags(u32 gcm_format, rsx::component_order flags, const rsx::texture_channel_remap_t& remap) const;
+@@ -254,6 +257,7 @@ namespace mtl
+ 
+ 	public:
+ 		using baseclass::texture_cache;
++		~texture_cache() { clear(); }
+ 
+ 		void initialize(data_heap& upload_heap, bool supports_bc);
+ 		void destroy() override;
+@@ -261,6 +265,13 @@ namespace mtl
+ 		void on_frame_end() override;
+ 		bool supports_bc() const { return m_supports_bc; }
+ 
++		// Core 1016: resident readback buffer pool & live-section tracking (eliminates m_download leaks on
++		// flushed / dirty dma-only sections and eliminates per-readback MTLBuffer + MTLResidencySet churn).
++		object acquire_download_buffer(command_context& cmd, u64 required, u64& out_size);
++		void recycle_download_buffer(object buffer, u64 size, command_context* ctx);
++		void register_download_section(cached_texture_section* sec);
++		void unregister_download_section(cached_texture_section* sec);
++
+ 		// The blit engine (VKTextureCache.cpp texture_cache::blit).
+ 		bool blit(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate, mtl::surface_cache& m_rtts, command_context& cmd);
+ 		bool in_dma_batch() const { return m_dma_batch_depth != 0; }
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+index 432c23c..e4fc7d8 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+@@ -542,6 +542,7 @@ namespace
+ 			"}\n", true, false) == 0xFu,
+ 			"non-register escape from h4 fails closed to 0xF");
+ 		// Core 988: RSX condition-code registers (rc0/rc1/hc0/hc1) do not trigger false fail-closed 0xF.
++		bool fail_closed = true;
+ 		check(bitpack_tainted_outputs(
+ 			"void fs_main()\n{\n"
+ 			"\tr5.x = uintBitsToFloat(bits);\n"
+@@ -550,8 +551,20 @@ namespace
+ 			"\thc0 = h4;\n"
+ 			"\tr2.x = r5.x;\n"
+ 			"\tr0 = hdr_color;\n"
+-			"}\n", true, false) == (1u << 1),
++			"}\n", true, false, &fail_closed) == (1u << 1) && !fail_closed,
+ 			"condition-code writes rc0/hc0 do not fail-close to 0xF");
++		// Core 1016: out_fail_closed distinguishes conservative fail-closed 0xF from precise per-MRT taint.
++		fail_closed = false;
++		check(bitpack_tainted_outputs(
++			"void fs_main()\n{\n"
++			"\tr5.x = uintBitsToFloat(1u);\n"
++			"\tfloat escaped = r5.x;\n"
++			"\tr0.x = escaped;\n"
++			"}\n", true, false, &fail_closed) == 0xFu && fail_closed,
++			"escape fail-closed sets out_fail_closed");
++		fail_closed = false;
++		check(bitpack_tainted_outputs("void fs_main()\n{\n\tr0 = vec4(1.0);\n}\n", true, true, &fail_closed) == 0xFu && fail_closed,
++			"unrecognized pkg fail-closed sets out_fail_closed");
+ 		// Archive format version bumped for Core 1015.
+ 		check(archive_format_version == 15, "archive format version bumped to 15 for Core 1015");
+ 	}
