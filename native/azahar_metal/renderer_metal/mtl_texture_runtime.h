@@ -209,6 +209,17 @@ public:
     bool IsMemorylessDepthEnabled() const noexcept {
         return memoryless_depth_enabled && instance.SupportsMemorylessTargets();
     }
+    void SetRerProbeActive(bool active) noexcept {
+        rer_probe_active = active;
+        if (active) {
+            rer_probe_blits.clear();
+        }
+    }
+    std::vector<std::string> TakeRerProbeBlits() {
+        std::vector<std::string> out;
+        out.swap(rer_probe_blits);
+        return out;
+    }
 
     /// Releases retired Metal textures whose GPU timeline tick has completed.
     void ReleaseRetired();
@@ -332,6 +343,8 @@ private:
     std::unordered_map<u64, u64> full_clear_depth_read_cooldowns;
     std::unordered_set<Surface*> live_surfaces;
     u64 current_frame{0};
+    bool rer_probe_active{false};
+    std::vector<std::string> rer_probe_blits;
 
 #ifdef __OBJC__
     struct DeferredDepthCopy {
@@ -681,6 +694,16 @@ public:
         for (u8 i = 0u; i < kMaxBlitDetachSlots; ++i) {
             if (blit_detach_slots[i].dst_w == w && blit_detach_slots[i].dst_h == h) {
                 return blit_detach_slots[i].partial_detach_streak;
+            }
+        }
+        return 0u;
+    }
+    u8 BlitCleanClearStreak(u32 dst_w, u32 dst_h) const noexcept {
+        const u16 w = static_cast<u16>(std::min<u32>(dst_w, 0xFFFFu));
+        const u16 h = static_cast<u16>(std::min<u32>(dst_h, 0xFFFFu));
+        for (u8 i = 0u; i < kMaxBlitDetachSlots; ++i) {
+            if (blit_detach_slots[i].dst_w == w && blit_detach_slots[i].dst_h == h) {
+                return blit_detach_slots[i].clean_clear_streak;
             }
         }
         return 0u;

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <string>
 
 #include "video_core/rasterizer_accelerated.h"
@@ -181,6 +182,12 @@ private:
     u64 last_tick_draws{0};
     u32 consecutive_zero_draw_frames{0};
     u64 last_inter_race_trim_frame{0};
+    struct RerProbeState;
+    std::unique_ptr<RerProbeState> rer_probe;
+    bool rer_probe_active{false};
+    bool rer_probe_emitted{false};
+    u32 rer_probe_shadow_frames{0};
+    u32 prev_frame_shadow_draws{0};
 
     struct PassTargets {
         PAddr color_addr{0};

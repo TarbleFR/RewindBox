@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include <fmt/format.h>
+
 #include "common/alignment.h"
 #include "common/assert.h"
 #include "common/literals.h"
@@ -2047,8 +2049,10 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         source.levels == 1) {
         source.NoteBlitAwaitingFirstWrite(dest.width, dest.height);
     }
+    const u8 probe_pds = source.BlitDetachStreak(dest.width, dest.height);
+    const u8 probe_ccs = source.BlitCleanClearStreak(dest.width, dest.height);
     if (exact_color_copy && whole_dest && format_compat &&
-        source.levels == 1 && source.BlitDetachStreak(dest.width, dest.height) < 2u) {
+        source.levels == 1 && probe_pds < 2u) {
         const u32 src_max_r = std::max(src.left, src.right);
         const u32 src_max_t = std::max(src.bottom, src.top);
         if (!source.PartialFallbackCoversRead(src_max_r, src_max_t)) {
@@ -2057,6 +2061,13 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         source.EnsureMaterialized();
         id<MTLTexture> src_tex = source.Texture();
         if (src_tex) {
+            if (rer_probe_active && source.width == 256u && source.height == 512u &&
+                rer_probe_blits.size() < 8u) {
+                rer_probe_blits.push_back(fmt::format(
+                    "blit src=0x{:x}({}x{}) dst=0x{:x}({}x{}) t2=1 pds={} ccs={}",
+                    source.addr, source.GetScaledWidth(), source.GetScaledHeight(), dest.addr,
+                    dest.GetScaledWidth(), dest.GetScaledHeight(), probe_pds, probe_ccs));
+            }
             if (renderpass_cache.UsesTexture(src_tex)) {
                 renderpass_cache.EndRendering();
             }
@@ -2084,6 +2095,14 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
             };
             return true;
         }
+    }
+    if (rer_probe_active && source.width == 256u && source.height == 512u &&
+        rer_probe_blits.size() < 8u) {
+        rer_probe_blits.push_back(fmt::format(
+            "blit src=0x{:x}({}x{}) dst=0x{:x}({}x{}) t2=0 pds={} ccs={} ex={} wh={} fm={}",
+            source.addr, source.GetScaledWidth(), source.GetScaledHeight(), dest.addr,
+            dest.GetScaledWidth(), dest.GetScaledHeight(), probe_pds, probe_ccs,
+            exact_color_copy ? 1 : 0, whole_dest ? 1 : 0, format_compat ? 1 : 0));
     }
 
     if (whole_dest) {

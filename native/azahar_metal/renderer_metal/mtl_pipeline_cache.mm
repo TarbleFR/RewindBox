@@ -2479,6 +2479,54 @@ u8 PipelineCache::PeekFSUsedTexMask(const Pica::RegsInternal& regs,
     return cfg_tex_mask;
 }
 
+std::string PipelineCache::GetFragmentMSLBody(u64 fs_hash) const {
+    std::string full;
+    if (fs_hash == 0u) {
+        return full;
+    }
+    {
+        std::scoped_lock mlk{manifest_mutex};
+        if (auto it = manifest_fs.find(fs_hash); it != manifest_fs.end()) {
+            full = it->second.msl_source;
+        }
+    }
+    if (full.empty()) {
+        std::scoped_lock lock{mutex};
+        if (auto it = fs_cache.find(fs_hash); it != fs_cache.end() && it->second) {
+            full = it->second->msl_source;
+        }
+    }
+    if (full.empty()) {
+        return full;
+    }
+    std::size_t pos = full.find("fragment ");
+    if (pos == std::string::npos) {
+        pos = 0u;
+    }
+    std::string compact;
+    compact.reserve(std::min<std::size_t>(full.size() - pos, 2400u));
+    bool prev_space = false;
+    for (std::size_t i = pos; i < full.size() && compact.size() < 2380u; ++i) {
+        char ch = full[i];
+        if (ch == '\r' || ch == '\n' || ch == '\t') {
+            ch = ' ';
+        }
+        if (ch == ' ') {
+            if (prev_space || compact.empty()) {
+                continue;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+        compact.push_back(ch);
+    }
+    if (full.size() - pos > 2380u) {
+        compact += "...";
+    }
+    return compact;
+}
+
 void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
                                       const Pica::Shader::UserConfig& user, u8 fs_overrides,
                                       u8 metal_fs_flags) {
