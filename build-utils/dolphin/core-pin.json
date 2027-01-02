@@ -9,35 +9,35 @@
   ],
   "legalFolder": "Dolphin",
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
-  "payloadFingerprint": "619efcb2a2c3f2bc73e1838a7d30eccb05da1e2bd7251b0399eb844b88f170ae",
+  "payloadFingerprint": "7c70b14ece3a6e41080a93c3dc7ddc194ccf9239cb33097d402e9e5e2eb22be6",
   "origin": {
-    "run": 53199254812,
+    "run": 53221834675,
     "attempt": 1,
-    "artifact": 18425038060,
-    "name": "DolphinCore-AchievementTranslation-198f5c46b85cf374e799fec09a311a242d76146a",
-    "bytes": 10386182,
-    "sha256": "5430e3ad03d37c8fda3693ab7eb46001e089415589d6f9336564e132a3ba1992",
-    "expiresAt": "2027-01-15T21:10:11Z",
+    "artifact": 18435485506,
+    "name": "DolphinCore-AchievementTranslation-85e9e9209f72af63f3be975f7d1fb93e58109f92",
+    "bytes": 10388943,
+    "sha256": "c7e7d5fd423c3c420536d9dba0381d89ca1b23706c60854f259a6995d52a4ec5",
+    "expiresAt": "2027-01-16T00:28:06Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 164742333881,
+    "job": 164814081323,
     "jobName": "Build Dolphin Core arm64",
-    "source": "198f5c46b85cf374e799fec09a311a242d76146a",
-    "tree": "5c7a23098c085f474beb2a5531e6106b292419b7"
+    "source": "85e9e9209f72af63f3be975f7d1fb93e58109f92",
+    "tree": "1808db3aaa4d6a9be7296e7b0433eccda68d3bbe"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17848944,
-    "sha256": "7f3893001e55b91cad6861e63bda8808396d79808ebe4f9b9d3619fa4aa59a89",
+    "bytes": 17865944,
+    "sha256": "812b50dc84f209fd235ef780ffd41002e7076f79d0c76752e6f6e44bf3be23d1",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ]
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "131dbc398b4250bd106b143cc2d3b81074d2ee670a549dd9ed43bccc7882c665",
+    "build-utils/patch_dolphin_internal_core_v2.py": "1d6f777bb28a3918b55d1c0c49a7f3a3726c2d7c2706f6fb4b29224cc6656455",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "5ac165e4bd027155b708bfba3a715f06be7fdd59570c6fa805d873a700b9a730",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "fd533a00551711a71c5dbf412b3a5c6a283573126b309562865db3be5ce5dc15",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "495101f8e488a7d6d9300a7f586675e7f76ec8a50463740be2e89df0b377052f",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "17e4f2d7cfc14c02b855739f6686a55d7bb7ff7fdb78a2c030e9734e1a298b4b",
     "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "508078bb87aa7385a2c17dea25435cab636561e9b65c3bc0b8b779ea7788995a",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
@@ -53,10 +53,10 @@
     "packages/dolphin_internal_bridge/core/iCubeInterpreter_Paired.cpp.inc": "ecd1f7da9edb9d88398321f9566728527d5d6be4ae9e1636bf62353e969ce765"
   },
   "replaces": {
-    "source": "8fcfd3e2c7c93bfa4512e3867fb18bee46a4255c",
-    "run": 53147408387,
-    "artifact": 18404657803,
-    "payloadFingerprint": "7eb51cbf4466e0107780e580f7e71f4e69e04d01f5fa29830d8521a544a666ce"
+    "source": "198f5c46b85cf374e799fec09a311a242d76146a",
+    "run": 53199254812,
+    "artifact": 18425038060,
+    "payloadFingerprint": "619efcb2a2c3f2bc73e1838a7d30eccb05da1e2bd7251b0399eb844b88f170ae"
   },
-  "note": "Verified standalone arm64 Dolphin Core (run 53199254812, source 198f5c46b = e25dab8ed + 198f5c46b on Claude): Seg 103 dual-axis closure (CLPC QoS anti-regression + Metal 4 GPU shader v10) keeping proven gains 9a7da9d54 (metal_rcp_texdims + WriteTevRegular16 folding), 8fcfd3e2c (per-slot DeviceVis promotion, -5.8 bar/f -2.0 dev/f), bdd98ec5f (FS/CS hazard tables), CIR+ (Cluster 0 157.87 KiB < 192 KiB), 3D Perspective 16x AF, savestates (sizeof(PixelShaderConstants)==1536 unchanged), 0 PS-UID changes, and Frame Gen untouched: (1) e25dab8ed partially reverts regressive bd729b8cc (tested across IPA 1009 & 1010: cpuEncodeMs +48%, RACE_A -5.05 FPS, RACE_B -3.93 FPS, 0 CIR+ gain) restoring Dual-Core Video RunGpuLoop to QOS_CLASS_USER_INITIATED and dolphin.metal4.timeline to QOS_CLASS_USER_INTERACTIVE (Golden Baseline Seg 98 state) while keeping AsyncShaderCompiler workers on E-cores (QOS_CLASS_UTILITY, -8); (2) 198f5c46b eliminates per-sample fixed-point UV round-trip (fptosi/<<8>>8/sitofp) via direct float UV fast-path for non-indirect/unwrapped/non-addprev stages, extends Metal PSBlock tail (240 B, offset 1536) with CPU-precomputed metal_uv_scale/metal_lod_bias/metal_fog_aux, moves WriteFog curve/u16 blend and 8-bit WriteBlend to FP16 (keeping FP32 clamp before cast and FP32 RGBA6 / 63.0 exact), enables NEOSTATION_HALF_TEX_SAMPLERS + bit-exact u16 luminance on TextureConverterShaderGen identity color/intensity EFB copies, and bumps cache epoch to -m4shv9 / Metal-BinArchive-v10-. Binary 17848944 B, payloadFingerprint 619efcb2a2c3f2bc73e1838a7d30eccb05da1e2bd7251b0399eb844b88f170ae. NOT YET MEASURED on physical iPhone."
+  "note": "Verified standalone arm64 Dolphin Core (run 53221834675, source 85e9e9209 = b0ea01aa9 + 85e9e9209 on Claude): Seg 104 Metal 4 GPU shader v11 closure keeping all proven gains (198f5c46b v10 shaders + e25dab8ed QoS revert + 8fcfd3e2c per-slot DeviceVis promotion + 9a7da9d54 metal_rcp_texdims + bdd98ec5f FS/CS hazard tables + ba4d4ef2e 1x 2D ortho 8-slot + CIR+ Cluster 0 157.87 KiB < 192 KiB + 3D Perspective 16x AF + sizeof(PixelShaderConstants)==1536 + 0 new PS-UID bits + Frame Gen untouched): (1) native half4 [[color(0)]] output (NEOSTATION_HALF_COLOR0 + whole-vector WriteColor f16vec4 * 1/255 + swizzle-safe MSL rewriter with dual-source/read-back rejection and full fallback) across 8-bit UNORM specialized TEV shaders, 8-bit WriteBlend, TextureConverterShaderGen identity color/intensity/depth copies, and in-place RGBA6ToRGB8 reinterpret, keeping RGBA6 / 63.0, RGB565, RGB5A3, useDstAlpha, logic_op, and EarlyWithFBFetch exact in FP32; (2) native half4 [[color(0)]] framebuffer-fetch tile input (NEOSTATION_HALF_FBFETCH_IN) across 8-bit WriteBlend, WriteLogicOp, and in-place RGB8<->RGBA6 reinterpret (0/64 and 0/256 bit-exact verified); (3) straight-line TEV [0,255] u8 register mask tracking (reg_c_u8_mask/reg_a_u8_mask) across WriteStage eliminating redundant & 255 ALU masks on clamped prev/c0/c1/c2 inputs; (4) telemetry counters halfCol/halfFbf in META and shader cache bump to -m4shv10 / Metal-BinArchive-v11- (auto-purging v1..v10 and v12). Binary 17865944 B, payloadFingerprint 7c70b14ece3a6e41080a93c3dc7ddc194ccf9239cb33097d402e9e5e2eb22be6. NOT YET MEASURED on physical iPhone."
 }
