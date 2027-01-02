@@ -15,6 +15,7 @@
 #include "common/Darwin/DarwinMisc.h"
 #include "common/Error.h"
 #include "common/FileSystem.h"
+#include "common/HostSys.h"
 #include "common/Path.h"
 #include "pcsx2/Host.h"
 #include "pcsx2/LayeredSettingsInterface.h"
@@ -27,6 +28,7 @@
 #include "pcsx2/Achievements.h"
 #include "pcsx2/VMManager.h"
 #include "pcsx2/PerformanceMetrics.h"
+#include "pcsx2/no-jit-improvements.h"
 #include "pcsx2/CDVD/CDVDcommon.h"
 #include "pcsx2/ps2/BiosTools.h"
 #include "pcsx2/vtlb.h"
@@ -68,6 +70,90 @@
 float NeoARMSX2GetLastPresentGPUTimeMs();
 
 namespace {
+struct InterpProfileWindow {
+  std::mutex mutex;
+  bool initialized = false;
+  u64 last_wall_ticks = 0;
+  NoJITImprovements::InterpProfileTotals last_totals{};
+  float vu1_interp_ms = -1.0f;
+  float vu0_interp_ms = -1.0f;
+  float iop_interp_ms = -1.0f;
+  float ee_block_hit_pct = -1.0f;
+  float ee_fast_op_pct = -1.0f;
+};
+InterpProfileWindow s_interpProfileWindow;
+
+void reset_interp_profile_window() {
+  std::lock_guard lock(s_interpProfileWindow.mutex);
+  s_interpProfileWindow.initialized = false;
+  s_interpProfileWindow.last_wall_ticks = GetCPUTicks();
+  NoJITImprovements::ReadInterpProfileTotals(s_interpProfileWindow.last_totals);
+  s_interpProfileWindow.vu1_interp_ms = -1.0f;
+  s_interpProfileWindow.vu0_interp_ms = -1.0f;
+  s_interpProfileWindow.iop_interp_ms = -1.0f;
+  s_interpProfileWindow.ee_block_hit_pct = -1.0f;
+  s_interpProfileWindow.ee_fast_op_pct = -1.0f;
+}
+
+void sample_interp_profile_window(float fps_hint, float vps_hint,
+                                  float& vu1_ms, float& vu0_ms, float& iop_ms,
+                                  float& hit_pct, float& fast_pct) {
+  std::lock_guard lock(s_interpProfileWindow.mutex);
+  const u64 now = GetCPUTicks();
+  const u64 freq = GetTickFrequency();
+  if (!s_interpProfileWindow.initialized || freq == 0) {
+    s_interpProfileWindow.initialized = true;
+    s_interpProfileWindow.last_wall_ticks = now;
+    NoJITImprovements::ReadInterpProfileTotals(s_interpProfileWindow.last_totals);
+  } else {
+    const u64 dt_ticks = (now >= s_interpProfileWindow.last_wall_ticks)
+        ? (now - s_interpProfileWindow.last_wall_ticks) : 0;
+    const double dt_sec = static_cast<double>(dt_ticks) / static_cast<double>(freq);
+    if (dt_sec >= 0.40) {
+      NoJITImprovements::InterpProfileTotals cur{};
+      NoJITImprovements::ReadInterpProfileTotals(cur);
+      const u64 d_vu1 = (cur.vu1_ticks >= s_interpProfileWindow.last_totals.vu1_ticks)
+          ? (cur.vu1_ticks - s_interpProfileWindow.last_totals.vu1_ticks) : 0;
+      const u64 d_vu0 = (cur.vu0_ticks >= s_interpProfileWindow.last_totals.vu0_ticks)
+          ? (cur.vu0_ticks - s_interpProfileWindow.last_totals.vu0_ticks) : 0;
+      const u64 d_iop = (cur.iop_ticks >= s_interpProfileWindow.last_totals.iop_ticks)
+          ? (cur.iop_ticks - s_interpProfileWindow.last_totals.iop_ticks) : 0;
+      const u64 d_hits = (cur.ee_block_hits >= s_interpProfileWindow.last_totals.ee_block_hits)
+          ? (cur.ee_block_hits - s_interpProfileWindow.last_totals.ee_block_hits) : 0;
+      const u64 d_misses = (cur.ee_block_misses >= s_interpProfileWindow.last_totals.ee_block_misses)
+          ? (cur.ee_block_misses - s_interpProfileWindow.last_totals.ee_block_misses) : 0;
+      const u64 d_fast = (cur.ee_fast_ops >= s_interpProfileWindow.last_totals.ee_fast_ops)
+          ? (cur.ee_fast_ops - s_interpProfileWindow.last_totals.ee_fast_ops) : 0;
+      const u64 d_fb = (cur.ee_fallback_ops >= s_interpProfileWindow.last_totals.ee_fallback_ops)
+          ? (cur.ee_fallback_ops - s_interpProfileWindow.last_totals.ee_fallback_ops) : 0;
+
+      const double eff_fps = (std::isfinite(vps_hint) && vps_hint > 0.5f)
+          ? static_cast<double>(vps_hint)
+          : ((std::isfinite(fps_hint) && fps_hint > 0.5f) ? static_cast<double>(fps_hint) : 1.0);
+      const double frames = std::max(1.0, eff_fps * dt_sec);
+      const double ticks_to_ms_per_frame = 1000.0 / (static_cast<double>(freq) * frames);
+      s_interpProfileWindow.vu1_interp_ms = static_cast<float>(static_cast<double>(d_vu1) * ticks_to_ms_per_frame);
+      s_interpProfileWindow.vu0_interp_ms = static_cast<float>(static_cast<double>(d_vu0) * ticks_to_ms_per_frame);
+      s_interpProfileWindow.iop_interp_ms = static_cast<float>(static_cast<double>(d_iop) * ticks_to_ms_per_frame);
+      const u64 total_blocks = d_hits + d_misses;
+      s_interpProfileWindow.ee_block_hit_pct = (total_blocks > 0)
+          ? static_cast<float>((static_cast<double>(d_hits) * 100.0) / static_cast<double>(total_blocks))
+          : -1.0f;
+      const u64 total_ops = d_fast + d_fb;
+      s_interpProfileWindow.ee_fast_op_pct = (total_ops > 0)
+          ? static_cast<float>((static_cast<double>(d_fast) * 100.0) / static_cast<double>(total_ops))
+          : -1.0f;
+      s_interpProfileWindow.last_wall_ticks = now;
+      s_interpProfileWindow.last_totals = cur;
+    }
+  }
+  vu1_ms = s_interpProfileWindow.vu1_interp_ms;
+  vu0_ms = s_interpProfileWindow.vu0_interp_ms;
+  iop_ms = s_interpProfileWindow.iop_interp_ms;
+  hit_pct = s_interpProfileWindow.ee_block_hit_pct;
+  fast_pct = s_interpProfileWindow.ee_fast_op_pct;
+}
+
 enum class Phase { Empty, Preparing, Prepared, Booting, Running, Stopping, Exited };
 struct Runtime {
   std::mutex mutex;
@@ -322,6 +408,7 @@ void vm_worker() {
       if (stopped()) throw std::runtime_error("ARMSX2 launch cancelled during boot.");
       // Serial and CRC are known from here: a per-game HD texture choice made in
       // the library reaches this game's INI before its first frame (ABI 8).
+      reset_interp_profile_window();
       armsx2_suppress_builtin_osd();
       apply_texture_boot_preference();
       VMManager::SetState(VMState::Running);
@@ -819,7 +906,8 @@ int get_stats(NeoARMSX2Stats* out) {
   else if (!GSIsHardwareRenderer()) out->renderer = NEO_ARMSX2_RENDERER_SOFTWARE;
   else out->renderer = static_cast<int32_t>(GSGetCurrentRenderer());
   out->jit_active = CHECK_EEREC ? 1u : 0u;
-  if (write_size >= sizeof(NeoARMSX2Stats)) {
+  const size_t ext_size = offsetof(NeoARMSX2Stats, disc_serial) + sizeof(out->disc_serial);
+  if (write_size >= ext_size) {
     out->target_fps = finite_or(VMManager::GetFrameRate(), -1.0f);
     out->present_gpu_ms = (api_kind == RenderAPI::Metal)
         ? finite_or(NeoARMSX2GetLastPresentGPUTimeMs(), -1.0f)
@@ -843,6 +931,19 @@ int get_stats(NeoARMSX2Stats* out) {
       const size_t n = std::min(serial.size(), sizeof(out->disc_serial) - 1);
       std::memcpy(out->disc_serial, serial.data(), n);
       out->disc_serial[n] = '\0';
+    }
+  }
+  if (write_size >= sizeof(NeoARMSX2Stats)) {
+    if (!CHECK_EEREC) {
+      sample_interp_profile_window(out->fps, out->vps,
+                                   out->vu1_interp_ms, out->vu0_interp_ms, out->iop_interp_ms,
+                                   out->ee_block_hit_pct, out->ee_fast_op_pct);
+    } else {
+      out->vu1_interp_ms = -1.0f;
+      out->vu0_interp_ms = -1.0f;
+      out->iop_interp_ms = -1.0f;
+      out->ee_block_hit_pct = -1.0f;
+      out->ee_fast_op_pct = -1.0f;
     }
   }
   return 1;

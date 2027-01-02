@@ -881,11 +881,70 @@ index 61ec67e..d1452aa 100644
  }
  
  R5900cpu intCpu =
+diff --git a/pcsx2/R3000AInterpreter.cpp b/pcsx2/R3000AInterpreter.cpp
+index d45d331..376dd7e 100644
+--- a/pcsx2/R3000AInterpreter.cpp
++++ b/pcsx2/R3000AInterpreter.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "R3000A.h"
+ #include "Common.h"
++#include "common/HostSys.h"
+ #include "Config.h"
+ #include "VMManager.h"
+ 
+@@ -10,6 +11,7 @@
+ #include "DebugTools/PinePoint.h"
+ #include "DebugTools/Breakpoints.h"
+ #include "IopBios.h"
++#include "no-jit-improvements.h"
+ #include "IopHw.h"
+ #include "IopThread/EeBridge.h"
+ #include "IopThread/IopThreadMode.h"
+@@ -451,21 +453,26 @@ static s32 intRunBlock(s32 eeCycles)
+ 
+ static s32 intExecuteBlock(s32 eeCycles)
+ {
++	const u64 prof_t0 = GetCPUTicks();
++	s32 res;
+ #ifdef ENABLE_PINE_DEBUGGER
+ #if defined(EXTRA_DEBUG) || defined(PCSX2_DEVBUILD)
+ 	if (PinePoint::Serialized() && CBreakPoints::GetNumMemchecks() &&
+ 		CBreakPoints::HasPineChanges(BREAKPOINT_IOP))
+ 	{
+ 		s_changeWatch = true;
+-		const s32 result = intRunBlock<true>(eeCycles);
++		res = intRunBlock<true>(eeCycles);
+ 		s_changeWatch = false;
+-		return result;
++		NoJITImprovements::AddIOPInterpTicks(GetCPUTicks() - prof_t0);
++		return res;
+ 	}
+ #endif
+-	return PinePoint::Serialized() && PineStep::Active(BREAKPOINT_IOP) ? intRunBlock<true>(eeCycles) : intRunBlock<false>(eeCycles);
++	res = PinePoint::Serialized() && PineStep::Active(BREAKPOINT_IOP) ? intRunBlock<true>(eeCycles) : intRunBlock<false>(eeCycles);
+ #else
+-	return intRunBlock<false>(eeCycles);
++	res = intRunBlock<false>(eeCycles);
+ #endif
++	NoJITImprovements::AddIOPInterpTicks(GetCPUTicks() - prof_t0);
++	return res;
+ }
+ 
+ static void intClear(u32 Addr, u32 Size) {
 diff --git a/pcsx2/VU0microInterp.cpp b/pcsx2/VU0microInterp.cpp
-index 705429d..fdb7bf0 100644
+index 705429d..949c01f 100644
 --- a/pcsx2/VU0microInterp.cpp
 +++ b/pcsx2/VU0microInterp.cpp
-@@ -8,175 +8,460 @@
+@@ -2,181 +2,468 @@
+ // SPDX-License-Identifier: GPL-3.0+
+ 
+ #include "Common.h"
++#include "common/HostSys.h"
+ 
+ #include "EECycleRate.h"
+ #include "VUmicro.h"
++#include "no-jit-improvements.h"
  #include "microVU_Divtrace.h"
  #include "vu_capture.h"
  
@@ -1450,7 +1509,7 @@ index 705429d..fdb7bf0 100644
  	{
  		if (VU->branch-- == 1)
  		{
-@@ -192,7 +477,7 @@ static void _vu0Exec(VURegs* VU)
+@@ -192,7 +479,7 @@ static void _vu0Exec(VURegs* VU)
  		}
  	}
  
@@ -1459,7 +1518,7 @@ index 705429d..fdb7bf0 100644
  	{
  		if (VU->ebit-- == 1)
  		{
-@@ -203,8 +488,7 @@ static void _vu0Exec(VURegs* VU)
+@@ -203,8 +490,7 @@ static void _vu0Exec(VURegs* VU)
  		}
  	}
  
@@ -1469,7 +1528,7 @@ index 705429d..fdb7bf0 100644
  		VU->fmacwritepos = (VU->fmacwritepos + 1) & 3;
  }
  
-@@ -214,6 +498,7 @@ void vu0Exec(VURegs* VU)
+@@ -214,6 +500,7 @@ void vu0Exec(VURegs* VU)
  	VU->cycle++;
  	_vu0Exec(VU);
  
@@ -1477,7 +1536,7 @@ index 705429d..fdb7bf0 100644
  	if (VU->VI[0].UL != 0)
  		DbgCon.Error("VI[0] != 0!!!!\n");
  	if (VU->VF[0].f.x != 0.0f)
-@@ -224,6 +509,7 @@ void vu0Exec(VURegs* VU)
+@@ -224,6 +511,7 @@ void vu0Exec(VURegs* VU)
  		DbgCon.Error("VF[0].z != 0.0!!!!\n");
  	if (VU->VF[0].f.w != 1.0f)
  		DbgCon.Error("VF[0].w != 1.0!!!!\n");
@@ -1485,7 +1544,7 @@ index 705429d..fdb7bf0 100644
  }
  
  // --------------------------------------------------------------------------------------
-@@ -247,6 +533,7 @@ void InterpVU0::Reset()
+@@ -247,6 +535,7 @@ void InterpVU0::Reset()
  	VU0.ialuwritepos = 0;
  	VU0.ialureadpos = 0;
  	VU0.ialucount = 0;
@@ -1493,7 +1552,14 @@ index 705429d..fdb7bf0 100644
  }
  void InterpVU0::SetStartPC(u32 startPC)
  {
-@@ -266,16 +553,12 @@ void InterpVU0::Execute(u32 cycles)
+@@ -260,22 +549,19 @@ void InterpVU0::Step()
+ 
+ void InterpVU0::Execute(u32 cycles)
+ {
++	const u64 prof_t0 = GetCPUTicks();
+ 	const FPControlRegisterBackup fpcr_backup(EmuConfig.Cpu.VU0FPCR);
+ 
+ 	VU0.VI[REG_TPC].UL <<= 3;
  	VU0.flags &= ~VUFLAG_MFLAGSET;
  
  #ifdef PCSX2_RECOMPILER_TESTS
@@ -1511,7 +1577,7 @@ index 705429d..fdb7bf0 100644
  	while ((VU0.cycle - startcycles) < cycles)
  	{
  		if (!(VU0.VI[REG_VPU_STAT].UL & 0x1))
-@@ -292,14 +575,9 @@ void InterpVU0::Execute(u32 cycles)
+@@ -292,14 +578,9 @@ void InterpVU0::Execute(u32 cycles)
  			break;
  
  #ifdef PCSX2_RECOMPILER_TESTS
@@ -1526,7 +1592,7 @@ index 705429d..fdb7bf0 100644
  		if (mvu_divtrace::g_enabled.load(std::memory_order_relaxed)
  			&& mvu_divtrace::g_vu_index == 0
  			&& mvu_divtrace::g_interp_op_idx < mvu_divtrace::g_interp_fps.size())
-@@ -316,6 +594,9 @@ void InterpVU0::Execute(u32 cycles)
+@@ -316,6 +597,9 @@ void InterpVU0::Execute(u32 cycles)
  			}
  			++mvu_divtrace::g_interp_op_idx;
  		}
@@ -1536,11 +1602,28 @@ index 705429d..fdb7bf0 100644
  #endif
  	}
  	VU0.VI[REG_TPC].UL >>= 3;
+@@ -352,4 +636,5 @@ void InterpVU0::Execute(u32 cycles)
+ 	}
+ 
+ 	VU0.nextBlockCycles = (VU0.cycle - cpuRegs.cycle) + 1;
++	NoJITImprovements::AddVU0InterpTicks(GetCPUTicks() - prof_t0);
+ }
 diff --git a/pcsx2/VU1microInterp.cpp b/pcsx2/VU1microInterp.cpp
-index b459af8..941b0e6 100644
+index b459af8..1b218e0 100644
 --- a/pcsx2/VU1microInterp.cpp
 +++ b/pcsx2/VU1microInterp.cpp
-@@ -11,12 +11,15 @@
+@@ -2,21 +2,26 @@
+ // SPDX-License-Identifier: GPL-3.0+
+ 
+ #include "Common.h"
++#include "common/HostSys.h"
+ 
+ #include "VUmicro.h"
+ #include "VU1Trace.h"
+ #include "GS.h"
+ #include "Gif_Unit.h"
+ #include "MTVU.h"
++#include "no-jit-improvements.h"
  #include "microVU_Divtrace.h"
  #include "vu_capture.h"
  
@@ -1556,7 +1639,7 @@ index b459af8..941b0e6 100644
  
  void _vu1ExecUpper(VURegs* VU, u32* ptr)
  {
-@@ -34,154 +37,448 @@ void _vu1ExecLower(VURegs* VU, u32* ptr)
+@@ -34,154 +39,448 @@ void _vu1ExecLower(VURegs* VU, u32* ptr)
  
  int vu1branch = 0;
  
@@ -2097,7 +2180,7 @@ index b459af8..941b0e6 100644
  	{
  		if (VU->branch-- == 1)
  		{
-@@ -189,7 +486,6 @@ static void _vu1Exec(VURegs* VU)
+@@ -189,7 +488,6 @@ static void _vu1Exec(VURegs* VU)
  
  			if (VU->takedelaybranch)
  			{
@@ -2105,7 +2188,7 @@ index b459af8..941b0e6 100644
  				VU->branch = 1;
  				VU->branchpc = VU->delaybranchpc;
  				VU->takedelaybranch = false;
-@@ -197,7 +493,7 @@ static void _vu1Exec(VURegs* VU)
+@@ -197,7 +495,7 @@ static void _vu1Exec(VURegs* VU)
  		}
  	}
  
@@ -2114,7 +2197,7 @@ index b459af8..941b0e6 100644
  	{
  		if (VU->ebit-- == 1)
  		{
-@@ -206,18 +502,14 @@ static void _vu1Exec(VURegs* VU)
+@@ -206,18 +504,14 @@ static void _vu1Exec(VURegs* VU)
  			VU0.VI[REG_VPU_STAT].UL &= ~0x100;
  			vif1Regs.stat.VEW = false;
  
@@ -2135,7 +2218,7 @@ index b459af8..941b0e6 100644
  		VU->fmacwritepos = (VU->fmacwritepos + 1) & 3;
  }
  
-@@ -226,6 +518,7 @@ void vu1Exec(VURegs* VU)
+@@ -226,6 +520,7 @@ void vu1Exec(VURegs* VU)
  	VU->cycle++;
  	_vu1Exec(VU);
  
@@ -2143,7 +2226,7 @@ index b459af8..941b0e6 100644
  	if (VU->VI[0].UL != 0)
  		DbgCon.Error("VI[0] != 0!!!!\n");
  	if (VU->VF[0].f.x != 0.0f)
-@@ -236,6 +529,7 @@ void vu1Exec(VURegs* VU)
+@@ -236,6 +531,7 @@ void vu1Exec(VURegs* VU)
  		DbgCon.Error("VF[0].z != 0.0!!!!\n");
  	if (VU->VF[0].f.w != 1.0f)
  		DbgCon.Error("VF[0].w != 1.0!!!!\n");
@@ -2151,7 +2234,7 @@ index b459af8..941b0e6 100644
  }
  
  InterpVU1 CpuIntVU1;
-@@ -255,6 +549,7 @@ void InterpVU1::Reset()
+@@ -255,6 +551,7 @@ void InterpVU1::Reset()
  	VU1.ialuwritepos = 0;
  	VU1.ialureadpos = 0;
  	VU1.ialucount = 0;
@@ -2159,7 +2242,15 @@ index b459af8..941b0e6 100644
  }
  
  void InterpVU1::SetStartPC(u32 startPC)
-@@ -280,18 +575,12 @@ void InterpVU1::Execute(u32 cycles)
+@@ -270,6 +567,7 @@ void InterpVU1::Step()
+ 
+ void InterpVU1::Execute(u32 cycles)
+ {
++	const u64 prof_t0 = GetCPUTicks();
+ 	const FPControlRegisterBackup fpcr_backup(EmuConfig.Cpu.VU1FPCR);
+ 
+ 	VU1.VI[REG_TPC].UL <<= 3;
+@@ -280,18 +578,12 @@ void InterpVU1::Execute(u32 cycles)
  #endif
  
  #ifdef PCSX2_RECOMPILER_TESTS
@@ -2179,7 +2270,7 @@ index b459af8..941b0e6 100644
  
  	while ((VU1.cycle - startcycles) < cycles)
  	{
-@@ -305,17 +594,9 @@ void InterpVU1::Execute(u32 cycles)
+@@ -305,17 +597,9 @@ void InterpVU1::Execute(u32 cycles)
  			break;
  		}
  #ifdef PCSX2_RECOMPILER_TESTS
@@ -2197,7 +2288,7 @@ index b459af8..941b0e6 100644
  		if (mvu_divtrace::g_enabled.load(std::memory_order_relaxed)
  			&& mvu_divtrace::g_vu_index == 1
  			&& mvu_divtrace::g_interp_op_idx < mvu_divtrace::g_interp_fps.size())
-@@ -332,6 +613,9 @@ void InterpVU1::Execute(u32 cycles)
+@@ -332,11 +616,15 @@ void InterpVU1::Execute(u32 cycles)
  			}
  			++mvu_divtrace::g_interp_op_idx;
  		}
@@ -2207,6 +2298,12 @@ index b459af8..941b0e6 100644
  #endif
  	}
  	// TPC wraps: a stop after the last pair leaves pair 0, not 0x800.
+ 	VU1.VI[REG_TPC].UL = (VU1.VI[REG_TPC].UL & VU1_PROGMASK) >> 3;
+ 	VU1.nextBlockCycles = (VU1.cycle - cpuRegs.cycle) + 1;
++	NoJITImprovements::AddVU1InterpTicks(GetCPUTicks() - prof_t0);
+ 
+ #ifdef PCSX2_RECOMPILER_TESTS
+ 	vu1_trace::finish(trace);
 diff --git a/pcsx2/VUops.cpp b/pcsx2/VUops.cpp
 index 8728f5b..7fa800c 100644
 --- a/pcsx2/VUops.cpp
@@ -2451,10 +2548,10 @@ index 8728f5b..7fa800c 100644
  _vuRegsTables(VU1, VU1regs, FnPtr_VuRegsN)
  
 diff --git a/pcsx2/no-jit-improvements.cpp b/pcsx2/no-jit-improvements.cpp
-index 3e74095..9137f7f 100644
+index 3e74095..74c9a92 100644
 --- a/pcsx2/no-jit-improvements.cpp
 +++ b/pcsx2/no-jit-improvements.cpp
-@@ -4,139 +4,1358 @@
+@@ -4,139 +4,1412 @@
  #include "no-jit-improvements.h"
  
  #include "Config.h"
@@ -2468,6 +2565,7 @@ index 3e74095..9137f7f 100644
  
 -#include <array>
 +#include <algorithm>
++#include <atomic>
 +#include <cstring>
  #include <limits>
 +#include <memory>
@@ -2496,7 +2594,8 @@ index 3e74095..9137f7f 100644
 +		static constexpr u32 ARENA_OP_CAPACITY = 262144;
  		static constexpr u32 INVALID_PC = std::numeric_limits<u32>::max();
 +		static constexpr u32 FPU_FLAG_C = 0x00800000u;
-+
+ 
+-		struct alignas(64) EEBlock
 +		enum FastOpKind : u8
 +		{
 +			OP_FALLBACK = 0,
@@ -2542,8 +2641,7 @@ index 3e74095..9137f7f 100644
 +			OP_DSLLV,
 +			OP_DSRLV,
 +			OP_DSRAV,
- 
--		struct alignas(64) EEBlock
++
 +			// HI/LO & multiply
 +			OP_MFHI,
 +			OP_MFLO,
@@ -2650,6 +2748,14 @@ index 3e74095..9137f7f 100644
 +		static std::unique_ptr<u32[]> s_words_arena;
 +		static std::unique_ptr<u8[]> s_step_cyc_arena;
 +		static u32 s_arena_used = 0;
++
++		static std::atomic<u64> s_prof_vu1_ticks{0};
++		static std::atomic<u64> s_prof_vu0_ticks{0};
++		static std::atomic<u64> s_prof_iop_ticks{0};
++		static std::atomic<u64> s_prof_ee_hits{0};
++		static std::atomic<u64> s_prof_ee_misses{0};
++		static std::atomic<u64> s_prof_ee_fast_ops{0};
++		static std::atomic<u64> s_prof_ee_fallback_ops{0};
  
  		static __fi u32 GetCacheIndex(u32 pc)
  		{
@@ -2685,10 +2791,12 @@ index 3e74095..9137f7f 100644
 +			s_step_cyc_arena = std::make_unique<u8[]>(ARENA_OP_CAPACITY);
 +			s_arena_used = 0;
 +			return true;
-+		}
-+
+ 		}
+ 
+-		static bool IsBlockCurrent(const EEBlock& block)
 +		static void ClearBlockHeaders()
-+		{
+ 		{
+-			if (block.instruction_count == 0)
 +			if (!s_blocks)
 +				return;
 +			for (u32 i = 0; i < BLOCK_CACHE_SIZE; ++i)
@@ -2697,21 +2805,17 @@ index 3e74095..9137f7f 100644
 +				s_blocks[i].op_count = 0;
 +			}
 +			s_arena_used = 0;
- 		}
- 
--		static bool IsBlockCurrent(const EEBlock& block)
++		}
++
 +		static __fi bool IsImmutableHostPtr(uptr host_addr)
- 		{
--			if (block.instruction_count == 0)
++		{
 +			if (!eeMem)
  				return false;
 +			const uptr rom_start = reinterpret_cast<uptr>(eeMem->ROM);
 +			const uptr rom_size = Ps2MemSize::Rom + Ps2MemSize::Rom1 + Ps2MemSize::Rom2;
 +			return (host_addr - rom_start) < rom_size;
 +		}
- 
--			const u32 byte_count = static_cast<u32>(block.instruction_count) * sizeof(u32);
--			return vtlb_memSafeCmpBytes(block.start_pc, block.code.data(), byte_count) == 0;
++
 +		static __fi bool WordsMatch(const u32* host_words, const u32* cached_words, u32 count)
 +		{
 +			u32 i = 0;
@@ -2794,7 +2898,9 @@ index 3e74095..9137f7f 100644
 +						return true;
 +					}
 +					return false;
-+
+ 
+-			const u32 byte_count = static_cast<u32>(block.instruction_count) * sizeof(u32);
+-			return vtlb_memSafeCmpBytes(block.start_pc, block.code.data(), byte_count) == 0;
 +				default:
 +					return false;
 +			}
@@ -2919,9 +3025,7 @@ index 3e74095..9137f7f 100644
 +			block.op_count = 0;
 +			block.branch_kind = BR_NONE;
 +			block.flags = 0;
- 
--			u32 instruction_pc = pc;
--			for (u32 i = 0; i < BLOCK_INSTRUCTION_CAPACITY; i++, instruction_pc += sizeof(u32))
++
 +			const uptr host_addr = vmv.assumePtr(pc);
 +			const u32* const host_ptr = reinterpret_cast<const u32*>(host_addr);
 +			const u32 words_in_page = (vtlb_private::VTLB_PAGE_SIZE - (pc & vtlb_private::VTLB_PAGE_MASK)) >> 2;
@@ -2931,7 +3035,9 @@ index 3e74095..9137f7f 100644
 +
 +			if (IsImmutableHostPtr(host_addr))
 +				block.flags |= BLOCK_IMMUTABLE;
-+
+ 
+-			u32 instruction_pc = pc;
+-			for (u32 i = 0; i < BLOCK_INSTRUCTION_CAPACITY; i++, instruction_pc += sizeof(u32))
 +			const u32 base_offset = s_arena_used;
 +			FastOp* const ops = s_ops_arena.get() + base_offset;
 +			u32* const words = s_words_arena.get() + base_offset;
@@ -3097,7 +3203,8 @@ index 3e74095..9137f7f 100644
 +		static __fi bool ExecSingleOp(
 +			const FastOp& op, u32 cur_pc, u32 raw_word, u32 idx,
 +			const u8* step_cycs, u32& charged_idx, u32& charged_cyc, u32 eighths,
-+			uptr smc_guard_base, uptr smc_guard_span, bool& hit_fallback_or_stop)
++			uptr smc_guard_base, uptr smc_guard_span, bool& hit_fallback_or_stop,
++			u64& local_fb_ops)
 +		{
 +			GPR_reg* const gpr = cpuRegs.GPR.r;
 +
@@ -3513,6 +3620,7 @@ index 3e74095..9137f7f 100644
 +			// Fallback path (un-inlined instruction, MMIO handler, or unaligned access).
 +			// Charge prefix cycles up through this instruction so MMIO/COP0/exceptions see
 +			// exact block cycle progression.
++			local_fb_ops++;
 +			u32 delta = 0;
 +			while (charged_idx <= idx)
 +				delta += step_cycs[charged_idx++];
@@ -3577,6 +3685,20 @@ index 3e74095..9137f7f 100644
 +
 +		intFlushIssuePathIfActive();
 +		s8 eff_rate = EECycleRate::GetEffective();
++		u64 local_hits = 0;
++		u64 local_misses = 0;
++		u64 local_total_ops = 0;
++		u64 local_fb_ops = 0;
++
++		auto flush_prof = [&]() {
++			if (local_hits) { s_prof_ee_hits.fetch_add(local_hits, std::memory_order_relaxed); local_hits = 0; }
++			if (local_misses) { s_prof_ee_misses.fetch_add(local_misses, std::memory_order_relaxed); local_misses = 0; }
++			if (local_total_ops >= local_fb_ops)
++				s_prof_ee_fast_ops.fetch_add(local_total_ops - local_fb_ops, std::memory_order_relaxed);
++			if (local_fb_ops) { s_prof_ee_fallback_ops.fetch_add(local_fb_ops, std::memory_order_relaxed); }
++			local_total_ops = 0;
++			local_fb_ops = 0;
++		};
 +
 +		for (;;)
  		{
@@ -3588,8 +3710,16 @@ index 3e74095..9137f7f 100644
 +				((block.flags & BLOCK_IMMUTABLE) == 0 &&
 +					!WordsMatch(block.host_ptr, s_words_arena.get() + block.ops_offset, block.op_count))) [[unlikely]]
 +			{
++				local_misses++;
 +				if (!BuildBlock(block, pc)) [[unlikely]]
++				{
++					flush_prof();
 +					return false;
++				}
++			}
++			else
++			{
++				local_hits++;
 +			}
 +
 +			const u32 op_count = block.op_count;
@@ -3615,8 +3745,10 @@ index 3e74095..9137f7f 100644
 +			for (u32 i = 0; i < body_count; ++i)
 +			{
 +				if (!ExecSingleOp(ops[i], pc + (i * 4u), words[i], i, step_cycs,
-+						charged_idx, charged_cyc, eighths, smc_guard_base, smc_guard_span, stopped_early)) [[unlikely]]
++						charged_idx, charged_cyc, eighths, smc_guard_base, smc_guard_span,
++						stopped_early, local_fb_ops)) [[unlikely]]
 +				{
++					local_total_ops += (i + 1u);
 +					// Ensure cpuRegs.pc and cycles reflect completion of op i when stopping on SMC.
 +					if (charged_idx <= i)
 +					{
@@ -3635,9 +3767,13 @@ index 3e74095..9137f7f 100644
 +			{
 +				FlushBlockCyclesInline(eff_rate);
 +				if ((bflags & BLOCK_CHECK_CONFIG) != 0 && !IsCacheEnabled())
++				{
++					flush_prof();
 +					return false;
++				}
 +				if (static_cast<s64>(cpuRegs.cycle - cpuRegs.nextEventCycle) >= 0) [[unlikely]]
 +				{
++					flush_prof();
 +					intEventTest();
 +					eff_rate = EECycleRate::GetEffective();
 +					if (!IsCacheEnabled())
@@ -3648,14 +3784,19 @@ index 3e74095..9137f7f 100644
 +
 +			if (bkind == BR_NONE)
 +			{
++				local_total_ops += op_count;
 +				const u32 rem = (block.cyc_linear > charged_cyc) ? (block.cyc_linear - charged_cyc) : 0u;
 +				cpuBlockCycles += rem * eighths;
 +				FlushBlockCyclesInline(eff_rate);
 +				cpuRegs.pc = pc + (op_count * 4u);
 +				if ((bflags & BLOCK_CHECK_CONFIG) != 0 && !IsCacheEnabled())
++				{
++					flush_prof();
 +					return false;
++				}
 +				if (static_cast<s64>(cpuRegs.cycle - cpuRegs.nextEventCycle) >= 0) [[unlikely]]
 +				{
++					flush_prof();
 +					intEventTest();
 +					eff_rate = EECycleRate::GetEffective();
 +					if (!IsCacheEnabled())
@@ -3751,7 +3892,9 @@ index 3e74095..9137f7f 100644
 +
 +				bool slot_stopped = false;
 +				ExecSingleOp(ops[slot_idx], slot_pc, words[slot_idx], slot_idx, step_cycs,
-+					charged_idx, charged_cyc, eighths, smc_guard_base, smc_guard_span, slot_stopped);
++					charged_idx, charged_cyc, eighths, smc_guard_base, smc_guard_span,
++					slot_stopped, local_fb_ops);
++				local_total_ops += op_count;
 +
 +				if (slot_can_trap && cpuRegs.branch == 0) [[unlikely]]
 +				{
@@ -3773,6 +3916,7 @@ index 3e74095..9137f7f 100644
 +
 +				if (static_cast<s64>(cpuRegs.cycle - cpuRegs.nextEventCycle) >= 0) [[unlikely]]
 +				{
++					flush_prof();
 +					intEventTest();
 +					eff_rate = EECycleRate::GetEffective();
 +					if (!IsCacheEnabled())
@@ -3782,6 +3926,7 @@ index 3e74095..9137f7f 100644
 +			else if (likely)
 +			{
 +				// Branch-likely not taken: annul delay slot, charge LikelyNotTaken cost.
++				local_total_ops += (body_count + 1u);
 +				const u32 rem = (block.cyc_likely_nt > charged_cyc) ? (block.cyc_likely_nt - charged_cyc) : 0u;
 +				cpuBlockCycles += rem * eighths;
 +				FlushBlockCyclesInline(eff_rate);
@@ -3789,6 +3934,7 @@ index 3e74095..9137f7f 100644
 +
 +				if (static_cast<s64>(cpuRegs.cycle - cpuRegs.nextEventCycle) >= 0) [[unlikely]]
 +				{
++					flush_prof();
 +					intEventTest();
 +					eff_rate = EECycleRate::GetEffective();
 +					if (!IsCacheEnabled())
@@ -3803,10 +3949,12 @@ index 3e74095..9137f7f 100644
 +				if ((bflags & BLOCK_UNTKN_EVENT) != 0 &&
 +					static_cast<s64>(cpuRegs.cycle - cpuRegs.nextEventCycle) >= 0) [[unlikely]]
 +				{
++					local_total_ops += (body_count + 1u);
 +					const u32 rem_br = (block.cyc_to_branch > charged_cyc) ? (block.cyc_to_branch - charged_cyc) : 0u;
 +					cpuBlockCycles += rem_br * eighths;
 +					FlushBlockCyclesInline(eff_rate);
 +					cpuRegs.pc = slot_pc;
++					flush_prof();
 +					intEventTest();
 +					eff_rate = EECycleRate::GetEffective();
 +					if (!IsCacheEnabled())
@@ -3820,7 +3968,9 @@ index 3e74095..9137f7f 100644
 +
 +				bool slot_stopped = false;
 +				ExecSingleOp(ops[slot_idx], slot_pc, words[slot_idx], slot_idx, step_cycs,
-+					charged_idx, charged_cyc, eighths, smc_guard_base, smc_guard_span, slot_stopped);
++					charged_idx, charged_cyc, eighths, smc_guard_base, smc_guard_span,
++					slot_stopped, local_fb_ops);
++				local_total_ops += op_count;
 +
 +				if (slot_can_trap && cpuRegs.pc != fallthrough_pc) [[unlikely]]
 +				{
@@ -3835,15 +3985,16 @@ index 3e74095..9137f7f 100644
 +
 +				if (static_cast<s64>(cpuRegs.cycle - cpuRegs.nextEventCycle) >= 0) [[unlikely]]
 +				{
++					flush_prof();
 +					intEventTest();
 +					eff_rate = EECycleRate::GetEffective();
 +					if (!IsCacheEnabled())
 +						return false;
 +				}
 +			}
- 		}
- 	}
- 
++		}
++	}
++
 +	void ResetEEBlockCache(bool release_memory)
 +	{
 +		if (release_memory)
@@ -3854,11 +4005,11 @@ index 3e74095..9137f7f 100644
 +			s_step_cyc_arena.reset();
 +			s_arena_used = 0;
 +			return;
-+		}
+ 		}
 +
 +		ClearBlockHeaders();
-+	}
-+
+ 	}
+ 
  	void InvalidateEEBlockCache(u32 address, u32 size_in_words)
  	{
 -		if (size_in_words == 0)
@@ -3874,7 +4025,7 @@ index 3e74095..9137f7f 100644
  			return;
  		}
  
-@@ -144,29 +1363,25 @@ namespace NoJITImprovements
+@@ -144,30 +1417,52 @@ namespace NoJITImprovements
  		const u64 clear_end = clear_start + (static_cast<u64>(size_in_words) * sizeof(u32));
  		if (clear_end > (static_cast<u64>(std::numeric_limits<u32>::max()) + 1))
  		{
@@ -3910,11 +4061,38 @@ index 3e74095..9137f7f 100644
  			}
  		}
  	}
++
++	void AddVU1InterpTicks(u64 ticks)
++	{
++		s_prof_vu1_ticks.fetch_add(ticks, std::memory_order_relaxed);
++	}
++
++	void AddVU0InterpTicks(u64 ticks)
++	{
++		s_prof_vu0_ticks.fetch_add(ticks, std::memory_order_relaxed);
++	}
++
++	void AddIOPInterpTicks(u64 ticks)
++	{
++		s_prof_iop_ticks.fetch_add(ticks, std::memory_order_relaxed);
++	}
++
++	void ReadInterpProfileTotals(InterpProfileTotals& out)
++	{
++		out.vu1_ticks = s_prof_vu1_ticks.load(std::memory_order_relaxed);
++		out.vu0_ticks = s_prof_vu0_ticks.load(std::memory_order_relaxed);
++		out.iop_ticks = s_prof_iop_ticks.load(std::memory_order_relaxed);
++		out.ee_block_hits = s_prof_ee_hits.load(std::memory_order_relaxed);
++		out.ee_block_misses = s_prof_ee_misses.load(std::memory_order_relaxed);
++		out.ee_fast_ops = s_prof_ee_fast_ops.load(std::memory_order_relaxed);
++		out.ee_fallback_ops = s_prof_ee_fallback_ops.load(std::memory_order_relaxed);
++	}
+ }
 diff --git a/pcsx2/no-jit-improvements.h b/pcsx2/no-jit-improvements.h
-index de231a8..d866cac 100644
+index de231a8..c118725 100644
 --- a/pcsx2/no-jit-improvements.h
 +++ b/pcsx2/no-jit-improvements.h
-@@ -14,15 +14,35 @@ namespace NoJITImprovements
+@@ -14,15 +14,52 @@ namespace NoJITImprovements
  {
  	using ExecuteInstruction = bool (*)(u32 pc, u32 code, const R5900::OPCODE& opcode);
  
@@ -3951,6 +4129,23 @@ index de231a8..d866cac 100644
 +			g_ee_tlb_gen = 1;
 +		}
 +	}
++
++	// Temporary targeted interpreter sub-engine breakdown totals (monotonic, lock-free).
++	struct InterpProfileTotals
++	{
++		u64 vu1_ticks = 0;
++		u64 vu0_ticks = 0;
++		u64 iop_ticks = 0;
++		u64 ee_block_hits = 0;
++		u64 ee_block_misses = 0;
++		u64 ee_fast_ops = 0;
++		u64 ee_fallback_ops = 0;
++	};
++
++	void AddVU1InterpTicks(u64 ticks);
++	void AddVU0InterpTicks(u64 ticks);
++	void AddIOPInterpTicks(u64 ticks);
++	void ReadInterpProfileTotals(InterpProfileTotals& out);
  }
 diff --git a/pcsx2/vtlb.cpp b/pcsx2/vtlb.cpp
 index 90f8cd6..b424466 100644
