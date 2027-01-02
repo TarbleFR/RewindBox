@@ -1,0 +1,74 @@
+From 0d9e1572712f26fcab531cf41f2a0d5482f6a97d Mon Sep 17 00:00:00 2001
+From: RewindBox <dev@rewindbox.local>
+Date: Sat, 2 Jan 2027 03:02:27 +0100
+Subject: [PATCH] 0613: allow adjacent full-clear store elision under
+ lazy-clear
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 44 +++++++++++++++++++++++++++-------
+ 1 file changed, 36 insertions(+), 8 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 6adaee2..e27ccab 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -30530,20 +30530,48 @@ static int sub_cut_due(void);
+ static int lc_on(void);
+ static int rb_last_submit_handle(void);
+ 
++// RewindBox (patch 0613): allow adjacent full-clear store elision when the clear is followed
++// by OP_SET_RT under DM_NVN_LAZY_CLEAR=1 (and across multi-clear groups of up to 8 clears).
++// Under lc_on(), OP_SET_RT pushes the pending full-surface clear into g_lc, which guarantees
++// it overwrites the unexposed target (via lc_take MTLLoadActionClear or lc_land*) before any
++// subsequent draw, dispatch, copy, feedback read, queue switch, or finish can observe it.
++// Seg 120 logged no_adjacent_landing=2,963 (1.00/f) and adjacent stores elided=0/f solely
++// because OP_SET_RT required !lc_on(). Opt-out: S2A_RB_ADJACENT_LC_LANDING=0.
++static int rb_adjacent_lc_landing_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_ADJACENT_LC_LANDING");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++
+ // Establish that the backend will encode the clear into this CB before a
+ // different queue, draw, lazy-clear group, command list or segment can see it.
+ static int rb_clear_has_landing(const uint8_t *op, op_hdr clear) {
+     if (clear.op == OP_CLEAR_COLOR ? clear.size != 8 + sizeof(p_clear_color) :
+                                     clear.size != 8 + sizeof(p_clear_ds)) return 0;
++    const int allow_lc = rb_adjacent_lc_landing_on();
+     const uint8_t *following = op + clear.size;
+-    op_hdr h;
+-    memcpy(&h, following, sizeof h);
+-    if (h.op == OP_END) return h.size == 8 && rb_last_submit_handle();
+-    if (h.op == OP_SET_RT) return !rec_bad(h) && h.size >= 8 + sizeof(p_set_rt_c) && !lc_on();   // pend && !g_enc calls rp_flush
+-    if (h.op == OP_CLEAR_TEX && h.size == 8 + sizeof(p_clear_tex) && !g_fold_any) {
+-        const p_clear_tex *c = (const p_clear_tex *)(following + 8);
+-        // clear_tex calls rp_flush before looking up either texture.
+-        return c->tex && (c->mask & 0xf) && c->r.width > 0 && c->r.height > 0;
++    for (int step = 0; step < (allow_lc ? 8 : 1); step++) {
++        op_hdr h;
++        memcpy(&h, following, sizeof h);
++        if (h.op == OP_END) return h.size == 8 && rb_last_submit_handle();
++        if (h.op == OP_SET_RT) return !rec_bad(h) && h.size >= 8 + sizeof(p_set_rt_c) && (!lc_on() || allow_lc);   // pend && !g_enc calls rp_flush or lc_push
++        if (h.op == OP_CLEAR_TEX && h.size == 8 + sizeof(p_clear_tex) && !g_fold_any) {
++            const p_clear_tex *c = (const p_clear_tex *)(following + 8);
++            // clear_tex calls rp_flush before looking up either texture.
++            return c->tex && (c->mask & 0xf) && c->r.width > 0 && c->r.height > 0;
++        }
++        if (allow_lc &&
++            ((h.op == OP_CLEAR_COLOR && h.size == 8 + sizeof(p_clear_color)) ||
++             (h.op == OP_CLEAR_DS && h.size == 8 + sizeof(p_clear_ds)))) {
++            following += h.size;
++            continue;
++        }
++        return 0;
+     }
+     return 0;
+ }
+-- 
+2.55.0.windows.5
+
