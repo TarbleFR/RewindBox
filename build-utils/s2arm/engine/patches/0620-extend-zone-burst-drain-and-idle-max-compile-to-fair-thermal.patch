@@ -1,0 +1,124 @@
+From e1353bb455dce7596671b5ee056387cd4778c0b7 Mon Sep 17 00:00:00 2001
+From: RewindBox <dev@rewindbox.local>
+Date: Sat, 2 Jan 2027 10:41:36 +0100
+Subject: [PATCH] extend zone-burst drain and idle max compile to fair thermal
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 55 +++++++++++++++++++++++++---------
+ 1 file changed, 41 insertions(+), 14 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 22ed6c9..ef50716 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1251,10 +1251,27 @@ static int rb_max_compile_on(void) {
+     }
+     return x;
+ }
+-// RewindBox (patch 0619): enable Metal's concurrent LLVM compilation only while idle
+-// (boot / loading doors: thermal == 0, !active3d, !LowPowerMode, prewarm headroom ok),
+-// and reset to NO immediately when active 3D starts or thermal rises so gameplay never
+-// saturates the 2 P-cores (Seg 16-17). Opt-out: S2A_RB_IDLE_MAX_COMPILE=0.
++// RewindBox (patch 0620): extend 0615 zone-burst / w==0 g_wu_q drain and 0619
++// idle-only concurrent shader compilation from Nominal (thermal == 0) to Fair
++// (thermal <= 1) while keeping Serious+ (>= 2) and active-3D max-concurrency strictly off.
++// Seg 122 (IPA 1014, thermal=1 from 00:00) saw 0619 stay NO during loading doors
++// (frame 388 = 3,182.9 ms) and 0615 shut off (draws_skipped_shlib 150 -> 2,521,
++// frame 1739 = 2,945.7 ms). Opt-out: S2A_RB_FAIR_ZONE_DRAIN=0.
++static int rb_fair_zone_drain_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_FAIR_ZONE_DRAIN");
++        x = !(e && !strcmp(e, "0")) ? 1 : 0;
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
++// RewindBox (patch 0619 / 0620): enable Metal's concurrent LLVM compilation only while idle
++// (boot / loading doors: thermal <= 1 when rb_fair_zone_drain_on else 0, !active3d,
++// !LowPowerMode, prewarm headroom ok), and reset to NO immediately when active 3D starts
++// or thermal reaches Serious (>= 2) so gameplay never saturates the 2 P-cores (Seg 16-17).
++// Opt-out: S2A_RB_IDLE_MAX_COMPILE=0 (or S2A_RB_FAIR_ZONE_DRAIN=0 for Nominal-only).
+ static int rb_idle_max_compile_on(void) {
+     static _Atomic int v = -1;
+     int x = atomic_load_explicit(&v, memory_order_relaxed);
+@@ -1273,11 +1290,12 @@ static void rb_dev_compile_concurrency(int thermal) {
+     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+     static _Atomic int last = -1;
+     NSProcessInfo *pi = NSProcessInfo.processInfo;
++    const int idle_th_max = rb_fair_zone_drain_on() ? 1 : 0;
+     const int active0 = (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) != 0;
+     const int low0 = pi.isLowPowerModeEnabled ? 1 : 0;
+     const int want0 = force_all
+         ? (thermal < 2 ? 1 : 0)
+-        : (thermal == 0 && !active0 && !low0 && rb_ios_prewarm_headroom_ok() ? 1 : 0);
++        : (thermal <= idle_th_max && !active0 && !low0 && rb_ios_prewarm_headroom_ok() ? 1 : 0);
+     if (atomic_load_explicit(&last, memory_order_relaxed) == want0) return;
+     pthread_mutex_lock(&mu);
+     const int live_th = (int)pi.thermalState;
+@@ -1286,7 +1304,7 @@ static void rb_dev_compile_concurrency(int thermal) {
+     const int low = pi.isLowPowerModeEnabled ? 1 : 0;
+     const int want = force_all
+         ? (eff_th < 2 ? 1 : 0)
+-        : (eff_th == 0 && !active && !low && rb_ios_prewarm_headroom_ok() ? 1 : 0);
++        : (eff_th <= idle_th_max && !active && !low && rb_ios_prewarm_headroom_ok() ? 1 : 0);
+     if (atomic_load_explicit(&last, memory_order_relaxed) != want) {
+         SEL sel = @selector(setShouldMaximizeConcurrentCompilation:);
+         if ([g_dev respondsToSelector:sel]) {
+@@ -16028,7 +16046,9 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+     // serialization at Serious+ (>= 2) or live first-use waits.
+     int rb_th = rb_cached_thermal();
+     const BOOL active3d = (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) != 0;
+-    const BOOL zone_burst = rb_zone_burst_drain_on() && rb_th == 0 && rb_obs_pending_now() >= 8u;
++    const BOOL zone_burst = rb_zone_burst_drain_on() &&
++        (rb_th == 0 || (rb_th == 1 && rb_fair_zone_drain_on() && rb_urgent_fair_par2_on())) &&
++        rb_obs_pending_now() >= 8u;
+     const BOOL single3d = active3d && rb_active3d_single_msl_on() && !zone_burst;
+     BOOL rb_par2_nom = (rb_th == 0 && ((!rb_bulk_busy() && !rb_gpu_active()) || zone_burst));
+     BOOL rb_par2_fair = (rb_urgent_fair_par2_on() && rb_th <= 1 &&
+@@ -22306,13 +22326,15 @@ static int rb_scene_msl_cap(void) {
+     // E-cores under sustained-execution=1) while keeping 2x parallelism outside active 3D.
+     int th = rb_cached_thermal();
+     BOOL active3d = (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) != 0;
+-    BOOL zone_burst = rb_zone_burst_drain_on() && th == 0 && rb_obs_pending_now() >= 8u;
++    BOOL zone_burst = rb_zone_burst_drain_on() &&
++        (th == 0 || (th == 1 && rb_fair_zone_drain_on() && rb_urgent_fair_par2_on())) &&
++        rb_obs_pending_now() >= 8u;
+     if (rb_urgent_par2_on() && !rb_fu_burst_active() &&
+         ((th == 0 && ((!rb_bulk_busy() && !rb_gpu_active()) || zone_burst)) ||
+          (th <= 1 && rb_urgent_fair_par2_on() &&
+           (!rb_active3d_single_msl_on()
+                ? (!rb_gpu_active() || rb_obs_pending_now() >= 4u)
+-               : (!active3d && !rb_gpu_active()))))) {
++               : ((!active3d && !rb_gpu_active()) || zone_burst))))) {
+         return 2;
+     }
+     return 1;
+@@ -23447,13 +23469,18 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         // (g_rb_burst_urgent_live), not speculative sibling pre-compiles (g_rb_burst_live).
+         // Seg 93 L833->L1105: front_moved grew 1,460->1,599 while front_taken stayed frozen
+         // at 910 for 300+ frames, driving draws_skipped_shlib to 8,110 and shared_wait to 1,305 ms.
+-        BOOL fairUrgentBusy = background && !required && rb_warm_fair_floor && rb_cached_thermal() >= 1 &&
+-            (atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire) || rb_disk_observed_busy() ||
+-             atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) > 0);
++        const int curTh = rb_cached_thermal();
++        BOOL fairZoneDrain = rb_zone_burst_drain_on() && rb_fair_zone_drain_on() && w == 0 && curTh == 1 &&
++            !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) &&
++            !atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire);
++        BOOL fairUrgentBusy = background && !required && rb_warm_fair_floor && curTh >= 1 &&
++            (atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire) ||
++             (!fairZoneDrain && (rb_disk_observed_busy() ||
++              atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) > 0)));
+         BOOL liveObsYield = background && !required && active3d && rb_live_obs_priority_on() &&
+             atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0;
+-        BOOL liveObsFrontOk = rb_zone_burst_drain_on() && w == 0 && rb_cached_thermal() == 0 &&
+-            !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed);
++        BOOL liveObsFrontOk = (rb_zone_burst_drain_on() && w == 0 && curTh == 0 &&
++            !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed)) || fairZoneDrain;
+         if (registered && !fairUrgentBusy && (!liveObsYield || liveObsFrontOk) && g_wu_q.count) {
+             i = g_wu_q.firstObject.longValue;
+             [g_wu_q removeObjectAtIndex:0];
+-- 
+2.55.0.windows.5
+
