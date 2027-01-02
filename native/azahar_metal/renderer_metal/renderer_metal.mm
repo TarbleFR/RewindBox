@@ -915,9 +915,10 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
 
         const u64 read_tick = is_m4 ? scheduler.LastSubmittedTick() : scheduler.CurrentTick();
         for (u32 i = 0; i < 3; ++i) {
-            if (screen_infos[i].active_pin) {
-                screen_infos[i].active_pin->last_read_tick = read_tick;
-                screen_infos[i].active_pin->last_present_tick = 0u;
+            if (auto& pin = screen_infos[i].active_pin) {
+                if (read_tick > pin->last_read_tick) {
+                    pin->last_read_tick = read_tick;
+                }
             }
         }
 
@@ -1101,7 +1102,8 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                     (override_ptick > prev_ptick) ? override_ptick : scheduler.LastPresentTick4();
                 if (committed_ptick > prev_ptick) {
                     for (u32 i = 0; i < 3; ++i) {
-                        if (screen_infos[i].active_pin) {
+                        if (screen_infos[i].active_pin &&
+                            committed_ptick > screen_infos[i].active_pin->last_present_tick) {
                             screen_infos[i].active_pin->last_present_tick = committed_ptick;
                         }
                         id<MTLTexture> ptex = screen_infos[i].display_texture
@@ -1302,15 +1304,20 @@ void RendererMetal::SwapBuffers() {
     fb_cpu_uploads_frame = 0;
     (void)scheduler.ConsumePresentSlotWaitMs();
 
-    PrepareRendertarget();
-    const auto after_prep = std::chrono::steady_clock::now();
-    const double prep_ms = std::chrono::duration<double, std::milli>(after_prep - swap_start).count();
-
     const bool updated = Core::PerfStats::game_frames_updated;
     const bool fi_requested =
         present_enhancer && present_enhancer->GetFrameInterpMode() != 0u;
     const bool skip_dup_for_fi = fi_requested && !updated && dups_since_unique < 10u;
-    if ((!Settings::values.use_skip_duplicate_frames.GetValue() && !skip_dup_for_fi) || updated) {
+    const bool do_present =
+        (!Settings::values.use_skip_duplicate_frames.GetValue() && !skip_dup_for_fi) || updated;
+
+    auto after_prep = swap_start;
+    double prep_ms = 0.0;
+    if (do_present) {
+        PrepareRendertarget();
+        after_prep = std::chrono::steady_clock::now();
+        prep_ms = std::chrono::duration<double, std::milli>(after_prep - swap_start).count();
+
         last_swap_was_skipped_dup = false;
         const u32 dups_before = dups_since_unique;
         dups_since_unique = 0u;

@@ -6880,7 +6880,12 @@ bool RasterizerMetal::AccelerateDisplay(const Pica::FramebufferConfig& config,
                 };
                 screen_info.display_texture = db.pin->texture;
                 screen_info.active_pin = db.pin;
-                db.pin->last_read_tick = scheduler.CurrentTick();
+                // Do not stamp db.pin->last_read_tick here: AccelerateDisplay() only binds the
+                // texture for a prospective present; RenderToLayer() tags last_read_tick and
+                // last_present_tick when a real Present/FI command buffer actually reads it.
+                // Stamping CurrentTick() here poisoned pins with an unsubmitted future tick on
+                // skipped duplicate VBlanks (30 FPS games with FI), triggering mid-frame Flush()
+                // + lockstep w_slot_reuse stalls in Surface::RotateSlot().
                 return true;
             }
         }

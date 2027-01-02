@@ -1363,6 +1363,15 @@ void Scheduler::Wait(u64 tick, WaitReason reason) {
     if (tick >= master_semaphore->CurrentTick()) {
         Flush();
     }
+    // Never wait on an unsubmitted future tick (e.g. if Flush() was a no-op because no command
+    // buffer was open), which would otherwise hang until the 5000 ms shared-event timeout.
+    const u64 submitted = last_submitted_tick;
+    if (tick > submitted) {
+        if (submitted == 0) {
+            return;
+        }
+        tick = submitted;
+    }
     master_semaphore->Wait(tick, reason);
 }
 
