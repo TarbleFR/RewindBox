@@ -1,0 +1,1878 @@
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index 85dc0a4..54fb306 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -67,6 +67,7 @@ bool should_emit_spu_compile_diagnostic() noexcept
+ #pragma GCC diagnostic ignored "-Wstrict-aliasing"
+ #endif
+ #include <llvm/ADT/PostOrderIterator.h>
++#include <llvm/ADT/SmallPtrSet.h>
+ #include <llvm/Analysis/LoopInfo.h>
+ #include <llvm/Analysis/PostDominators.h>
+ #include <llvm/Config/llvm-config.h>
+@@ -5031,23 +5032,20 @@ public:
+ 			{
+ 				// CFG-preserving pre-inline cleanup shrinks raw dead loads/stores/bitcasts without breaking
+ 				// tail-call + ret void pairs required by GHC calling convention.
++				// Core 1017: run pre-transform EarlyCSE+DSE+ADCE on ALL GHC SPU functions (not only <=256 raw insts)
++				// so medium/large hot kernels (a) shrink dead gpr[] roundtrips before the <=768 inline budget check
++				// and (b) expose forwarded SSA operands to spu_classify_fp() during run_transforms() even without inlining.
+ 				FunctionPassManager fpm_pre_inline;
+ 				fpm_pre_inline.addPass(EarlyCSEPass(true));
+ 				fpm_pre_inline.addPass(DSEPass());
+ 				fpm_pre_inline.addPass(ADCEPass());
+ 
+-				for (const auto& func : m_functions)
++				for (auto& f : *m_module)
+ 				{
+-					llvm::Function* fn = func.second.fn ? func.second.fn : func.second.chunk;
+-					if (!fn || fn->isDeclaration() || !fn->hasInternalLinkage() ||
+-						fn->getCallingConv() != llvm::CallingConv::GHC ||
+-						!fn->getName().starts_with("__spu-cx"))
++					if (f.isDeclaration() || f.getCallingConv() != llvm::CallingConv::GHC)
+ 						continue;
+-					if (fn->size() <= 12 && fn->getInstructionCount() <= 256)
+-					{
+-						fpm_pre_inline.run(*fn, fam);
+-						fam.invalidate(*fn, llvm::PreservedAnalyses::none());
+-					}
++					fpm_pre_inline.run(f, fam);
++					fam.invalidate(f, llvm::PreservedAnalyses::none());
+ 				}
+ 
+ 				auto weighted_inst_count = [&](const llvm::Function* fn) -> u32
+@@ -10197,17 +10195,35 @@ public:
+ 
+ 	static bool spu_is_sext_i1x4(const llvm::Value* v) noexcept
+ 	{
+-		const auto* sext = llvm::dyn_cast_or_null<llvm::SExtInst>(spu_strip_128_bitcast(v));
+-		if (!sext)
+-			return false;
+-		auto* src_vt = llvm::dyn_cast<llvm::FixedVectorType>(sext->getSrcTy());
+-		auto* dst_vt = llvm::dyn_cast<llvm::FixedVectorType>(sext->getDestTy());
+-		return src_vt && dst_vt &&
+-			src_vt->getNumElements() == 4 && src_vt->getElementType()->isIntegerTy(1) &&
+-			dst_vt->getNumElements() == 4 && dst_vt->getElementType()->isIntegerTy(32);
++		const llvm::Value* stripped = spu_strip_128_bitcast(v);
++		if (const auto* sext = llvm::dyn_cast_or_null<llvm::SExtInst>(stripped))
++		{
++			auto* src_vt = llvm::dyn_cast<llvm::FixedVectorType>(sext->getSrcTy());
++			auto* dst_vt = llvm::dyn_cast<llvm::FixedVectorType>(sext->getDestTy());
++			return src_vt && dst_vt &&
++				src_vt->getNumElements() == 4 && src_vt->getElementType()->isIntegerTy(1) &&
++				dst_vt->getNumElements() == 4 && dst_vt->getElementType()->isIntegerTy(32);
++		}
++		// Core 1017: deferred SPU FP-compare pseudo-intrinsics always produce lane-wise 0x00000000 or 0xFFFFFFFF.
++		if (const auto* ci = llvm::dyn_cast_or_null<llvm::CallInst>(stripped))
++		{
++			if (const llvm::Function* fn = ci->getCalledFunction(); fn && fn->getIntrinsicID() == llvm::Intrinsic::not_intrinsic)
++			{
++				const llvm::StringRef name = fn->getName();
++				return name == "spu_fcgt" || name == "spu_fceq" || name == "spu_fcmeq" || name == "spu_fcmgt";
++			}
++		}
++		return false;
+ 	}
+ 
+-	spu_fp_flags spu_classify_fp(const llvm::Value* v, u32 depth, u32& budget) const
++	struct spu_fp_eval
++	{
++		spu_fp_flags flags{};
++		bool cycle_only = false;
++	};
++
++	spu_fp_eval spu_classify_fp_impl(const llvm::Value* v, u32 depth, u32& budget,
++		llvm::SmallPtrSetImpl<const llvm::Value*>& active, bool allow_cycle) const
+ 	{
+ 		if (!v || depth == 0 || budget == 0)
+ 			return {};
+@@ -10215,10 +10231,82 @@ public:
+ 
+ 		v = spu_strip_128_bitcast(v);
+ 
++		if (active.contains(v))
++		{
++			return allow_cycle ? spu_fp_eval{ spu_fp_flags::all_finite(), true } : spu_fp_eval{};
++		}
++
+ 		std::array<u32, 4> const_lanes{};
+ 		if (spu_extract_const_u32x4(v, const_lanes))
+ 		{
+-			return spu_classify_u32x4(const_lanes);
++			return { spu_classify_u32x4(const_lanes), false };
++		}
++
++		if (auto* phi = llvm::dyn_cast<llvm::PHINode>(v))
++		{
++			auto* vt = llvm::dyn_cast<llvm::FixedVectorType>(phi->getType());
++			const unsigned n = phi->getNumIncomingValues();
++			if (!vt || vt->getPrimitiveSizeInBits() != 128 || n == 0 || n > 16)
++				return {};
++			active.insert(phi);
++			spu_fp_flags res = spu_fp_flags::all_finite();
++			bool all_cycle_only = true;
++			for (unsigned i = 0; i < n; ++i)
++			{
++				const auto inc = spu_classify_fp_impl(phi->getIncomingValue(i), depth - 1, budget, active, allow_cycle);
++				res = spu_fp_flags::intersect(res, inc.flags);
++				all_cycle_only = all_cycle_only && inc.cycle_only;
++				if (!res.never_pos_nan && !res.never_neg_nan && !res.never_pos_inf && !res.never_neg_inf)
++				{
++					active.erase(phi);
++					return {};
++				}
++			}
++			active.erase(phi);
++			if (all_cycle_only)
++				return {};
++			return { res, false };
++		}
++
++		if (auto* ins = llvm::dyn_cast<llvm::InsertElementInst>(v))
++		{
++			auto* vt = llvm::dyn_cast<llvm::FixedVectorType>(ins->getType());
++			if (!vt || vt->getNumElements() != 4 || vt->getPrimitiveSizeInBits() != 128)
++				return {};
++			const auto base = spu_classify_fp_impl(ins->getOperand(0), depth - 1, budget, active, false);
++			if (!base.flags.never_pos_nan && !base.flags.never_neg_nan && !base.flags.never_pos_inf && !base.flags.never_neg_inf)
++				return {};
++			const llvm::Value* elt = ins->getOperand(1);
++			while (auto* bc = llvm::dyn_cast_or_null<llvm::BitCastInst>(elt))
++			{
++				if (bc->getType()->getPrimitiveSizeInBits() != 32 || bc->getOperand(0)->getType()->getPrimitiveSizeInBits() != 32)
++					break;
++				elt = bc->getOperand(0);
++			}
++			spu_fp_flags elt_flags{};
++			if (auto* cf = llvm::dyn_cast<llvm::ConstantFP>(elt); cf && cf->getType()->isFloatTy())
++			{
++				const u32 bits = std::bit_cast<u32>(cf->getValueAPF().convertToFloat());
++				elt_flags = spu_classify_u32x4({ bits, bits, bits, bits });
++			}
++			else if (auto* ci = llvm::dyn_cast<llvm::ConstantInt>(elt); ci && ci->getBitWidth() == 32)
++			{
++				const u32 bits = static_cast<u32>(ci->getZExtValue());
++				elt_flags = spu_classify_u32x4({ bits, bits, bits, bits });
++			}
++			else if (llvm::isa<llvm::SIToFPInst>(elt) || llvm::isa<llvm::UIToFPInst>(elt))
++			{
++				auto* cast_inst = llvm::cast<llvm::CastInst>(elt);
++				if (cast_inst->getSrcTy()->isIntegerTy(32) && cast_inst->getDestTy()->isFloatTy())
++					elt_flags = spu_fp_flags::all_finite();
++			}
++			else if (auto* ext = llvm::dyn_cast<llvm::ExtractElementInst>(elt))
++			{
++				auto* src_vt = llvm::dyn_cast<llvm::FixedVectorType>(ext->getVectorOperand()->getType());
++				if (src_vt && src_vt->getNumElements() == 4 && src_vt->getPrimitiveSizeInBits() == 128)
++					elt_flags = spu_classify_fp_impl(ext->getVectorOperand(), depth - 1, budget, active, false).flags;
++			}
++			return { spu_fp_flags::intersect(base.flags, elt_flags), false };
+ 		}
+ 
+ 		if (llvm::isa<llvm::SIToFPInst>(v) || llvm::isa<llvm::UIToFPInst>(v))
+@@ -10229,15 +10317,15 @@ public:
+ 			if (src_vt && dst_vt && src_vt->getNumElements() == 4 && src_vt->getElementType()->isIntegerTy(32) &&
+ 				dst_vt->getNumElements() == 4 && dst_vt->getElementType()->isFloatTy())
+ 			{
+-				return spu_fp_flags::all_finite();
++				return { spu_fp_flags::all_finite(), false };
+ 			}
+ 			return {};
+ 		}
+ 
+ 		if (auto* uop = llvm::dyn_cast<llvm::UnaryOperator>(v); uop && uop->getOpcode() == llvm::Instruction::FNeg)
+ 		{
+-			const auto a = spu_classify_fp(uop->getOperand(0), depth - 1, budget);
+-			return { a.never_neg_nan, a.never_pos_nan, a.never_neg_inf, a.never_pos_inf };
++			const auto a = spu_classify_fp_impl(uop->getOperand(0), depth - 1, budget, active, false).flags;
++			return { { a.never_neg_nan, a.never_pos_nan, a.never_neg_inf, a.never_pos_inf }, false };
+ 		}
+ 
+ 		if (auto* sel = llvm::dyn_cast<llvm::SelectInst>(v))
+@@ -10245,11 +10333,11 @@ public:
+ 			auto* vt = llvm::dyn_cast<llvm::FixedVectorType>(sel->getType());
+ 			if (!vt || vt->getPrimitiveSizeInBits() != 128)
+ 				return {};
+-			const auto t = spu_classify_fp(sel->getTrueValue(), depth - 1, budget);
+-			if (!t.never_pos_nan && !t.never_neg_nan && !t.never_pos_inf && !t.never_neg_inf)
++			const auto t = spu_classify_fp_impl(sel->getTrueValue(), depth - 1, budget, active, allow_cycle);
++			if (!t.flags.never_pos_nan && !t.flags.never_neg_nan && !t.flags.never_pos_inf && !t.flags.never_neg_inf)
+ 				return {};
+-			const auto f = spu_classify_fp(sel->getFalseValue(), depth - 1, budget);
+-			return spu_fp_flags::intersect(t, f);
++			const auto f = spu_classify_fp_impl(sel->getFalseValue(), depth - 1, budget, active, allow_cycle);
++			return { spu_fp_flags::intersect(t.flags, f.flags), t.cycle_only && f.cycle_only };
+ 		}
+ 
+ 		if (auto* shuf = llvm::dyn_cast<llvm::ShuffleVectorInst>(v))
+@@ -10290,9 +10378,20 @@ public:
+ 				return {};
+ 			}
+ 			spu_fp_flags res = spu_fp_flags::all_finite();
+-			if (uses0) res = spu_fp_flags::intersect(res, spu_classify_fp(shuf->getOperand(0), depth - 1, budget));
+-			if (uses1) res = spu_fp_flags::intersect(res, spu_classify_fp(shuf->getOperand(1), depth - 1, budget));
+-			return res;
++			bool cycle_only = true;
++			if (uses0)
++			{
++				const auto r0 = spu_classify_fp_impl(shuf->getOperand(0), depth - 1, budget, active, allow_cycle);
++				res = spu_fp_flags::intersect(res, r0.flags);
++				cycle_only = cycle_only && r0.cycle_only;
++			}
++			if (uses1)
++			{
++				const auto r1 = spu_classify_fp_impl(shuf->getOperand(1), depth - 1, budget, active, allow_cycle);
++				res = spu_fp_flags::intersect(res, r1.flags);
++				cycle_only = cycle_only && r1.cycle_only;
++			}
++			return { res, cycle_only };
+ 		}
+ 
+ 		if (auto* bin = llvm::dyn_cast<llvm::BinaryOperator>(v))
+@@ -10309,9 +10408,9 @@ public:
+ 				if (vt->getNumElements() == 4 && vt->getElementType()->isIntegerTy(32))
+ 				{
+ 					if (spu_is_sext_i1x4(op1))
+-						return spu_classify_fp(op0, depth - 1, budget);
++						return { spu_classify_fp_impl(op0, depth - 1, budget, active, false).flags, false };
+ 					if (spu_is_sext_i1x4(op0))
+-						return spu_classify_fp(op1, depth - 1, budget);
++						return { spu_classify_fp_impl(op1, depth - 1, budget, active, false).flags, false };
+ 
+ 					std::array<u32, 4> mask_lanes{};
+ 					const llvm::Value* other = nullptr;
+@@ -10328,15 +10427,15 @@ public:
+ 						}
+ 						if (all_abs)
+ 						{
+-							const auto a = spu_classify_fp(other, depth - 1, budget);
+-							return { a.never_nan(), true, a.never_pos_inf && a.never_neg_inf, true };
++							const auto a = spu_classify_fp_impl(other, depth - 1, budget, active, false).flags;
++							return { { a.never_nan(), true, a.never_pos_inf && a.never_neg_inf, true }, false };
+ 						}
+ 						if (all_lane_or_abs)
+ 						{
+-							const auto a = spu_classify_fp(other, depth - 1, budget);
++							const auto a = spu_classify_fp_impl(other, depth - 1, budget, active, false).flags;
+ 							const bool nn = a.never_nan();
+ 							const bool ni = a.never_pos_inf && a.never_neg_inf;
+-							return { nn, nn, ni, ni };
++							return { { nn, nn, ni, ni }, false };
+ 						}
+ 					}
+ 				}
+@@ -10361,15 +10460,15 @@ public:
+ 						}
+ 						if (all_sign)
+ 						{
+-							const auto a = spu_classify_fp(other, depth - 1, budget);
+-							return { a.never_neg_nan, a.never_pos_nan, a.never_neg_inf, a.never_pos_inf };
++							const auto a = spu_classify_fp_impl(other, depth - 1, budget, active, false).flags;
++							return { { a.never_neg_nan, a.never_pos_nan, a.never_neg_inf, a.never_pos_inf }, false };
+ 						}
+ 						if (all_sign_or_zero)
+ 						{
+-							const auto a = spu_classify_fp(other, depth - 1, budget);
++							const auto a = spu_classify_fp_impl(other, depth - 1, budget, active, false).flags;
+ 							const bool nn = a.never_nan();
+ 							const bool ni = a.never_pos_inf && a.never_neg_inf;
+-							return { nn, nn, ni, ni };
++							return { { nn, nn, ni, ni }, false };
+ 						}
+ 					}
+ 				}
+@@ -10386,11 +10485,11 @@ public:
+ 					if (other && mask_lanes[0] == 0x80000000u && mask_lanes[1] == 0x80000000u &&
+ 						mask_lanes[2] == 0x80000000u && mask_lanes[3] == 0x80000000u)
+ 					{
+-						const auto a = spu_classify_fp(other, depth - 1, budget);
+-						return { true, a.never_nan(), true, a.never_pos_inf && a.never_neg_inf };
++						const auto a = spu_classify_fp_impl(other, depth - 1, budget, active, false).flags;
++						return { { true, a.never_nan(), true, a.never_pos_inf && a.never_neg_inf }, false };
+ 					}
+ 
+-					// Bitwise SELB: (A & M) | (B & ~M) where M is sext <4 x i1> to <4 x i32>.
++					// Bitwise SELB: (A & M) | (B & ~M) where M is sext <4 x i1> to <4 x i32> (or deferred spu_fc* mask).
+ 					auto* and0 = llvm::dyn_cast<llvm::BinaryOperator>(spu_strip_128_bitcast(op0));
+ 					auto* and1 = llvm::dyn_cast<llvm::BinaryOperator>(spu_strip_128_bitcast(op1));
+ 					if (and0 && and1 && and0->getOpcode() == llvm::Instruction::And && and1->getOpcode() == llvm::Instruction::And)
+@@ -10421,9 +10520,9 @@ public:
+ 								if ((spu_is_sext_i1x4(m0) && is_not_of(m1, m0)) ||
+ 									(spu_is_sext_i1x4(m1) && is_not_of(m0, m1)))
+ 								{
+-									const auto fa = spu_classify_fp(a0, depth - 1, budget);
+-									const auto fb = spu_classify_fp(b1, depth - 1, budget);
+-									return spu_fp_flags::intersect(fa, fb);
++									const auto fa = spu_classify_fp_impl(a0, depth - 1, budget, active, allow_cycle);
++									const auto fb = spu_classify_fp_impl(b1, depth - 1, budget, active, allow_cycle);
++									return { spu_fp_flags::intersect(fa.flags, fb.flags), fa.cycle_only && fb.cycle_only };
+ 								}
+ 							}
+ 						}
+@@ -10457,19 +10556,19 @@ public:
+ 					return true;
+ 				};
+ 				if (check_int_scale(op0, op1) || check_int_scale(op1, op0))
+-					return spu_fp_flags::all_finite();
++					return { spu_fp_flags::all_finite(), false };
+ 
+ 				if (op0 == op1)
+ 				{
+-					const auto a = spu_classify_fp(op0, depth - 1, budget);
+-					return { a.never_nan(), a.never_nan(), false, a.never_nan() };
++					const auto a = spu_classify_fp_impl(op0, depth - 1, budget, active, false).flags;
++					return { { a.never_nan(), a.never_nan(), false, a.never_nan() }, false };
+ 				}
+-				const auto a = spu_classify_fp(op0, depth - 1, budget);
++				const auto a = spu_classify_fp_impl(op0, depth - 1, budget, active, false).flags;
+ 				if (!a.finite())
+ 					return {};
+-				const auto b = spu_classify_fp(op1, depth - 1, budget);
++				const auto b = spu_classify_fp_impl(op1, depth - 1, budget, active, false).flags;
+ 				if (b.finite())
+-					return { true, true, false, false };
++					return { { true, true, false, false }, false };
+ 				return {};
+ 			}
+ 			case llvm::Instruction::FAdd:
+@@ -10477,12 +10576,12 @@ public:
+ 			{
+ 				if (!vt->getElementType()->isFloatTy())
+ 					return {};
+-				const auto a = spu_classify_fp(op0, depth - 1, budget);
++				const auto a = spu_classify_fp_impl(op0, depth - 1, budget, active, false).flags;
+ 				if (!a.finite())
+ 					return {};
+-				const auto b = spu_classify_fp(op1, depth - 1, budget);
++				const auto b = spu_classify_fp_impl(op1, depth - 1, budget, active, false).flags;
+ 				if (b.finite())
+-					return { true, true, false, false };
++					return { { true, true, false, false }, false };
+ 				return {};
+ 			}
+ 			default:
+@@ -10504,10 +10603,10 @@ public:
+ 				else if (spu_extract_const_u32x4(ci->getArgOperand(0), c)) other = ci->getArgOperand(1);
+ 				if (other && c[0] == 0x7F7FFFFFu && c[1] == 0x7F7FFFFFu && c[2] == 0x7F7FFFFFu && c[3] == 0x7F7FFFFFu)
+ 				{
+-					auto a = spu_classify_fp(other, depth - 1, budget);
++					auto a = spu_classify_fp_impl(other, depth - 1, budget, active, false).flags;
+ 					a.never_pos_nan = true;
+ 					a.never_pos_inf = true;
+-					return a;
++					return { a, false };
+ 				}
+ 				return {};
+ 			}
+@@ -10519,48 +10618,48 @@ public:
+ 				else if (spu_extract_const_u32x4(ci->getArgOperand(0), c)) other = ci->getArgOperand(1);
+ 				if (other && c[0] == 0xFF7FFFFFu && c[1] == 0xFF7FFFFFu && c[2] == 0xFF7FFFFFu && c[3] == 0xFF7FFFFFu)
+ 				{
+-					auto a = spu_classify_fp(other, depth - 1, budget);
++					auto a = spu_classify_fp_impl(other, depth - 1, budget, active, false).flags;
+ 					a.never_neg_nan = true;
+ 					a.never_neg_inf = true;
+-					return a;
++					return { a, false };
+ 				}
+ 				return {};
+ 			}
+ 			if (id == llvm::Intrinsic::fabs && ci->arg_size() == 1)
+ 			{
+-				const auto a = spu_classify_fp(ci->getArgOperand(0), depth - 1, budget);
+-				return { a.never_nan(), true, a.never_pos_inf && a.never_neg_inf, true };
++				const auto a = spu_classify_fp_impl(ci->getArgOperand(0), depth - 1, budget, active, false).flags;
++				return { { a.never_nan(), true, a.never_pos_inf && a.never_neg_inf, true }, false };
+ 			}
+ 			if (id == llvm::Intrinsic::sqrt && ci->arg_size() == 1)
+ 			{
+ 				if (auto* inner = llvm::dyn_cast<llvm::CallInst>(spu_strip_128_bitcast(ci->getArgOperand(0)));
+ 					inner && inner->getCalledFunction() && inner->getCalledFunction()->getIntrinsicID() == llvm::Intrinsic::fabs && inner->arg_size() == 1)
+ 				{
+-					const auto a = spu_classify_fp(inner->getArgOperand(0), depth - 1, budget);
++					const auto a = spu_classify_fp_impl(inner->getArgOperand(0), depth - 1, budget, active, false).flags;
+ 					const bool nn = a.never_nan();
+-					return { nn, nn, nn && a.never_pos_inf && a.never_neg_inf, nn };
++					return { { nn, nn, nn && a.never_pos_inf && a.never_neg_inf, nn }, false };
+ 				}
+ 				return {};
+ 			}
+ 			if ((id == llvm::Intrinsic::fma || id == llvm::Intrinsic::fmuladd) && ci->arg_size() == 3)
+ 			{
+-				const auto a = spu_classify_fp(ci->getArgOperand(0), depth - 1, budget);
++				const auto a = spu_classify_fp_impl(ci->getArgOperand(0), depth - 1, budget, active, false).flags;
+ 				if (!a.finite())
+ 					return {};
+-				const auto b = spu_classify_fp(ci->getArgOperand(1), depth - 1, budget);
++				const auto b = spu_classify_fp_impl(ci->getArgOperand(1), depth - 1, budget, active, false).flags;
+ 				if (!b.finite())
+ 					return {};
+-				const auto c = spu_classify_fp(ci->getArgOperand(2), depth - 1, budget);
++				const auto c = spu_classify_fp_impl(ci->getArgOperand(2), depth - 1, budget, active, false).flags;
+ 				if (c.finite())
+-					return { true, true, false, false };
++					return { { true, true, false, false }, false };
+ 				return {};
+ 			}
+ 			if ((id == llvm::Intrinsic::minnum || id == llvm::Intrinsic::maxnum ||
+ 				 id == llvm::Intrinsic::minimum || id == llvm::Intrinsic::maximum) && ci->arg_size() == 2)
+ 			{
+-				const auto a = spu_classify_fp(ci->getArgOperand(0), depth - 1, budget);
+-				const auto b = spu_classify_fp(ci->getArgOperand(1), depth - 1, budget);
+-				return spu_fp_flags::intersect(a, b);
++				const auto a = spu_classify_fp_impl(ci->getArgOperand(0), depth - 1, budget, active, allow_cycle);
++				const auto b = spu_classify_fp_impl(ci->getArgOperand(1), depth - 1, budget, active, allow_cycle);
++				return { spu_fp_flags::intersect(a.flags, b.flags), a.cycle_only && b.cycle_only };
+ 			}
+ 			if (id == llvm::Intrinsic::not_intrinsic && g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
+ 			{
+@@ -10568,7 +10667,14 @@ public:
+ 				if (name == "spu_re" || name == "spu_rsqrte" || name == "spu_fi")
+ 				{
+ 					// Exponent is clamped to <= 0xFE by clamp_smax / clamp_positive_smax in approximate mode.
+-					return spu_fp_flags::all_finite();
++					return { spu_fp_flags::all_finite(), false };
++				}
++				if (name == "spu_fs" && ci->arg_size() >= 2)
++				{
++					// Subtrahend b is clamp_smax'd to finite in spu_fs; finite a guarantees never-NaN.
++					if (spu_classify_fp_impl(ci->getArgOperand(0), depth - 1, budget, active, false).flags.finite())
++						return { { true, true, false, false }, false };
++					return {};
+ 				}
+ 				if (name == "spu_fm" && ci->arg_size() >= 4)
+ 				{
+@@ -10578,44 +10684,44 @@ public:
+ 					const bool b_hint = h1 && !h1->isZero();
+ 					if (ci->getArgOperand(0) == ci->getArgOperand(1))
+ 					{
+-						const bool nn = a_hint || spu_classify_fp(ci->getArgOperand(0), depth - 1, budget).never_nan();
+-						return { nn, nn, false, nn };
++						const bool nn = a_hint || spu_classify_fp_impl(ci->getArgOperand(0), depth - 1, budget, active, false).flags.never_nan();
++						return { { nn, nn, false, nn }, false };
+ 					}
+-					const bool a_fin = a_hint || spu_classify_fp(ci->getArgOperand(0), depth - 1, budget).finite();
++					const bool a_fin = a_hint || spu_classify_fp_impl(ci->getArgOperand(0), depth - 1, budget, active, false).flags.finite();
+ 					if (!a_fin)
+ 						return {};
+-					const bool b_fin = b_hint || spu_classify_fp(ci->getArgOperand(1), depth - 1, budget).finite();
++					const bool b_fin = b_hint || spu_classify_fp_impl(ci->getArgOperand(1), depth - 1, budget, active, false).flags.finite();
+ 					if (b_fin)
+-						return { true, true, false, false };
++						return { { true, true, false, false }, false };
+ 					return {};
+ 				}
+ 				if (name == "spu_fma" && ci->arg_size() >= 5)
+ 				{
+ 					const auto* h0 = llvm::dyn_cast<llvm::ConstantInt>(ci->getArgOperand(3));
+ 					const auto* h1 = llvm::dyn_cast<llvm::ConstantInt>(ci->getArgOperand(4));
+-					const bool a_fin = (h0 && !h0->isZero()) || spu_classify_fp(ci->getArgOperand(0), depth - 1, budget).finite();
++					const bool a_fin = (h0 && !h0->isZero()) || spu_classify_fp_impl(ci->getArgOperand(0), depth - 1, budget, active, false).flags.finite();
+ 					if (!a_fin)
+ 						return {};
+-					const bool b_fin = (h1 && !h1->isZero()) || spu_classify_fp(ci->getArgOperand(1), depth - 1, budget).finite();
++					const bool b_fin = (h1 && !h1->isZero()) || spu_classify_fp_impl(ci->getArgOperand(1), depth - 1, budget, active, false).flags.finite();
+ 					if (!b_fin)
+ 						return {};
+-					if (spu_classify_fp(ci->getArgOperand(2), depth - 1, budget).finite())
+-						return { true, true, false, false };
++					if (spu_classify_fp_impl(ci->getArgOperand(2), depth - 1, budget, active, false).flags.finite())
++						return { { true, true, false, false }, false };
+ 					return {};
+ 				}
+ 				if (name == "spu_fnms" && ci->arg_size() >= 5)
+ 				{
+ 					// Both multipliers are clamp_smax'd to finite in spu_fnms; finite addend guarantees never-NaN.
+-					if (spu_classify_fp(ci->getArgOperand(2), depth - 1, budget).finite())
+-						return { true, true, false, false };
++					if (spu_classify_fp_impl(ci->getArgOperand(2), depth - 1, budget, active, false).flags.finite())
++						return { { true, true, false, false }, false };
+ 					return {};
+ 				}
+ 				if (name == "spu_fms" && ci->arg_size() >= 6)
+ 				{
+ 					// Both multipliers are clamp_smax'd to finite in spu_fms; finite addend guarantees never-NaN.
+ 					const auto* h2 = llvm::dyn_cast<llvm::ConstantInt>(ci->getArgOperand(5));
+-					if ((h2 && !h2->isZero()) || spu_classify_fp(ci->getArgOperand(2), depth - 1, budget).finite())
+-						return { true, true, false, false };
++					if ((h2 && !h2->isZero()) || spu_classify_fp_impl(ci->getArgOperand(2), depth - 1, budget, active, false).flags.finite())
++						return { { true, true, false, false }, false };
+ 					return {};
+ 				}
+ 			}
+@@ -10624,6 +10730,12 @@ public:
+ 		return {};
+ 	}
+ 
++	spu_fp_flags spu_classify_fp(const llvm::Value* v, u32 depth, u32& budget) const
++	{
++		llvm::SmallPtrSet<const llvm::Value*, 16> active;
++		return spu_classify_fp_impl(v, depth, budget, active, true).flags;
++	}
++
+ 	template <u32 depth = llvm::MaxAnalysisRecursionDepth, typename T>
+ 	llvm::KnownFPClass get_known_fp_class(T a, llvm::FPClassTest interested_classes)
+ 	{
+@@ -10838,117 +10950,139 @@ public:
+ 		set_vr(op.rt, frsqest(get_vr<f32[4]>(op.ra)));
+ 	}
+ 
+-	void FCGT(spu_opcode_t op)
++	template <typename T, typename U, typename V = llvm_place_stealer_t<u32>, typename W = llvm_place_stealer_t<u32>>
++	static llvm_calli<s32[4], T, U, V, W> fcgt_deferred(T&& a, U&& b, V&& a_not_nan = match_stealer<u32>(), W&& b_not_nan = match_stealer<u32>())
+ 	{
+-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+-		{
+-#ifdef ARCH_ARM64
+-			if (has_raw_xfloat_operands(op.ra, op.rb))
+-			{
+-				value_t<u32[4]> result;
+-				result.value = compare_spu_xfloat_gt(get_vr<u32[4]>(op.ra).value, get_vr<u32[4]>(op.rb).value);
+-				set_vr(op.rt, result);
+-				return;
+-			}
+-#endif
+-			set_vr(op.rt, sext<s32[4]>(fcmp_ord(get_vr<f64[4]>(op.ra) > get_vr<f64[4]>(op.rb))));
+-			return;
+-		}
++		return {"spu_fcgt", {std::forward<T>(a), std::forward<U>(b), std::forward<V>(a_not_nan), std::forward<W>(b_not_nan)}};
++	}
+ 
+-		const auto fcgt = [&](value_t<f32[4]> a, value_t<f32[4]> b)
+-		{
+-			const value_t<f32[4]> ab[2]{a, b};
++	value_t<s32[4]> lower_fcgt_f32(value_t<f32[4]> a, value_t<f32[4]> b, bool a_hint, bool b_hint)
++	{
++		const value_t<f32[4]> ab[2]{a, b};
+ 
+-			bit_set<2> safe_int_compare(0);
+-			bit_set<2> safe_finite_compare(0);
++		bit_set<2> safe_int_compare(0);
++		bit_set<2> safe_finite_compare(0);
+ 
+-			for (u32 i = 0; i < 2; i++)
++		for (u32 i = 0; i < 2; i++)
++		{
++			if (auto [ok, data] = get_const_vector(ab[i].value, m_pos, __LINE__ + i); ok)
+ 			{
+-				if (auto [ok, data] = get_const_vector(ab[i].value, m_pos, __LINE__ + i); ok)
++				safe_int_compare.set_unsafe(i);
++				safe_finite_compare.set_unsafe(i);
++
++				for (u32 j = 0; j < 4; j++)
+ 				{
+-					safe_int_compare.set_unsafe(i);
+-					safe_finite_compare.set_unsafe(i);
++					const u32 value = data._u32[j];
++					const u8 exponent = static_cast<u8>(value >> 23);
+ 
+-					for (u32 j = 0; j < 4; j++)
++					if (value >= 0x7f7fffffu || !exponent)
+ 					{
+-						const u32 value = data._u32[j];
+-						const u8 exponent = static_cast<u8>(value >> 23);
+-
+-						if (value >= 0x7f7fffffu || !exponent)
+-						{
+-							// Postive or negative zero, Denormal (treated as zero), Negative constant, or Normalized number with exponent +127
+-							// Cannot used signed integer compare safely
+-							// Note: Technically this optimization is accurate for any positive value, but due to the fact that
+-							// we don't produce "extended range" values the same way as real hardware, it's not safe to apply
+-							// this optimization for values outside of the range of x86 floating point hardware.
+-							safe_int_compare.reset_unsafe(i);
+-							if ((value & 0x7fffffffu) >= 0x7f7ffffeu) safe_finite_compare.reset_unsafe(i);
+-						}
++						// Postive or negative zero, Denormal (treated as zero), Negative constant, or Normalized number with exponent +127
++						// Cannot used signed integer compare safely
++						// Note: Technically this optimization is accurate for any positive value, but due to the fact that
++						// we don't produce "extended range" values the same way as real hardware, it's not safe to apply
++						// this optimization for values outside of the range of x86 floating point hardware.
++						safe_int_compare.reset_unsafe(i);
++						if ((value & 0x7fffffffu) >= 0x7f7ffffeu) safe_finite_compare.reset_unsafe(i);
+ 					}
+ 				}
+ 			}
++		}
+ 
+-			const auto a_known = get_known_fp_class<4>(a, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
+-			const auto b_known = get_known_fp_class<4>(b, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
+-			const bool a_notnan = a_known.isKnownNeverNaN() || (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra));
+-			const bool b_notnan = b_known.isKnownNeverNaN() || (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.rb));
++		const auto a_known = get_known_fp_class<4>(a, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
++		const auto b_known = get_known_fp_class<4>(b, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
++		const bool a_notnan = a_known.isKnownNeverNaN() || a_hint;
++		const bool b_notnan = b_known.isKnownNeverNaN() || b_hint;
+ 
+-			if (a_known.isKnownNever(llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf))
+-			{
+-				safe_finite_compare.set_unsafe(0);
+-			}
++		if (a_known.isKnownNever(llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf) || a_hint)
++		{
++			safe_finite_compare.set_unsafe(0);
++		}
+ 
+-			if (b_known.isKnownNever(llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf))
+-			{
+-				safe_finite_compare.set_unsafe(1);
+-			}
++		if (b_known.isKnownNever(llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf) || b_hint)
++		{
++			safe_finite_compare.set_unsafe(1);
++		}
+ 
+-			if (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra))
+-			{
+-				safe_finite_compare.set_unsafe(0);
+-			}
++		if (safe_int_compare.any())
++		{
++			return eval(sext<s32[4]>(bitcast<s32[4]>(a) > bitcast<s32[4]>(b)));
++		}
+ 
+-			if (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.rb))
+-			{
+-				safe_finite_compare.set_unsafe(1);
+-			}
++		if (a_notnan && b_notnan)
++		{
++			return eval(sext<s32[4]>(fcmp_ord(a > b)));
++		}
+ 
+-			if (safe_int_compare.any())
+-			{
+-				return eval(sext<s32[4]>(bitcast<s32[4]>(a) > bitcast<s32[4]>(b)));
+-			}
++		if (safe_finite_compare.test(1u))
++		{
++			return eval(sext<s32[4]>(fcmp_uno(clamp_negative_smax(a) > b)));
++		}
+ 
+-			if (a_notnan && b_notnan)
+-			{
+-				return eval(sext<s32[4]>(fcmp_ord(a > b)));
+-			}
++		if (safe_finite_compare.test(0u))
++		{
++			return eval(sext<s32[4]>(fcmp_ord(a > clamp_smax(b))));
++		}
+ 
+-			if (safe_finite_compare.test(1u))
+-			{
+-				return eval(sext<s32[4]>(fcmp_uno(clamp_negative_smax(a) > b)));
+-			}
++		const auto ai = eval(bitcast<s32[4]>(a));
++		const auto bi = eval(bitcast<s32[4]>(b));
++
++#if defined(ARCH_ARM64)
++		// Bit-exact sign-magnitude order key: maps IEEE-754 floats and SPU
++		// extended-range NaN bit patterns monotonically to signed s32 without
++		// inline asm, enabling LICM/EarlyCSE and SELB -> select lowering.
++		const auto ka = eval(ai ^ bitcast<s32[4]>(bitcast<u32[4]>(ai >> 31) >> 1));
++		const auto kb = eval(bi ^ bitcast<s32[4]>(bitcast<u32[4]>(bi >> 31) >> 1));
++		return eval(sext<s32[4]>(fcmp_uno(a != b) & (ka > kb)));
++#else
++		return eval(sext<s32[4]>(fcmp_uno(a != b) & select((ai & bi) >= 0, ai > bi, ai < bi)));
++#endif
++	}
+ 
+-			if (safe_finite_compare.test(0u))
++	void FCGT(spu_opcode_t op)
++	{
++		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
++		{
++#ifdef ARCH_ARM64
++			if (has_raw_xfloat_operands(op.ra, op.rb))
+ 			{
+-				return eval(sext<s32[4]>(fcmp_ord(a > clamp_smax(b))));
++				value_t<u32[4]> result;
++				result.value = compare_spu_xfloat_gt(get_vr<u32[4]>(op.ra).value, get_vr<u32[4]>(op.rb).value);
++				set_vr(op.rt, result);
++				return;
+ 			}
++#endif
++			set_vr(op.rt, sext<s32[4]>(fcmp_ord(get_vr<f64[4]>(op.ra) > get_vr<f64[4]>(op.rb))));
++			return;
++		}
+ 
+-			const auto ai = eval(bitcast<s32[4]>(a));
+-			const auto bi = eval(bitcast<s32[4]>(b));
++		const auto a = get_vr<f32[4]>(op.ra);
++		const auto b = get_vr<f32[4]>(op.rb);
++		const bool a_hint = m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra);
++		const bool b_hint = m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.rb);
+ 
+-#if defined(ARCH_ARM64)
+-			// Bit-exact sign-magnitude order key: maps IEEE-754 floats and SPU
+-			// extended-range NaN bit patterns monotonically to signed s32 without
+-			// inline asm, enabling LICM/EarlyCSE and SELB -> select lowering.
+-			const auto ka = eval(ai ^ bitcast<s32[4]>(bitcast<u32[4]>(ai >> 31) >> 1));
+-			const auto kb = eval(bi ^ bitcast<s32[4]>(bitcast<u32[4]>(bi >> 31) >> 1));
+-			return eval(sext<s32[4]>(fcmp_uno(a != b) & (ka > kb)));
+-#else
+-			return eval(sext<s32[4]>(fcmp_uno(a != b) & select((ai & bi) >= 0, ai > bi, ai < bi)));
+-#endif		
+-		};
++		// Core 1017: emit immediately when fast single-op lowering is already proven at translation time
++		// (preserving SELB/BRZ/AND translation-time match_expr); otherwise defer to run_transforms() so
++		// post-inline EarlyCSE + PHINode spu_classify_fp() collapse unknown gpr[] operands into a single FCMGT.
++		const auto a_known = get_known_fp_class<4>(a, llvm::FPClassTest::fcNan);
++		const auto b_known = get_known_fp_class<4>(b, llvm::FPClassTest::fcNan);
++		const bool fast_now = (a_known.isKnownNeverNaN() || a_hint) && (b_known.isKnownNeverNaN() || b_hint);
++		if (fast_now)
++		{
++			set_vr(op.rt, lower_fcgt_f32(a, b, a_hint, b_hint));
++			return;
++		}
++
++		register_intrinsic("spu_fcgt", [&](llvm::CallInst* ci)
++		{
++			const auto va = value<f32[4]>(ci->getOperand(0));
++			const auto vb = value<f32[4]>(ci->getOperand(1));
++			const bool ah = llvm::cast<llvm::ConstantInt>(ci->getOperand(2))->getZExtValue() != 0;
++			const bool bh = llvm::cast<llvm::ConstantInt>(ci->getOperand(3))->getZExtValue() != 0;
++			return lower_fcgt_f32(va, vb, ah, bh);
++		});
+ 
+-		set_vr(op.rt, fcgt(get_vr<f32[4]>(op.ra), get_vr<f32[4]>(op.rb)));
++		set_vr(op.rt, fcgt_deferred(a, b, splat<u32>(a_hint ? 1u : 0u), splat<u32>(b_hint ? 1u : 0u)));
+ 	}
+ 
+ 	template <typename T, typename U>
+@@ -11038,6 +11172,12 @@ public:
+ 		set_vr(op.rt, eval(get_vr<f32[4]>(op.ra) + get_vr<f32[4]>(op.rb)));
+ 	}
+ 
++	template <typename T, typename U>
++	static llvm_calli<f32[4], T, U> fs_deferred(T&& a, U&& b)
++	{
++		return {"spu_fs", {std::forward<T>(a), std::forward<U>(b)}};
++	}
++
+ 	void FS(spu_opcode_t op)
+ 	{
+ 		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+@@ -11046,20 +11186,34 @@ public:
+ 			return;
+ 		}
+ 
+-		const auto fs = [&](value_t<f32[4]> a, value_t<f32[4]> b)
++		const auto a = get_vr<f32[4]>(op.ra);
++		const auto b = get_vr<f32[4]>(op.rb);
++
++		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
+ 		{
+-			if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
++			// Core 1017: emit direct FSUB when b is already proven finite; otherwise defer clamp_smax(b)
++			// to run_transforms() so post-inline EarlyCSE + PHINode spu_classify_fp() eliminate redundant clamps.
++			const bool b_finite = (op.rb < s_reg_max && m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.rb)) ||
++				get_known_fp_class<4>(b, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf).isKnownNever(llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
++			if (b_finite)
+ 			{
+-				const auto bc = clamp_smax(b, op.rb); // for #4478
+-				return eval(a - bc);
++				set_vr(op.rt, eval(a - b));
++				return;
+ 			}
+-			else
++
++			register_intrinsic("spu_fs", [&](llvm::CallInst* ci)
+ 			{
+-				return eval(a - b);
+-			}
+-		};
++				const auto va = value<f32[4]>(ci->getOperand(0));
++				const auto vb = value<f32[4]>(ci->getOperand(1));
++				const auto bc = clamp_smax(vb); // for #4478
++				return eval(va - bc);
++			});
++
++			set_vr(op.rt, fs_deferred(a, b));
++			return;
++		}
+ 
+-		set_vr(op.rt, fs(get_vr<f32[4]>(op.ra), get_vr<f32[4]>(op.rb)));
++		set_vr(op.rt, eval(a - b));
+ 	}
+ 
+ 	template <typename T, typename U, typename V = llvm_place_stealer_t<u32>, typename W = llvm_place_stealer_t<u32>>
+@@ -12027,6 +12181,18 @@ public:
+ 		set_vr(op.rt, r);
+ 	}
+ 
++	template <typename T, typename U>
++	static llvm_calli<s32[4], T, U> cflts_arm64(T&& a, U&& imm)
++	{
++		return {"spu_cflts_arm64", {std::forward<T>(a), std::forward<U>(imm)}};
++	}
++
++	template <typename T, typename U>
++	static llvm_calli<s32[4], T, U> cfltu_arm64(T&& a, U&& imm)
++	{
++		return {"spu_cfltu_arm64", {std::forward<T>(a), std::forward<U>(imm)}};
++	}
++
+ 	void CFLTS(spu_opcode_t op)
+ 	{
+ 		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+@@ -12096,16 +12262,6 @@ public:
+ 		{
+ 			value_t<f32[4]> a = get_vr<f32[4]>(op.ra);
+ 			const auto a_orig = a;
+-			value_t<f32[4]> s;
+-			if (m_interp_magn)
+-				s = eval(vsplat<f32[4]>(load_const<f32>(m_scale_float_to, get_imm<u8>(op.i8))));
+-			else
+-				s = eval(fsplat<f32[4]>(std::exp2(static_cast<float>(static_cast<s16>(173 - op.i8)))));
+-			if (op.i8 != 173 || m_interp_magn)
+-				a = eval(a * s);
+-
+-			value_t<s32[4]> r;
+-			r.value = m_ir->CreateFPToSI(a.value, get_type<s32[4]>());
+ #if defined(ARCH_ARM64)
+ 			if (!m_interp_magn && op.i8 >= 46)
+ 			{
+@@ -12115,13 +12271,48 @@ public:
+ 					|| (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra));
+ 				if (a_notnan)
+ 				{
++					if (op.i8 != 173)
++						a = eval(a * fsplat<f32[4]>(std::exp2(static_cast<float>(static_cast<s16>(173 - op.i8)))));
++					value_t<s32[4]> r;
++					r.value = m_ir->CreateFPToSI(a.value, get_type<s32[4]>());
+ 					set_vr(op.rt, r);
+ 					return;
+ 				}
+-				const auto nan_sat = eval((bitcast<s32[4]>(a_orig) >> 31) ^ splat<s32[4]>(0x7fffffff));
+-				set_vr(op.rt, select(fcmp_uno(a_orig != a_orig), nan_sat, r));
++				// Core 1017: defer ARM64 NaN guard to run_transforms() so post-inline EarlyCSE + PHINode
++				// spu_classify_fp() collapse unknown gpr[] operands into a single FCVTZS #k.
++				register_intrinsic("spu_cflts_arm64", [&](llvm::CallInst* ci)
++				{
++					const auto va_orig = value<f32[4]>(ci->getOperand(0));
++					const u32 imm = static_cast<u32>(llvm::cast<llvm::ConstantInt>(ci->getOperand(1))->getZExtValue());
++					value_t<f32[4]> va = va_orig;
++					if (imm != 173u)
++					{
++						va = eval(va * fsplat<f32[4]>(std::exp2(static_cast<float>(static_cast<s16>(173 - static_cast<s32>(imm))))));
++					}
++					value_t<s32[4]> vr;
++					vr.value = m_ir->CreateFPToSI(va.value, get_type<s32[4]>());
++					if (get_known_fp_class<4>(va_orig, llvm::FPClassTest::fcNan).isKnownNeverNaN())
++					{
++						return vr;
++					}
++					const auto nan_sat = eval((bitcast<s32[4]>(va_orig) >> 31) ^ splat<s32[4]>(0x7fffffff));
++					return eval(select(fcmp_uno(va_orig != va_orig), nan_sat, vr));
++				});
++				set_vr(op.rt, cflts_arm64(a_orig, splat<u32>(op.i8)));
+ 				return;
+ 			}
++#endif
++			value_t<f32[4]> s;
++			if (m_interp_magn)
++				s = eval(vsplat<f32[4]>(load_const<f32>(m_scale_float_to, get_imm<u8>(op.i8))));
++			else
++				s = eval(fsplat<f32[4]>(std::exp2(static_cast<float>(static_cast<s16>(173 - op.i8)))));
++			if (op.i8 != 173 || m_interp_magn)
++				a = eval(a * s);
++
++			value_t<s32[4]> r;
++			r.value = m_ir->CreateFPToSI(a.value, get_type<s32[4]>());
++#if defined(ARCH_ARM64)
+ 			// FCVTZS already saturates on AArch64; the XOR below is an x86
+ 			// correction for cvttps2dq's integer-indefinite result and
+ 			// reverses the correct ARM64 high-side saturation.
+@@ -12194,6 +12385,45 @@ public:
+ 		{
+ 			value_t<f32[4]> a = get_vr<f32[4]>(op.ra);
+ 			const auto a_orig = a;
++#ifdef ARCH_ARM64
++			if (!m_interp_magn && op.i8 >= 46)
++			{
++				// Finite positive power-of-two scale lets LLVM fold fmul+fptoui
++				// into a single saturating FCVTZU #k. Only +NaN differs from SPU.
++				const bool a_notnan = get_known_fp_class<4>(a_orig, llvm::FPClassTest::fcNan).isKnownNeverNaN()
++					|| (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra));
++				if (a_notnan)
++				{
++					if (op.i8 != 173)
++						a = eval(a * fsplat<f32[4]>(std::exp2(static_cast<float>(static_cast<s16>(173 - op.i8)))));
++					value_t<s32[4]> r;
++					r.value = m_ir->CreateFPToUI(a.value, get_type<s32[4]>());
++					set_vr(op.rt, r);
++					return;
++				}
++				// Core 1017: defer ARM64 +NaN guard to run_transforms() so post-inline EarlyCSE + PHINode
++				// spu_classify_fp() collapse unknown gpr[] operands into a single FCVTZU #k.
++				register_intrinsic("spu_cfltu_arm64", [&](llvm::CallInst* ci)
++				{
++					const auto va_orig = value<f32[4]>(ci->getOperand(0));
++					const u32 imm = static_cast<u32>(llvm::cast<llvm::ConstantInt>(ci->getOperand(1))->getZExtValue());
++					value_t<f32[4]> va = va_orig;
++					if (imm != 173u)
++					{
++						va = eval(va * fsplat<f32[4]>(std::exp2(static_cast<float>(static_cast<s16>(173 - static_cast<s32>(imm))))));
++					}
++					value_t<s32[4]> vr;
++					vr.value = m_ir->CreateFPToUI(va.value, get_type<s32[4]>());
++					if (get_known_fp_class<4>(va_orig, llvm::FPClassTest::fcNan).isKnownNeverNaN())
++					{
++						return vr;
++					}
++					return eval(vr | sext<s32[4]>(bitcast<s32[4]>(va_orig) > splat<s32[4]>(0x7f800000)));
++				});
++				set_vr(op.rt, cfltu_arm64(a_orig, splat<u32>(op.i8)));
++				return;
++			}
++#endif
+ 			value_t<f32[4]> s;
+ 			if (m_interp_magn)
+ 				s = eval(vsplat<f32[4]>(load_const<f32>(m_scale_float_to, get_imm<u8>(op.i8))));
+@@ -12215,22 +12445,6 @@ public:
+ #endif
+ 
+ 			r.value = m_ir->CreateFPToUI(a.value, get_type<s32[4]>());
+-#ifdef ARCH_ARM64
+-			if (!m_interp_magn && op.i8 >= 46)
+-			{
+-				// Finite positive power-of-two scale lets LLVM fold fmul+fptoui
+-				// into a single saturating FCVTZU #k. Only +NaN differs from SPU.
+-				const bool a_notnan = get_known_fp_class<4>(a_orig, llvm::FPClassTest::fcNan).isKnownNeverNaN()
+-					|| (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra));
+-				if (a_notnan)
+-				{
+-					set_vr(op.rt, r);
+-					return;
+-				}
+-				set_vr(op.rt, r | sext<s32[4]>(bitcast<s32[4]>(a_orig) > splat<s32[4]>(0x7f800000)));
+-				return;
+-			}
+-#endif
+ 			set_vr(op.rt, select(bitcast<s32[4]>(a) > splat<s32[4]>(((32 + 127) << 23) - 1), splat<s32[4]>(-1), r & ~(bitcast<s32[4]>(a) >> 31)));
+ 		}
+ 	}
+diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+index 9a067d6..b2377a1 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+@@ -2,10 +2,10 @@
+ // REWINDBOX_METAL_NATIVE (M2.2): the draw path of the native Metal 4 renderer (VKDraw.cpp and the draw parts of
+ // VKGSRender.cpp ported to Metal 4 argument tables and render encoders).
+ //
+-// Binding scheme: every ring is bound at the address of this draw's element, so the element offsets the Vulkan
+-// renderer writes into the draw parameters (vs_context_offset, fs_context_offset, xform/fs constants offsets,
+-// texture base, stipple offset) are all 0 here; the draw parameters entry of subdraw N is reached through the push
+-// constant draw_parameters_offset = N with the vertex layout ring bound at the draw call's batch.
++// Binding scheme: every ring is bound at the address of this draw/subdraw's aligned element, so the element offsets
++// the Vulkan renderer writes into the draw parameters (vs_context_offset, fs_context_offset, xform/fs constants
++// offsets, texture base, stipple offset) and draw_parameters itself are all 0 here; push_constants is only used by
++// the fragment stage when programmable blending is active.
+ //
+ // Textures (M3.1): load_texture_env looks every referenced unit up in the texture cache and decodes its sampler state
+ // (VKDraw.cpp); prepare_texture_bindings resolves the views before the render pass opens (copies, and snapshots of
+@@ -118,6 +118,7 @@ namespace
+ #else
+ 	constexpr usz mtl_uniform_align = 256;
+ #endif
++	constexpr usz vertex_layout_stride = (168u + mtl_uniform_align - 1u) & ~(mtl_uniform_align - 1u);
+ 
+ 	// The full-surface clear pass (MoltenVK clears attachments the same way: a triangle under the scissor).
+ 	constexpr std::string_view clear_source = R"(
+@@ -2057,7 +2058,7 @@ void MTLGSRender::update_vertex_env(u32 id, const mtl::vertex_upload_info& verte
+ 	};
+ #pragma pack(pop)
+ 
+-	auto dst = m_rings[ring_vertex_layout].map<rsx_prog_vertex_layout_entry_t>(m_vertex_layout_offset + (168u * id));
++	auto dst = m_rings[ring_vertex_layout].map<rsx_prog_vertex_layout_entry_t>(m_vertex_layout_offset);
+ 
+ 	dst->vertex_base_index = vertex_info.vertex_index_base;
+ 	dst->vertex_index_offset = vertex_info.vertex_index_offset;
+@@ -2081,33 +2082,29 @@ void MTLGSRender::update_vertex_env(u32 id, const mtl::vertex_upload_info& verte
+ 		vertex_info.persistent_window_offset,
+ 		vertex_info.volatile_window_offset);
+ 
+-	// Push constants (one 32-byte block for both stages, as Vulkan's push constant range):
+-	// [0] draw_parameters_offset (vertex), [1..7] blend configuration (fragment, programmable blending).
++	// Push constants (32-byte block, fragment programmable blending only since Core 1017 binds DrawParametersBuffer per subdraw):
++	// [0] unused/id, [1..7] blend configuration (fragment, programmable blending).
+ 	const bool prog_blend = !!(current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING);
+-	if (id == 0 && !prog_blend && m_static_push_constants)
++	if (!prog_blend && m_static_push_constants)
+ 	{
+ 		m_push_constants_buf = &m_static_push_constants;
+ 		m_push_constants_offset = 0;
+ 	}
+-	else
++	else if (prog_blend)
+ 	{
+ 		m_push_constants_buf = &m_rings[ring_push_constants].buffer;
+ 		m_push_constants_offset = m_rings[ring_push_constants].alloc<32>(32);
+ 		auto push = m_rings[ring_push_constants].map<u32>(m_push_constants_offset);
+ 		push[0] = id;
++		push[1] = REGS(m_ctx)->registers[NV4097_SET_BLEND_EQUATION];
++		push[2] = REGS(m_ctx)->registers[NV4097_SET_BLEND_FUNC_SFACTOR];
++		push[3] = REGS(m_ctx)->registers[NV4097_SET_BLEND_FUNC_DFACTOR];
+ 
+-		if (prog_blend)
+-		{
+-			push[1] = REGS(m_ctx)->registers[NV4097_SET_BLEND_EQUATION];
+-			push[2] = REGS(m_ctx)->registers[NV4097_SET_BLEND_FUNC_SFACTOR];
+-			push[3] = REGS(m_ctx)->registers[NV4097_SET_BLEND_FUNC_DFACTOR];
+-
+-			const auto blend_colors = rsx::get_constant_blend_colors();
+-			push[4] = std::bit_cast<u32>(blend_colors[0]);
+-			push[5] = std::bit_cast<u32>(blend_colors[1]);
+-			push[6] = std::bit_cast<u32>(blend_colors[2]);
+-			push[7] = std::bit_cast<u32>(blend_colors[3]);
+-		}
++		const auto blend_colors = rsx::get_constant_blend_colors();
++		push[4] = std::bit_cast<u32>(blend_colors[0]);
++		push[5] = std::bit_cast<u32>(blend_colors[1]);
++		push[6] = std::bit_cast<u32>(blend_colors[2]);
++		push[7] = std::bit_cast<u32>(blend_colors[3]);
+ 	}
+ }
+ 
+@@ -2201,10 +2198,6 @@ std::pair<bool, bool> MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_
+ 		bind_ring_slot(is_vs, target_table, cache, slot, m_rings[ring].buffer, m_rings[ring].gpu_address, offset, stage_changed);
+ 	};
+ 
+-	const bool use_static_push = (m_push_constants_buf == &m_static_push_constants);
+-	const mtl::object& push_buf = m_push_constants_buf ? *m_push_constants_buf : m_rings[ring_push_constants].buffer;
+-	const u64 push_addr = use_static_push ? m_static_push_constants_gpu_address : m_rings[ring_push_constants].gpu_address;
+-
+ 	// Vertex stage buffers
+ 	bind_ring(true, table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.vertex_buffers_location + 2), ring_vertex_layout, m_vertex_layout_offset, vs_changed);
+ 	bind_ring(true, table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.context_buffer_location), ring_vertex_env, m_vertex_env_offset, vs_changed);
+@@ -2217,7 +2210,6 @@ std::pair<bool, bool> MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_
+ 		bind_ring(true, table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.instanced_lut_buffer_location), ring_instancing, m_instancing_lut_offset, vs_changed);
+ 		bind_ring(true, table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.instanced_cbuf_location), ring_instancing, m_instancing_constants_offset, vs_changed);
+ 	}
+-	bind_ring_slot(true, table, m_vertex_table_cache, mtl::push_constant_buffer_slot, push_buf, push_addr, m_push_constants_offset, vs_changed);
+ 
+ 	// Fragment stage buffers
+ 	const auto& fragment = m_fragment_prog->binding_table;
+@@ -2228,7 +2220,13 @@ std::pair<bool, bool> MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_
+ 	{
+ 		bind_ring(false, m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.cbuf_location), ring_fragment_constants, m_fragment_constants_offset, fs_changed);
+ 	}
+-	bind_ring_slot(false, m_fragment_table, m_fragment_table_cache, mtl::push_constant_buffer_slot, push_buf, push_addr, m_push_constants_offset, fs_changed);
++	if (slots.fragment_reads_push_constants())
++	{
++		const bool use_static_push = (m_push_constants_buf == &m_static_push_constants);
++		const mtl::object& push_buf = m_push_constants_buf ? *m_push_constants_buf : m_rings[ring_push_constants].buffer;
++		const u64 push_addr = use_static_push ? m_static_push_constants_gpu_address : m_rings[ring_push_constants].gpu_address;
++		bind_ring_slot(false, m_fragment_table, m_fragment_table_cache, mtl::push_constant_buffer_slot, push_buf, push_addr, m_push_constants_offset, fs_changed);
++	}
+ 	return { vs_changed, fs_changed };
+ }
+ 
+@@ -2390,11 +2388,9 @@ void MTLGSRender::emit_geometry(u32 sub_index)
+ 		return;
+ 	}
+ 
+-	if (m_subdraw_id == 0)
+-	{
+-		// Draw parameters for this batch of subdraws
+-		m_vertex_layout_offset = m_rings[ring_vertex_layout].alloc<mtl_uniform_align>(draw_call.pass_count() * 168);
+-	}
++	// Core 1017: allocate each subdraw's aligned DrawParametersBuffer slot directly so
++	// DrawParametersBuffer binds as a bounded constant UBO (draw_parameters[1]) without VS push_constants_block.
++	m_vertex_layout_offset = m_rings[ring_vertex_layout].alloc<mtl_uniform_align>(vertex_layout_stride);
+ 
+ 	update_vertex_env(sub_index, upload_info);
+ 
+diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+index 09ecf93..7c2e49e 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
+@@ -632,10 +632,7 @@ namespace mtl
+ 			? std::string_view(source).substr(fs_main_pos, main_pos - fs_main_pos)
+ 			: std::string_view{};
+ 		const bool has_32bit_exports = (prog.ctrl & CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS) != 0;
+-		bool fail_closed = false;
+-		const u32 tainted_outputs = pipeline_cache::bitpack_tainted_outputs(fs_body, has_32bit_exports, decompiler.properties.has_pkg, &fail_closed);
+-		tainted_outputs_mask = tainted_outputs;
+-		tainted_fail_closed = fail_closed;
++		const u32 tainted_outputs = pipeline_cache::bitpack_tainted_outputs(fs_body, has_32bit_exports, decompiler.properties.has_pkg);
+ 		std::string pre_rop;
+ 		std::string post_rop;
+ 		const bool need_post_rop =
+diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h
+index c858a8a..a44594c 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h
++++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h
+@@ -82,8 +82,6 @@ namespace mtl
+ 		std::vector<glsl::program_input> inputs;
+ 		std::vector<u32> constant_offsets;
+ 		std::array<u32, 4> output_color_masks{ {} };
+-		u32 tainted_outputs_mask = 0;
+-		bool tainted_fail_closed = false;
+ 
+ 		std::string glsl_source;
+ 		mutable std::vector<u32> spirv;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+index 5f031b8..b2a11c2 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+@@ -629,6 +629,7 @@ bool MTLGSRender::on_ring_exhausted(u32 exhausted_ring, usz size)
+ 	}
+ 
+ 	invalidate_environment();
++	++m_attrib_ring_epoch;
+ 	if (m_vertex_cache)
+ 	{
+ 		m_vertex_cache->purge();
+@@ -858,6 +859,7 @@ void MTLGSRender::submit_frame(const mtl::object& source, const mtl::object& sou
+ #ifdef RPCS3_IOS
+ 	m_commands.collect_gpu_timing();
+ #endif
++	++m_attrib_ring_epoch;
+ 	if (m_vertex_cache)
+ 	{
+ 		m_vertex_cache->purge();
+@@ -1075,8 +1077,7 @@ void MTLGSRender::report_counters()
+ 		"skipped_vertices=%llu cull_both=%llu textures_failed=%llu clears=%llu logic_ops=%llu queries_unmeasured=%llu | "
+ 		"surfaces=%llu released=%llu invalidated_live=%llu cleared=%llu inherited=%llu transfers_todo=%llu loads_todo=%llu writes_todo=%llu | vp=%llu fp=%llu "
+ 		"glsl_fail=%llu msl_fail=%llu lib_fail=%llu pipelines=%llu pipeline_fail=%llu | submits=%llu early=%llu waits=%llu "
+-		"slow_waits=%llu rings_full=%llu r_enc=%llu r_rsx=%llu r_aux=%llu c_enc=%llu q_bar=%llu q_bar_exec=%llu e_bar=%llu | "
+-		"fp_tainted=%llu fp_failclosed=%llu fp_tainted_f16=%llu",
++		"slow_waits=%llu rings_full=%llu r_enc=%llu r_rsx=%llu r_aux=%llu c_enc=%llu q_bar=%llu q_bar_exec=%llu e_bar=%llu",
+ 		load(c.frames_presented), load(c.frames_from_surface), load(c.frames_from_guest_memory), load(c.frames_without_source), load(c.drawable_misses),
+ 		load(c.draws_rendered), load(c.draws_skipped_program), load(c.draws_skipped_no_vertices), load(c.draws_cull_both_faces),
+ 		load(c.textures_not_bound), load(c.clears), load(c.logic_ops_not_applied), load(c.occlusion_queries_not_measured),
+@@ -1086,8 +1087,7 @@ void MTLGSRender::report_counters()
+ 		load(p.translation_failures), load(p.library_failures), load(p.pipelines), load(p.pipeline_failures),
+ 		load(q.submissions), load(q.early_submissions), load(q.waits), load(q.slow_waits), load(c.ring_exhaustions),
+ 		load(q.encoders_render), load(q.encoders_render_rsx), load(q.encoders_render_aux), load(q.encoders_compute),
+-		load(q.queue_barriers), load(q.queue_barriers_exec), load(q.encoder_barriers),
+-		load(p.fp_tainted), load(p.fp_failclosed), load(p.fp_tainted_f16));
++		load(q.queue_barriers), load(q.queue_barriers_exec), load(q.encoder_barriers));
+ 
+ 	// M3.1 textures: done and not executed yet, on a second line.
+ 	rsx_log.notice("COREPROF METAL textures bound=%llu failed=%llu images=%llu alloc_fail=%llu views=%llu view_fail=%llu uploads=%llu upload_mb=%llu "
+@@ -1534,9 +1534,13 @@ void MTLGSRender::on_invalidate_memory_range(const utils::address_range32& range
+ {
+ 	auto data = m_texture_cache.invalidate_range(m_commands, range, cause);
+ 	AUDIT(data.empty());
+-	if (m_vertex_cache && (!cause.is_read() || cause == rsx::invalidation_cause::unmap))
++	if (!cause.is_read() || cause == rsx::invalidation_cause::unmap)
+ 	{
+-		m_vertex_cache->purge();
++		++m_attrib_ring_epoch;
++		if (m_vertex_cache)
++		{
++			m_vertex_cache->purge();
++		}
+ 	}
+ 
+ 	if (cause == rsx::invalidation_cause::unmap && data.violation_handled)
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+index 2d431df..fe94c34 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.h
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+@@ -446,6 +446,7 @@ private:
+ 	texel_window m_volatile_window;
+ 	mtl::object m_attrib_full_view;
+ 	u64 m_attrib_full_view_id = 0;
++	u64 m_attrib_ring_epoch = 1;  // Core 1017: incremented whenever ring_attrib offsets are reclaimed/invalidated
+ 	u64 m_texel_window_size = 0;
+ 	std::unique_ptr<rsx::vertex_cache::default_vertex_cache<rsx::vertex_cache::uploaded_range>> m_vertex_cache;
+ 
+diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+index 2a3814f..a03760f 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+@@ -44,7 +44,7 @@ namespace mtl::pipeline_cache
+ 	// -----------------------------------------------------------------------------------------------------------------
+ 	// Archive identity
+ 
+-	constexpr u32 archive_format_version = 15;  // Core 1015: bounded constant UBO arrays + RasterizerHeap uniform + relax-safe precision_clamp NaN test
++	constexpr u32 archive_format_version = 16;  // Core 1017: DrawParametersBuffer bounded constant UBO (draw_parameters[1]), drop VS push_constants_block
+ 	constexpr std::string_view archive_prefix = "pipelines-";
+ 	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
+ 	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
+@@ -356,21 +356,8 @@ namespace mtl::pipeline_cache
+ 	// that may carry packed integer bits via uintBitsToFloat() or _builtin_pkg() and must skip float sanitization.
+ 	// Conservative (monotone fixed-point + fail-closed 0xF on non-rN escape) so bitpacked outputs are never altered
+ 	// while unrelated HDR color outputs in the same MRT shader remain sanitized.
+-	inline u32 bitpack_tainted_outputs(std::string_view fs_body, bool has_32bit_exports, bool has_pkg, bool* out_fail_closed = nullptr) noexcept
++	inline u32 bitpack_tainted_outputs(std::string_view fs_body, bool has_32bit_exports, bool has_pkg) noexcept
+ 	{
+-		if (out_fail_closed)
+-		{
+-			*out_fail_closed = false;
+-		}
+-		const auto fail_closed = [&]() noexcept -> u32
+-		{
+-			if (out_fail_closed)
+-			{
+-				*out_fail_closed = true;
+-			}
+-			return 0xFu;
+-		};
+-
+ 		if (!has_32bit_exports)
+ 		{
+ 			return 0u;
+@@ -381,7 +368,7 @@ namespace mtl::pipeline_cache
+ 			(fs_body.find("_builtin_pkg(") != std::string_view::npos);
+ 		if (!has_source)
+ 		{
+-			return has_pkg ? fail_closed() : 0u;
++			return has_pkg ? 0xFu : 0u;
+ 		}
+ 
+ 		const auto is_ident_char = [](char c) noexcept -> bool
+@@ -519,7 +506,7 @@ namespace mtl::pipeline_cache
+ 					if (stmt.find("uintBitsToFloat(") != std::string_view::npos ||
+ 						stmt.find("_builtin_pkg(") != std::string_view::npos)
+ 					{
+-						return fail_closed();
++						return 0xFu;
+ 					}
+ 					continue;
+ 				}
+@@ -569,7 +556,7 @@ namespace mtl::pipeline_cache
+ 					}
+ 					if (stmt_count >= max_stmts)
+ 					{
+-						return fail_closed();
++						return 0xFu;
+ 					}
+ 					stmts[stmt_count++] = { static_cast<u8>(reg), rhs };
+ 				}
+@@ -582,11 +569,11 @@ namespace mtl::pipeline_cache
+ 				{
+ 					if (expr_reads_tainted(rhs, 0ull, 0ull))
+ 					{
+-						return fail_closed();
++						return 0xFu;
+ 					}
+ 					if (stmt_count >= max_stmts)
+ 					{
+-						return fail_closed();
++						return 0xFu;
+ 					}
+ 					stmts[stmt_count++] = { 0xFFu, rhs };
+ 				}
+@@ -637,7 +624,7 @@ namespace mtl::pipeline_cache
+ 			{
+ 				if (stmts[i].dst_reg == 0xFFu && expr_reads_tainted(stmts[i].rhs, tainted_r, tainted_h))
+ 				{
+-					return fail_closed();
++					return 0xFu;
+ 				}
+ 			}
+ 		}
+diff --git a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
+index f8235c6..aa216b7 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
+@@ -198,33 +198,6 @@ namespace mtl
+ 					g_counters.pipelines++;
+ 					// M5
+ 					(g_build_origin.load(std::memory_order_relaxed) == pipeline_build_origin::boot ? g_counters.boot_pipelines : g_counters.draw_pipelines)++;
+-					if (fragmentProgramData.tainted_outputs_mask != 0u)
+-					{
+-						bool has_tainted_f16 = false;
+-						for (u32 index = 0; index < props.color_count && index < props.color.size(); ++index)
+-						{
+-							if ((fragmentProgramData.tainted_outputs_mask & (1u << index)) == 0u || props.color[index].write_mask == 0u)
+-							{
+-								continue;
+-							}
+-							switch (static_cast<pixel_format>(props.color[index].format))
+-							{
+-							case pixel_format::r16_float:
+-							case pixel_format::rg16_float:
+-							case pixel_format::rgba16_float:
+-							case pixel_format::rg11b10_float:
+-							case pixel_format::rgb9e5_float:
+-								has_tainted_f16 = true;
+-								break;
+-							default:
+-								break;
+-							}
+-						}
+-						if (has_tainted_f16)
+-						{
+-							g_counters.fp_tainted_f16++;
+-						}
+-					}
+ 				}
+ 				else
+ 				{
+@@ -431,14 +404,6 @@ namespace mtl
+ 		fragmentProgramData.Decompile(RSXFP, g_environment.caps);
+ 		fragmentProgramData.id = static_cast<u32>(ID);
+ 		g_counters.fragment_programs++;
+-		if (fragmentProgramData.tainted_outputs_mask != 0u)
+-		{
+-			g_counters.fp_tainted++;
+-		}
+-		if (fragmentProgramData.tainted_fail_closed)
+-		{
+-			g_counters.fp_failclosed++;
+-		}
+ 	}
+ 
+ 	void MTLTraits::recompile_vertex_program(const RSXVertexProgram& RSXVP, vertex_program_type& vertexProgramData, usz ID)
+diff --git a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.h b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.h
+index 831cedf..4a2cbd0 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.h
++++ b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.h
+@@ -50,10 +50,6 @@ namespace mtl
+ 		// M5: pipelines built by the boot precompile of the program cache, and by draws (cache misses)
+ 		std::atomic<u64> boot_pipelines{0};
+ 		std::atomic<u64> draw_pipelines{0};
+-		// Core 1016: 1-shot Snow Road attribution (zero per-draw cost; updated only on FP decompile / pipeline build).
+-		std::atomic<u64> fp_tainted{0};
+-		std::atomic<u64> fp_failclosed{0};
+-		std::atomic<u64> fp_tainted_f16{0};
+ 	};
+ 
+ 	pipeline_counters& get_pipeline_counters();
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+index fd95345..8fb4b4c 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+@@ -170,6 +170,7 @@ namespace mtl
+ 		m_fence = 0;
+ 		m_converted = false;
+ 		m_mode = readback_mode::none;
++		reset_ring_vb_cache();
+ 	}
+ 
+ 	void cached_texture_section::dma_abort()
+@@ -430,6 +431,7 @@ namespace mtl
+ 		const u32 transfer_width = utils::aligned_div(area_width, unit_texels);
+ 		const u32 transfer_height = utils::aligned_div(area_height, unit_texels);
+ 
++		reset_ring_vb_cache();
+ 		m_mode = mode;
+ 		m_depth_float = src->format_class() == rsx::RSX_FORMAT_CLASS_DEPTH24_FLOAT_X8_PACK32;
+ 		m_transfer_width = transfer_width;
+@@ -2263,7 +2265,7 @@ namespace mtl
+ 			bool need_prepare = false;
+ 			for (auto it = m_storage.range_begin(req_range, rsx::section_bounds::full_range, true); it != m_storage.range_end(); ++it)
+ 			{
+-				if (it->get_protection() != utils::protection::no)
++				if (it->is_dirty() || it->get_protection() != utils::protection::no)
+ 				{
+ 					continue;
+ 				}
+@@ -2420,6 +2422,243 @@ namespace mtl
+ 		return true;
+ 	}
+ 
++	bool texture_cache::try_resolve_cached_gpu_vertex_range(command_context& cmd, u32 req_addr, u32 data_size,
++		data_heap& attrib_ring, const u64& attrib_ring_epoch, u64& out_ring_offset, bool& out_gpu_written)
++	{
++		out_ring_offset = umax;
++		out_gpu_written = false;
++		if (!data_size || static_cast<u64>(req_addr) + data_size > 0x100000000ull || !attrib_ring.buffer)
++		{
++			return false;
++		}
++		constexpr u64 max_cached_vb_section_bytes = 2ull << 20;
++		const auto req_range = utils::address_range32::start_length(req_addr, data_size);
++		cached_texture_section::gpu_copy_source src{};
++		u32 cache_origin = 0;
++		u32 cache_len = 0;
++		u32 sec_count = 0;
++
++		// Phase 1: check fast cache hit or gather whole-section metadata under m_cache_mutex (never hold lock across alloc/blit).
++		{
++			reader_lock lock(m_cache_mutex);
++			if (!no_access_range.valid() || !req_range.overlaps(no_access_range))
++			{
++				return false;
++			}
++			const auto* renderer = rsx::get_current_renderer();
++			const u64 rop_ts = renderer ? renderer->ROP_sync_timestamp : umax;
++			const cached_texture_section* matched_sec = nullptr;
++			bool need_prepare = false;
++			for (auto it = m_storage.range_begin(req_range, rsx::section_bounds::full_range, true); it != m_storage.range_end(); ++it)
++			{
++				if (it->is_dirty() || it->get_protection() != utils::protection::no)
++				{
++					continue;
++				}
++				if (++sec_count > 1)
++				{
++					return false;
++				}
++				const auto confirmed = it->get_confirmed_range();
++				if (renderer && confirmed.valid() && renderer->get_tiled_memory_region(confirmed).tile != nullptr)
++				{
++					return false;
++				}
++				if (!it->get_gpu_copy_source(req_range, src, rop_ts))
++				{
++					if (cmd.recording() && it->can_prepare_gpu_copy_source(req_range, req_addr, data_size, 0, rop_ts))
++					{
++						need_prepare = true;
++					}
++					else
++					{
++						return false;
++					}
++				}
++				matched_sec = &(*it);
++			}
++
++			if (sec_count == 1 && need_prepare)
++			{
++				lock.upgrade();
++				if (!no_access_range.valid() || !req_range.overlaps(no_access_range))
++				{
++					return false;
++				}
++				cached_texture_section* prep_sec = nullptr;
++				u32 prep_count = 0;
++				for (auto it = m_storage.range_begin(req_range, rsx::section_bounds::full_range, true); it != m_storage.range_end(); ++it)
++				{
++					if (it->is_dirty() || it->get_protection() != utils::protection::no)
++					{
++						continue;
++					}
++					if (++prep_count > 1)
++					{
++						return false;
++					}
++					const auto confirmed = it->get_confirmed_range();
++					if (renderer && confirmed.valid() && renderer->get_tiled_memory_region(confirmed).tile != nullptr)
++					{
++						return false;
++					}
++					prep_sec = &(*it);
++				}
++				if (prep_count != 1 || !prep_sec)
++				{
++					return false;
++				}
++				const u64 rop_ts_now = renderer ? renderer->ROP_sync_timestamp : umax;
++				if (!prep_sec->get_gpu_copy_source(req_range, src, rop_ts_now))
++				{
++					if (!prep_sec->can_prepare_gpu_copy_source(req_range, req_addr, data_size, 0, rop_ts_now))
++					{
++						return false;
++					}
++					prep_sec->prepare_gpu_copy_source(cmd, rop_ts_now);
++					if (!prep_sec->get_gpu_copy_source(req_range, src, rop_ts_now))
++					{
++						return false;
++					}
++				}
++				matched_sec = prep_sec;
++			}
++
++			if (sec_count != 1 || !matched_sec || !src.download || !src.fence)
++			{
++				return false;
++			}
++
++			// Fast hit: reuse already-copied+swapped whole section inside ring_attrib without opening a compute encoder.
++			if (matched_sec->lookup_ring_vb_cache(src.fence, attrib_ring_epoch, req_addr, data_size, out_ring_offset, out_gpu_written))
++			{
++				return true;
++			}
++
++			const auto confirmed = matched_sec->get_confirmed_range();
++			if (!confirmed.valid())
++			{
++				return false;
++			}
++			const u64 transfer_bytes = static_cast<u64>(src.height) * src.pitch;
++			const u32 sec_start = std::max(confirmed.start, src.origin);
++			const u64 sec_end = std::min<u64>(static_cast<u64>(confirmed.start) + confirmed.length(), static_cast<u64>(src.origin) + transfer_bytes);
++			if (req_addr < sec_start || static_cast<u64>(req_addr) + data_size > sec_end || sec_end <= sec_start)
++			{
++				return false;
++			}
++			const u64 whole_len = sec_end - sec_start;
++			const bool need_swap = src.swap && src.elem_size != 1;
++			if (whole_len > max_cached_vb_section_bytes)
++			{
++				return false;
++			}
++			if (need_swap)
++			{
++				if ((src.elem_size != 2 && src.elem_size != 4) ||
++					((src.scratch_offset + static_cast<u64>(sec_start - src.origin)) % 4) != 0 ||
++					(whole_len % 4) != 0)
++				{
++					return false;
++				}
++			}
++			cache_origin = sec_start;
++			cache_len = static_cast<u32>(whole_len);
++		}
++
++		// Phase 2: allocate whole-section slice in ring_attrib and copy+swap once (no m_cache_mutex held).
++		const u64 src_off = src.scratch_offset + static_cast<u64>(cache_origin - src.origin);
++		const bool need_swap = src.swap && src.elem_size != 1;
++		compute_tasks* ct = nullptr;
++		if (src.fence > cmd.completed())
++		{
++			if (!cmd.recording() || src.fence > cmd.last_submitted())
++			{
++				return false;
++			}
++			if (need_swap)
++			{
++				ct = get_compute_tasks();
++				if (!ct || !ct->ready())
++				{
++					return false;
++				}
++			}
++		}
++
++		const u64 ring_off = attrib_ring.alloc<256>(cache_len);
++		const u64 post_alloc_epoch = attrib_ring_epoch;
++		if (ring_off > 0xFFFFFFFFull)
++		{
++			return false;
++		}
++
++		bool was_gpu_written = false;
++		if (src.fence <= cmd.completed())
++		{
++			u8* dst_cpu = static_cast<u8*>(attrib_ring.map(ring_off));
++			u8* src_base = static_cast<u8*>(buffer_contents(src.download));
++			if (!dst_cpu || !src_base)
++			{
++				return false;
++			}
++			std::atomic_thread_fence(std::memory_order_acquire);
++			std::memcpy(dst_cpu, src_base + src_off, cache_len);
++			if (src.swap && src.elem_size == 2)
++			{
++				byteswap_elements<u16>(dst_cpu, cache_len);
++			}
++			else if (src.swap && src.elem_size == 4)
++			{
++				byteswap_elements<u32>(dst_cpu, cache_len);
++			}
++			was_gpu_written = false;
++		}
++		else
++		{
++			if (!cmd.recording() || src.fence > cmd.last_submitted())
++			{
++				return false;
++			}
++			const object& enc = cmd.compute_blit("vertex readback section cache", src.download.get(), nullptr, attrib_ring.buffer.get(), nullptr);
++			if (!enc)
++			{
++				return false;
++			}
++			copy_buffer(enc, src.download, src_off, attrib_ring.buffer, ring_off, cache_len);
++			if (need_swap)
++			{
++				if (!ct)
++				{
++					ct = get_compute_tasks();
++				}
++				const auto kernel = (src.elem_size == 2) ? compute_kernel::bswap_u16 : compute_kernel::bswap_u32;
++				if (!ct || !ct->ready() || !ct->run_shuffle(cmd, kernel, attrib_ring.buffer, cache_len, static_cast<u32>(ring_off), false))
++				{
++					rsx_log.warning("Metal: vertex readback section cache bswap failed at 0x%x+%u", cache_origin, cache_len);
++				}
++			}
++			was_gpu_written = true;
++		}
++
++		// Phase 3: record cached ring_attrib slice on the live section if it still holds the same readback fence.
++		{
++			std::lock_guard lock(m_cache_mutex);
++			for (auto it = m_storage.range_begin(req_range, rsx::section_bounds::full_range, true); it != m_storage.range_end(); ++it)
++			{
++				if (!it->is_dirty() && it->get_protection() == utils::protection::no && it->readback_fence() == src.fence)
++				{
++					it->store_ring_vb_cache(src.fence, post_alloc_epoch, ring_off, cache_origin, cache_len, was_gpu_written);
++					break;
++				}
++			}
++		}
++
++		out_ring_offset = ring_off + static_cast<u64>(req_addr - cache_origin);
++		out_gpu_written = was_gpu_written;
++		return true;
++	}
++
+ 	bool texture_cache::is_depth_texture(u32 rsx_address, u32 rsx_size)
+ 	{
+ 		reader_lock lock(m_cache_mutex);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+index 0136386..c0e1602 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+@@ -86,6 +86,16 @@ namespace mtl
+ 		u64 m_scratch_offset = 0;
+ 		u64 m_stencil_offset = 0;
+ 
++		// Core 1017: whole-section byteswapped vertex readback cached inside ring_attrib for the active ring epoch,
++		// eliminating repeated mid-render-pass compute_blit + bswap TBDR splits when multiple draws read slices
++		// of the same in-flight GPU vertex readback section (e.g. GTA V Snow Road 0xc2704600).
++		u64 m_ring_vb_fence = 0;
++		u64 m_ring_vb_epoch = 0;
++		u64 m_ring_vb_offset = umax;
++		u32 m_ring_vb_origin = 0;
++		u32 m_ring_vb_length = 0;
++		bool m_ring_vb_gpu_written = false;
++
+ 	public:
+ 		using baseclass::cached_texture_section;
+ 		~cached_texture_section() { release_dma_resources(); }
+@@ -151,6 +161,38 @@ namespace mtl
+ 		}
+ 		bool can_prepare_gpu_copy_source(const utils::address_range32& req_range, u32 req_addr, u32 data_size, u64 dst_offset, u64 rop_sync_ts) const;
+ 		void prepare_gpu_copy_source(command_context& cmd, u64 rop_sync_ts);
++		void reset_ring_vb_cache() noexcept
++		{
++			m_ring_vb_fence = 0;
++			m_ring_vb_epoch = 0;
++			m_ring_vb_offset = umax;
++			m_ring_vb_origin = 0;
++			m_ring_vb_length = 0;
++			m_ring_vb_gpu_written = false;
++		}
++		bool lookup_ring_vb_cache(u64 fence, u64 epoch, u32 req_addr, u32 data_size, u64& out_offset, bool& out_gpu_written) const noexcept
++		{
++			if (!fence || !epoch || m_ring_vb_fence != fence || m_ring_vb_epoch != epoch || m_ring_vb_offset == umax)
++			{
++				return false;
++			}
++			if (req_addr < m_ring_vb_origin || static_cast<u64>(req_addr - m_ring_vb_origin) + data_size > m_ring_vb_length)
++			{
++				return false;
++			}
++			out_offset = m_ring_vb_offset + static_cast<u64>(req_addr - m_ring_vb_origin);
++			out_gpu_written = m_ring_vb_gpu_written;
++			return true;
++		}
++		void store_ring_vb_cache(u64 fence, u64 epoch, u64 ring_offset, u32 origin, u32 length, bool gpu_written) noexcept
++		{
++			m_ring_vb_fence = fence;
++			m_ring_vb_epoch = epoch;
++			m_ring_vb_offset = ring_offset;
++			m_ring_vb_origin = origin;
++			m_ring_vb_length = length;
++			m_ring_vb_gpu_written = gpu_written;
++		}
+ 
+ 		// GPU -> host-visible buffer (VK copy_texture / dma_transfer)
+ 		void copy_texture(command_context& cmd, bool miss);
+@@ -288,6 +330,10 @@ namespace mtl
+ 		// Core 986: copy a vertex readback range directly from a synchronized readback_mode::copy section (CPU if done, GPU if in-flight).
+ 		bool try_gpu_copy_vertex_range(command_context& cmd, u32 req_addr, u32 data_size,
+ 			const object& dst_buffer, u64 dst_offset, void* dst_cpu_ptr, bool& out_gpu_written);
++		// Core 1017: cache one whole-section byteswapped copy in ring_attrib per (m_fence, attrib_ring_epoch)
++		// so subsequent draws reading slices of the same readback section stay inside the active TBDR render pass.
++		bool try_resolve_cached_gpu_vertex_range(command_context& cmd, u32 req_addr, u32 data_size,
++			data_heap& attrib_ring, const u64& attrib_ring_epoch, u64& out_ring_offset, bool& out_gpu_written);
+ #ifdef RPCS3_IOS
+ 		bool evict_idle_textures(const std::set<u32>& exclusion_list);
+ 		bool release_stale_textures(const std::set<u32>& exclusion_list);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp b/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
+index 350cba0..4259307 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
+@@ -240,13 +240,17 @@ mtl::vertex_upload_info MTLGSRender::upload_vertex_data()
+ 
+ 	bool in_cache = false;
+ 	bool to_store = false;
++	bool gpu_written_vertex_buffer = false;
++#ifdef RPCS3_IOS
++	bool from_gpu_vb_cache = false;
++#endif
+ 	u32 storage_address = 0;
+ 
+ 	if (required.first > 0)
+ 	{
+ 		m_frame_stats.vertex_cache_request_count++;
+ 
+-		if (m_vertex_cache && m_vertex_layout.interleaved_blocks.size() == 1 &&
++		if (m_vertex_layout.interleaved_blocks.size() == 1 &&
+ 			rsx::method_registers.current_draw_clause.command != rsx::draw_command::inlined_array)
+ 		{
+ 			const auto block = m_vertex_layout.interleaved_blocks[0];
+@@ -258,12 +262,26 @@ mtl::vertex_upload_info MTLGSRender::upload_vertex_data()
+ 			storage_address = block->real_offset_address + data_offset;
+ 
+ #ifdef RPCS3_IOS
+-			const bool safe_to_cache = !g_cfg.video.strict_rendering_mode &&
+-				!ios_range_overlaps_no_access_data(storage_address, required.first);
++			const bool overlaps_no_access = ios_range_overlaps_no_access_data(storage_address, required.first);
++			const bool safe_to_cache = !g_cfg.video.strict_rendering_mode && !overlaps_no_access;
++			if (!g_cfg.video.strict_rendering_mode && overlaps_no_access &&
++				static_cast<u64>(storage_address) + required.first <= 0x100000000ull)
++			{
++				u64 cached_ring_off = umax;
++				bool cached_gpu_written = false;
++				if (m_texture_cache.try_resolve_cached_gpu_vertex_range(m_commands, storage_address, required.first,
++					m_rings[ring_attrib], m_attrib_ring_epoch, cached_ring_off, cached_gpu_written))
++				{
++					in_cache = true;
++					from_gpu_vb_cache = true;
++					persistent_range_base = static_cast<u32>(cached_ring_off);
++					gpu_written_vertex_buffer = cached_gpu_written;
++				}
++			}
+ #else
+ 			const bool safe_to_cache = true;
+ #endif
+-			if (safe_to_cache)
++			if (!in_cache && m_vertex_cache && safe_to_cache)
+ 			{
+ 				if (const auto cached = m_vertex_cache->find_vertex_range(storage_address, required.first))
+ 				{
+@@ -300,21 +318,42 @@ mtl::vertex_upload_info MTLGSRender::upload_vertex_data()
+ 		// previous ring_attrib offsets and purges m_vertex_cache. Re-allocate persistent safely.
+ 		if (required.first > 0 && mtl::counters().ring_exhaustions.load(std::memory_order_relaxed) != exhaust_before)
+ 		{
+-			if (in_cache)
++			gpu_written_vertex_buffer = false;
++#ifdef RPCS3_IOS
++			if (from_gpu_vb_cache)
+ 			{
+-				m_frame_stats.vertex_cache_miss_count++;
+-				in_cache = false;
++				u64 cached_ring_off = umax;
++				bool cached_gpu_written = false;
++				if (m_texture_cache.try_resolve_cached_gpu_vertex_range(m_commands, storage_address, required.first,
++					m_rings[ring_attrib], m_attrib_ring_epoch, cached_ring_off, cached_gpu_written))
++				{
++					persistent_range_base = static_cast<u32>(cached_ring_off);
++					gpu_written_vertex_buffer = cached_gpu_written;
++				}
++				else
++				{
++					from_gpu_vb_cache = false;
++					in_cache = false;
++				}
+ 			}
+-			persistent_offset = m_rings[ring_attrib].alloc<256>(required.first);
+-			persistent_range_base = static_cast<u32>(persistent_offset);
+-			if (to_store)
++			if (!from_gpu_vb_cache)
++#endif
+ 			{
+-				m_vertex_cache->store_range(storage_address, required.first, persistent_range_base);
++				if (in_cache)
++				{
++					m_frame_stats.vertex_cache_miss_count++;
++					in_cache = false;
++				}
++				persistent_offset = m_rings[ring_attrib].alloc<256>(required.first);
++				persistent_range_base = static_cast<u32>(persistent_offset);
++				if (to_store)
++				{
++					m_vertex_cache->store_range(storage_address, required.first, persistent_range_base);
++				}
+ 			}
+ 		}
+ 	}
+ 
+-	bool gpu_written_vertex_buffer = false;
+ 	if (persistent_offset != umax || volatile_offset != umax)
+ 	{
+ 		void* persistent_dst = persistent_offset != umax ? m_rings[ring_attrib].map(persistent_offset) : nullptr;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp
+index 2fdd2cc..fdecdf6 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp
+@@ -89,9 +89,10 @@ void MTLVertexDecompilerThread::insertHeader(std::stringstream& OS)
+ 	glsl::insert_subheader_block(OS);
+ 
+ 	OS <<
+-		// Core 1014 + Core 1015: Metal 4 binds every uniform ring directly at this draw's element offset (MTLDraw.cpp).
+-		// Literal 0u + exact bounded uniform arrays eliminate OpTypeRuntimeArray (T arr[1]) for AGX constant preloading.
+-		"#define get_draw_params() draw_parameters[draw_parameters_offset]\n"
++		// Core 1014 + Core 1015 + Core 1017: Metal 4 binds every uniform ring (including DrawParametersBuffer)
++		// directly at this subdraw's aligned element offset (MTLDraw.cpp). Literal 0u + bounded uniform arrays
++		// eliminate OpTypeRuntimeArray (T arr[1]) and VS push_constants_block for AGX constant preloading.
++		"#define get_draw_params() draw_parameters[0u]\n"
+ 		"#define vs_context_offset 0u\n\n"
+ 		// Helpers
+ 		"#define get_vertex_context() vertex_contexts[vs_context_offset]\n"
+@@ -119,25 +120,13 @@ void MTLVertexDecompilerThread::insertHeader(std::stringstream& OS)
+ 	}
+ 
+ 	OS <<
+-		"layout(std430, set=0, binding=" << mtl_prog->binding_table.vertex_buffers_location + 2 << ") readonly restrict buffer DrawParametersBuffer\n"
++		"layout(std430, set=0, binding=" << mtl_prog->binding_table.vertex_buffers_location + 2 << ") uniform DrawParametersBuffer\n"
+ 		"{\n"
+-		"	draw_parameters_t draw_parameters[];\n"
++		"	draw_parameters_t draw_parameters[1];\n"
+ 		"};\n\n";
+ 
+ 	inputs.push_back(mtl::glsl::program_input::make(::glsl::glsl_vertex_program, "DrawParametersBuffer",
+-		mtl::glsl::input_type_storage_buffer, mtl::glsl::binding_set_index_vertex, mtl_prog->binding_table.vertex_buffers_location + 2));
+-
+-	OS <<
+-		"layout(push_constant) uniform push_constants_block\n"
+-		"{\n"
+-		"	uint draw_parameters_offset;\n"
+-		"};\n\n";
+-
+-	auto push_constants = mtl::glsl::program_input::make(::glsl::glsl_vertex_program, "push_constants_block",
+-		mtl::glsl::input_type_push_constant, mtl::glsl::binding_set_index_vertex, umax);
+-	push_constants.push_constant_offset = 0;
+-	push_constants.push_constant_size = 4;
+-	inputs.push_back(std::move(push_constants));
++		mtl::glsl::input_type_uniform_buffer, mtl::glsl::binding_set_index_vertex, mtl_prog->binding_table.vertex_buffers_location + 2));
+ }
+ 
+ void MTLVertexDecompilerThread::insertInputs(std::stringstream& OS, const std::vector<ParamType>& /*inputs*/)
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+index e4fc7d8..02ff67d 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+@@ -98,7 +98,7 @@ namespace
+ 		a.device = "Apple A17 Pro GPU";
+ 		a.system = "Version 26.1 (Build 23B85)";
+ 		check(a.version == archive_format_version, "the identity carries the archive format version");
+-		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=15\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
++		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=16\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
+ 			"sidecar text: one field per line");
+ 
+ 		const std::string base = archive_base_name(a);
+@@ -542,7 +542,6 @@ namespace
+ 			"}\n", true, false) == 0xFu,
+ 			"non-register escape from h4 fails closed to 0xF");
+ 		// Core 988: RSX condition-code registers (rc0/rc1/hc0/hc1) do not trigger false fail-closed 0xF.
+-		bool fail_closed = true;
+ 		check(bitpack_tainted_outputs(
+ 			"void fs_main()\n{\n"
+ 			"\tr5.x = uintBitsToFloat(bits);\n"
+@@ -551,22 +550,10 @@ namespace
+ 			"\thc0 = h4;\n"
+ 			"\tr2.x = r5.x;\n"
+ 			"\tr0 = hdr_color;\n"
+-			"}\n", true, false, &fail_closed) == (1u << 1) && !fail_closed,
++			"}\n", true, false) == (1u << 1),
+ 			"condition-code writes rc0/hc0 do not fail-close to 0xF");
+-		// Core 1016: out_fail_closed distinguishes conservative fail-closed 0xF from precise per-MRT taint.
+-		fail_closed = false;
+-		check(bitpack_tainted_outputs(
+-			"void fs_main()\n{\n"
+-			"\tr5.x = uintBitsToFloat(1u);\n"
+-			"\tfloat escaped = r5.x;\n"
+-			"\tr0.x = escaped;\n"
+-			"}\n", true, false, &fail_closed) == 0xFu && fail_closed,
+-			"escape fail-closed sets out_fail_closed");
+-		fail_closed = false;
+-		check(bitpack_tainted_outputs("void fs_main()\n{\n\tr0 = vec4(1.0);\n}\n", true, true, &fail_closed) == 0xFu && fail_closed,
+-			"unrecognized pkg fail-closed sets out_fail_closed");
+-		// Archive format version bumped for Core 1015.
+-		check(archive_format_version == 15, "archive format version bumped to 15 for Core 1015");
++		// Archive format version bumped for Core 1017.
++		check(archive_format_version == 16, "archive format version bumped to 16 for Core 1017");
+ 	}
+ }
+ 
