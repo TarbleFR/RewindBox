@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "9ec7aee9b35009326072c4be05458426f3561eda4b52e9f729362a55af709dc7",
+  "packagedFingerprint": "b895149e5304771c8cf9e69d50a8815bfb0652619c492b8124ab0dffa5e5ffcf",
   "producers": {
     "engine": {
-      "run": 53262026251,
+      "run": 53281127234,
       "attempt": 1,
-      "artifact": 18450963388,
-      "name": "s2arm-engine-framework-bb69a757c7113b6ab0075c43f07f0faf12cbee99",
-      "bytes": 26026302,
-      "sha256": "8c184442b51225fd8577db33d3ac12a3e3c2ecce75abc51a935e149625d14b06",
-      "headSha": "bb69a757c7113b6ab0075c43f07f0faf12cbee99",
+      "artifact": 18459701843,
+      "name": "s2arm-engine-framework-aa7cb388f5cf5aa39ddf2146e06c5a8c9137b53b",
+      "bytes": 26025991,
+      "sha256": "fc5af305cc41dca564d82fd2794735efb12e0fe4eae2c4d12bc56cf6f40e83b1",
+      "headSha": "aa7cb388f5cf5aa39ddf2146e06c5a8c9137b53b",
       "headBranch": "Claude",
-      "expiresAt": "2027-02-01T07:00:13Z",
+      "expiresAt": "2027-02-01T10:10:29Z",
       "members": {
-        "S2ArmEngine.framework.zip": "f95d9a14992921c5695037e5d461bb3f87aa262328dcbaf55f69e6710d1732bc",
-        "NS2Pro.framework.zip": "b11fc691d288aa44655dc6a59fc19d142e17d8d441e3a0b1b6dac4c74b6f6a29"
+        "S2ArmEngine.framework.zip": "17710333266ab0fd4dfe8207878d807ced0b71d6ff1967a75bc5334fd227f3df",
+        "NS2Pro.framework.zip": "2a1bcf9f0276574e9299082d96a2ba9b34e761678b25afc912e78ab3eb6606ae"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "8c184442b51225fd8577db33d3ac12a3e3c2ecce75abc51a935e149625d14b06",
+    "engine": "fc5af305cc41dca564d82fd2794735efb12e0fe4eae2c4d12bc56cf6f40e83b1",
     "prepare": "466034b26136fd49754df7714ab67a2ee480e1de2d4fd6a97337014ba9349f26",
     "sysdata": "28e7c0b5f9bbf809163c2e80210ea7cea793c14afedbf3e9d2a86fae9ec5be78"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "7d121475a2ae2d0249c2a58a4c162d2b872eebf78ebfb8d26491b3a9a25fbc8c",
-      "bytes": 117509544,
-      "fingerprint": "9ec7aee9b35009326072c4be05458426f3561eda4b52e9f729362a55af709dc7"
+      "sha256": "d32b7c2a81df44b7be52a9012d93d24a5650c604e202f7643b06e827377b3380",
+      "bytes": 117509784,
+      "fingerprint": "b895149e5304771c8cf9e69d50a8815bfb0652619c492b8124ab0dffa5e5ffcf"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 53262026251,
+      "run": 53281127234,
       "attempt": 1,
-      "head_sha": "bb69a757c7113b6ab0075c43f07f0faf12cbee99",
+      "head_sha": "aa7cb388f5cf5aa39ddf2146e06c5a8c9137b53b",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -2440,14 +2440,6 @@
           "sha256": "486b6d9ee35f436ab5926558d71729a6861e7fb396138817b882a0796f6e3380"
         },
         {
-          "name": "0613-fix-adjacent-clear-store-elision-under-lazy-clear.patch",
-          "sha256": "45ccef8cb75dfab29405c599d5d329ca087653f12de0068a897949d19d17e301"
-        },
-        {
-          "name": "0614-expand-clear-batch-tile-budget-and-disjoint-subresources.patch",
-          "sha256": "ddc2fb37640d7e8788ff276c0db22f25de3e736ee3e0c19bab9e44d2377be1ad"
-        },
-        {
           "name": "0615-unblock-zone-burst-shader-drain-and-live-obs-front-starvation.patch",
           "sha256": "d1c7c0dc9933f3be570823fab79cc56af31361cfafb523c701f55bff045dfcba"
         },
@@ -2466,11 +2458,23 @@
         {
           "name": "0619-enable-concurrent-shader-compilation-during-idle-boot-and-loading-doors.patch",
           "sha256": "cafe0d988d2ccc96af97ea336dc40de4ade67820a2902b75776c93d09b76ce3f"
+        },
+        {
+          "name": "0620-extend-zone-burst-drain-and-idle-max-compile-to-fair-thermal.patch",
+          "sha256": "40a617415c8cb5685fb11621331c85e0ec42f356f8c7475102de778343d78ac4"
+        },
+        {
+          "name": "0621-fast-path-nvn-recording-program-bind-shadow-overwrite-and-tex-hints.patch",
+          "sha256": "090e4d9e051753610b2358b1e5f1748831f8972eaa0365d7d877f44ee5fdb405"
+        },
+        {
+          "name": "0622-bypass-program-snapshot-copy-on-live-program-binds.patch",
+          "sha256": "1ba4e7c825fc63a65e03643cb3f68f6d5ec2913fc610ecbae920e6b8f0868341"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "f95d9a14992921c5695037e5d461bb3f87aa262328dcbaf55f69e6710d1732bc",
-        "NS2Pro.framework.zip": "b11fc691d288aa44655dc6a59fc19d142e17d8d441e3a0b1b6dac4c74b6f6a29"
+        "S2ArmEngine.framework.zip": "17710333266ab0fd4dfe8207878d807ced0b71d6ff1967a75bc5334fd227f3df",
+        "NS2Pro.framework.zip": "2a1bcf9f0276574e9299082d96a2ba9b34e761678b25afc912e78ab3eb6606ae"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
