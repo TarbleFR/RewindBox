@@ -1,0 +1,134 @@
+From ae2cc9cbd8382e0675a0b2b12f8e03170ac96431 Mon Sep 17 00:00:00 2001
+From: RewindBox <dev@rewindbox.local>
+Date: Sat, 2 Jan 2027 07:43:42 +0100
+Subject: [PATCH] 0619: enable concurrent shader compilation during idle boot
+ and loading doors
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 64 +++++++++++++++++++++++++++++-----
+ 1 file changed, 55 insertions(+), 9 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 0c8d7d5..ad1e9bc 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -1234,6 +1234,10 @@ static void rb_guest_heat_monitor(void) {
+ }
+ #endif
+ static int rb_cached_thermal(void);
++static int rb_bulk_busy(void);
++static int rb_gpu_active(void);
++static int rb_warm_pause_3d_on(void);
++static int rb_ios_prewarm_headroom_ok(void);
+ // RewindBox (patch 0393 / 0397): opt-in OFF by default (S2A_RB_MAX_CONCURRENT_COMPILE=1).
+ // Segments 16-17 (A18 Pro) showed that forcing 4 concurrent LLVM tasks alongside active 3D
+ // gameplay saturated the 2 P-cores without improving FPS or reducing submit stalls.
+@@ -1247,19 +1251,56 @@ static int rb_max_compile_on(void) {
+     }
+     return x;
+ }
++// RewindBox (patch 0619): enable Metal's concurrent LLVM compilation only while idle
++// (boot / loading doors: thermal == 0, !active3d, !LowPowerMode, prewarm headroom ok),
++// and reset to NO immediately when active 3D starts or thermal rises so gameplay never
++// saturates the 2 P-cores (Seg 16-17). Opt-out: S2A_RB_IDLE_MAX_COMPILE=0.
++static int rb_idle_max_compile_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_IDLE_MAX_COMPILE");
++        x = !(e && !strcmp(e, "0")) ? 1 : 0;
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
+ static void rb_dev_compile_concurrency(int thermal) {
+-    if (!g_dev || !rb_max_compile_on()) return;
++    if (!g_dev) return;
++    const int force_all = rb_max_compile_on();
++    const int idle_opt = !force_all && rb_idle_max_compile_on();
++    if (!force_all && !idle_opt) return;
++    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+     static _Atomic int last = -1;
+-    int want = thermal < 2 ? 1 : 0;
+-    if (atomic_load_explicit(&last, memory_order_relaxed) == want) return;
+-    SEL sel = @selector(setShouldMaximizeConcurrentCompilation:);
+-    if (![g_dev respondsToSelector:sel]) {
++    NSProcessInfo *pi = NSProcessInfo.processInfo;
++    const int active0 = (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) != 0;
++    const int low0 = pi.isLowPowerModeEnabled ? 1 : 0;
++    const int want0 = force_all
++        ? (thermal < 2 ? 1 : 0)
++        : (thermal == 0 && !active0 && !low0 && rb_ios_prewarm_headroom_ok() ? 1 : 0);
++    if (atomic_load_explicit(&last, memory_order_relaxed) == want0) return;
++    pthread_mutex_lock(&mu);
++    const int live_th = (int)pi.thermalState;
++    const int eff_th = thermal > live_th ? thermal : live_th;
++    const int active = (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) != 0;
++    const int low = pi.isLowPowerModeEnabled ? 1 : 0;
++    const int want = force_all
++        ? (eff_th < 2 ? 1 : 0)
++        : (eff_th == 0 && !active && !low && rb_ios_prewarm_headroom_ok() ? 1 : 0);
++    if (atomic_load_explicit(&last, memory_order_relaxed) != want) {
++        SEL sel = @selector(setShouldMaximizeConcurrentCompilation:);
++        if ([g_dev respondsToSelector:sel]) {
++            ((void (*)(id, SEL, BOOL))objc_msgSend)(g_dev, sel, want ? YES : NO);
++            static uint64_t changes = 0;
++            uint64_t k = ++changes;
++            if (k <= 16 || !(k & (k - 1))) {
++                MLOG("[rb-prewarm] max_concurrent_compile=%d thermal=%d active3d=%d low=%d changes=%llu (patch 0619)",
++                     want, eff_th, active, low, (unsigned long long)k);
++            }
++        }
+         atomic_store_explicit(&last, want, memory_order_relaxed);
+-        return;
+-    }
+-    if (atomic_exchange_explicit(&last, want, memory_order_relaxed) != want) {
+-        ((void (*)(id, SEL, BOOL))objc_msgSend)(g_dev, sel, want ? YES : NO);
+     }
++    pthread_mutex_unlock(&mu);
+ }
+ void mtl_init(void) {
+     if (g_dev) return;
+@@ -9117,6 +9158,7 @@ static void rb_bulk_sample(uint64_t frame) {
+                 g_rb_fast_idle_frame = frame;
+                 atomic_store_explicit(&g_rb_bulk_busy, 0, memory_order_relaxed);
+                 atomic_store_explicit(&g_rb_gpu_active, 0, memory_order_relaxed);
++                rb_dev_compile_concurrency(rb_cached_thermal());
+                 rb_spec_invalidate_and_wake();
+                 rb_msl_bg_wake();
+                 rb_reg_drain_deferred();
+@@ -9136,6 +9178,7 @@ static void rb_bulk_sample(uint64_t frame) {
+                 if (frame >= 300) atomic_store_explicit(&g_rb_seen_heavy_3d, 1, memory_order_relaxed);
+                 atomic_store_explicit(&g_rb_gpu_active, 1, memory_order_relaxed);
+                 atomic_store_explicit(&g_rb_30hz_menu_idle, 0, memory_order_relaxed);
++                rb_dev_compile_concurrency(rb_cached_thermal());
+                 rb_spec_invalidate_and_wake();
+                 return;
+             }
+@@ -9199,6 +9242,7 @@ static void rb_bulk_sample(uint64_t frame) {
+     if (gvalid >= RB_HEAT_SAMPLES * 3 / 4 && gvotes * 4 >= gvalid * 3) {
+         if (!gactive && frame >= 300) atomic_store_explicit(&g_rb_seen_heavy_3d, 1, memory_order_relaxed);
+         atomic_store_explicit(&g_rb_gpu_active, !gactive, memory_order_relaxed);
++        rb_dev_compile_concurrency(rb_cached_thermal());
+         rb_spec_invalidate_and_wake();
+         if (gactive) {
+             rb_msl_bg_wake();
+@@ -9228,6 +9272,7 @@ static void rb_bulk_sample(uint64_t frame) {
+             atomic_store_explicit(&g_rb_30hz_menu_idle, 0, memory_order_relaxed);
+         }
+         atomic_store_explicit(&g_rb_bulk_busy,!busy,memory_order_relaxed);
++        rb_dev_compile_concurrency(rb_cached_thermal());
+         rb_spec_invalidate_and_wake();
+         if (busy) {
+             rb_msl_bg_wake();
+@@ -9302,6 +9347,7 @@ static int rb_spec_level(void) {
+                 object:nil queue:nil usingBlock:^(NSNotification *note) {
+                     (void)note;
+                     atomic_store(&g_spec_sampled,0);
++                    rb_dev_compile_concurrency((int)NSProcessInfo.processInfo.thermalState);
+                 }];
+         });
+         // Rivals may not use the previous unlimited plan while the first
+-- 
+2.55.0.windows.5
+
