@@ -2,23 +2,23 @@
   "status": "verified",
   "source": "32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd",
   "release": "3.0.0",
-  "run": 53145845455,
-  "job": 164573726581,
+  "run": 53240253999,
+  "job": 164873612957,
   "attempt": 1,
   "workflow": ".github/workflows/hinoki-core.yml",
-  "artifact": 18405416187,
-  "name": "HinokiCore-6e17ac7c6ebd52652e6855670b92020cd8bfebf3",
-  "bytes": 14266634,
-  "sha256": "d0ca2cc9fcf2ddb991ab432d777aee7106e183dd863bfc8e369ee8a3d96813ac",
-  "expiresAt": "2027-01-15T13:58:13Z",
+  "artifact": 18443161154,
+  "name": "HinokiCore-ef29fd3015bec81c757913bafb3c4dc9b681c944",
+  "bytes": 14337440,
+  "sha256": "e390c8612b9340abf301bf51e8164e8399929efec2a845872071c72201547885",
+  "expiresAt": "2027-01-16T03:26:51Z",
   "image": "Frameworks/HinokiCore.framework/HinokiCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "006ec854b5be0675e0135c725cf59888e477f3dce286f9db5d456b1855efb46a",
-      "bytes": 44434352
+      "sha256": "dd53502dabe705df36d4bf4baa20aeebfc4c33cb7d0e007cc17534cf50d4f815",
+      "bytes": 44598536
     }
   },
-  "packagedFingerprint": "806f5b37f7f72192645bc2086e2f760644f5aab66cd163bb2e57bb403784b6e5",
+  "packagedFingerprint": "ba33c1b1f74e559010d3f46311d3db7cc7118c83d2045893fdb543010cf50d2a",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -50,9 +50,9 @@
   ],
   "replaces": {
     "source": "32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd",
-    "run": 52875829000,
-    "artifact": 18293227557,
-    "packagedFingerprint": "75fac634547ff1c2784283a3604bf3544f76fad3a0ddc0a4699b4a76ceda6602",
-    "reason": "Support PS Vita zRIF/TSV/work.bin/RIF/ZIP license indexing and PKG (game/update/DLC) installation with automatic license resolution (ABI v1 unchanged)"
+    "run": 53145845455,
+    "artifact": 18405416187,
+    "packagedFingerprint": "806f5b37f7f72192645bc2086e2f760644f5aab66cd163bb2e57bb403784b6e5",
+    "reason": "Add pure-C++ Dynarmic A32 IR CPU interpreter backend with automatic fallback when JIT/LocalDevVPN is unavailable and cpu-backend setting (auto/jit/interpreter, ABI v1 unchanged)"
   }
 }
