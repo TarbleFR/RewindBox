@@ -618,7 +618,15 @@ public:
     }
 
     bool CanRenderStayInFlight() const override {
-        return hasValidDisp_ && slotHasCpuCopy_[dispSlot_] && (drawSlot_ != dispSlot_);
+        const bool gpuDirectReady =
+            (gRbMetalDirect2D3D.enabled != 0) &&
+            (gRbMetalDirect2D3D.fallbackCooldown == 0) &&
+            ((gRbMetalDirect2D3D.engine[0].eligible != 0 && gRbMetalDirect2D3D.engine[0].aborted == 0) ||
+             gRbMetalDirect2D3D.captureActive != 0) &&
+            (_outputFormat == NDSColorFormat_BGR888_Rev) &&
+            !IsFramebufferNativeSize() &&
+            (colorTex_[dispSlot_] != nil);
+        return hasValidDisp_ && (slotHasCpuCopy_[dispSlot_] || gpuDirectReady) && (drawSlot_ != dispSlot_);
     }
 
     bool IsRenderDoneInFlight() const override {
