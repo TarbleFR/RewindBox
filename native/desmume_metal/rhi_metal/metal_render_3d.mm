@@ -624,7 +624,8 @@ public:
             ((gRbMetalDirect2D3D.engine[0].eligible != 0 && gRbMetalDirect2D3D.engine[0].aborted == 0) ||
              gRbMetalDirect2D3D.captureActive != 0) &&
             (_outputFormat == NDSColorFormat_BGR888_Rev) &&
-            !IsFramebufferNativeSize() &&
+            (_framebufferWidth > GPU_FRAMEBUFFER_NATIVE_WIDTH ||
+             _framebufferHeight > GPU_FRAMEBUFFER_NATIVE_HEIGHT) &&
             (colorTex_[dispSlot_] != nil);
         return hasValidDisp_ && (slotHasCpuCopy_[dispSlot_] || gpuDirectReady) && (drawSlot_ != dispSlot_);
     }
