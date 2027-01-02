@@ -790,6 +790,7 @@ internal sealed class MetalRenderer : IRenderer
         _counterPool.Update();
 
         long frame = Interlocked.Increment(ref _frameCounter);
+        _compileScheduler.NoteFrame(frame);
         if ((frame & 31L) == 0)
         {
             long nowTick = Stopwatch.GetTimestamp();

@@ -118,6 +118,8 @@ internal sealed class UrgentDemandTicket
     internal int Hits = 1;
     internal int Started;
     internal int LaneState = LaneDemand;
+    internal long EnqueuedTicks;
+    internal long LastHitFrame;
 }
 
 internal sealed partial class MetalCompileScheduler : IDisposable
@@ -177,6 +179,35 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     private int _busyDemandWorkers;
     private int _activeSyncCompiles;
     private long _lastForegroundCompileTicks;
+    private long _currentFrame;
+
+    public void NoteFrame(long frame) => Volatile.Write(ref _currentFrame, frame);
+
+    internal void RecordUrgentHit(UrgentDemandTicket ticket, bool boundedWait)
+    {
+        if (ticket == null) return;
+        long frame = Volatile.Read(ref _currentFrame);
+        if (frame <= 0)
+        {
+            Interlocked.Add(ref ticket.Hits, boundedWait ? 8 : 1);
+            return;
+        }
+        long target = (frame << 1) | (boundedWait ? 1L : 0L);
+        while (true)
+        {
+            long prev = Volatile.Read(ref ticket.LastHitFrame);
+            if (prev >= target)
+            {
+                return;
+            }
+            if (Interlocked.CompareExchange(ref ticket.LastHitFrame, target, prev) == prev)
+            {
+                bool sameFrameUpgrade = boundedWait && prev == (frame << 1);
+                Interlocked.Add(ref ticket.Hits, sameFrameUpgrade ? 7 : (boundedWait ? 8 : 1));
+                return;
+            }
+        }
+    }
 
     private void WakeSyncCompileWaiters()
     {
@@ -352,6 +383,15 @@ internal sealed partial class MetalCompileScheduler : IDisposable
     {
         UrgentDemandTicket ticket = existingTicket ?? new UrgentDemandTicket();
         if (_disposed || work == null) return ticket;
+        if (Volatile.Read(ref ticket.EnqueuedTicks) == 0)
+        {
+            Volatile.Write(ref ticket.EnqueuedTicks, Stopwatch.GetTimestamp());
+        }
+        long curFrame = Volatile.Read(ref _currentFrame);
+        if (curFrame > 0)
+        {
+            Interlocked.CompareExchange(ref ticket.LastHitFrame, curFrame << 1, 0L);
+        }
         uint seq = 0;
         bool added = false;
         try
@@ -408,8 +448,10 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 ticket = null;
                 return false;
             }
+            long nowTicks = Stopwatch.GetTimestamp();
+            long freq = Stopwatch.Frequency;
             int bestIdx = -1;
-            int bestHits = int.MinValue;
+            int bestScore = int.MinValue;
             uint bestSeq = 0;
             for (int i = 0; i < count; i++)
             {
@@ -419,10 +461,18 @@ internal sealed partial class MetalCompileScheduler : IDisposable
                 {
                     continue;
                 }
-                if (bestIdx < 0 || curHits > bestHits || (curHits == bestHits && unchecked((int)(cur.Seq - bestSeq)) < 0))
+                int curScore = curHits;
+                if (curHits < ParallelHelpHitsThreshold)
+                {
+                    long enq = Volatile.Read(ref cur.Ticket.EnqueuedTicks);
+                    long ageMs = (enq > 0 && nowTicks > enq) ? ((nowTicks - enq) * 1000L) / freq : 0L;
+                    int ageBonus = (int)Math.Min(1000L, ageMs / 16L) + (ageMs >= 250L ? 16 : 0);
+                    curScore = Math.Min(ParallelHelpHitsThreshold - 1, curHits + ageBonus);
+                }
+                if (bestIdx < 0 || curScore > bestScore || (curScore == bestScore && unchecked((int)(cur.Seq - bestSeq)) < 0))
                 {
                     bestIdx = i;
-                    bestHits = curHits;
+                    bestScore = curScore;
                     bestSeq = cur.Seq;
                 }
             }
@@ -2734,6 +2784,7 @@ internal sealed class MetalProgram : IProgram
     private readonly bool[] _vertexVariantNeedsSizes = new bool[4];
     private readonly int[] _vertexVariantAttempted = new int[4];
     private readonly int[] _vertexVariantQueued = new int[4];
+    private readonly UrgentDemandTicket[] _vertexVariantTickets = new UrgentDemandTicket[4];
     private ulong _fragmentShaderHandle;
     private ulong _computeShaderHandle;
     private ulong _computePipelineHandle;
@@ -4377,7 +4428,7 @@ internal sealed class MetalProgram : IProgram
             }
             else
             {
-                Interlocked.Increment(ref ticket.Hits);
+                _scheduler.RecordUrgentHit(ticket, boundedWait: false);
             }
             return false;
         }
@@ -4450,7 +4501,7 @@ internal sealed class MetalProgram : IProgram
             }
             else
             {
-                Interlocked.Add(ref ticket.Hits, timeoutMs > 0 ? 16 : 1);
+                _scheduler.RecordUrgentHit(ticket, timeoutMs > 0);
             }
         }
         else if (Volatile.Read(ref _compileClaimed) == 0 &&
@@ -4460,7 +4511,7 @@ internal sealed class MetalProgram : IProgram
         }
         else
         {
-            Interlocked.Add(ref ticket.Hits, timeoutMs > 0 ? 16 : 1);
+            _scheduler.RecordUrgentHit(ticket, timeoutMs > 0);
         }
 
         if (timeoutMs <= 0)
@@ -4472,7 +4523,7 @@ internal sealed class MetalProgram : IProgram
             Volatile.Read(ref ticket.Started) == 0 &&
             _scheduler.AreDemandWorkersSaturated)
         {
-            Interlocked.Add(ref ticket.Hits, 16);
+            _scheduler.RecordUrgentHit(ticket, boundedWait: true);
             return IsNativeReady;
         }
 
@@ -4595,7 +4646,15 @@ internal sealed class MetalProgram : IProgram
         {
             if (Interlocked.CompareExchange(ref _vertexVariantQueued[idx], 1, 0) == 0)
             {
-                _scheduler.Enqueue(() => EnsureVertexVariant(enablePointSize, flipVertY, out _, out _, out _, out _, out _, out _, allowBlocking: true), demand: true, urgent: true);
+                UrgentDemandTicket varTicket = new();
+                Volatile.Write(ref _vertexVariantTickets[idx], varTicket);
+                _scheduler.EnqueueUrgent(
+                    () => EnsureVertexVariant(enablePointSize, flipVertY, out _, out _, out _, out _, out _, out _, allowBlocking: true),
+                    varTicket);
+            }
+            else
+            {
+                _scheduler.RecordUrgentHit(Volatile.Read(ref _vertexVariantTickets[idx]), asyncWaitMs > 0);
             }
             if (asyncWaitMs > 0)
             {
@@ -4839,7 +4898,7 @@ internal sealed class MetalProgram : IProgram
             Volatile.Read(ref pendingTicket.LaneState) == UrgentDemandTicket.LaneDemand &&
             (_shaderCache == null || _shaderCache.NativeHandle == 0 || (Volatile.Read(ref _archiveMissedPipelines)?.ContainsKey(key) ?? false)))
         {
-            Interlocked.Increment(ref pendingTicket.Hits);
+            _scheduler.RecordUrgentHit(pendingTicket, boundedWait: false);
             return true;
         }
         return false;
@@ -5122,7 +5181,7 @@ internal sealed class MetalProgram : IProgram
                     UrgentDemandTicket.LaneBackgroundQueued) == UrgentDemandTicket.LaneBackgroundQueued)
             {
                 ticket = existingTicket;
-                Interlocked.Add(ref ticket.Hits, timeoutMs > 0 ? 16 : 1);
+                _scheduler.RecordUrgentHit(ticket, timeoutMs > 0);
                 UrgentDemandTicket promotedTicket = existingTicket;
                 _scheduler.EnqueueUrgent(() =>
                 {
@@ -5147,7 +5206,7 @@ internal sealed class MetalProgram : IProgram
                 continue;
             }
             ticket = existingTicket;
-            Interlocked.Add(ref ticket.Hits, timeoutMs > 0 ? 16 : 1);
+            _scheduler.RecordUrgentHit(ticket, timeoutMs > 0);
             break;
         }
 
@@ -5162,7 +5221,7 @@ internal sealed class MetalProgram : IProgram
             Volatile.Read(ref ticket.Started) == 0 &&
             _scheduler.BusyDemandWorkers >= _scheduler.EffectiveDemandWorkerCount)
         {
-            Interlocked.Add(ref ticket.Hits, 16);
+            _scheduler.RecordUrgentHit(ticket, boundedWait: true);
             var fastMap = Volatile.Read(ref _graphicsPipelines);
             return fastMap != null && fastMap.TryGetValue(key, out ulong fastHit) ? fastHit : 0;
         }
