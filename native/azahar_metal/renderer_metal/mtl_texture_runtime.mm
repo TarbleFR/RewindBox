@@ -1320,12 +1320,9 @@ bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_leve
     const auto is_rgb_only = [](PixelFormat pf) noexcept {
         return pf == PixelFormat::RGB565 || pf == PixelFormat::RGB8;
     };
-    const bool src_is_rgb_or_rgba =
-        source.traits.native == MTLPixelFormatRGBA8Unorm ||
-        source.traits.native == MTLPixelFormatB5G6R5Unorm;
     const bool format_compat =
         (source.traits.native == dest.traits.native) ||
-        (src_is_rgb_or_rgba && is_rgb_only(dest.pixel_format));
+        (is_rgb_only(source.pixel_format) && is_rgb_only(dest.pixel_format));
     if (!source.HasPendingClear() || &source == &dest || src_level != 0 || src_layer != 0 ||
         source.sample_count != 1 || dest.sample_count != 1 || source.IsCustom() ||
         dest.IsCustom() || source.type != SurfaceType::Color || dest.type != SurfaceType::Color ||
@@ -1344,11 +1341,7 @@ bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_leve
     }
     const bool same_dims = (dest.GetScaledWidth() == source.GetScaledWidth() &&
                             dest.GetScaledHeight() == source.GetScaledHeight());
-    VideoCore::ClearValue cv = source.PendingClearValue();
-    if (is_rgb_only(dest.pixel_format)) {
-        cv.color[3] = 1.0f;
-    }
-    dest.SetPendingClear(cv, same_dims ? source.PendingClearWidth() : 0u,
+    dest.SetPendingClear(source.PendingClearValue(), same_dims ? source.PendingClearWidth() : 0u,
                          same_dims ? source.PendingClearHeight() : 0u);
     return true;
 }
@@ -2047,12 +2040,9 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
     const auto is_rgb_only = [](PixelFormat pf) noexcept {
         return pf == PixelFormat::RGB565 || pf == PixelFormat::RGB8;
     };
-    const bool src_is_rgb_or_rgba =
-        source.traits.native == MTLPixelFormatRGBA8Unorm ||
-        source.traits.native == MTLPixelFormatB5G6R5Unorm;
     const bool format_compat =
         (source.traits.native == dest.traits.native) ||
-        (src_is_rgb_or_rgba && is_rgb_only(dest.pixel_format));
+        (is_rgb_only(source.pixel_format) && is_rgb_only(dest.pixel_format));
     if (exact_color_copy && whole_dest && format_compat &&
         source.levels == 1) {
         source.NoteBlitAwaitingFirstWrite(dest.width, dest.height);
