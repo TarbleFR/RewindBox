@@ -9,7 +9,6 @@ final class MeloNXRuntimeAPI {
     private typealias MemoryOffer = @convention(c) (UnsafeMutableRawPointer?, UInt64) -> Int32
     private typealias MemorySnapshot = @convention(c) (UnsafeMutablePointer<UInt64>?, Int32) -> Int32
     private typealias PerformanceSnapshot = @convention(c) (Int64, UnsafeMutablePointer<Double>?, Int32) -> Int32
-    private typealias LiveGpuTiming = @convention(c) (UnsafeMutablePointer<Double>?, UnsafeMutablePointer<Double>?, UnsafeMutablePointer<UInt64>?) -> Int32
     private typealias PresentTarget = @convention(c) (Int64, Int32) -> Int32
     private typealias AudioPacing = @convention(c) (UnsafeMutablePointer<Int64>?, Int32) -> Int32
     private typealias Mode = @convention(c) (Int32) -> Int32
@@ -55,7 +54,6 @@ final class MeloNXRuntimeAPI {
     private let memorySnapshotFunction: MemorySnapshot
     private let performanceSnapshotFunction: PerformanceSnapshot?
     var providesPerformanceSnapshot: Bool { performanceSnapshotFunction != nil }
-    private let liveGpuTimingFunction: LiveGpuTiming?
     private let presentTargetFunction: PresentTarget?
     private let audioPacingFunction: AudioPacing?
     /// The engine's callback registry (Ryujinx.Common.Callbacks), through which
@@ -109,7 +107,6 @@ final class MeloNXRuntimeAPI {
         memorySnapshotFunction = try symbol("neostation_melonx_memory_snapshot", MemorySnapshot.self)
         // Optional: an older engine without it keeps the overlay RAM-only.
         performanceSnapshotFunction = dlsym(handle, "neostation_melonx_performance_snapshot").map { unsafeBitCast($0, to: PerformanceSnapshot.self) }
-        liveGpuTimingFunction = dlsym(handle, "neostation_melonx_live_gpu_timing").map { unsafeBitCast($0, to: LiveGpuTiming.self) }
         presentTargetFunction = dlsym(handle, "neostation_melonx_set_present_target_fps").map { unsafeBitCast($0, to: PresentTarget.self) }
         audioPacingFunction = dlsym(handle, "neostation_melonx_audio_pacing").map { unsafeBitCast($0, to: AudioPacing.self) }
         registerCallback = dlsym(handle, "RegisterCallback").map { unsafeBitCast($0, to: CallbackRegister.self) }
@@ -169,16 +166,6 @@ final class MeloNXRuntimeAPI {
         var values = [Double](repeating:0,count:3)
         guard performanceSnapshotFunction(generation,&values,3) == 0 else { return [:] }
         return ["gameFps":values[0],"gameFrameTimeMs":values[1],"fifoPercent":values[2]]
-    }
-
-    // Live measured Metal GPU frame & constant-work Present pass timing (nil on older pinned cores).
-    func liveGpuTiming() -> (gpuMs: Double, presentGpuMs: Double, configKey: UInt64)? {
-        guard let liveGpuTimingFunction else { return nil }
-        var gpuMs: Double = -1.0
-        var presentMs: Double = -1.0
-        var cfgKey: UInt64 = 0
-        guard liveGpuTimingFunction(&gpuMs, &presentMs, &cfgKey) != 0 else { return nil }
-        return (gpuMs, presentMs, cfgKey)
     }
 
     // The engine's cumulative audio pacing counters (EmbeddedAudioPacing order:
