@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
   "release": "desmume-95b4d798-metal4",
-  "run": 53233088332,
-  "job": 164850487322,
+  "run": 53269660377,
+  "job": 164967053455,
   "attempt": 1,
   "workflow": ".github/workflows/desmume-metal-core.yml",
-  "artifact": 18438254734,
-  "name": "DesmumeMetalCore-e104ea5cfb89dc4b13f142d5efae86f957d9368c",
-  "bytes": 1851847,
-  "sha256": "3f77d18a80ddbb7d6379cedaf485b95e46361937b5ad0cb6d904725739d85278",
-  "expiresAt": "2027-01-16T02:05:42Z",
+  "artifact": 18453159471,
+  "name": "DesmumeMetalCore-32b9a75266792553ce9c11aedbdacd4d0ef487d7",
+  "bytes": 1852938,
+  "sha256": "23d2626c55287ea9fe4e1c09f2598ff9dea9235bdab61b468437b24f2c391d2a",
+  "expiresAt": "2027-01-16T08:07:03Z",
   "image": "Frameworks/DesmumeMetalCore.framework/DesmumeMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "45ca5adce41d77ec95a37bf4645f732718fe72f7bbc6003f750ddb52974c1bf8",
-      "bytes": 5265664
+      "sha256": "9906d677371cd4801de24c3b015d358a049636536f10b72c6636633757e1e706",
+      "bytes": 5265928
     }
   },
   "metallib": {
     "sha256": "1e2c550991d792b9c61ec88b67386e86d7fd093402e60675efff903016ad9917",
     "bytes": 749359
   },
-  "packagedFingerprint": "efd93351df107c1ba23ef8245d80f06f7efa914d8d1358138338ae2e81a3ab2f",
+  "packagedFingerprint": "0f171ee7b8c887368b732e64c42c5b1c4a7f386713e53a2b9e490d9139fe7554",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
-    "run": 53213294949,
-    "artifact": 18430953263,
-    "packagedFingerprint": "75fea6efa787bf06eb0c1718ffdf67d0567714b9f4fbcb7c1da86a2f2741e5e0",
-    "reason": "Eliminate residual Zelda DS tree foot halos (Toon/tinted blobs, wider tree disc bounds & sloped mound orientation), cast 3D shadows on liftable boulders/stones/barrels via area-weighted upright Pass 2b & tightened emissive quad filter, and deepen/extend tree & rock cast shadows (~31.5 deg, 0.84 / 0.28,0.33,0.45)"
+    "run": 53233088332,
+    "artifact": 18438254734,
+    "packagedFingerprint": "efd93351df107c1ba23ef8245d80f06f7efa914d8d1358138338ae2e81a3ab2f",
+    "reason": "Fix HG/SS w3d synchronous GPU stall (CanRenderStayInFlight GPU-Direct), skip empty actor MXAO passes & depth store, and add Pokemon DS dynamic 2048px shadow profile calibrated for tilted billboards & top-down outdoor scenes"
   }
 }
