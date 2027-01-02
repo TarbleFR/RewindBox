@@ -5421,7 +5421,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
             const bool surf_clean =
                 !c_surf_chk.HasPendingClear() && !c_surf_chk.HasDeferredBlit() &&
-                !c_surf_chk.HasPartialFallback() && !c_surf_chk.IsPinned();
+                !c_surf_chk.HasPartialFallback();
             const u32 c_fmt = static_cast<u32>(c_surf_chk.traits.native);
             const u32 d_fmt = d_surf_chk ? static_cast<u32>(d_surf_chk->traits.native)
                                          : static_cast<u32>(MTLPixelFormatInvalid);
@@ -5479,11 +5479,16 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 static_cast<u64>(key_s_fmt) ^ (static_cast<u64>(samples) << 48);
 
             const FbfKnownChain* armed = nullptr;
+            std::size_t armed_idx = kMaxKnownFbfChains;
             if (surf_clean) {
                 for (std::size_t i = 0u; i < fbf_known_count; ++i) {
-                    const auto& kc = fbf_known_chains[i];
+                    auto& kc = fbf_known_chains[i];
                     if (kc.head_sig == head_sig && kc.expected_count >= 2u &&
                         kc.link_hashes[0] == link_hash) {
+                        if (kc.reobserve_once) {
+                            kc.reobserve_once = false;
+                            break;
+                        }
                         bool all_ready = true;
                         for (u32 pi = 0u; pi < kc.expected_count; ++pi) {
                             if (!pipeline_cache.IsFusedFbfPostReady(kc.prefix_keys[pi])) {
@@ -5493,6 +5498,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                         }
                         if (all_ready) {
                             armed = &kc;
+                            armed_idx = i;
                         }
                         break;
                     }
@@ -5510,6 +5516,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 fbf_pending.using_depth_fb = using_depth_fb;
                 fbf_pending.scissor = scissor;
                 fbf_pending.expected_count = armed->expected_count;
+                fbf_pending.known_index = armed_idx;
                 fbf_pending.expected_hashes = armed->link_hashes;
                 fbf_pending.prefix_keys = armed->prefix_keys;
                 fbf_pending.uniforms = {};
@@ -6575,8 +6582,15 @@ void RasterizerMetal::FinalizeObservedFbfChain() {
     std::size_t slot = fbf_known_count;
     for (std::size_t i = 0u; i < fbf_known_count; ++i) {
         if (fbf_known_chains[i].head_sig == head_sig) {
-            // Keep the longest observed chain for this head (never shrink if already registered).
-            if (fbf_known_chains[i].expected_count >= fbf_obs.count) {
+            bool same_chain = (fbf_known_chains[i].expected_count == fbf_obs.count);
+            for (u32 k = 0u; same_chain && k < fbf_obs.count; ++k) {
+                if (fbf_known_chains[i].link_hashes[k] != fbf_obs.hashes[k]) {
+                    same_chain = false;
+                }
+            }
+            if (same_chain) {
+                fbf_known_chains[i].mismatch_streak = 0u;
+                fbf_known_chains[i].reobserve_once = false;
                 fbf_obs.Reset();
                 return;
             }
@@ -6635,6 +6649,18 @@ void RasterizerMetal::FlushFbfPostChain() {
     }
     const FbfPendingChain pending = fbf_pending;
     fbf_pending.Reset();
+
+    if (pending.known_index < fbf_known_count) {
+        auto& kc = fbf_known_chains[pending.known_index];
+        if (pending.count < pending.expected_count) {
+            if (++kc.mismatch_streak >= 2u) {
+                kc.reobserve_once = true;
+                kc.mismatch_streak = 0u;
+            }
+        } else {
+            kc.mismatch_streak = 0u;
+        }
+    }
 
     const u64 pso_key = pending.prefix_keys[pending.count - 1u];
     if (pso_key == 0u) {

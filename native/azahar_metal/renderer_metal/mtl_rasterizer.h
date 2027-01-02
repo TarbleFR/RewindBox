@@ -219,6 +219,7 @@ private:
     static constexpr std::size_t VSAlphaCacheSize = 64;
     std::array<VSAlphaCacheEntry, VSAlphaCacheSize> vs_alpha_cache{};
 
+    static constexpr std::size_t kMaxKnownFbfChains = 128;
     struct FbfObservedChain {
         VideoCore::SurfaceId color_id{};
         VideoCore::SurfaceId depth_id{};
@@ -243,6 +244,8 @@ private:
     struct FbfKnownChain {
         u64 head_sig{0};
         u32 expected_count{0};
+        u8 mismatch_streak{0};
+        bool reobserve_once{false};
         std::array<u64, kMaxFusedFbfLinks> link_hashes{};
         std::array<u64, kMaxFusedFbfLinks> prefix_keys{};
     };
@@ -257,13 +260,16 @@ private:
         Common::Rectangle<u32> scissor{};
         u32 expected_count{0};
         u32 count{0};
+        std::size_t known_index{kMaxKnownFbfChains};
         std::array<u64, kMaxFusedFbfLinks> expected_hashes{};
         std::array<u64, kMaxFusedFbfLinks> prefix_keys{};
         MetalFusedFbfPostUniforms uniforms{};
 
-        void Reset() noexcept { count = 0; }
+        void Reset() noexcept {
+            count = 0;
+            known_index = kMaxKnownFbfChains;
+        }
     };
-    static constexpr std::size_t kMaxKnownFbfChains = 32;
     FbfObservedChain fbf_obs{};
     FbfPendingChain fbf_pending{};
     std::array<FbfKnownChain, kMaxKnownFbfChains> fbf_known_chains{};
