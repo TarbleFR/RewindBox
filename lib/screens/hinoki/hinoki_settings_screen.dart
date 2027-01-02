@@ -103,6 +103,23 @@ class _HinokiSettingsScreenState extends State<HinokiSettingsScreen> {
                   ),
                 ),
                 ListTile(
+                  title: Text(t('cpuBackend')),
+                  trailing: DropdownButton<String>(
+                    value: const <String>{'auto', 'jit', 'interpreter'}
+                            .contains(_values['cpu-backend'])
+                        ? _values['cpu-backend']
+                        : 'auto',
+                    items: [
+                      DropdownMenuItem(value: 'auto', child: Text(t('cpuBackendAuto'))),
+                      DropdownMenuItem(value: 'jit', child: Text(t('cpuBackendJit'))),
+                      DropdownMenuItem(value: 'interpreter', child: Text(t('cpuBackendInterpreter'))),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) _set('cpu-backend', v);
+                    },
+                  ),
+                ),
+                ListTile(
                   title: Text(t('resolution')),
                   trailing: DropdownButton<String>(
                     value: const <String>{'0.5', '0.75', '1.0', '1.5', '2.0'}

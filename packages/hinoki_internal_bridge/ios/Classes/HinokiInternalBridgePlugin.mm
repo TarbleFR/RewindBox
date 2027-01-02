@@ -141,7 +141,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     keys = [NSSet setWithArray:@[
-      @"backend-renderer", @"resolution-multiplier", @"anisotropic-filtering",
+      @"backend-renderer", @"cpu-backend", @"resolution-multiplier", @"anisotropic-filtering",
       @"audio-volume", @"screen-filter", @"v-sync", @"cpu-opt", @"ngs-enable",
       @"high-accuracy", @"texture-cache", @"stretch-display", @"pstv-mode",
       @"async-pipeline-compilation", @"fps-hack", @"sys-lang"
@@ -247,6 +247,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
 @property(nonatomic, assign) uint32_t padMask;
 @property(nonatomic, assign) BOOL rearTouch;
 @property(nonatomic, assign) BOOL showTouchControls;
+@property(nonatomic, assign) BOOL usingInterpreter;
 @property(nonatomic, assign) BOOL menuOpen;
 @property(nonatomic, strong, nullable) UINavigationController* menuNav;
 @property(nonatomic, strong, nullable) RBMenuGamepadTrigger* menuTrigger;
@@ -409,11 +410,12 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
     if (s.prevNs > 0 && stats.sample_ns > s.prevNs && stats.guest_frames >= s.prevFrames) {
       double dt = (double)(stats.sample_ns - s.prevNs) / 1e9;
       double fps = (double)(stats.guest_frames - s.prevFrames) / dt;
+      NSString* cpuTag = s.usingInterpreter ? @"  •  Interp" : @"";
       if ([s.overlayLevel isEqualToString:@"detailed"]) {
         uint64_t availMB = os_proc_available_memory() / (1024 * 1024);
-        s.overlayLabel.text = [NSString stringWithFormat:@"%.1f FPS  •  %llu MB free", fps, (unsigned long long)availMB];
+        s.overlayLabel.text = [NSString stringWithFormat:@"%.1f FPS%@  •  %llu MB free", fps, cpuTag, (unsigned long long)availMB];
       } else {
-        s.overlayLabel.text = [NSString stringWithFormat:@"%.1f FPS", fps];
+        s.overlayLabel.text = [NSString stringWithFormat:@"%.1f FPS%@", fps, cpuTag];
       }
       s.overlayLabel.hidden = NO;
     }
@@ -483,6 +485,7 @@ static NSSet<NSString*>* HinokiManagedKeys(void) {
   const double availMB = (double)os_proc_available_memory() / (1024.0 * 1024.0);
   payload[@"title_id"] = self.titleId.length ? self.titleId : @"psvita";
   payload[@"backend"] = backend;
+  payload[@"cpu_backend"] = self.usingInterpreter ? @"interpreter" : @"jit";
   payload[@"phys_footprint_mb"] = @(round(footprintMB * 10.0) / 10.0);
   payload[@"available_mem_mb"] = @(round(availMB * 10.0) / 10.0);
   payload[@"thermal_state"] = @(NSProcessInfo.processInfo.thermalState);
@@ -1106,6 +1109,12 @@ static void HinokiEventCallback(void* /*context*/, uint64_t transaction,
           }
           HinokiJournal(self.journalPath, @"booted");
           HinokiDiagLog(@"booted");
+          NSString* cpuSetting = [vc.settings[@"cpu-backend"] isKindOfClass:NSString.class]
+              ? [vc.settings[@"cpu-backend"] lowercaseString]
+              : @"auto";
+          uint32_t jitBits = (self.api && self.api->jit_state) ? self.api->jit_state() : 0;
+          vc.usingInterpreter = [cpuSetting isEqualToString:@"interpreter"] ||
+              (![cpuSetting isEqualToString:@"jit"] && ((jitBits & NEO_HINOKI_JIT_NEEDS_TOOL) != 0));
           [vc startLiveTelemetryIfNeeded];
           result(@{@"ok" : @YES});
         });

@@ -23,7 +23,9 @@ class HinokiJitOutcome {
 abstract final class HinokiJitService {
   static final _log = LoggerService.instance;
 
-  static Future<HinokiJitOutcome> ensure() async {
+  static Future<HinokiJitOutcome> ensure({
+    bool allowInteractivePairingPrompt = true,
+  }) async {
     final state = await HinokiInternalBridge.jitState();
     if (state == null) {
       return const HinokiJitOutcome.failure('jitUnavailable');
@@ -53,7 +55,9 @@ abstract final class HinokiJitService {
         : (!state.toolAttached && !state.csDebugged);
 
     if (needAttach) {
-      final File? pairing = await _ensurePairingFile();
+      final File? pairing = await _ensurePairingFile(
+        allowInteractivePrompt: allowInteractivePairingPrompt,
+      );
       if (pairing == null) {
         return const HinokiJitOutcome.failure('pairingRequired');
       }
@@ -104,9 +108,14 @@ abstract final class HinokiJitService {
     return const HinokiJitOutcome.ok();
   }
 
-  static Future<File?> _ensurePairingFile() async {
+  static Future<File?> _ensurePairingFile({
+    required bool allowInteractivePrompt,
+  }) async {
     if (await PairingFileService.hasStoredPairingFile()) {
       return PairingFileService.storedFile();
+    }
+    if (!allowInteractivePrompt) {
+      return null;
     }
     final context = rootNavigatorKey.currentContext;
     if (context != null && context.mounted) {

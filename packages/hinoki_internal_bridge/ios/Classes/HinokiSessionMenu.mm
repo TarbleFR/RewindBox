@@ -186,6 +186,7 @@ typedef NS_ENUM(NSInteger, RBHinokiDisplayRow) {
 
 typedef NS_ENUM(NSInteger, RBHinokiGameRow) {
   RBHinokiGameRowRenderer = 0,
+  RBHinokiGameRowCpuBackend,
   RBHinokiGameRowResolution,
   RBHinokiGameRowScreenFilter,
   RBHinokiGameRowAnisotropic,
@@ -320,6 +321,17 @@ static const NSInteger kRBHinokiShowTouchSwitchTag = 1001;
         [self t:@"rendererVulkanMoltenVk" fallback:@"Vulkan (MoltenVK)"],
       ];
       *fallback = @"Metal";
+      break;
+    case RBHinokiGameRowCpuBackend:
+      *key = @"cpu-backend";
+      *title = [self t:@"cpuBackend" fallback:@"CPU mode"];
+      *values = @[ @"auto", @"jit", @"interpreter" ];
+      *titles = @[
+        [self t:@"cpuBackendAuto" fallback:@"Auto (JIT / Interpreter fallback)"],
+        [self t:@"cpuBackendJit" fallback:@"JIT (LocalDevVPN)"],
+        [self t:@"cpuBackendInterpreter" fallback:@"Interpreter (No VPN)"],
+      ];
+      *fallback = @"auto";
       break;
     case RBHinokiGameRowResolution:
       *key = @"resolution-multiplier";

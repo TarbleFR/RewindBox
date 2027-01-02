@@ -8,6 +8,7 @@
 
 #include "HinokiCoreABI.h"
 #include "HinokiCoreApple.h"
+#include "HinokiIrInterpreter.h"
 #include "NeoHinokiFrameHost.h"
 
 #include "archive.h"
@@ -22,6 +23,7 @@
 #include <config/functions.h>
 #include <config/settings.h>
 #include <config/state.h>
+#include <cpu/functions.h>
 #include <ctrl/functions.h>
 #include <ctrl/state.h>
 #include <dialog/state.h>
@@ -116,6 +118,7 @@ std::string g_active_title_id;
 
 std::thread g_session_thread;
 std::vector<std::pair<std::string, std::string>> g_session_settings;
+std::string g_cpu_backend = "auto";
 
 void flush_vita_log();
 
@@ -1205,6 +1208,15 @@ void flush_vita_log() {
 }
 
 void apply_session_settings(EmuEnvState &emuenv) {
+    g_cpu_backend = "auto";
+    for (const auto &[key, value] : g_session_settings) {
+        if (key == "cpu-backend") {
+            const std::string lower = to_lower(value);
+            if (lower == "interpreter" || lower == "jit" || lower == "auto")
+                g_cpu_backend = lower;
+        }
+    }
+
     auto apply_fields = [&](auto &target) {
         // Safe defaults for iOS / Apple Silicon: native Metal backend.
         target.backend_renderer = "Metal";
@@ -1450,10 +1462,11 @@ int api_prepare(const NeoHinokiConfiguration *config, uint32_t /*timeout_ms*/,
 
         g_session = std::make_unique<app::AppSessionController>(*emuenv);
         g_emuenv = std::move(emuenv);
+        set_cpu_interpreter_factory(&neo_hinoki::create_ir_interpreter_cpu);
         apply_session_settings(*g_emuenv);
         g_initialized = true;
-        LOG_INFO("HinokiCore prepared. vita_fs_path='{}' log_path='{}' backend='{}'",
-                 g_emuenv->vita_fs_path.string(), log_path.string(), g_emuenv->cfg.backend_renderer);
+        LOG_INFO("HinokiCore prepared. vita_fs_path='{}' log_path='{}' backend='{}' cpu_backend='{}'",
+                 g_emuenv->vita_fs_path.string(), log_path.string(), g_emuenv->cfg.backend_renderer, g_cpu_backend);
         flush_vita_log();
         return 1;
     } catch (const std::exception &ex) {
@@ -1575,7 +1588,8 @@ void run_session_loop(std::string title_id) {
             launch_failed = true;
             break;
         }
-        LOG_INFO("begin_launch ok for '{}'", request.app_path);
+        LOG_INFO("begin_launch ok for '{}' (cpu_mode={})",
+                 request.app_path, is_cpu_interpreter_mode() ? "ir-interpreter" : "dynarmic-jit");
         emuenv->cfg.current_config.sys_lang = emuenv->cfg.sys_lang;
         lang::set_locale(emuenv->cfg.current_config.sys_lang);
         flush_vita_log();
@@ -1728,9 +1742,32 @@ int api_boot_title(const char *title_id, uint32_t /*timeout_ms*/,
         copy_str(error, capacity, "A PS Vita session is already running");
         return 0;
     }
-    if (!ios::jit_available()) {
-        copy_str(error, capacity, ios::jit_status_text());
-        return 0;
+    std::string cpu_backend;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        cpu_backend = g_cpu_backend;
+    }
+    if (cpu_backend == "interpreter") {
+        set_cpu_interpreter_mode(true);
+        LOG_INFO("PS Vita CPU backend: IR interpreter (explicit; LocalDevVPN/JIT not required)");
+        flush_vita_log();
+    } else if (cpu_backend == "jit") {
+        set_cpu_interpreter_mode(false);
+        if (!ios::jit_available()) {
+            copy_str(error, capacity, ios::jit_status_text());
+            return 0;
+        }
+        LOG_INFO("PS Vita CPU backend: Dynarmic JIT (explicit)");
+        flush_vita_log();
+    } else {
+        if (ios::jit_available()) {
+            set_cpu_interpreter_mode(false);
+            LOG_INFO("PS Vita CPU backend: Dynarmic JIT (auto)");
+        } else {
+            set_cpu_interpreter_mode(true);
+            LOG_WARN("PS Vita JIT unavailable ({}); falling back to IR interpreter", ios::jit_status_text());
+        }
+        flush_vita_log();
     }
     std::string sdl_err;
     if (!ensure_sdl_headless(&sdl_err)) {

@@ -14,6 +14,8 @@ add_library(HinokiCore SHARED
   "${NEO_HINOKI_ADAPTER_DIR}/core/HinokiCore.cpp"
   "${NEO_HINOKI_ADAPTER_DIR}/core/HinokiCoreApple.mm"
   "${NEO_HINOKI_ADAPTER_DIR}/core/HinokiCoreApple.h"
+  "${NEO_HINOKI_ADAPTER_DIR}/core/HinokiIrInterpreter.cpp"
+  "${NEO_HINOKI_ADAPTER_DIR}/core/HinokiIrInterpreter.h"
   "${NEO_HINOKI_ADAPTER_DIR}/core/NeoHinokiFrameHost.mm"
   "${NEO_HINOKI_ADAPTER_DIR}/core/NeoHinokiFrameHost.h"
   ios/controls/virtual_pad.cpp
@@ -48,10 +50,13 @@ target_include_directories(HinokiCore PRIVATE
 )
 
 target_link_libraries(HinokiCore PRIVATE
-  app audio compat config ctrl dialog display emuenv features gdbstub gxm
+  app audio compat config cpu ctrl dialog display emuenv features gdbstub gxm
   ime io kernel lang mem miniz module modules motion net ngs nids np overlay
   packages patch psvpfsparser regmgr renderer rtc savestate shader threads
   touch util vkutil
+  dynarmic
+  merry::mcl
+  Boost::boost
   SDL3::SDL3
   pugixml::pugixml
   moltenvk_static

@@ -13,6 +13,7 @@ class HinokiSettingsService {
 
   static const Map<String, String> engineDefaults = <String, String>{
     'backend-renderer': 'Metal',
+    'cpu-backend': 'auto',
     'resolution-multiplier': '1.0',
     'anisotropic-filtering': '1',
     'audio-volume': '100',

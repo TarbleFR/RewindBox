@@ -808,13 +808,33 @@ abstract final class HinokiInternalService {
 
     EmulatorMemoryCleanup.releaseFrontendCaches(stage: 'hinoki-launch');
 
-    final jit = await HinokiJitService.ensure();
-    if (!jit.success) {
-      return HinokiLaunchOutcome.failure(jit.error ?? 'jitUnavailable', jit.detail);
-    }
-
     final gameKey = 'title:$titleId';
     final resolved = await settings.resolveForGame(gameKey);
+    final cpuBackend = (resolved['cpu-backend'] ?? 'auto').toLowerCase();
+    if (cpuBackend == 'interpreter') {
+      _log.i('Hinoki launch: CPU backend=interpreter (skipping LocalDevVPN/JIT)');
+    } else if (cpuBackend == 'jit') {
+      final jit = await HinokiJitService.ensure(
+        allowInteractivePairingPrompt: true,
+      );
+      if (!jit.success) {
+        return HinokiLaunchOutcome.failure(
+          jit.error ?? 'jitUnavailable',
+          jit.detail,
+        );
+      }
+    } else {
+      final jit = await HinokiJitService.ensure(
+        allowInteractivePairingPrompt: false,
+      );
+      if (!jit.success) {
+        _log.w(
+          'Hinoki JIT unavailable (${jit.error}: ${jit.detail}); '
+          'falling back to CPU interpreter without LocalDevVPN',
+        );
+      }
+    }
+
     final rawDeviceLocales = PlatformDispatcher.instance.locales;
     final effectiveDeviceLocales = rawDeviceLocales.isNotEmpty
         ? rawDeviceLocales
@@ -855,6 +875,10 @@ abstract final class HinokiInternalService {
       'renderer': HinokiLocale.forLocale(uiLocale, 'renderer'),
       'rendererMetalNative': HinokiLocale.forLocale(uiLocale, 'rendererMetalNative'),
       'rendererVulkanMoltenVk': HinokiLocale.forLocale(uiLocale, 'rendererVulkanMoltenVk'),
+      'cpuBackend': HinokiLocale.forLocale(uiLocale, 'cpuBackend'),
+      'cpuBackendAuto': HinokiLocale.forLocale(uiLocale, 'cpuBackendAuto'),
+      'cpuBackendJit': HinokiLocale.forLocale(uiLocale, 'cpuBackendJit'),
+      'cpuBackendInterpreter': HinokiLocale.forLocale(uiLocale, 'cpuBackendInterpreter'),
       'resolution': HinokiLocale.forLocale(uiLocale, 'resolution'),
       'screenFilter': HinokiLocale.forLocale(uiLocale, 'screenFilter'),
       'anisotropic': HinokiLocale.forLocale(uiLocale, 'anisotropic'),

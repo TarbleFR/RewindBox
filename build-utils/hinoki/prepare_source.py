@@ -698,6 +698,89 @@ def patch_wild_jump_null_report(source: Path) -> None:
         print('[hinoki] patched vita3k/interface.cpp (unresolved variable imports boot summary)')
 
 
+def patch_cpu_interpreter_hook(source: Path) -> None:
+    """Allow RewindBox's embedded core to supply a pure-C++ Dynarmic A32 IR
+    interpreter CPUInterface factory when JIT/LocalDevVPN is unavailable or
+    when the user selects interpreter mode. DynarmicCPU stays untouched in JIT mode."""
+    fn_path = source / 'vita3k' / 'cpu' / 'include' / 'cpu' / 'functions.h'
+    fn_text = fn_path.read_text(encoding='utf-8')
+    if 'NEO_HINOKI_CPU_INTERPRETER' not in fn_text:
+        old_decl = 'void flush_cpu_pool();'
+        new_decl = (
+            'void flush_cpu_pool();\n'
+            '// NEO_HINOKI_CPU_INTERPRETER: optional pure-C++ IR interpreter fallback (no JIT/LocalDevVPN).\n'
+            'using CpuInterpreterFactory = std::unique_ptr<CPUInterface> (*)(CPUState *, std::size_t, bool);\n'
+            'void set_cpu_interpreter_factory(CpuInterpreterFactory factory);\n'
+            'void set_cpu_interpreter_mode(bool enabled);\n'
+            'bool is_cpu_interpreter_mode();'
+        )
+        if fn_text.count(old_decl) != 1:
+            raise SystemExit('cpu/functions.h: flush_cpu_pool anchor not found uniquely')
+        fn_text = fn_text.replace(old_decl, new_decl, 1)
+        fn_path.write_text(fn_text, encoding='utf-8')
+        print('[hinoki] patched vita3k/cpu/include/cpu/functions.h (CPU interpreter hook)')
+
+    cpu_path = source / 'vita3k' / 'cpu' / 'src' / 'cpu.cpp'
+    cpu_text = cpu_path.read_text(encoding='utf-8')
+    if 'NEO_HINOKI_CPU_INTERPRETER' not in cpu_text:
+        old_state = 'constexpr std::size_t MAX_POOLED_CPUS = 8;\n} // namespace'
+        new_state = (
+            'constexpr std::size_t MAX_POOLED_CPUS = 8;\n'
+            '// NEO_HINOKI_CPU_INTERPRETER: runtime backend toggle (JIT vs IR interpreter).\n'
+            'std::atomic<CpuInterpreterFactory> g_cpu_interpreter_factory{ nullptr };\n'
+            'std::atomic<bool> g_cpu_interpreter_mode{ false };\n'
+            '} // namespace\n'
+            '\n'
+            'void set_cpu_interpreter_factory(CpuInterpreterFactory factory) {\n'
+            '    g_cpu_interpreter_factory.store(factory, std::memory_order_release);\n'
+            '}\n'
+            '\n'
+            'void set_cpu_interpreter_mode(bool enabled) {\n'
+            '    const bool prev = g_cpu_interpreter_mode.exchange(enabled, std::memory_order_acq_rel);\n'
+            '    if (prev != enabled)\n'
+            '        flush_cpu_pool();\n'
+            '}\n'
+            '\n'
+            'bool is_cpu_interpreter_mode() {\n'
+            '    return g_cpu_interpreter_mode.load(std::memory_order_acquire);\n'
+            '}'
+        )
+        if cpu_text.count(old_state) != 1:
+            raise SystemExit('cpu.cpp: MAX_POOLED_CPUS anchor not found uniquely')
+        cpu_text = cpu_text.replace(old_state, new_state, 1)
+
+        old_init = (
+            '    try {\n'
+            '        state->cpu = std::make_unique<DynarmicCPU>(state.get(), processor_id, cpu_opt);\n'
+            '    } catch (const std::exception &) {\n'
+            '        // No code cache left (iOS): the JITs kept for reuse hold some, give them back and try again\n'
+            '        flush_cpu_pool();\n'
+            '        state->cpu = std::make_unique<DynarmicCPU>(state.get(), processor_id, cpu_opt);\n'
+            '    }'
+        )
+        new_init = (
+            '    if (is_cpu_interpreter_mode()) {\n'
+            '        if (const CpuInterpreterFactory factory = g_cpu_interpreter_factory.load(std::memory_order_acquire)) {\n'
+            '            state->cpu = factory(state.get(), processor_id, cpu_opt);\n'
+            '        }\n'
+            '    }\n'
+            '    if (!state->cpu) {\n'
+            '        try {\n'
+            '            state->cpu = std::make_unique<DynarmicCPU>(state.get(), processor_id, cpu_opt);\n'
+            '        } catch (const std::exception &) {\n'
+            '            // No code cache left (iOS): the JITs kept for reuse hold some, give them back and try again\n'
+            '            flush_cpu_pool();\n'
+            '            state->cpu = std::make_unique<DynarmicCPU>(state.get(), processor_id, cpu_opt);\n'
+            '        }\n'
+            '    }'
+        )
+        if cpu_text.count(old_init) != 1:
+            raise SystemExit('cpu.cpp: DynarmicCPU init_cpu anchor not found uniquely')
+        cpu_text = cpu_text.replace(old_init, new_init, 1)
+        cpu_path.write_text(cpu_text, encoding='utf-8')
+        print('[hinoki] patched vita3k/cpu/src/cpu.cpp (CPU interpreter hook)')
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         raise SystemExit('Usage: prepare_source.py <hinoki-checkout>')
@@ -716,6 +799,7 @@ def main() -> int:
     patch_module_parent_vs0_fallback(source)
     patch_pup_typecount(source)
     patch_wild_jump_null_report(source)
+    patch_cpu_interpreter_hook(source)
     print(f'[hinoki] prepared {expected}')
     return 0
 
