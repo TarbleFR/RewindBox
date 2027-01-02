@@ -5289,11 +5289,11 @@ def patch_metal_modernization(root: Path) -> None:
           '      if (use_fp16)\n'
           '      {\n'
           '        out.Write("  u16vec4 q5a3 = u16vec4(round(texcol * float16_t(255.0)));\\n"\n'
-          '                  "  u16vec3 q5_u8 = ((q5a3.rgb >> u16vec3(uint16_t(3))) * uint16_t(527) + uint16_t(23)) >> u16vec3(uint16_t(6));\\n");\n'
+          '                  "  u16vec3 q5_u8 = ((q5a3.rgb >> u16vec3(uint16_t(3))) * u16vec3(uint16_t(527)) + u16vec3(uint16_t(23))) >> u16vec3(uint16_t(6));\\n");\n'
           '        if (uid_data->efb_has_alpha)\n'
           '          out.Write("  uint16_t a3 = q5a3.a >> uint16_t(5);\\n"\n'
           '                    "  uint16_t a3_u8 = (a3 << uint16_t(5)) | (a3 << uint16_t(2)) | (a3 >> uint16_t(1));\\n"\n'
-          '                    "  ocol0 = float4(f16vec4(q5_u8, a3_u8) * float16_t(1.0 / 255.0));\\n");\n'
+          '                    "  ocol0 = float4(f16vec4(u16vec4(q5_u8, a3_u8)) * float16_t(1.0 / 255.0));\\n");\n'
           '        else\n'
           '          out.Write("  ocol0 = float4(float3(f16vec3(q5_u8) * float16_t(1.0 / 255.0)), 1.0);\\n");\n'
           '      }\n'
@@ -5400,7 +5400,7 @@ def patch_metal_modernization(root: Path) -> None:
           '      break;\n'
           '    case EFBCopyFormat::RA8:\n'
           '      if (use_fp16)\n'
-          '        out.Write("  f16vec2 ra = f16vec2(y_u8, {}) * float16_t(1.0 / 255.0);\\n"\n'
+          '        out.Write("  f16vec2 ra = f16vec2(uvec2(y_u8, {})) * float16_t(1.0 / 255.0);\\n"\n'
           '                  "  ocol0 = float4(ra.rrrg);\\n", alpha_expr);\n'
           '      else\n'
           '        out.Write("  float2 ra = float2(y_u8, {}) * (1.0 / 255.0);\\n"\n'
@@ -5670,7 +5670,7 @@ def patch_metal_modernization(root: Path) -> None:
           '                 "  dst6.g = ((src8.r & uint16_t(0x3)) << uint16_t(4)) | (src8.g >> uint16_t(4));\\n"\n'
           '                 "  dst6.b = ((src8.g & uint16_t(0xF)) << uint16_t(2)) | (src8.b >> uint16_t(6));\\n"\n'
           '                 "  dst6.a = src8.b & uint16_t(0x3F);\\n"\n'
-          '                 "  u16vec4 dst8 = (dst6 * uint16_t(259) + uint16_t(33)) >> u16vec4(uint16_t(6));\\n"\n'
+          '                 "  u16vec4 dst8 = (dst6 * u16vec4(uint16_t(259)) + u16vec4(uint16_t(33))) >> u16vec4(uint16_t(6));\\n"\n'
           '                 "  ocol0 = float4(f16vec4(dst8) * float16_t(1.0 / 255.0));\\n");\n'
           '    else\n'
           '      code.Write("  int4 src8 = int4(round(val * 255.f));\\n"\n'
@@ -13854,6 +13854,14 @@ def patch_metal_modernization(root: Path) -> None:
           '  SetupSurface();\n  g_state_tracker->FlushEncoders();\n}',
           'construct MetalFX helpers in MTLGfx')
     patch(gfx_mtl_mm,
+          '    [desc setStorageMode:MTLStorageModePrivate];\n'
+          '    MTLTextureUsage usage = MTLTextureUsageShaderRead;',
+          '    [desc setStorageMode:MTLStorageModePrivate];\n'
+          '    if (Metal::IsMetal4Active())\n'
+          '      [desc setHazardTrackingMode:MTLHazardTrackingModeUntracked];\n'
+          '    MTLTextureUsage usage = MTLTextureUsageShaderRead;',
+          'set MTLHazardTrackingModeUntracked on Metal 4 private textures in MTLGfx::CreateTexture')
+    patch(gfx_mtl_mm,
           '    return std::make_unique<Texture>(MRCTransfer(texture), config);\n'
           '  }\n'
           '}',
@@ -16746,10 +16754,10 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '      std::memcpy(ver, Common::GetScmRevGitStr().c_str(),\n'
         '                  std::min(Common::GetScmRevGitStr().size(), sizeof(ver)));',
         '      // Bump shader disk cache epoch so existing iOS caches regenerate with Metal 16-bit TEV,\n'
-        '      // direct float UV, native half4 color(0)/fbfetch/varyings, immutable UBOs, TMU reuse, and v12 MSL.\n'
-        '      const std::string ver_str = Common::GetScmRevGitStr().substr(0, 32) + "-m4shv11";\n'
+        '      // direct float UV, dual-source half4 color/fbfetch, uniform non-proj UV guard, and v13 MSL.\n'
+        '      const std::string ver_str = Common::GetScmRevGitStr().substr(0, 32) + "-m4shv12";\n'
         '      std::memcpy(ver, ver_str.c_str(), std::min(ver_str.size(), sizeof(ver)));',
-        'bump LinearDiskCache shader cache header epoch (-m4shv11) without altering ScmRevStr',
+        'bump LinearDiskCache shader cache header epoch (-m4shv12) without altering ScmRevStr',
     )
     patch(
         psgen_h,
@@ -18486,11 +18494,11 @@ def patch_metal_16bit_tev_shaders(root: Path) -> None:
         '      if (uid_data->rgba6_format)\n'
         '      {\n'
         '        out.Write("\\ti16vec3 rgb8_6 = ((prev.rgb >> i16vec3(int16_t(2))) * i16vec3(int16_t(259)) + i16vec3(int16_t(33))) >> i16vec3(int16_t(6));\\n");\n'
-        '        out.Write("\\tocol0 = float4(f16vec4(rgb8_6, a8_6) * float16_t(1.0 / 255.0));\\n");\n'
+        '        out.Write("\\tocol0 = float4(f16vec4(i16vec4(rgb8_6, a8_6)) * float16_t(1.0 / 255.0));\\n");\n'
         '      }\n'
         '      else\n'
         '      {\n'
-        '        out.Write("\\tocol0 = float4(f16vec4(prev.rgb, a8_6) * float16_t(1.0 / 255.0));\\n");\n'
+        '        out.Write("\\tocol0 = float4(f16vec4(i16vec4(prev.rgb, a8_6)) * float16_t(1.0 / 255.0));\\n");\n'
         '      }\n'
         '      if (use_dual_source)\n'
         '        out.Write("\\tocol1 = float4(0.0, 0.0, 0.0, float(float16_t(prev.a) * float16_t(1.0 / 255.0)));\\n");\n'
