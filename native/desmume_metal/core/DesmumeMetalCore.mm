@@ -1345,6 +1345,11 @@ static uint32_t DetectAutoGameProfile(const std::string& ndsPath, const std::str
         if (pfx == "AZE" || pfx == "BKI") {
             return DesmumeMetal::METAL3D_GAME_PROFILE_ZELDA_DS;
         }
+        if (pfx == "ADA" || pfx == "APA" || pfx == "CPU" ||
+            pfx == "IPK" || pfx == "IPG" ||
+            pfx == "IRB" || pfx == "IRA" || pfx == "IRE" || pfx == "IRD") {
+            return DesmumeMetal::METAL3D_GAME_PROFILE_POKEMON_DS;
+        }
     }
     std::string internalTitle;
     if (FILE* f = std::fopen(ndsPath.c_str(), "rb")) {
@@ -1369,6 +1374,16 @@ static uint32_t DetectAutoGameProfile(const std::string& ndsPath, const std::str
     if (hay.find("phantom hourglass") != std::string::npos ||
         hay.find("spirit tracks") != std::string::npos) {
         return DesmumeMetal::METAL3D_GAME_PROFILE_ZELDA_DS;
+    }
+    if ((hay.find("pokemon") != std::string::npos || hay.find("pok\xC3\xA9mon") != std::string::npos) &&
+        (hay.find("diamond") != std::string::npos || hay.find("diamant") != std::string::npos ||
+         hay.find("pearl") != std::string::npos || hay.find("perle") != std::string::npos ||
+         hay.find("platinum") != std::string::npos || hay.find("platine") != std::string::npos ||
+         hay.find("heartgold") != std::string::npos || hay.find("soulsilver") != std::string::npos ||
+         hay.find("coeur") != std::string::npos || hay.find("argent") != std::string::npos ||
+         hay.find("black") != std::string::npos || hay.find("white") != std::string::npos ||
+         hay.find("noir") != std::string::npos || hay.find("blanc") != std::string::npos)) {
+        return DesmumeMetal::METAL3D_GAME_PROFILE_POKEMON_DS;
     }
     return DesmumeMetal::METAL3D_GAME_PROFILE_DEFAULT;
 }
