@@ -1,0 +1,74 @@
+From d9a952333344cae3690cbd503d7c9403e9a86d55 Mon Sep 17 00:00:00 2001
+From: RewindBox <dev@rewindbox.local>
+Date: Sat, 2 Jan 2027 03:03:44 +0100
+Subject: [PATCH] 0615: unblock Nominal zone-burst shader drain and live-obs
+ front queue starvation
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m | 28 ++++++++++++++++++++++++----
+ 1 file changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8fa47db..e50e96b 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -15921,6 +15921,22 @@ static int rb_active3d_single_msl_on(void) {
+     }
+     return r;
+ }
++// RewindBox (patch 0615): during a Nominal zone-entry shader burst (thermal==0 and
++// g_observed pending >= 8, with no live submit wait), allow 2 concurrent scene MSL compiles
++// (reverting to strict single3d=1 as soon as pending < 8 or thermal >= 1) and let warm worker
++// w==0 drain already-promoted g_wu_q rows (front_moved) instead of freezing front_taken for
++// 15 s under liveObsYield (Seg 120 F427-F900: pending=40..67, front_taken=1075->1077, 7,608 sksh).
++// Opt-out: S2A_RB_ZONE_BURST_DRAIN=0.
++static int rb_zone_burst_drain_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_ZONE_BURST_DRAIN");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static int rb_urgent_serial_fix_on(void) {
+     static _Atomic int v = -1;
+     int r = atomic_load_explicit(&v, memory_order_relaxed);
+@@ -15952,8 +15968,9 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+     // serialization at Serious+ (>= 2) or live first-use waits.
+     int rb_th = rb_cached_thermal();
+     const BOOL active3d = (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) != 0;
+-    const BOOL single3d = active3d && rb_active3d_single_msl_on();
+-    BOOL rb_par2_nom = (rb_th == 0 && !rb_bulk_busy() && !rb_gpu_active());
++    const BOOL zone_burst = rb_zone_burst_drain_on() && rb_th == 0 && rb_obs_pending_now() >= 8u;
++    const BOOL single3d = active3d && rb_active3d_single_msl_on() && !zone_burst;
++    BOOL rb_par2_nom = (rb_th == 0 && ((!rb_bulk_busy() && !rb_gpu_active()) || zone_burst));
+     BOOL rb_par2_fair = (rb_urgent_fair_par2_on() && rb_th <= 1 &&
+                          (!rb_gpu_active() || (!single3d && rb_obs_pending_now() >= 4u)) &&
+                          (!single3d || !rb_bulk_busy()));
+@@ -22230,8 +22247,9 @@ static int rb_scene_msl_cap(void) {
+     // E-cores under sustained-execution=1) while keeping 2x parallelism outside active 3D.
+     int th = rb_cached_thermal();
+     BOOL active3d = (rb_bulk_busy() || (rb_warm_pause_3d_on() && rb_gpu_active())) != 0;
++    BOOL zone_burst = rb_zone_burst_drain_on() && th == 0 && rb_obs_pending_now() >= 8u;
+     if (rb_urgent_par2_on() && !rb_fu_burst_active() &&
+-        ((th == 0 && !rb_bulk_busy() && !rb_gpu_active()) ||
++        ((th == 0 && ((!rb_bulk_busy() && !rb_gpu_active()) || zone_burst)) ||
+          (th <= 1 && rb_urgent_fair_par2_on() &&
+           (!rb_active3d_single_msl_on()
+                ? (!rb_gpu_active() || rb_obs_pending_now() >= 4u)
+@@ -23375,7 +23393,9 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+              atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) > 0);
+         BOOL liveObsYield = background && !required && active3d && rb_live_obs_priority_on() &&
+             atomic_load_explicit(&g_rb_live_obs_shaders, memory_order_relaxed) > 0;
+-        if (registered && !fairUrgentBusy && !liveObsYield && g_wu_q.count) {
++        BOOL liveObsFrontOk = rb_zone_burst_drain_on() && w == 0 && rb_cached_thermal() == 0 &&
++            !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed);
++        if (registered && !fairUrgentBusy && (!liveObsYield || liveObsFrontOk) && g_wu_q.count) {
+             i = g_wu_q.firstObject.longValue;
+             [g_wu_q removeObjectAtIndex:0];
+         }
+-- 
+2.55.0.windows.5
+
