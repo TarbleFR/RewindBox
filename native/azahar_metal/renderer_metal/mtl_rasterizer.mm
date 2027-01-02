@@ -1845,7 +1845,7 @@ bool RasterizerMetal::TickFrame() {
                 const auto& p = pr.passes[i];
                 instance.EmitDiagnostic(
                     "rb-metal-rerprof",
-                    fmt::format("p#{:02u} {}x{} c=0x{:x} d=0x{:x} sh={} ml={} pds={}/{} drw={} "
+                    fmt::format("p#{:02} {}x{} c=0x{:x} d=0x{:x} sh={} ml={} pds={}/{} drw={} "
                                 "vtx={} lit={} sh2={} cb={} fg={} at={}({}e) bl={} fbf={} p2a={} "
                                 "lodf={}/{}",
                                 i, p.w, p.h, p.c_addr, p.d_addr, p.is_shadow ? 1 : 0,
@@ -1867,7 +1867,7 @@ bool RasterizerMetal::TickFrame() {
             for (const auto& sd : pr.special_draws) {
                 instance.EmitDiagnostic(
                     "rb-metal-rerprof",
-                    fmt::format("sp k={} p#{:02u} fs={:016x} v={} sc={},{}..{},{} bl={} at={} "
+                    fmt::format("sp k={} p#{:02} fs={:016x} v={} sc={},{}..{},{} bl={} at={} "
                                 "cm=0x{:x} tm=0x{:x} lodf=0x{:x} p2a={} t0=0x{:x}({}x{},f={},l={},eq={}) "
                                 "cbuf=0x{:08x} cc={:08x},{:08x},{:08x},{:08x},{:08x},{:08x}",
                                 sd.kind, sd.pass_idx, sd.fs_hash, sd.verts, sd.sc_x0, sd.sc_y0,
