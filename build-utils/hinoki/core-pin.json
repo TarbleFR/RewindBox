@@ -2,23 +2,23 @@
   "status": "verified",
   "source": "32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd",
   "release": "3.0.0",
-  "run": 53267260626,
-  "job": 164959479688,
+  "run": 53281262710,
+  "job": 165004309639,
   "attempt": 1,
   "workflow": ".github/workflows/hinoki-core.yml",
-  "artifact": 18452882808,
-  "name": "HinokiCore-32f455b665661a23adaf50b23eb83d18063173d5",
-  "bytes": 14337262,
-  "sha256": "37021e84a72e8503e13d478550dd48cb6da64945b2a86de00fe5a5b69e2ce1cc",
-  "expiresAt": "2027-01-16T07:43:09Z",
+  "artifact": 18459383275,
+  "name": "HinokiCore-3603f0b5de20641c7168df05ebdc4edea459c3e7",
+  "bytes": 14343937,
+  "sha256": "b1946e8a503903d93c47c8f95da2a7b006e3c150ad7aeeb329931086f3ff9b23",
+  "expiresAt": "2027-01-16T10:04:38Z",
   "image": "Frameworks/HinokiCore.framework/HinokiCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "253cd5810ce49128d54f2f313b1eb44078751670fc5c15e5ce0ea92c32a20a20",
-      "bytes": 44598744
+      "sha256": "da7cb92d548bd5611458b704e0868b95616488faf8e088ee8ac659fa6ea6341b",
+      "bytes": 44685416
     }
   },
-  "packagedFingerprint": "9b5f06057310aadb3f23e82ac3948e03a2ced3eb220453e77f6226060ba9a522",
+  "packagedFingerprint": "9d98d00ff7d4794d5b3e64bd80b4d81a28950a554ce976a7117576bcfcf0b5f7",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -50,9 +50,9 @@
   ],
   "replaces": {
     "source": "32abb43ec5cc14ab96c86dc8c7739b09b8ac4fbd",
-    "run": 53240253999,
-    "artifact": 18443161154,
-    "packagedFingerprint": "ba33c1b1f74e559010d3f46311d3db7cc7118c83d2045893fdb543010cf50d2a",
-    "reason": "Fix Seg 13 IR interpreter boot freeze (GetNZ/GetNZCV flag calculation from operand values, upper_location_descriptor preservation, exclusive_state tracking) and optimize interpreter hot loop (compact 16B CompiledArg, epoch-checked direct block linking, inline BitmapAllocator memory validation; ABI v1 unchanged)"
+    "run": 53267260626,
+    "artifact": 18452882808,
+    "packagedFingerprint": "9b5f06057310aadb3f23e82ac3948e03a2ced3eb220453e77f6226060ba9a522",
+    "reason": "Accelerate ARMv7 IR interpreter on ARM64 via native NEON SIMD/VFP/FMA (dce83fe26) and 16B direct-threaded FastOp hot loop, split s/f/v SSA slots, fused memory [base+imm] and CPSR superinstructions, relaxed halt_flags, and 16-entry circular RSB (1d1eda725); ABI v1 unchanged"
   }
 }
