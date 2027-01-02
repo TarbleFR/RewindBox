@@ -1,0 +1,385 @@
+From d613cb36e1f478de1a793b263a49639b218769fa Mon Sep 17 00:00:00 2001
+From: RewindBox <dev@rewindbox.local>
+Date: Sat, 2 Jan 2027 10:43:15 +0100
+Subject: [PATCH] fast-path nvn recording program bind shadow overwrite and tex
+ hints
+
+---
+ graphics/nvn/gfx/nvn/hle_nvn.c            | 160 +++++++++++++++++-----
+ graphics/nvn/gfx/nvn/rb_texture_ahead.inc |  25 ++--
+ 2 files changed, 143 insertions(+), 42 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 1283806..328d816 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -1702,6 +1702,22 @@ static sblk *g_sh_free[SH_NCLS];
+ typedef struct { uint8_t *mem; uint32_t cls, carved; } schunk;
+ static schunk *g_sh_chunk; static int g_sh_nchunk, g_sh_cchunk, g_sh_carving[SH_NCLS];   // g_sh_carving: index + 1 of the chunk a class carves from
+ static snode *g_sh_bkt[SH_NBKT];
++// RewindBox (patch 0621): seqlock generation for g_sh_bkt insertions (odd while sh_index
++// writes nodes, even when quiescent; starts at 2 so zero-initialized TLS slots never match).
++static _Atomic uint64_t g_sh_index_gen = 2;
++// RewindBox (patch 0621): fast paths on the NVN recording hot path on game threads
++// (lock-free BindProgram snapshot fast path, sh_overwrite safe-span TLS cache, single-lock
++// sh_end, and rec_raw zero-tail allocation). Opt-out: S2A_RB_HLE_RECORD_FAST=0.
++static int rb_hle_record_fast_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_HLE_RECORD_FAST");
++        x = !(e && !strcmp(e, "0")) ? 1 : 0;
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
+ static srec g_sh_all = { .prev = &g_sh_all, .next = &g_sh_all };
+ static srec *g_sh_qhead, *g_sh_qtail; static uint64_t g_sh_qbytes;
+ static uint64_t g_sh_nlive, g_sh_live_bytes, g_sh_unanchored;
+@@ -1758,12 +1774,16 @@ static void sh_index(srec *r) {   // g_sh_mu held
+     for (uint32_t i = 0; i < r->niv; i++) n += (uint32_t)(((r->iv[i].hi - 1) >> SH_PAGE_SHIFT) - (r->iv[i].lo >> SH_PAGE_SHIFT) + 1);
+     r->nodes = rb_heap_acquire(&g_rb_commands, malloc(sizeof *r->nodes * n)); if (!r->nodes) die("NVN command recording: index nodes for %u pages", n);
+     r->nnodes = n; n = 0;
++    uint64_t gen0 = atomic_load_explicit(&g_sh_index_gen, memory_order_relaxed);
++    atomic_store_explicit(&g_sh_index_gen, gen0 + 1, memory_order_release);
++    atomic_thread_fence(memory_order_seq_cst);
+     for (uint32_t i = 0; i < r->niv; i++)
+         for (uintptr_t pg = r->iv[i].lo >> SH_PAGE_SHIFT; pg <= (r->iv[i].hi - 1) >> SH_PAGE_SHIFT; pg++) {
+             snode *d = &r->nodes[n++], **h = &g_sh_bkt[sh_hash(pg)];
+             *d = (snode){*h, h, r, r->iv[i].lo, r->iv[i].hi, pg}; if (*h) (*h)->pprev = &d->next;
+             __atomic_store_n(h, d, __ATOMIC_RELEASE);
+         }
++    atomic_store_explicit(&g_sh_index_gen, gen0 + 2, memory_order_release);
+ }
+ static void sh_free_rec(srec *r) {   // g_sh_mu held: blocks back to their classes
+     if (r->blk) r->blk->rb_tag = 0;   // RewindBox (patch 0072): no more its handle's (nvn_hle_handle_sigs)
+@@ -1802,6 +1822,43 @@ static void sh_kill_range(uintptr_t lo, uintptr_t hi) {
+ // The device cursor is about to cover [lo, hi) of the game's memory: recordings there are being overwritten. Lock-free look at the buckets first: most writes land on
+ // pages no live recording touches (a game re-records memory only after the recording there is dead to it, so no other thread indexes these pages meanwhile)
+ static void sh_overwrite(uintptr_t lo, uintptr_t hi) {
++    if (hi <= lo) return;
++    if (rb_hle_record_fast_on()) {
++        typedef struct { uint64_t gen; uintptr_t lo, hi; } sh_safe_ent;
++        static __thread sh_safe_ent t_safe[4];
++        static __thread unsigned t_safe_next;
++        uintptr_t p0 = lo >> SH_PAGE_SHIFT, p1 = (hi - 1) >> SH_PAGE_SHIFT;
++        uint64_t gen = atomic_load_explicit(&g_sh_index_gen, memory_order_acquire);
++        if (!(gen & 1)) {
++            for (int k = 0; k < 4; k++) {
++                if (t_safe[k].gen == gen && lo >= t_safe[k].lo && hi <= t_safe[k].hi) return;
++            }
++            if (p0 == p1) {
++                if (!__atomic_load_n(&g_sh_bkt[sh_hash(p0)], __ATOMIC_ACQUIRE)) {
++                    uint64_t gen2 = atomic_load_explicit(&g_sh_index_gen, memory_order_acquire);
++                    if (gen2 == gen) {
++                        uintptr_t pg_lo = p0 << SH_PAGE_SHIFT;
++                        uintptr_t pg_hi = pg_lo + ((uintptr_t)1 << SH_PAGE_SHIFT);
++                        t_safe[t_safe_next++ & 3u] = (sh_safe_ent){gen, pg_lo, pg_hi};
++                        return;
++                    }
++                } else {
++                    pthread_mutex_lock(&g_sh_mu);
++                    sh_kill_range(lo, hi);
++                    uintptr_t next_lo = (p0 + 1) << SH_PAGE_SHIFT;
++                    for (snode *d = g_sh_bkt[sh_hash(p0)]; d; d = d->next) {
++                        if (d->page == p0 && d->lo >= hi && d->lo < next_lo) next_lo = d->lo;
++                    }
++                    uint64_t gcur = atomic_load_explicit(&g_sh_index_gen, memory_order_relaxed);
++                    pthread_mutex_unlock(&g_sh_mu);
++                    if (!(gcur & 1) && next_lo > hi) {
++                        t_safe[t_safe_next++ & 3u] = (sh_safe_ent){gcur, lo, next_lo};
++                    }
++                    return;
++                }
++            }
++        }
++    }
+     uintptr_t p0 = lo >> SH_PAGE_SHIFT, p1 = (hi - 1) >> SH_PAGE_SHIFT; int any = p1 - p0 >= SH_NBKT;
+     for (uintptr_t p = p0; !any && p <= p1; p++) any = __atomic_load_n(&g_sh_bkt[sh_hash(p)], __ATOMIC_ACQUIRE) != NULL;
+     if (!any) return;
+@@ -1819,6 +1876,7 @@ static void sh_shutdown(void) {   // session end: every recording and chunk goes
+     for (int i = 0; i < g_sh_nchunk; i++) sh_chunk_unmap(g_sh_chunk[i].mem);
+     free(g_sh_chunk); g_sh_chunk = NULL; g_sh_nchunk = g_sh_cchunk = 0;
+     memset(g_sh_carving, 0, sizeof g_sh_carving); memset(g_sh_free, 0, sizeof g_sh_free); memset(g_sh_bkt, 0, sizeof g_sh_bkt);
++    atomic_fetch_add_explicit(&g_sh_index_gen, 2, memory_order_release);
+     g_sh_all.next = g_sh_all.prev = &g_sh_all; g_sh_qhead = g_sh_qtail = NULL; g_sh_qbytes = g_sh_nlive = g_sh_live_bytes = g_sh_unanchored = 0; rb_heap_free(&g_rb_commands, g_sh_it); g_sh_it = NULL; g_sh_itcap = g_sh_itn = 0; g_sh_shared_n = 0;
+     pthread_mutex_unlock(&g_sh_mu);
+ }
+@@ -1958,12 +2016,16 @@ static int sh_intern(cmd_t *o, srec *r) {   // g_sh_mu held: 1 = r dropped, hand
+ static void sh_end(cmd_t *o) {
+     srec *r = o->rec; sh_piece(o);
+     uint64_t h = r->rbytes + OP_RESERVE + sizeof(sblk); o->hint = (uint32_t)(h < 256 ? 256 : h > (1u << 20) ? (1u << 20) : h);
+-    pthread_mutex_lock(&g_sh_mu); int shared = sh_intern(o, r); pthread_mutex_unlock(&g_sh_mu);
+-    if (shared) { o->rec = NULL; return; }
+-    sh_anchor_empty(o, r);
+-    pthread_mutex_lock(&g_sh_mu); r->open = 0;
+-    uint64_t un = 0; if (r->niv) sh_index(r); else un = ++g_sh_unanchored;
++    uint64_t un = 0;
++    pthread_mutex_lock(&g_sh_mu);
++    int shared = sh_intern(o, r);
++    if (!shared) {
++        sh_anchor_empty(o, r);
++        r->open = 0;
++        if (r->niv) sh_index(r); else un = ++g_sh_unanchored;
++    }
+     pthread_mutex_unlock(&g_sh_mu);
++    if (shared) { o->rec = NULL; return; }
+     if (un && (un == 1 || un % 1024 == 0)) LOG("【黄】[nvn] command recording without any of the game's memory: its host blocks stay until the session ends (%llu so far)", (unsigned long long)un);
+     o->rec = NULL;
+ }
+@@ -2099,25 +2161,39 @@ static void *rec(NVNcommandBuffer *c, uint32_t op, size_t payload) {
+     memset(p + 8, 0, sz - 8);
+     return p + 8;
+ }
++// RewindBox (patch 0621): allocation helper for hot command records whose caller writes
++// every byte of [0, payload) immediately; zeroes only trailing 8-byte alignment padding.
++static void *rec_raw(NVNcommandBuffer *c, uint32_t op, size_t payload) {
++    uint32_t sz = (uint32_t)((8 + payload + 7) & ~(size_t)7);
++    uint8_t *p = cmd_alloc(CB(c), op, sz);
++    if (!rb_hle_record_fast_on()) {
++        memset(p + 8, 0, sz - 8);
++    } else if (sz - 8 > payload) {
++        memset(p + 8 + payload, 0, (size_t)(sz - 8) - payload);
++    }
++    return p + 8;
++}
+ #define REC(c, OP, T) ((T *)rec((c), (OP), sizeof(T)))
++#define REC_RAW(c, OP, T) ((T *)rec_raw((c), (OP), sizeof(T)))
+ // Binding records with arrays are allocated by the actual count: prefix fields + n elements (the replay side reads only the first n). Previously they were recorded at fixed length for the maximum count (bind vertex buffers 272 bytes, bind textures / samplers 280 bytes,
+ // while there are usually only 1–2 in practice), and the empty tail took 40–50% of the command bytes per frame; the advanced stats page of the level 88 sorceress recorded 12.5 MB per frame, using up the game's own command memory pool (about 105 segments x 128 KB per frame)
+ #define RECN(c, OP, T, ARR, N) ((T *)rec((c), (OP), offsetof(T, ARR) + sizeof(((T *)0)->ARR[0]) * (size_t)(N)))
++#define RECN_RAW(c, OP, T, ARR, N) ((T *)rec_raw((c), (OP), offsetof(T, ARR) + sizeof(((T *)0)->ARR[0]) * (size_t)(N)))
+ // Draws carry indirect / multi-draw fields only when used. A single-instance
+ // indexed draw also omits implicit instance arguments: 0x20 bytes with its header.
+ // NVN 四边形条带（NVN_DRAW_PRIMITIVE_QUAD_STRIP = 8，Metal 没有）就地改成三角形条带（5）：第 i 个四边形 (2i, 2i+1, 2i+3, 2i+2) 正好是三角形条带第 2i、2i+1 两个三角形
+ //   （同一组顶点、同一片覆盖面）；四边形条带不画末尾落单的那个顶点，三角形条带会多画一个三角形 → CPU 知道个数的把个数向下取偶（间接绘制的个数在 GPU 上，原样）。
+ //   11-06 无人深空测试设备1：这类绘制原先在回放里整笔丢掉（「primitive type 8 not implemented」），录到 8 笔
+ static void prim_quad_strip(int32_t *prim, int32_t *count) { if (*prim == 8) { *prim = 5; if (*count > 0) *count &= ~1; } }
+-static void rec_draw(NVNcommandBuffer *c, p_draw d) { prim_quad_strip(&d.prim, &d.count); size_t n = d.ind || d.mdi_cnt || d.tfc ? sizeof d : offsetof(p_draw, ind); memcpy(rec(c, OP_DRAW, n), &d, n); }
++static void rec_draw(NVNcommandBuffer *c, p_draw d) { prim_quad_strip(&d.prim, &d.count); size_t n = d.ind || d.mdi_cnt || d.tfc ? sizeof d : offsetof(p_draw, ind); memcpy(rec_raw(c, OP_DRAW, n), &d, n); }
+ static void rec_draw_idx(NVNcommandBuffer *c, p_draw_idx d) {
+     prim_quad_strip(&d.prim, &d.count);
+     if (!d.ind && !d.mdi_cnt && d.instances == 1 && !d.base_instance) {
+         p_draw_idx_single s = {d.prim, d.itype, d.count, d.base_vertex, d.ibuf};
+-        memcpy(rec(c, OP_DRAW_IDX, sizeof s), &s, sizeof s);
++        memcpy(rec_raw(c, OP_DRAW_IDX, sizeof s), &s, sizeof s);
+     } else {
+         size_t n = d.ind || d.mdi_cnt ? sizeof d : offsetof(p_draw_idx, ind);
+-        memcpy(rec(c, OP_DRAW_IDX, n), &d, n);
++        memcpy(rec_raw(c, OP_DRAW_IDX, n), &d, n);
+     }
+ }
+ static void copy_view(view_t *dst, uint8_t *has, const NVNtextureView *v) { *has = v != NULL; if (v) *dst = *(const view_t *)v; }
+@@ -2177,18 +2253,18 @@ NVN(nvnCommandBufferSetRenderTargets, void, NVNcommandBuffer *c, int n, const NV
+     for (uint32_t i = 0; i < k; i++) { pt[i] = tex_snap(h, set_rt_snap_off(h), (int)i, (const NVNtexture *)pt[i], (uint64_t)__builtin_return_address(0)); if (pt[i]) rec_gpu_wrote(pt[i], "a render target (SetRenderTargets)"); }
+ }
+ NVN(nvnCommandBufferClearColor, void, NVNcommandBuffer *c, int index, const float *rgba, int mask) {
+-    p_clear_color *r = REC(c, OP_CLEAR_COLOR, p_clear_color); r->index = index; r->mask = mask; memcpy(r->rgba, rgba, 16);
++    p_clear_color *r = REC_RAW(c, OP_CLEAR_COLOR, p_clear_color); r->index = index; r->mask = mask; memcpy(r->rgba, rgba, 16);
+ }
+ // Clears of integer targets (Paper Mario: The Thousand-Year Door): recorded as floats, which both replay paths convert to the attachment's integer type (the load action's MTLClearColor,
+ // clear_color_tri); exact up to 2^24 in magnitude, and 0xffffffff rounds to 2^32, which converts back to it
+ NVN(nvnCommandBufferClearColori, void, NVNcommandBuffer *c, int index, const int *rgba, int mask) {
+-    p_clear_color *r = REC(c, OP_CLEAR_COLOR, p_clear_color); r->index = index; r->mask = mask; for (int i = 0; i < 4; i++) r->rgba[i] = (float)rgba[i];
++    p_clear_color *r = REC_RAW(c, OP_CLEAR_COLOR, p_clear_color); r->index = index; r->mask = mask; for (int i = 0; i < 4; i++) r->rgba[i] = (float)rgba[i];
+ }
+ NVN(nvnCommandBufferClearColorui, void, NVNcommandBuffer *c, int index, const uint32_t *rgba, int mask) {
+-    p_clear_color *r = REC(c, OP_CLEAR_COLOR, p_clear_color); r->index = index; r->mask = mask; for (int i = 0; i < 4; i++) r->rgba[i] = (float)rgba[i];
++    p_clear_color *r = REC_RAW(c, OP_CLEAR_COLOR, p_clear_color); r->index = index; r->mask = mask; for (int i = 0; i < 4; i++) r->rgba[i] = (float)rgba[i];
+ }
+ NVN(nvnCommandBufferClearDepthStencil, void, NVNcommandBuffer *c, float depth, uint32_t dmask, int stencil, int smask) {
+-    p_clear_ds *r = REC(c, OP_CLEAR_DS, p_clear_ds); *r = (p_clear_ds){depth, (int)B(dmask), stencil, smask};
++    p_clear_ds *r = REC_RAW(c, OP_CLEAR_DS, p_clear_ds); *r = (p_clear_ds){depth, (int)B(dmask), stencil, smask};
+ }
+ NVN(nvnCommandBufferSetViewports, void, NVNcommandBuffer *c, int first, int n, const float *v) {
+     if (first < 0 || n < 0 || first + n > 16) { LOG("【红】 SetViewports first=%d n=%d", first, n); return; }   // RewindBox (patch 0343 review): a negative first wrote before S.vp
+@@ -2196,8 +2272,8 @@ NVN(nvnCommandBufferSetViewports, void, NVNcommandBuffer *c, int first, int n, c
+     p_viewports *r = RECN(c, OP_VIEWPORTS, p_viewports, v, n); r->first = first; r->n = n;
+     for (int i = 0; i < n; i++) memcpy(r->v[i], v + 4 * i, 16);
+ }
+-NVN(nvnCommandBufferSetScissor, void, NVNcommandBuffer *c, int x, int y, int w, int h) { *REC(c, OP_SCISSOR, p_scissor) = (p_scissor){x, y, w, h}; }
+-NVN(nvnCommandBufferSetDepthRange, void, NVNcommandBuffer *c, float n, float f) { *REC(c, OP_DEPTH_RANGE, p_depth_range) = (p_depth_range){n, f}; }
++NVN(nvnCommandBufferSetScissor, void, NVNcommandBuffer *c, int x, int y, int w, int h) { *REC_RAW(c, OP_SCISSOR, p_scissor) = (p_scissor){x, y, w, h}; }
++NVN(nvnCommandBufferSetDepthRange, void, NVNcommandBuffer *c, float n, float f) { *REC_RAW(c, OP_DEPTH_RANGE, p_depth_range) = (p_depth_range){n, f}; }
+ // RewindBox (patch 0069): a program bind as the game records it, on the recording thread: nvn_mtl.m nvn_be_prog_bound starts its Switch 2 stages that are not translated yet a whole
+ //   submission ahead of their draw. The weak default does nothing (Android, the graphics tests)
+ __attribute__((weak)) void nvn_be_prog_bound(const prog_t *p) { (void)p; }
+@@ -2227,8 +2303,30 @@ NVN(nvnCommandBufferBindProgram, void, NVNcommandBuffer *c, const NVNprogram *p,
+     // 只录程序身份（见 nvn_obj.h p_bind_program_id）；程序内容与键按序号进快照表（prog_snap_put），回放用 bind_program_rec 还原
+     const prog_t *o = (const prog_t *)p;
+     stages = nvn2_stage_bits(stages);   // NVN2 任务 / 网格位 0x40 / 0x80 → 宿主阶段 3 / 4 的位（nvn2_cmd.h）
+-    *REC(c, OP_BIND_PROGRAM, p_bind_program_id) = (p_bind_program_id){o, o ? o->serial : 0, stages, 0};
++    *REC_RAW(c, OP_BIND_PROGRAM, p_bind_program_id) = (p_bind_program_id){o, o ? o->serial : 0, stages, 0};
+     if (!o) return;
++#if !defined(__ANDROID__)
++    // RewindBox (patch 0621): once the append-only snapshot entry for o->serial already holds
++    // all stage keys, skip the 184 B prog_t copy, g_pk_mu + CFDictionaryGetValue, g_ps_mu lock,
++    // and second ps_find on the recording thread while preserving nvn_rb_retry_bind() checks.
++    if (rb_hle_record_fast_on()) {
++        psnap_ent *pe = ps_find(atomic_load_explicit(&g_ps_tab, memory_order_acquire), o->serial);
++        if (pe) {
++            const prog_keys_t *ek = atomic_load_explicit(&pe->ks, memory_order_acquire);
++            uint8_t want = o->nstage < 6 ? (uint8_t)((1u << o->nstage) - 1u) : 0x3fu;
++            if (ek && (ek->ok & want) == want) {
++                uint8_t state = atomic_load_explicit(&pe->looked, memory_order_relaxed);
++                if (__builtin_expect(!(state & 1), 0) &&
++                    atomic_compare_exchange_strong_explicit(&pe->looked, &state,
++                        (uint8_t)(state + 1), memory_order_relaxed, memory_order_relaxed)) {
++                    prog_t snap; memcpy(&snap, o, sizeof snap);
++                    rb_prog_bound(&snap);
++                }
++                return;
++            }
++        }
++    }
++#endif
+     prog_t snap; memcpy(&snap, o, sizeof snap);
+     uint8_t keys[6][8], kok = 0, stage[6]; memset(keys, 0, sizeof keys); memset(stage, 0xff, sizeof stage);
+     prog_keys_t *k = pk_get(p, 0);
+@@ -2343,11 +2441,11 @@ NVN(nvnCommandBufferBindVertexAttribState, void, NVNcommandBuffer *c, int n, con
+         }
+         n = host_limit;
+     }
+-    p_bind_vattr *r = RECN(c, OP_BIND_VATTR, p_bind_vattr, st, n); r->first = 0; r->n = n; memcpy(r->st, st, 4 * n);
++    p_bind_vattr *r = RECN_RAW(c, OP_BIND_VATTR, p_bind_vattr, st, n); r->first = 0; r->n = n; memcpy(r->st, st, 4 * n);
+ }
+ NVN(nvnCommandBufferBindVertexStreamState, void, NVNcommandBuffer *c, int n, const NVNvertexStreamState *st) {
+     if (n < 0 || n > 16) { LOG("【红】 BindVertexStreamState n=%d", n); return; }
+-    p_bind_vstream *r = RECN(c, OP_BIND_VSTREAM, p_bind_vstream, st, n); r->first = 0; r->n = n; memcpy(r->st, st, 8 * n);
++    p_bind_vstream *r = RECN_RAW(c, OP_BIND_VSTREAM, p_bind_vstream, st, n); r->first = 0; r->n = n; memcpy(r->st, st, 8 * n);
+ }
+ NVN(nvnCommandBufferBindVertexBuffers, void, NVNcommandBuffer *c, int first, int n, const NVNbufferRange *rg) {
+     if (n < 0 || first + n > 16) { LOG("【红】 BindVertexBuffers first=%d n=%d", first, n); return; }
+@@ -2357,34 +2455,34 @@ NVN(nvnCommandBufferBindVertexBuffers, void, NVNcommandBuffer *c, int first, int
+     if (nvn_be_guest_hint_on()) for (int i=0;i<n;++i)
+         nvn_be_guest_range_hint((rb_guest_hint){rg[i].address,rg[i].size,0,rg[i].size,RB_RANGE_VERTEX});
+     if (n == 1 && rg[0].size <= UINT32_MAX) {
+-        *REC(c, OP_BIND_VBUF, p_bind_vbuf_single) = (p_bind_vbuf_single){first, (uint32_t)rg[0].size, rg[0].address};
++        *REC_RAW(c, OP_BIND_VBUF, p_bind_vbuf_single) = (p_bind_vbuf_single){first, (uint32_t)rg[0].size, rg[0].address};
+         return;
+     }
+-    p_bind_vbuf *r = RECN(c, OP_BIND_VBUF, p_bind_vbuf, r, n); r->first = first; r->n = n; memcpy(r->r, rg, sizeof *rg * n);
++    p_bind_vbuf *r = RECN_RAW(c, OP_BIND_VBUF, p_bind_vbuf, r, n); r->first = first; r->n = n; memcpy(r->r, rg, sizeof *rg * n);
+ }
+ NVN(nvnCommandBufferBindUniformBuffer, void, NVNcommandBuffer *c, NVNshaderStage st, int i, NVNbufferAddress a, size_t n) { st = nvn2_stage_host(st);
+-    *REC(c, OP_BIND_UBO, p_bind_buf) = (p_bind_buf){st, i, GA(a), n};
++    *REC_RAW(c, OP_BIND_UBO, p_bind_buf) = (p_bind_buf){st, i, GA(a), n};
+ }
+ NVN(nvnCommandBufferBindUniformBuffers, void, NVNcommandBuffer *c, NVNshaderStage st, int first, int n, const NVNbufferRange *rg) { st = nvn2_stage_host(st);
+-    for (int i = 0; i < n; i++) *REC(c, OP_BIND_UBO, p_bind_buf) = (p_bind_buf){st, first + i, GA(rg[i].address), rg[i].size};
++    for (int i = 0; i < n; i++) *REC_RAW(c, OP_BIND_UBO, p_bind_buf) = (p_bind_buf){st, first + i, GA(rg[i].address), rg[i].size};
+ }
+ NVN(nvnCommandBufferBindStorageBuffer, void, NVNcommandBuffer *c, NVNshaderStage st, int i, NVNbufferAddress a, size_t n) { st = nvn2_stage_host(st);
+-    *REC(c, OP_BIND_SSBO, p_bind_buf) = (p_bind_buf){st, i, GA(a), n};
++    *REC_RAW(c, OP_BIND_SSBO, p_bind_buf) = (p_bind_buf){st, i, GA(a), n};
+ }
+ NVN(nvnCommandBufferBindStorageBuffers, void, NVNcommandBuffer *c, NVNshaderStage st, int first, int n, const NVNbufferRange *rg) { st = nvn2_stage_host(st);
+-    for (int i = 0; i < n; i++) *REC(c, OP_BIND_SSBO, p_bind_buf) = (p_bind_buf){st, first + i, GA(rg[i].address), rg[i].size};
++    for (int i = 0; i < n; i++) *REC_RAW(c, OP_BIND_SSBO, p_bind_buf) = (p_bind_buf){st, first + i, GA(rg[i].address), rg[i].size};
+ }
+ // Deferred 版（nvn.h 没有原型，签名同非 Deferred 版，与已实现的 BindTexturesDeferred 同一约定）：GPU 执行这条命令时才读 rg 指向的缓冲范围，
+ //   录制后游戏还可以改那块内存。逐个缓冲录一条 p_bind_buf：stage 带 BIND_BUF_DEFER，addr 存游戏那条 NVNbufferRange 的地址，回放进状态时再读（nvn_mtl.m state_op）
+ static void bind_bufs_deferred(NVNcommandBuffer *c, int op, NVNshaderStage st, int first, int n, const NVNbufferRange *rg) { st = nvn2_stage_host(st);
+     if (n < 0 || n > 16) { LOG("【红】 deferred buffer bind count %d", n); return; }
+-    for (int i = 0; i < n; i++) *REC(c, op, p_bind_buf) = (p_bind_buf){(int32_t)st | BIND_BUF_DEFER, first + i, (uint64_t)(uintptr_t)(rg + i), 0};
++    for (int i = 0; i < n; i++) *REC_RAW(c, op, p_bind_buf) = (p_bind_buf){(int32_t)st | BIND_BUF_DEFER, first + i, (uint64_t)(uintptr_t)(rg + i), 0};
+ }
+ NVN_NOPROTO(nvnCommandBufferBindUniformBuffersDeferred, void, NVNcommandBuffer *c, NVNshaderStage st, int first, int n, const NVNbufferRange *rg) { bind_bufs_deferred(c, OP_BIND_UBO, st, first, n, rg); }
+ NVN_NOPROTO(nvnCommandBufferBindStorageBuffersDeferred, void, NVNcommandBuffer *c, NVNshaderStage st, int first, int n, const NVNbufferRange *rg) { bind_bufs_deferred(c, OP_BIND_SSBO, st, first, n, rg); }
+ static p_bind_handles *bind_handles(NVNcommandBuffer *c, int op, int st, int first, int n, const uint64_t *h) { st = nvn2_stage_host(st);
+     if (n < 0 || n > 32) { LOG("【红】 bind handle count %d", n); return NULL; }
+-    p_bind_handles *r = RECN(c, op, p_bind_handles, h, n); r->stage = st; r->first = first; r->n = n; r->defer = 0; r->src = 0; memcpy(r->h, h, 8 * n);
++    p_bind_handles *r = RECN_RAW(c, op, p_bind_handles, h, n); r->stage = st; r->first = first; r->n = n; r->defer = 0; r->src = 0; memcpy(r->h, h, 8 * n);
+     {   // this command buffer may have bound a pool other than the first: move its IDs to that pool's part of the table (handle: texture ID in bits 0-19, sampler ID from bit 20)
+         int tb = CB(c)->tex_base, sb = CB(c)->samp_base;
+         for (int i = 0; i < n && (tb || sb); i++) {
+@@ -2412,11 +2510,11 @@ NVN(nvnCommandBufferBindSeparateSamplers, void, NVNcommandBuffer *c, NVNshaderSt
+ NVN(nvnCommandBufferBindSeparateSampler, void, NVNcommandBuffer *c, NVNshaderStage st, int i, NVNseparateSamplerHandle h) {
+     bind_handles(c, OP_BIND_SAMP, st, i, 1, &h.value);
+ }
+-NVN(nvnCommandBufferSetStencilValueMask, void, NVNcommandBuffer *c, NVNface f, int m) { *REC(c, OP_STENCIL, p_stencil) = (p_stencil){f, m, 0, 0, 0}; }
+-NVN(nvnCommandBufferSetStencilMask, void, NVNcommandBuffer *c, NVNface f, int m) { *REC(c, OP_STENCIL, p_stencil) = (p_stencil){f, 0, m, 0, 1}; }
+-NVN(nvnCommandBufferSetStencilRef, void, NVNcommandBuffer *c, NVNface f, int v) { *REC(c, OP_STENCIL, p_stencil) = (p_stencil){f, 0, 0, v, 2}; }
++NVN(nvnCommandBufferSetStencilValueMask, void, NVNcommandBuffer *c, NVNface f, int m) { *REC_RAW(c, OP_STENCIL, p_stencil) = (p_stencil){f, m, 0, 0, 0}; }
++NVN(nvnCommandBufferSetStencilMask, void, NVNcommandBuffer *c, NVNface f, int m) { *REC_RAW(c, OP_STENCIL, p_stencil) = (p_stencil){f, 0, m, 0, 1}; }
++NVN(nvnCommandBufferSetStencilRef, void, NVNcommandBuffer *c, NVNface f, int v) { *REC_RAW(c, OP_STENCIL, p_stencil) = (p_stencil){f, 0, 0, v, 2}; }
+ NVN(nvnCommandBufferSetPolygonOffsetClamp, void, NVNcommandBuffer *c, float fa, float un, float cl) {
+-    *REC(c, OP_POLY_OFFSET, p_poly_offset) = (p_poly_offset){fa, un, cl};
++    *REC_RAW(c, OP_POLY_OFFSET, p_poly_offset) = (p_poly_offset){fa, un, cl};
+ }
+ NVN(nvnCommandBufferDrawArrays, void, NVNcommandBuffer *c, NVNdrawPrimitive pr, int first, int n) { rec_draw(c, (p_draw){pr, first, n, 1, 0, 0}); }
+ // DrawTexture (S2Arm 10-30: Bare Knuckle IV called it and was "unimplemented"): replayed by nvn_mtl.m draw_tex. The region struct is opaque in our header: 4 floats x0 y0 x1 y1
+@@ -2451,7 +2549,7 @@ NVN(nvnCommandBufferDispatchCompute, void, NVNcommandBuffer *c, int x, int y, in
+ NVN(nvnCommandBufferDispatchComputeIndirect, void, NVNcommandBuffer *c, NVNbufferAddress ind) {
+     *REC(c, OP_DISPATCH, p_dispatch) = (p_dispatch){0, 0, 0, (uint64_t)__builtin_return_address(0), GA(ind)};
+ }
+-NVN(nvnCommandBufferBarrier, void, NVNcommandBuffer *c, int bits) { *(int32_t *)rec(c, OP_BARRIER, 8) = bits; }
++NVN(nvnCommandBufferBarrier, void, NVNcommandBuffer *c, int bits) { *(int32_t *)rec_raw(c, OP_BARRIER, 4) = bits; }
+ NVN(nvnCommandBufferSetTexturePool, void, NVNcommandBuffer *c, const NVNtexturePool *p) { REC(c, OP_SET_TEX_POOL, p_set_pool)->pool = (const dpool_t *)p; CB(c)->tex_base = dpool_base(g_tpb, g_ntpb, p); }
+ NVN(nvnCommandBufferSetSamplerPool, void, NVNcommandBuffer *c, const NVNsamplerPool *p) { REC(c, OP_SET_SAMP_POOL, p_set_pool)->pool = (const dpool_t *)p; CB(c)->samp_base = dpool_base(g_spb, g_nspb, p); }
+ 
+@@ -2487,7 +2585,7 @@ NVN(nvnCommandBufferSetCopyRowStride, void, NVNcommandBuffer *c, ptrdiff_t st) {
+ NVN(nvnCommandBufferSetCopyImageStride, void, NVNcommandBuffer *c, ptrdiff_t st) { CB(c)->copy_image_stride = (uint32_t)st; }
+ NVN(nvnCommandBufferGetCopyRowStride, ptrdiff_t, const NVNcommandBuffer *c) { return ((const cmd_t *)c)->copy_row_stride; }
+ NVN(nvnCommandBufferGetCopyImageStride, ptrdiff_t, const NVNcommandBuffer *c) { return ((const cmd_t *)c)->copy_image_stride; }
+-NVN(nvnCommandBufferSetBlendColor, void, NVNcommandBuffer *c, const float *v) { memcpy(REC(c, OP_BLEND_COLOR, p_blend_color)->rgba, v, 16); }
++NVN(nvnCommandBufferSetBlendColor, void, NVNcommandBuffer *c, const float *v) { memcpy(REC_RAW(c, OP_BLEND_COLOR, p_blend_color)->rgba, v, 16); }
+ 
+ // ---------- State objects: packed in place (nvn_obj.h) ----------
+ #define ST(T, x) ((T *)(x))
+diff --git a/graphics/nvn/gfx/nvn/rb_texture_ahead.inc b/graphics/nvn/gfx/nvn/rb_texture_ahead.inc
+index 3ffcb7c..93a4ba1 100644
+--- a/graphics/nvn/gfx/nvn/rb_texture_ahead.inc
++++ b/graphics/nvn/gfx/nvn/rb_texture_ahead.inc
+@@ -115,18 +115,21 @@ static BOOL rb_page_hints_allowed(void) {
+     return enabled;
+ }
+ void nvn_be_record_texture_pages(uint32_t id_) {
++    // RewindBox (patch 0621): check bounds, live serial, and recent-serial dedup before
++    // running the 11 policy/atomic getters on every BindTexture call on the recording thread.
++    if (id_ >= (1u << 20)) return;
++    uint64_t serial = atomic_load_explicit(&g_tser[id_], memory_order_acquire);
++    _Atomic uint64_t *recent = &g_tx_page.recent[id_ % 2048];
++    if (!serial || atomic_load_explicit(recent, memory_order_relaxed) == serial) return;
++    uint64_t frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
++    if (!frame) return;
+     int file_only = rb_bind_file_hints();
+     if ((file_only || rb_tex_budget_on()) && !rb_page_hints_allowed()) return;
+     unsigned scale=rb_ra_scale(RA_BIND);
+     if (!scale) return;
+-    if (id_ >= (1u << 20) || (!file_only && !rb_course_exact()) || !rb_park_compat() || !rb_pf_on() || !rb_wn_on() ||
++    if ((!file_only && !rb_course_exact()) || !rb_park_compat() || !rb_pf_on() || !rb_wn_on() ||
+         dm_gfx_session_stopping() || nvn_be_stopping() || atomic_load(&g_fu_waiting)) return;
+-    uint64_t frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+-    if (!frame) return;
+-    uint64_t serial = atomic_load_explicit(&g_tser[id_], memory_order_acquire);
+-    _Atomic uint64_t *recent = &g_tx_page.recent[id_ % 2048];
+-    if (!serial || atomic_load_explicit(recent, memory_order_relaxed) == serial ||
+-        pthread_mutex_trylock(&g_tx_page.lock)) return;
++    if (pthread_mutex_trylock(&g_tx_page.lock)) return;
+     if (frame != g_tx_page.post_frame) { g_tx_page.post_frame = frame; g_tx_page.posted = 0; }
+     if (g_tx_page.pending < RB_TX_PAGE_HINTS && g_tx_page.posted < RB_TX_PAGE_HINTS/scale &&
+         atomic_load_explicit(recent, memory_order_relaxed) != serial) {
+@@ -144,15 +147,15 @@ void nvn_be_record_texture_pages(uint32_t id_) {
+ }
+ 
+ void nvn_be_record_texture_hint(uint32_t id_) {
++    if (id_ >= (1u << 20)) return;
+     nvn_be_record_texture_pages(id_);
++    uint64_t serial = atomic_load_explicit(&g_tser[id_], memory_order_relaxed);
++    _Atomic uint64_t *recent = &g_tx_ahead.recent[id_ % 2048];
++    if (!serial || atomic_load_explicit(recent, memory_order_relaxed) == serial) return;
+     // Keep the recorded page hint when admitted. A second full GPU upload
+     // before replay has no verified on-device benefit against 803.
+     BOOL smooth = rb_upload_smooth_on();
+     if (!smooth && (rb_gov_on() || (rb_tex_budget_on() && !rb_upload_ahead_allowed()))) return;
+-    if (id_ >= (1u << 20)) return;
+-    uint64_t serial = atomic_load_explicit(&g_tser[id_], memory_order_relaxed);
+-    _Atomic uint64_t *recent = &g_tx_ahead.recent[id_ % 2048];
+-    if (!serial || atomic_load_explicit(recent, memory_order_relaxed) == serial) return;
+     if (pthread_mutex_trylock(&g_tx_ahead.lock)) return;
+     if (g_tx_ahead.count < RB_TX_QUEUE && atomic_load_explicit(recent, memory_order_relaxed) != serial) {
+         unsigned tail = (g_tx_ahead.head + g_tx_ahead.count) % RB_TX_QUEUE;
+-- 
+2.55.0.windows.5
+
