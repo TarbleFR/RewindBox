@@ -155,7 +155,11 @@ int main() {
   cfg.jit_mode = NEO_ARMSX2_JIT_MODE_INTERPRETER;
   require(cfg.size >= offsetof(NeoARMSX2Configuration, jit_mode) + sizeof(cfg.jit_mode), "jit_mode layout invalid");
   require(cfg.jit_mode == NEO_ARMSX2_JIT_MODE_INTERPRETER, "jit_mode value mismatch");
-  std::cout<<"PASS: BIOS/disc/ELF parameters; path rejection; 13-key whitelist; inherit/on/off validation; five iPhone blending levels; 75-key Metal/Vulkan ABI 11 whitelist; interpreter mode ABI\n";
+  NeoARMSX2Stats stats = {};
+  stats.size = sizeof(stats);
+  require(stats.size >= offsetof(NeoARMSX2Stats, disc_serial) + sizeof(stats.disc_serial), "extended stats layout invalid");
+  require(offsetof(NeoARMSX2Stats, target_fps) > offsetof(NeoARMSX2Stats, gpu_timer_ok), "appended stats must keep ABI 11 base order");
+  std::cout<<"PASS: BIOS/disc/ELF parameters; path rejection; 13-key whitelist; inherit/on/off validation; five iPhone blending levels; 75-key Metal/Vulkan ABI 11 whitelist; interpreter mode ABI; extended telemetry stats ABI\n";
 }
 '''
     with tempfile.TemporaryDirectory(prefix='armsx2-bios-hacks-') as directory:

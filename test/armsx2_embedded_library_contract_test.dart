@@ -430,6 +430,47 @@ void main() {
     expect(actions, contains("_t('bootBios')"));
   });
 
+  test('ARMSX2 suppresses native ImGui OSD and exposes unified overlay button & telemetry', () {
+    final patch = File(
+      'build-utils/armsx2/neostation-core.patch',
+    ).readAsStringSync();
+    final plugin = File(
+      'packages/armsx2_internal_bridge/ios/Classes/Armsx2InternalBridgePlugin.mm',
+    ).readAsStringSync();
+    final core = File(
+      'packages/armsx2_internal_bridge/core/ARMSX2Core.mm',
+    ).readAsStringSync();
+    final abi = File(
+      'packages/armsx2_internal_bridge/ios/Classes/ARMSX2CoreABI.h',
+    ).readAsStringSync();
+
+    // Native PCSX2 ImGui overlays stay permanently suppressed; Metal Present pass
+    // timestamp feeds DVFS calibration via NeoARMSX2GetLastPresentGPUTimeMs().
+    expect(patch, contains('pcsx2/ImGui/ImGuiOverlays.cpp'));
+    expect(patch, contains('GSConfig.OsdPerformancePos = OsdOverlayPos::None;'));
+    expect(patch, contains('NeoARMSX2GetLastPresentGPUTimeMs'));
+    expect(abi, contains('float target_fps;'));
+    expect(abi, contains('float present_gpu_ms;'));
+    expect(abi, contains('char disc_serial[32];'));
+    expect(core, contains('NeoARMSX2GetLastPresentGPUTimeMs()'));
+    expect(core, contains('g_perfmon.Get(GSPerfMon::RenderPasses)'));
+
+    // Unified in-game overlay chrome: quick toggle button beside menu button,
+    // REC indicator, foldable-safe HUD placement, targetFps/Hz/DVFS, telemetry.
+    expect(plugin, contains('armsx2-performance-button'));
+    expect(plugin, contains('chart.xyaxis.line'));
+    expect(plugin, contains('recordingIndicator'));
+    expect(plugin, contains('RBVideoRecordingStateDidChangeNotification'));
+    expect(plugin, contains('RBGpuDvfsEstimator'));
+    expect(plugin, contains('snap.targetFps'));
+    expect(plugin, contains('snap.displayRefreshHz'));
+    expect(plugin, contains('RBFoldableAvoidRect'));
+    expect(plugin, contains('flutter.armsx2_show_hud_v1'));
+    expect(plugin, contains('RBLiveTelemetryUpdateContext'));
+    expect(plugin, contains('@"present_gpu_ms"'));
+    expect(plugin, contains('@"render_passes"'));
+  });
+
   test('ARMSX2 import menu exposes BIOS and games', () {
     final widget = File(
       'lib/widgets/armsx2_internal_playlist_actions.dart',

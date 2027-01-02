@@ -31,6 +31,7 @@
 
 static NSString* const kARMSX2Channel = @"neostation/armsx2_internal";
 static const uint32_t kARMSX2ExpectedABI = NEO_ARMSX2_ABI_VERSION;
+static NSString* const kARMSX2ShowHudDefaultsKey = @"flutter.armsx2_show_hud_v1";
 
 static void ARMSX2RelieveHostMemory(const char* stage) {
   task_vm_info_data_t before = {0};
@@ -178,12 +179,20 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
 /// Controller skin chosen for PS2 (docs/dolphin-skins.md); nil without one.
 @property(nonatomic, strong, nullable) ARMSX2SkinOverlay* skinOverlay;
 @property(nonatomic, strong) UIButton* menuButton;
+@property(nonatomic, strong) UIButton* performanceButton;
+@property(nonatomic, strong) UILabel* recordingIndicator;
+@property(nonatomic, strong) NSArray<NSLayoutConstraint*>* perfBtnFloatingConstraints;
+@property(nonatomic, strong) NSArray<NSLayoutConstraint*>* perfBtnInScreenConstraints;
+@property(nonatomic, strong) NSLayoutConstraint* perfBtnScreenLeading;
+@property(nonatomic, strong) NSLayoutConstraint* perfBtnScreenTop;
 @property(nonatomic, strong) UILabel* statusLabel;
 @property(nonatomic, strong) RBPerformanceHudView* perfHudView;
+@property(nonatomic, strong) RBGpuDvfsEstimator* gpuDvfsEstimator;
 @property(nonatomic, strong, nullable) NSTimer* perfTimer;
 @property(nonatomic, assign) double lastCpuSeconds;
 @property(nonatomic, assign) NSTimeInterval lastCpuWallTime;
 @property(nonatomic, assign) NSInteger performanceOverlayPreset;
+@property(nonatomic, copy, nullable) void (^performanceOverlayToggleHandler)(BOOL enabled);
 /// The Touch Controls switch of the in-game Controls page.
 @property(nonatomic, assign) BOOL touchControlsVisible;
 // Build 484: controller policy, stored layout and on-screen editor.
@@ -223,6 +232,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
     self.jitActive = YES;
     self.upscaleMultiplier = 1.0f;
     self.aspectRatio = 0;
+    self.gpuDvfsEstimator = [[RBGpuDvfsEstimator alloc] init];
   }
   return self;
 }
@@ -319,6 +329,32 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   [self.menuButton addTarget:self action:@selector(menuPressed) forControlEvents:UIControlEventTouchUpInside];
   [root addSubview:self.menuButton];
 
+  // Match Dolphin & other sessions: one-tap performance HUD button right beside
+  // the session menu button, green while active, plus live ● REC indicator.
+  self.performanceButton = [UIButton buttonWithType:UIButtonTypeSystem];
+  self.performanceButton.translatesAutoresizingMaskIntoConstraints = NO;
+  self.performanceButton.tintColor = UIColor.whiteColor;
+  self.performanceButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+  self.performanceButton.layer.cornerRadius = 18;
+  self.performanceButton.accessibilityLabel = [self en:@"Performance" fr:@"Performances"];
+  self.performanceButton.accessibilityValue = [self en:@"Off" fr:@"Désactivé"];
+  self.performanceButton.accessibilityIdentifier = @"armsx2-performance-button";
+  [self.performanceButton setImage:[UIImage systemImageNamed:@"chart.xyaxis.line"] forState:UIControlStateNormal];
+  [self.performanceButton addTarget:self action:@selector(performancePressed) forControlEvents:UIControlEventTouchUpInside];
+  [root addSubview:self.performanceButton];
+
+  self.recordingIndicator = [UILabel new];
+  self.recordingIndicator.translatesAutoresizingMaskIntoConstraints = NO;
+  self.recordingIndicator.text = @" ● REC ";
+  self.recordingIndicator.textColor = UIColor.systemRedColor;
+  self.recordingIndicator.backgroundColor = [UIColor colorWithWhite:0 alpha:0.65];
+  self.recordingIndicator.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold];
+  self.recordingIndicator.accessibilityLabel = [self en:@"Recording" fr:@"Enregistrement"];
+  self.recordingIndicator.layer.cornerRadius = 6;
+  self.recordingIndicator.clipsToBounds = YES;
+  self.recordingIndicator.hidden = !RBVideoRecordingController.sharedController.isActive;
+  [root addSubview:self.recordingIndicator];
+
   self.statusLabel = [UILabel new];
   self.statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
   self.statusLabel.textColor = UIColor.whiteColor;
@@ -332,10 +368,10 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   [root addSubview:self.statusLabel];
 
   self.perfHudView = [[RBPerformanceHudView alloc] initWithFrame:CGRectZero];
-  self.perfHudView.translatesAutoresizingMaskIntoConstraints = NO;
   self.perfHudView.engineName = @"ARMSX2";
   self.perfHudView.localeIdentifier = self.uiLocale;
   self.perfHudView.systemAccessibilityIdentifier = @"armsx2-thermal-overlay";
+  self.perfHudView.userInteractionEnabled = NO;
   self.perfHudView.hidden = YES;
   [root addSubview:self.perfHudView];
 
@@ -343,22 +379,37 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
                                          selector:@selector(refreshPerformanceHud)
                                              name:NSProcessInfoThermalStateDidChangeNotification
                                            object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self
+                                         selector:@selector(recordingStateChanged:)
+                                             name:RBVideoRecordingStateDidChangeNotification
+                                           object:nil];
+
+  self.perfBtnFloatingConstraints = @[
+    [self.performanceButton.leadingAnchor constraintEqualToAnchor:self.menuButton.trailingAnchor constant:8],
+    [self.performanceButton.centerYAnchor constraintEqualToAnchor:self.menuButton.centerYAnchor],
+  ];
+  self.perfBtnScreenLeading = [self.performanceButton.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:8];
+  self.perfBtnScreenTop = [self.performanceButton.topAnchor constraintEqualToAnchor:root.topAnchor constant:8];
+  self.perfBtnInScreenConstraints = @[self.perfBtnScreenLeading, self.perfBtnScreenTop];
 
   [NSLayoutConstraint activateConstraints:@[
     [self.menuButton.leadingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.leadingAnchor constant:12],
     [self.menuButton.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:12],
     [self.menuButton.widthAnchor constraintEqualToConstant:44],
     [self.menuButton.heightAnchor constraintEqualToConstant:44],
+    [self.performanceButton.widthAnchor constraintEqualToConstant:44],
+    [self.performanceButton.heightAnchor constraintEqualToConstant:44],
+    [self.recordingIndicator.leadingAnchor constraintEqualToAnchor:self.performanceButton.trailingAnchor constant:8],
+    [self.recordingIndicator.centerYAnchor constraintEqualToAnchor:self.performanceButton.centerYAnchor],
     [self.statusLabel.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
     [self.statusLabel.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:14],
     [self.statusLabel.widthAnchor constraintLessThanOrEqualToAnchor:root.widthAnchor multiplier:0.62],
-    [self.perfHudView.trailingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.trailingAnchor constant:-12],
-    [self.perfHudView.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:12],
-    [self.perfHudView.widthAnchor constraintEqualToConstant:248],
-    [self.perfHudView.heightAnchor constraintEqualToConstant:102],
   ]];
+  [NSLayoutConstraint activateConstraints:self.perfBtnFloatingConstraints];
   [self refreshMenu];
   [self applyTouchVisibility];
+  [self placeSessionChrome];
+  [self layoutPerformanceHud];
 }
 
 - (void)viewWillTransitionToSize:(CGSize)size
@@ -387,6 +438,63 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   self.skinOverlay.frame = self.view.bounds;
   [self.skinOverlay layoutIfNeeded];
   [self placeRenderSurface];
+  [self placeSessionChrome];
+  [self layoutPerformanceHud];
+}
+
+- (void)placeSessionChrome {
+  if (!self.performanceButton) return;
+  self.performanceButton.hidden = self.touchEditing;
+  self.recordingIndicator.hidden = self.touchEditing || !RBVideoRecordingController.sharedController.isActive;
+  ARMSX2SkinOverlay* skin = self.skinOverlay;
+  const BOOL skinHidesMenu = skin != nil && !skin.hidden && skin.layoutActive && skin.hasMenuControl &&
+      !CGRectIsNull(skin.screenFrame) && skin.screenFrame.size.width >= 60.0 && skin.screenFrame.size.height >= 60.0;
+  if (skinHidesMenu) {
+    const CGRect screen = [skin convertRect:skin.screenFrame toView:self.view];
+    const CGFloat x = screen.origin.x + 8.0;
+    const CGFloat y = screen.origin.y + 8.0;
+    if (self.perfBtnScreenLeading.constant != x) self.perfBtnScreenLeading.constant = x;
+    if (self.perfBtnScreenTop.constant != y) self.perfBtnScreenTop.constant = y;
+    [NSLayoutConstraint deactivateConstraints:self.perfBtnFloatingConstraints];
+    if (!self.perfBtnInScreenConstraints.firstObject.active)
+      [NSLayoutConstraint activateConstraints:self.perfBtnInScreenConstraints];
+  } else {
+    [NSLayoutConstraint deactivateConstraints:self.perfBtnInScreenConstraints];
+    if (!self.perfBtnFloatingConstraints.firstObject.active)
+      [NSLayoutConstraint activateConstraints:self.perfBtnFloatingConstraints];
+  }
+}
+
+- (void)layoutPerformanceHud {
+  if (!self.perfHudView) return;
+  const CGRect bounds = self.view.bounds;
+  if (bounds.size.width < 1.0 || bounds.size.height < 1.0) return;
+  const UIEdgeInsets safe = self.view.safeAreaInsets;
+  const CGRect safeRect = UIEdgeInsetsInsetRect(bounds, safe);
+  const CGFloat hudW = MIN(268.0, MAX(210.0, safeRect.size.width - 24.0));
+  const CGFloat hudH = 102.0;
+  CGRect candidate = CGRectMake(
+      MAX(CGRectGetMinX(safeRect) + 12.0, CGRectGetMaxX(safeRect) - hudW - 12.0),
+      CGRectGetMinY(safeRect) + 12.0,
+      hudW,
+      hudH);
+  const RBFoldableDisplayLayout fold = RBFoldableLayoutForView(self.view);
+  if (!CGRectIsEmpty(fold.divisionRect)) {
+    candidate = RBFoldableAvoidRect(candidate, fold.divisionRect, safeRect);
+  }
+  if (!CGRectIsEmpty(fold.occlusionRect)) {
+    candidate = RBFoldableAvoidRect(candidate, fold.occlusionRect, safeRect);
+  }
+  self.perfHudView.frame = CGRectIntegral(candidate);
+}
+
+- (void)recordingStateChanged:(__unused NSNotification*)notification {
+  if (!NSThread.isMainThread) {
+    __weak Armsx2GameViewController* weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf recordingStateChanged:notification]; });
+    return;
+  }
+  self.recordingIndicator.hidden = self.touchEditing || !RBVideoRecordingController.sharedController.isActive;
 }
 
 // The game fills the view, or the skin's screen while a skin is drawn. The
@@ -426,6 +534,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   self.menuButton.hidden = shown && skin.hasMenuControl;
   self.controlsView.hidden = hiddenByPolicy || shown;
   [self placeRenderSurface];
+  [self placeSessionChrome];
   [self syncSkinOrientation];
 }
 
@@ -493,6 +602,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   self.touchEditing = YES;
   [self resetInput];
   [self syncSkinOverlay];
+  [self placeSessionChrome];
   self.controlsView.userInteractionEnabled = NO;
   self.controlsView.hidden = NO;
   NeoTouchLayoutEditor* editor = [[NeoTouchLayoutEditor alloc] initWithHost:self.controlsView
@@ -506,6 +616,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
     strongSelf.touchEditing = NO;
     [strongSelf.controlsView endEditingOverride];
     [strongSelf applyTouchVisibility];
+    [strongSelf placeSessionChrome];
     if (completion) completion();
   };
   [editor presentOverCanvas];
@@ -533,6 +644,16 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   if (self.menuHandler) self.menuHandler();
 }
 
+- (void)performancePressed {
+  if (self.closing || self.touchEditing) return;
+  const BOOL enable = (self.performanceOverlayPreset <= 0);
+  [NSUserDefaults.standardUserDefaults setBool:enable forKey:kARMSX2ShowHudDefaultsKey];
+  [self updatePerformanceOverlayPreset:enable ? 1 : 0];
+  if (self.performanceOverlayToggleHandler) {
+    self.performanceOverlayToggleHandler(enable);
+  }
+}
+
 - (void)stopPerformanceHudTimer {
   [self.perfTimer invalidate];
   self.perfTimer = nil;
@@ -542,12 +663,16 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   self.performanceOverlayPreset = preset;
   const BOOL show = (preset > 0);
   self.perfHudView.hidden = !show;
+  self.performanceButton.tintColor = show ? UIColor.systemGreenColor : UIColor.whiteColor;
+  self.performanceButton.accessibilityValue = show ? [self en:@"On" fr:@"Activé"] : [self en:@"Off" fr:@"Désactivé"];
   if (!show) {
     [self stopPerformanceHudTimer];
+    [self.gpuDvfsEstimator reset];
     [self.perfHudView reset];
     self.lastCpuWallTime = 0;
     return;
   }
+  [self layoutPerformanceHud];
   self.lastCpuSeconds = [RBPerformanceHudView processCpuSeconds];
   self.lastCpuWallTime = NSProcessInfo.processInfo.systemUptime;
   [self refreshPerformanceHud];
@@ -574,12 +699,16 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   if (!self.perfHudView || self.performanceOverlayPreset <= 0 || self.closing) return;
   NeoARMSX2Stats stats = {};
   stats.size = sizeof(NeoARMSX2Stats);
+  stats.present_gpu_ms = -1.0f;
+  stats.target_fps = -1.0f;
   const BOOL hasStats = (self.api && self.api->get_stats && self.api->get_stats(&stats) != 0);
+  const BOOL hasExtStats = hasStats && stats.size >= sizeof(NeoARMSX2Stats);
   RBPerformanceHudSnapshot* snap = [RBPerformanceHudSnapshot new];
   snap.engineName = @"ARMSX2";
   snap.localeIdentifier = self.uiLocale;
   snap.thermalState = NSProcessInfo.processInfo.thermalState;
   snap.ramMb = [RBPerformanceHudView processFootprintMB];
+  snap.displayRefreshHz = (double)RBFoldableMaxRefreshRateForView(self.view);
 
   const double nowCpu = [RBPerformanceHudView processCpuSeconds];
   const NSTimeInterval nowWall = NSProcessInfo.processInfo.systemUptime;
@@ -596,19 +725,42 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
   const float scaleVal = (hasStats && std::isfinite(stats.upscale_multiplier) && stats.upscale_multiplier > 0.0f)
       ? stats.upscale_multiplier
       : (self.upscaleMultiplier > 0.0f ? self.upscaleMultiplier : 1.0f);
-  snap.resolutionText = [NSString stringWithFormat:@"%g×", round((double)scaleVal * 100.0) / 100.0];
+  const BOOL mfxActive = hasExtStats && stats.metalfx_active != 0;
+  const double roundedScale = round((double)scaleVal * 100.0) / 100.0;
+  snap.resolutionText = mfxActive
+      ? [NSString stringWithFormat:@"%g× MFX", roundedScale]
+      : [NSString stringWithFormat:@"%g×", roundedScale];
   if (hasStats) {
     // Prefer console video refresh rate (50 Hz PAL / 59.94 Hz NTSC VPS) over
     // half-rate internal game draws (25/30 FPS) for consistent user-facing HUDs.
     const BOOL hasVps = std::isfinite(stats.vps) && stats.vps > 0.0f;
     const BOOL hasFps = std::isfinite(stats.fps) && stats.fps >= 0.0f;
     snap.fps = hasVps ? (double)stats.vps : (hasFps ? (double)stats.fps : -1.0);
+    if (hasExtStats && std::isfinite(stats.target_fps) && stats.target_fps > 1.0f) {
+      snap.targetFps = (double)stats.target_fps;
+    }
     snap.speedPercent = (std::isfinite(stats.speed_pct) && stats.speed_pct > 0.0f) ? (double)stats.speed_pct : -1.0;
     snap.cpuModeText = stats.jit_active ? @"JIT" : @"INT";
     snap.graphicsApiText = (stats.renderer == NEO_ARMSX2_RENDERER_METAL) ? @"MTL"
         : (stats.renderer == NEO_ARMSX2_RENDERER_VULKAN ? @"MVK"
         : (stats.renderer == NEO_ARMSX2_RENDERER_SOFTWARE ? @"SW" : @"MTL"));
     snap.gpuMs = (stats.gpu_timer_ok && std::isfinite(stats.gpu_ms) && stats.gpu_ms >= 0.0f) ? (double)stats.gpu_ms : -1.0;
+    if (hasExtStats && stats.renderer == NEO_ARMSX2_RENDERER_METAL &&
+        std::isfinite(stats.present_gpu_ms) && stats.present_gpu_ms > 0.0f &&
+        snap.gpuMs > 0.0 && snap.fps >= 5.0) {
+      const CGFloat dispScale = MAX((CGFloat)1.0, RBFoldableNativeScaleForView(self.view));
+      const uint64_t outW = (uint64_t)llround(MAX(0.0, (double)(self.view.bounds.size.width * dispScale)));
+      const uint64_t outH = (uint64_t)llround(MAX(0.0, (double)(self.view.bounds.size.height * dispScale)));
+      const uint64_t scaleQ = (uint64_t)llround((double)scaleVal * 4.0);
+      const uint64_t cfgKey = ((uint64_t)(stats.renderer & 0xFF) << 48) |
+                              ((mfxActive ? 1ull : 0ull) << 40) |
+                              ((scaleQ & 0xFFu) << 32) |
+                              ((outW & 0xFFFFu) << 16) |
+                              (outH & 0xFFFFu);
+      [self.gpuDvfsEstimator recordReferencePassMs:(double)stats.present_gpu_ms configKey:cfgKey];
+      snap.gpuEffectiveMaxClockMs = [self.gpuDvfsEstimator effectiveGpuMsForRawGpuMs:snap.gpuMs
+                                                                         referenceMs:(double)stats.present_gpu_ms];
+    }
     snap.frameMs = (std::isfinite(stats.frame_ms) && stats.frame_ms > 0.0f) ? (double)stats.frame_ms : -1.0;
     snap.p99Ms = (std::isfinite(stats.p99_ms) && stats.p99_ms > 0.0f) ? (double)stats.p99_ms : -1.0;
   } else {
@@ -1335,7 +1487,9 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
         if (completion) completion(nil);
         return;
       }
-      if (overlayValue) [controller updatePerformanceOverlayPreset:[overlayValue integerValue]];
+      if (overlayValue && [NSUserDefaults.standardUserDefaults objectForKey:kARMSX2ShowHudDefaultsKey] == nil) {
+        [controller updatePerformanceOverlayPreset:[overlayValue integerValue]];
+      }
       if (completion) completion(@{
         @"upscale": @(upscale),
         @"aspect": @(aspect),
@@ -1482,6 +1636,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
       ok = self.api->set_performance_overlay(preset, error, sizeof(error)) != 0;
       if (ok) {
         dispatch_async(dispatch_get_main_queue(), ^{
+          [NSUserDefaults.standardUserDefaults setBool:(preset > 0) forKey:kARMSX2ShowHudDefaultsKey];
           if (self.gameController == controller) [controller updatePerformanceOverlayPreset:(NSInteger)preset];
         });
       }
@@ -1927,6 +2082,17 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
         if (!strongSelf || !strongController) return;
         [strongSelf presentSessionMenuForController:strongController];
       };
+      controller.performanceOverlayToggleHandler = ^(BOOL enabled) {
+        Armsx2InternalBridgePlugin* strongSelf = weakSelf;
+        Armsx2GameViewController* strongController = weakController;
+        if (!strongSelf || !strongController) return;
+        dispatch_async(strongSelf->_runtimeQueue, ^{
+          if (!strongSelf.api || !strongSelf.api->set_performance_overlay ||
+              strongSelf.gameController != strongController || strongSelf.stopInProgress) return;
+          char ignored[256] = {};
+          strongSelf.api->set_performance_overlay(enabled ? 1u : 0u, ignored, sizeof(ignored));
+        });
+      };
       [controller loadViewIfNeeded];
       if (!controller.coreView) { controller = nil; return; }
       __weak Armsx2GameViewController* weakTrController = controller;
@@ -2060,7 +2226,12 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
     NSString* revision = self.api->source_revision
         ? [NSString stringWithUTF8String:self.api->source_revision] : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (bootOverlay) [controller updatePerformanceOverlayPreset:[bootOverlay integerValue]];
+      NSUserDefaults* defs = NSUserDefaults.standardUserDefaults;
+      if ([defs objectForKey:kARMSX2ShowHudDefaultsKey] != nil) {
+        [controller updatePerformanceOverlayPreset:[defs boolForKey:kARMSX2ShowHudDefaultsKey] ? 1 : 0];
+      } else if (bootOverlay) {
+        [controller updatePerformanceOverlayPreset:[bootOverlay integerValue]];
+      }
       // Presented earlier and booted with the surface the Core sized for the
       // iPhone: from here the render view may be shown on the TV.
       [self attachExternalDisplayForController:controller];
@@ -2091,14 +2262,16 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
       titleId ?: @"armsx2",
       titleName ?: @"ARMSX2",
       @"PS2/ARMSX2-telemetry.jsonl",
-      @"renderer,upscale,aspect,thermal,memory_footprint_mb");
+      @"renderer,upscale,aspect,thermal,memory_footprint_mb,fps,vps,target_fps,speed_pct,frame_ms,p99_ms,gpu_ms,gpu_max_ms,present_gpu_ms,dvfs_scale,gs_ms,ee_ms,vu_ms,gs_perfmon");
   dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _runtimeQueue);
   self.liveTelemetryTimer = t;
   dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
                             NSEC_PER_SEC, (uint64_t)(0.1 * NSEC_PER_SEC));
   __weak Armsx2InternalBridgePlugin* weakSelf = self;
   NSString* backendCopy = [backend copy] ?: @"metal";
-  NSString* titleCopy = [titleId copy] ?: @"armsx2";
+  __block NSString* activeTitleId = [titleId copy] ?: @"armsx2";
+  NSString* titleNameCopy = [titleName copy] ?: @"ARMSX2";
+  RBGpuDvfsEstimator* telDvfs = [[RBGpuDvfsEstimator alloc] init];
   dispatch_source_set_event_handler(t, ^{
     Armsx2InternalBridgePlugin* strongSelf = weakSelf;
     if (!strongSelf || strongSelf.stopInProgress || !strongSelf.gameController) return;
@@ -2112,16 +2285,100 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
     }
     const double availMB = (double)os_proc_available_memory() / (1024.0 * 1024.0);
     Armsx2GameViewController* owner = strongSelf.gameController;
-    NSDictionary* payload = @{
-      @"title_id": titleCopy,
+
+    NeoARMSX2Stats stats = {};
+    stats.size = sizeof(NeoARMSX2Stats);
+    stats.present_gpu_ms = -1.0f;
+    stats.target_fps = -1.0f;
+    const BOOL hasStats = (strongSelf.api && strongSelf.api->get_stats &&
+                           strongSelf.api->get_stats(&stats) != 0);
+    const BOOL hasExt = hasStats && stats.size >= sizeof(NeoARMSX2Stats);
+
+    if (hasExt && stats.disc_serial[0] != '\0') {
+      NSString* serial = [NSString stringWithUTF8String:stats.disc_serial];
+      if (serial.length > 0 && ![serial isEqualToString:activeTitleId]) {
+        activeTitleId = serial;
+        RBLiveTelemetryUpdateContext(
+            strongSelf.liveTelemetryGeneration,
+            backendCopy,
+            activeTitleId,
+            titleNameCopy,
+            nil);
+      }
+    }
+
+    auto round2 = [](double v) -> double { return round(v * 100.0) / 100.0; };
+    auto round3 = [](double v) -> double { return round(v * 1000.0) / 1000.0; };
+    const float upscaleVal = (hasStats && std::isfinite(stats.upscale_multiplier) && stats.upscale_multiplier > 0.0f)
+        ? stats.upscale_multiplier : owner.upscaleMultiplier;
+    NSMutableDictionary* payload = [NSMutableDictionary dictionaryWithDictionary:@{
+      @"title_id": activeTitleId,
       @"renderer": backendCopy,
-      @"upscale_multiplier": @(owner.upscaleMultiplier),
+      @"upscale_multiplier": @(round2((double)upscaleVal)),
       @"aspect_ratio": @(owner.aspectRatio),
       @"phys_footprint_mb": @(round(footprintMB * 10.0) / 10.0),
       @"available_mem_mb": @(round(availMB * 10.0) / 10.0),
       @"thermal_state": @(NSProcessInfo.processInfo.thermalState),
       @"low_power": @(NSProcessInfo.processInfo.isLowPowerModeEnabled),
-    };
+    }];
+
+    if (hasStats) {
+      if (std::isfinite(stats.fps) && stats.fps >= 0.0f) payload[@"fps"] = @(round2(stats.fps));
+      if (std::isfinite(stats.vps) && stats.vps >= 0.0f) payload[@"vps"] = @(round2(stats.vps));
+      if (std::isfinite(stats.speed_pct) && stats.speed_pct >= 0.0f) payload[@"speed_pct"] = @(round2(stats.speed_pct));
+      if (std::isfinite(stats.frame_ms) && stats.frame_ms >= 0.0f) payload[@"frame_ms"] = @(round3(stats.frame_ms));
+      if (std::isfinite(stats.p99_ms) && stats.p99_ms >= 0.0f) payload[@"p99_ms"] = @(round3(stats.p99_ms));
+      payload[@"gpu_timer_ok"] = @(stats.gpu_timer_ok != 0);
+      if (stats.gpu_timer_ok && std::isfinite(stats.gpu_ms) && stats.gpu_ms >= 0.0f) {
+        payload[@"gpu_ms"] = @(round3(stats.gpu_ms));
+      }
+      if (std::isfinite(stats.gs_ms) && stats.gs_ms >= 0.0f) payload[@"gs_ms"] = @(round3(stats.gs_ms));
+      if (std::isfinite(stats.ee_ms) && stats.ee_ms >= 0.0f) payload[@"ee_ms"] = @(round3(stats.ee_ms));
+      payload[@"jit_active"] = @(stats.jit_active != 0);
+      payload[@"cpu_mode"] = stats.jit_active ? @"jit" : @"interpreter";
+      if (hasExt) {
+        if (std::isfinite(stats.target_fps) && stats.target_fps > 0.0f) {
+          payload[@"target_fps"] = @(round2(stats.target_fps));
+        }
+        if (std::isfinite(stats.vu_ms) && stats.vu_ms >= 0.0f) payload[@"vu_ms"] = @(round3(stats.vu_ms));
+        if (std::isfinite(stats.present_gpu_ms) && stats.present_gpu_ms > 0.0f) {
+          payload[@"present_gpu_ms"] = @(round3(stats.present_gpu_ms));
+          if (stats.renderer == NEO_ARMSX2_RENDERER_METAL && stats.gpu_timer_ok &&
+              std::isfinite(stats.gpu_ms) && stats.gpu_ms > 0.0f &&
+              ((std::isfinite(stats.vps) && stats.vps >= 5.0f) ||
+               (std::isfinite(stats.fps) && stats.fps >= 5.0f))) {
+            const uint64_t scaleQ = (uint64_t)llround((double)upscaleVal * 4.0);
+            const uint64_t cfgKey = ((uint64_t)(stats.renderer & 0xFF) << 48) |
+                                    ((stats.metalfx_active ? 1ull : 0ull) << 40) |
+                                    ((scaleQ & 0xFFu) << 32);
+            [telDvfs recordReferencePassMs:(double)stats.present_gpu_ms configKey:cfgKey];
+            const double maxClockMs = [telDvfs effectiveGpuMsForRawGpuMs:(double)stats.gpu_ms
+                                                             referenceMs:(double)stats.present_gpu_ms];
+            if (std::isfinite(maxClockMs) && maxClockMs > 0.0) {
+              payload[@"gpu_max_ms"] = @(round3(maxClockMs));
+              payload[@"dvfs_scale"] = @(round2(telDvfs.dvfsScale));
+            }
+          }
+        }
+        if (std::isfinite(stats.draw_calls) && stats.draw_calls >= 0.0f) payload[@"draw_calls"] = @(round2(stats.draw_calls));
+        if (std::isfinite(stats.render_passes) && stats.render_passes >= 0.0f) payload[@"render_passes"] = @(round2(stats.render_passes));
+        if (std::isfinite(stats.barriers) && stats.barriers >= 0.0f) payload[@"barriers"] = @(round2(stats.barriers));
+        if (std::isfinite(stats.texture_uploads) && stats.texture_uploads >= 0.0f) payload[@"texture_uploads"] = @(round2(stats.texture_uploads));
+        if (std::isfinite(stats.texture_copies) && stats.texture_copies >= 0.0f) payload[@"texture_copies"] = @(round2(stats.texture_copies));
+        if (std::isfinite(stats.readbacks) && stats.readbacks >= 0.0f) payload[@"readbacks"] = @(round2(stats.readbacks));
+        if (std::isfinite(stats.gpu_waits) && stats.gpu_waits >= 0.0f) payload[@"gpu_waits"] = @(round2(stats.gpu_waits));
+        if (std::isfinite(stats.pipeline_switches) && stats.pipeline_switches >= 0.0f) payload[@"pipeline_switches"] = @(round2(stats.pipeline_switches));
+        payload[@"metalfx_active"] = @(stats.metalfx_active != 0);
+        if (stats.disc_serial[0] != '\0') {
+          NSString* serial = [NSString stringWithUTF8String:stats.disc_serial];
+          if (serial.length > 0) payload[@"disc_serial"] = serial;
+        }
+        if (stats.disc_crc != 0) {
+          payload[@"disc_crc"] = [NSString stringWithFormat:@"%08X", stats.disc_crc];
+        }
+      }
+    }
+
     if ([NSJSONSerialization isValidJSONObject:payload]) {
       NSData* data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
       NSString* jsonStr = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
@@ -2130,7 +2387,7 @@ static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
             strongSelf.liveTelemetryGeneration,
             @"telemetry_window",
             jsonStr,
-            @"ee_fps,gs_gpu_ms,vu_ms,internal_frame_times,pso_compiles");
+            hasStats ? @"pso_compiles" : @"ee_fps,gs_gpu_ms,vu_ms,internal_frame_times,pso_compiles");
       }
     }
   });
