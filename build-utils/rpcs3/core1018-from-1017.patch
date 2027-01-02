@@ -1,0 +1,1235 @@
+diff --git a/rpcs3/Emu/Cell/SPUARM64Lowering.h b/rpcs3/Emu/Cell/SPUARM64Lowering.h
+index 9cb95df..b8db84e 100644
+--- a/rpcs3/Emu/Cell/SPUARM64Lowering.h
++++ b/rpcs3/Emu/Cell/SPUARM64Lowering.h
+@@ -1180,8 +1180,26 @@ inline bool is_word_invariant_splat(Value* value)
+ 		return false;
+ 	if (auto* shuf = dyn_cast<ShuffleVectorInst>(value))
+ 	{
+-		if (is_word4_vec(shuf->getType()) || is_i1x4_vec(shuf->getType()) || byte_lanes(shuf->getType()))
++		if (is_word4_vec(shuf->getType()) || is_i1x4_vec(shuf->getType()))
+ 			return is_splat(shuf);
++		if (byte_lanes(shuf->getType()))
++		{
++			if (is_splat(shuf))
++				return true;
++			const auto mask = shuf->getShuffleMask();
++			if (mask.size() == 16 && mask[0] >= 0 && mask[1] >= 0 && mask[2] >= 0 && mask[3] >= 0)
++			{
++				for (unsigned w = 1; w < 4; ++w)
++				{
++					for (unsigned b = 0; b < 4; ++b)
++					{
++						if (mask[w * 4u + b] != mask[b])
++							return false;
++					}
++				}
++				return true;
++			}
++		}
+ 	}
+ 	return false;
+ }
+@@ -1372,6 +1390,15 @@ inline unsigned fold_word_lane_reversals(Function& function)
+ 					}
+ 					return false;
+ 				}
++				if (auto* frz = dyn_cast<FreezeInst>(inst))
++				{
++					if (is_128bit_vec(frz->getType()) || is_i1x4_vec(frz->getType()))
++					{
++						req_operands.push_back(frz->getOperand(0));
++						return true;
++					}
++					return false;
++				}
+ 				if (auto* uop = dyn_cast<UnaryOperator>(inst))
+ 				{
+ 					if (uop->getOpcode() == Instruction::FNeg && is_word4_vec(uop->getType()) &&
+@@ -1630,15 +1657,19 @@ inline unsigned fold_word_lane_reversals(Function& function)
+ 					return false;
+ 				if (nodes.contains(inst))
+ 					return true;
+-				// Treat external splats (e.g. scalar->vector broadcast) as invariant leaves unless
+-				// they shuffle a rev_in/node directly (so splat(rev_in) still converts rev_in -> REV32).
++				// Treat external splats (e.g. scalar->vector broadcast or <16 x i8> 4-byte word-splat)
++				// as invariant leaves unless they shuffle a rev_in/node directly (so splat(rev_in) still converts rev_in -> REV32).
+ 				if (is_word_invariant_splat(inst))
+ 				{
+ 					auto* shuf = cast<ShuffleVectorInst>(inst);
+ 					Value* s0 = shuf->getOperand(0);
+-					auto* bc = dyn_cast<BitCastInst>(s0);
++					Value* s1 = shuf->getOperand(1);
++					auto* bc0 = dyn_cast<BitCastInst>(s0);
++					auto* bc1 = dyn_cast<BitCastInst>(s1);
+ 					const bool feeds_from_rev = byte_reversal_source(s0) != nullptr ||
+-						(bc && byte_reversal_source(bc->getOperand(0)) != nullptr);
++						(bc0 && byte_reversal_source(bc0->getOperand(0)) != nullptr) ||
++						byte_reversal_source(s1) != nullptr ||
++						(bc1 && byte_reversal_source(bc1->getOperand(0)) != nullptr);
+ 					if (!feeds_from_rev)
+ 						return true;
+ 				}
+@@ -1821,6 +1852,10 @@ inline unsigned fold_word_lane_reversals(Function& function)
+ 					{
+ 						rebuilt = ir.CreateBitCast(get_mapped(bc->getOperand(0)), bc->getType());
+ 					}
++					else if (auto* frz = dyn_cast<FreezeInst>(inst))
++					{
++						rebuilt = ir.CreateFreeze(get_mapped(frz->getOperand(0)));
++					}
+ 					else if (auto* uop = dyn_cast<UnaryOperator>(inst))
+ 					{
+ 						rebuilt = ir.CreateFNeg(get_mapped(uop->getOperand(0)));
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index 54fb306..40fb5f7 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -5032,20 +5032,25 @@ public:
+ 			{
+ 				// CFG-preserving pre-inline cleanup shrinks raw dead loads/stores/bitcasts without breaking
+ 				// tail-call + ret void pairs required by GHC calling convention.
+-				// Core 1017: run pre-transform EarlyCSE+DSE+ADCE on ALL GHC SPU functions (not only <=256 raw insts)
+-				// so medium/large hot kernels (a) shrink dead gpr[] roundtrips before the <=768 inline budget check
+-				// and (b) expose forwarded SSA operands to spu_classify_fp() during run_transforms() even without inlining.
+ 				FunctionPassManager fpm_pre_inline;
+ 				fpm_pre_inline.addPass(EarlyCSEPass(true));
+ 				fpm_pre_inline.addPass(DSEPass());
+ 				fpm_pre_inline.addPass(ADCEPass());
+ 
+-				for (auto& f : *m_module)
++				std::unordered_set<llvm::Function*> cleaned_pre_transform;
++				for (const auto& func : m_functions)
+ 				{
+-					if (f.isDeclaration() || f.getCallingConv() != llvm::CallingConv::GHC)
++					llvm::Function* fn = func.second.fn ? func.second.fn : func.second.chunk;
++					if (!fn || fn->isDeclaration() || !fn->hasInternalLinkage() ||
++						fn->getCallingConv() != llvm::CallingConv::GHC ||
++						!fn->getName().starts_with("__spu-cx"))
+ 						continue;
+-					fpm_pre_inline.run(f, fam);
+-					fam.invalidate(f, llvm::PreservedAnalyses::none());
++					if (fn->size() <= 12 && fn->getInstructionCount() <= 256)
++					{
++						fpm_pre_inline.run(*fn, fam);
++						fam.invalidate(*fn, llvm::PreservedAnalyses::none());
++						cleaned_pre_transform.insert(fn);
++					}
+ 				}
+ 
+ 				auto weighted_inst_count = [&](const llvm::Function* fn) -> u32
+@@ -5224,11 +5229,23 @@ public:
+ 						restore_ghc_tail_returns(*fn);
+ 						fam.invalidate(*fn, llvm::PreservedAnalyses::none());
+ 						// Forward spu_thread::gpr[] store->load roundtrips across inlined chunk boundaries
+-						// BEFORE run_transforms() lowers spu_fm/spu_fma/spu_fms/spu_fnms/spu_fceq/spu_fi.
++						// BEFORE run_transforms() lowers spu_fm/spu_fma/spu_fms/spu_fnms/spu_fs/spu_fceq/spu_fcmgt/spu_cflts_arm64.
+ 						fpm_pre_inline.run(*fn, fam);
+ 						fam.invalidate(*fn, llvm::PreservedAnalyses::none());
++						cleaned_pre_transform.insert(fn);
+ 					}
+ 				}
++
++				// Core 1018: run EarlyCSE+DSE+ADCE on remaining non-mutated GHC SPU functions AFTER the inlining
++				// loop finishes (preserving Core 1016's exact <=768 inlining graph with zero L1I bloat) so large
++				// hot loops also expose SSA-forwarded gpr[] operands to spu_classify_fp() during run_transforms().
++				for (auto& f : *m_module)
++				{
++					if (f.isDeclaration() || f.getCallingConv() != llvm::CallingConv::GHC || cleaned_pre_transform.contains(&f))
++						continue;
++					fpm_pre_inline.run(f, fam);
++					fam.invalidate(f, llvm::PreservedAnalyses::none());
++				}
+ 			}
+ 
+ 			// Lower SPU pseudo-intrinsics (now seeing inlined + CSE-forwarded SSA operands), run GHC frame
+@@ -10204,13 +10221,13 @@ public:
+ 				src_vt->getNumElements() == 4 && src_vt->getElementType()->isIntegerTy(1) &&
+ 				dst_vt->getNumElements() == 4 && dst_vt->getElementType()->isIntegerTy(32);
+ 		}
+-		// Core 1017: deferred SPU FP-compare pseudo-intrinsics always produce lane-wise 0x00000000 or 0xFFFFFFFF.
++		// Core 1018: deferred SPU FP-compare pseudo-intrinsics always produce lane-wise 0x00000000 or 0xFFFFFFFF.
+ 		if (const auto* ci = llvm::dyn_cast_or_null<llvm::CallInst>(stripped))
+ 		{
+ 			if (const llvm::Function* fn = ci->getCalledFunction(); fn && fn->getIntrinsicID() == llvm::Intrinsic::not_intrinsic)
+ 			{
+ 				const llvm::StringRef name = fn->getName();
+-				return name == "spu_fcgt" || name == "spu_fceq" || name == "spu_fcmeq" || name == "spu_fcmgt";
++				return name == "spu_fceq" || name == "spu_fcmeq" || name == "spu_fcmgt";
+ 			}
+ 		}
+ 		return false;
+@@ -10950,145 +10967,123 @@ public:
+ 		set_vr(op.rt, frsqest(get_vr<f32[4]>(op.ra)));
+ 	}
+ 
+-	template <typename T, typename U, typename V = llvm_place_stealer_t<u32>, typename W = llvm_place_stealer_t<u32>>
+-	static llvm_calli<s32[4], T, U, V, W> fcgt_deferred(T&& a, U&& b, V&& a_not_nan = match_stealer<u32>(), W&& b_not_nan = match_stealer<u32>())
++	void FCGT(spu_opcode_t op)
+ 	{
+-		return {"spu_fcgt", {std::forward<T>(a), std::forward<U>(b), std::forward<V>(a_not_nan), std::forward<W>(b_not_nan)}};
+-	}
++		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
++		{
++#ifdef ARCH_ARM64
++			if (has_raw_xfloat_operands(op.ra, op.rb))
++			{
++				value_t<u32[4]> result;
++				result.value = compare_spu_xfloat_gt(get_vr<u32[4]>(op.ra).value, get_vr<u32[4]>(op.rb).value);
++				set_vr(op.rt, result);
++				return;
++			}
++#endif
++			set_vr(op.rt, sext<s32[4]>(fcmp_ord(get_vr<f64[4]>(op.ra) > get_vr<f64[4]>(op.rb))));
++			return;
++		}
+ 
+-	value_t<s32[4]> lower_fcgt_f32(value_t<f32[4]> a, value_t<f32[4]> b, bool a_hint, bool b_hint)
+-	{
+-		const value_t<f32[4]> ab[2]{a, b};
++		const auto fcgt = [&](value_t<f32[4]> a, value_t<f32[4]> b)
++		{
++			const value_t<f32[4]> ab[2]{a, b};
+ 
+-		bit_set<2> safe_int_compare(0);
+-		bit_set<2> safe_finite_compare(0);
++			bit_set<2> safe_int_compare(0);
++			bit_set<2> safe_finite_compare(0);
+ 
+-		for (u32 i = 0; i < 2; i++)
+-		{
+-			if (auto [ok, data] = get_const_vector(ab[i].value, m_pos, __LINE__ + i); ok)
++			for (u32 i = 0; i < 2; i++)
+ 			{
+-				safe_int_compare.set_unsafe(i);
+-				safe_finite_compare.set_unsafe(i);
+-
+-				for (u32 j = 0; j < 4; j++)
++				if (auto [ok, data] = get_const_vector(ab[i].value, m_pos, __LINE__ + i); ok)
+ 				{
+-					const u32 value = data._u32[j];
+-					const u8 exponent = static_cast<u8>(value >> 23);
++					safe_int_compare.set_unsafe(i);
++					safe_finite_compare.set_unsafe(i);
+ 
+-					if (value >= 0x7f7fffffu || !exponent)
++					for (u32 j = 0; j < 4; j++)
+ 					{
+-						// Postive or negative zero, Denormal (treated as zero), Negative constant, or Normalized number with exponent +127
+-						// Cannot used signed integer compare safely
+-						// Note: Technically this optimization is accurate for any positive value, but due to the fact that
+-						// we don't produce "extended range" values the same way as real hardware, it's not safe to apply
+-						// this optimization for values outside of the range of x86 floating point hardware.
+-						safe_int_compare.reset_unsafe(i);
+-						if ((value & 0x7fffffffu) >= 0x7f7ffffeu) safe_finite_compare.reset_unsafe(i);
++						const u32 value = data._u32[j];
++						const u8 exponent = static_cast<u8>(value >> 23);
++
++						if (value >= 0x7f7fffffu || !exponent)
++						{
++							// Postive or negative zero, Denormal (treated as zero), Negative constant, or Normalized number with exponent +127
++							// Cannot used signed integer compare safely
++							// Note: Technically this optimization is accurate for any positive value, but due to the fact that
++							// we don't produce "extended range" values the same way as real hardware, it's not safe to apply
++							// this optimization for values outside of the range of x86 floating point hardware.
++							safe_int_compare.reset_unsafe(i);
++							if ((value & 0x7fffffffu) >= 0x7f7ffffeu) safe_finite_compare.reset_unsafe(i);
++						}
+ 					}
+ 				}
+ 			}
+-		}
+ 
+-		const auto a_known = get_known_fp_class<4>(a, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
+-		const auto b_known = get_known_fp_class<4>(b, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
+-		const bool a_notnan = a_known.isKnownNeverNaN() || a_hint;
+-		const bool b_notnan = b_known.isKnownNeverNaN() || b_hint;
++			const auto a_known = get_known_fp_class<4>(a, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
++			const auto b_known = get_known_fp_class<4>(b, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
++			const bool a_notnan = a_known.isKnownNeverNaN() || (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra));
++			const bool b_notnan = b_known.isKnownNeverNaN() || (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.rb));
+ 
+-		if (a_known.isKnownNever(llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf) || a_hint)
+-		{
+-			safe_finite_compare.set_unsafe(0);
+-		}
+-
+-		if (b_known.isKnownNever(llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf) || b_hint)
+-		{
+-			safe_finite_compare.set_unsafe(1);
+-		}
++			if (a_known.isKnownNever(llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf))
++			{
++				safe_finite_compare.set_unsafe(0);
++			}
+ 
+-		if (safe_int_compare.any())
+-		{
+-			return eval(sext<s32[4]>(bitcast<s32[4]>(a) > bitcast<s32[4]>(b)));
+-		}
++			if (b_known.isKnownNever(llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf))
++			{
++				safe_finite_compare.set_unsafe(1);
++			}
+ 
+-		if (a_notnan && b_notnan)
+-		{
+-			return eval(sext<s32[4]>(fcmp_ord(a > b)));
+-		}
++			if (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra))
++			{
++				safe_finite_compare.set_unsafe(0);
++			}
+ 
+-		if (safe_finite_compare.test(1u))
+-		{
+-			return eval(sext<s32[4]>(fcmp_uno(clamp_negative_smax(a) > b)));
+-		}
++			if (m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.rb))
++			{
++				safe_finite_compare.set_unsafe(1);
++			}
+ 
+-		if (safe_finite_compare.test(0u))
+-		{
+-			return eval(sext<s32[4]>(fcmp_ord(a > clamp_smax(b))));
+-		}
++			if (safe_int_compare.any())
++			{
++				return eval(sext<s32[4]>(bitcast<s32[4]>(a) > bitcast<s32[4]>(b)));
++			}
+ 
+-		const auto ai = eval(bitcast<s32[4]>(a));
+-		const auto bi = eval(bitcast<s32[4]>(b));
++			if (a_notnan && b_notnan)
++			{
++				return eval(sext<s32[4]>(fcmp_ord(a > b)));
++			}
+ 
+-#if defined(ARCH_ARM64)
+-		// Bit-exact sign-magnitude order key: maps IEEE-754 floats and SPU
+-		// extended-range NaN bit patterns monotonically to signed s32 without
+-		// inline asm, enabling LICM/EarlyCSE and SELB -> select lowering.
+-		const auto ka = eval(ai ^ bitcast<s32[4]>(bitcast<u32[4]>(ai >> 31) >> 1));
+-		const auto kb = eval(bi ^ bitcast<s32[4]>(bitcast<u32[4]>(bi >> 31) >> 1));
+-		return eval(sext<s32[4]>(fcmp_uno(a != b) & (ka > kb)));
+-#else
+-		return eval(sext<s32[4]>(fcmp_uno(a != b) & select((ai & bi) >= 0, ai > bi, ai < bi)));
+-#endif
+-	}
++			if (safe_finite_compare.test(1u))
++			{
++				return eval(sext<s32[4]>(fcmp_uno(clamp_negative_smax(a) > b)));
++			}
+ 
+-	void FCGT(spu_opcode_t op)
+-	{
+-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+-		{
+-#ifdef ARCH_ARM64
+-			if (has_raw_xfloat_operands(op.ra, op.rb))
++			if (safe_finite_compare.test(0u))
+ 			{
+-				value_t<u32[4]> result;
+-				result.value = compare_spu_xfloat_gt(get_vr<u32[4]>(op.ra).value, get_vr<u32[4]>(op.rb).value);
+-				set_vr(op.rt, result);
+-				return;
++				return eval(sext<s32[4]>(fcmp_ord(a > clamp_smax(b))));
+ 			}
+-#endif
+-			set_vr(op.rt, sext<s32[4]>(fcmp_ord(get_vr<f64[4]>(op.ra) > get_vr<f64[4]>(op.rb))));
+-			return;
+-		}
+ 
+-		const auto a = get_vr<f32[4]>(op.ra);
+-		const auto b = get_vr<f32[4]>(op.rb);
+-		const bool a_hint = m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra);
+-		const bool b_hint = m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.rb);
+-
+-		// Core 1017: emit immediately when fast single-op lowering is already proven at translation time
+-		// (preserving SELB/BRZ/AND translation-time match_expr); otherwise defer to run_transforms() so
+-		// post-inline EarlyCSE + PHINode spu_classify_fp() collapse unknown gpr[] operands into a single FCMGT.
+-		const auto a_known = get_known_fp_class<4>(a, llvm::FPClassTest::fcNan);
+-		const auto b_known = get_known_fp_class<4>(b, llvm::FPClassTest::fcNan);
+-		const bool fast_now = (a_known.isKnownNeverNaN() || a_hint) && (b_known.isKnownNeverNaN() || b_hint);
+-		if (fast_now)
+-		{
+-			set_vr(op.rt, lower_fcgt_f32(a, b, a_hint, b_hint));
+-			return;
+-		}
++			const auto ai = eval(bitcast<s32[4]>(a));
++			const auto bi = eval(bitcast<s32[4]>(b));
+ 
+-		register_intrinsic("spu_fcgt", [&](llvm::CallInst* ci)
+-		{
+-			const auto va = value<f32[4]>(ci->getOperand(0));
+-			const auto vb = value<f32[4]>(ci->getOperand(1));
+-			const bool ah = llvm::cast<llvm::ConstantInt>(ci->getOperand(2))->getZExtValue() != 0;
+-			const bool bh = llvm::cast<llvm::ConstantInt>(ci->getOperand(3))->getZExtValue() != 0;
+-			return lower_fcgt_f32(va, vb, ah, bh);
+-		});
++#if defined(ARCH_ARM64)
++			// Bit-exact sign-magnitude order key: maps IEEE-754 floats and SPU
++			// extended-range NaN bit patterns monotonically to signed s32 without
++			// inline asm, enabling LICM/EarlyCSE and SELB -> select lowering.
++			const auto ka = eval(ai ^ bitcast<s32[4]>(bitcast<u32[4]>(ai >> 31) >> 1));
++			const auto kb = eval(bi ^ bitcast<s32[4]>(bitcast<u32[4]>(bi >> 31) >> 1));
++			return eval(sext<s32[4]>(fcmp_uno(a != b) & (ka > kb)));
++#else
++			return eval(sext<s32[4]>(fcmp_uno(a != b) & select((ai & bi) >= 0, ai > bi, ai < bi)));
++#endif
++		};
+ 
+-		set_vr(op.rt, fcgt_deferred(a, b, splat<u32>(a_hint ? 1u : 0u), splat<u32>(b_hint ? 1u : 0u)));
++		set_vr(op.rt, fcgt(get_vr<f32[4]>(op.ra), get_vr<f32[4]>(op.rb)));
+ 	}
+ 
+-	template <typename T, typename U>
+-	static llvm_calli<s32[4], T, U> fcmgt(T&& a, U&& b)
++	template <typename T, typename U, typename V = llvm_place_stealer_t<u32>, typename W = llvm_place_stealer_t<u32>>
++	static llvm_calli<s32[4], T, U, V, W> fcmgt(T&& a, U&& b, V&& a_not_nan = match_stealer<u32>(), W&& b_not_nan = match_stealer<u32>())
+ 	{
+-		return {"spu_fcmgt", {std::forward<T>(a), std::forward<U>(b)}};
++		return {"spu_fcmgt", {std::forward<T>(a), std::forward<U>(b), std::forward<V>(a_not_nan), std::forward<W>(b_not_nan)}};
+ 	}
+ 
+ 	void FCMGT(spu_opcode_t op)
+@@ -11150,6 +11145,15 @@ public:
+ 
+ 			if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
+ 			{
++				// Core 1018: when neither operand can be NaN, |a| > |b| lowers directly to ARM64 FACGT.
++				const bool a_notnan = llvm::cast<llvm::ConstantInt>(ci->getOperand(2))->getZExtValue() != 0 ||
++					get_known_fp_class<4>(a, llvm::FPClassTest::fcNan).isKnownNeverNaN();
++				const bool b_notnan = llvm::cast<llvm::ConstantInt>(ci->getOperand(3))->getZExtValue() != 0 ||
++					get_known_fp_class<4>(b, llvm::FPClassTest::fcNan).isKnownNeverNaN();
++				if (a_notnan && b_notnan)
++				{
++					return eval(sext<s32[4]>(fcmp_ord(ma > mb)));
++				}
+ 				return eval(sext<s32[4]>(fcmp_uno(ma > mb) & (mai > mbi)));
+ 			}
+ 			else
+@@ -11158,7 +11162,9 @@ public:
+ 			}
+ 		});
+ 
+-		set_vr(op.rt, fcmgt(get_vr<f32[4]>(op.ra), get_vr<f32[4]>(op.rb)));
++		const u32 a_notnan = m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.ra) ? 1 : 0;
++		const u32 b_notnan = m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.rb) ? 1 : 0;
++		set_vr(op.rt, fcmgt(get_vr<f32[4]>(op.ra), get_vr<f32[4]>(op.rb), splat<u32>(a_notnan), splat<u32>(b_notnan)));
+ 	}
+ 
+ 	void FA(spu_opcode_t op)
+@@ -11191,7 +11197,7 @@ public:
+ 
+ 		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
+ 		{
+-			// Core 1017: emit direct FSUB when b is already proven finite; otherwise defer clamp_smax(b)
++			// Core 1018: emit direct FSUB when b is already proven finite; otherwise defer clamp_smax(b)
+ 			// to run_transforms() so post-inline EarlyCSE + PHINode spu_classify_fp() eliminate redundant clamps.
+ 			const bool b_finite = (op.rb < s_reg_max && m_reduced_loop_info && m_reduced_loop_info->is_gpr_not_NaN_hint(op.rb)) ||
+ 				get_known_fp_class<4>(b, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf).isKnownNever(llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf);
+@@ -12278,7 +12284,7 @@ public:
+ 					set_vr(op.rt, r);
+ 					return;
+ 				}
+-				// Core 1017: defer ARM64 NaN guard to run_transforms() so post-inline EarlyCSE + PHINode
++				// Core 1018: defer ARM64 NaN guard to run_transforms() so post-inline EarlyCSE + PHINode
+ 				// spu_classify_fp() collapse unknown gpr[] operands into a single FCVTZS #k.
+ 				register_intrinsic("spu_cflts_arm64", [&](llvm::CallInst* ci)
+ 				{
+@@ -12401,7 +12407,7 @@ public:
+ 					set_vr(op.rt, r);
+ 					return;
+ 				}
+-				// Core 1017: defer ARM64 +NaN guard to run_transforms() so post-inline EarlyCSE + PHINode
++				// Core 1018: defer ARM64 +NaN guard to run_transforms() so post-inline EarlyCSE + PHINode
+ 				// spu_classify_fp() collapse unknown gpr[] operands into a single FCVTZU #k.
+ 				register_intrinsic("spu_cfltu_arm64", [&](llvm::CallInst* ci)
+ 				{
+diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+index b2377a1..9a067d6 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+@@ -2,10 +2,10 @@
+ // REWINDBOX_METAL_NATIVE (M2.2): the draw path of the native Metal 4 renderer (VKDraw.cpp and the draw parts of
+ // VKGSRender.cpp ported to Metal 4 argument tables and render encoders).
+ //
+-// Binding scheme: every ring is bound at the address of this draw/subdraw's aligned element, so the element offsets
+-// the Vulkan renderer writes into the draw parameters (vs_context_offset, fs_context_offset, xform/fs constants
+-// offsets, texture base, stipple offset) and draw_parameters itself are all 0 here; push_constants is only used by
+-// the fragment stage when programmable blending is active.
++// Binding scheme: every ring is bound at the address of this draw's element, so the element offsets the Vulkan
++// renderer writes into the draw parameters (vs_context_offset, fs_context_offset, xform/fs constants offsets,
++// texture base, stipple offset) are all 0 here; the draw parameters entry of subdraw N is reached through the push
++// constant draw_parameters_offset = N with the vertex layout ring bound at the draw call's batch.
+ //
+ // Textures (M3.1): load_texture_env looks every referenced unit up in the texture cache and decodes its sampler state
+ // (VKDraw.cpp); prepare_texture_bindings resolves the views before the render pass opens (copies, and snapshots of
+@@ -118,7 +118,6 @@ namespace
+ #else
+ 	constexpr usz mtl_uniform_align = 256;
+ #endif
+-	constexpr usz vertex_layout_stride = (168u + mtl_uniform_align - 1u) & ~(mtl_uniform_align - 1u);
+ 
+ 	// The full-surface clear pass (MoltenVK clears attachments the same way: a triangle under the scissor).
+ 	constexpr std::string_view clear_source = R"(
+@@ -2058,7 +2057,7 @@ void MTLGSRender::update_vertex_env(u32 id, const mtl::vertex_upload_info& verte
+ 	};
+ #pragma pack(pop)
+ 
+-	auto dst = m_rings[ring_vertex_layout].map<rsx_prog_vertex_layout_entry_t>(m_vertex_layout_offset);
++	auto dst = m_rings[ring_vertex_layout].map<rsx_prog_vertex_layout_entry_t>(m_vertex_layout_offset + (168u * id));
+ 
+ 	dst->vertex_base_index = vertex_info.vertex_index_base;
+ 	dst->vertex_index_offset = vertex_info.vertex_index_offset;
+@@ -2082,29 +2081,33 @@ void MTLGSRender::update_vertex_env(u32 id, const mtl::vertex_upload_info& verte
+ 		vertex_info.persistent_window_offset,
+ 		vertex_info.volatile_window_offset);
+ 
+-	// Push constants (32-byte block, fragment programmable blending only since Core 1017 binds DrawParametersBuffer per subdraw):
+-	// [0] unused/id, [1..7] blend configuration (fragment, programmable blending).
++	// Push constants (one 32-byte block for both stages, as Vulkan's push constant range):
++	// [0] draw_parameters_offset (vertex), [1..7] blend configuration (fragment, programmable blending).
+ 	const bool prog_blend = !!(current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING);
+-	if (!prog_blend && m_static_push_constants)
++	if (id == 0 && !prog_blend && m_static_push_constants)
+ 	{
+ 		m_push_constants_buf = &m_static_push_constants;
+ 		m_push_constants_offset = 0;
+ 	}
+-	else if (prog_blend)
++	else
+ 	{
+ 		m_push_constants_buf = &m_rings[ring_push_constants].buffer;
+ 		m_push_constants_offset = m_rings[ring_push_constants].alloc<32>(32);
+ 		auto push = m_rings[ring_push_constants].map<u32>(m_push_constants_offset);
+ 		push[0] = id;
+-		push[1] = REGS(m_ctx)->registers[NV4097_SET_BLEND_EQUATION];
+-		push[2] = REGS(m_ctx)->registers[NV4097_SET_BLEND_FUNC_SFACTOR];
+-		push[3] = REGS(m_ctx)->registers[NV4097_SET_BLEND_FUNC_DFACTOR];
+ 
+-		const auto blend_colors = rsx::get_constant_blend_colors();
+-		push[4] = std::bit_cast<u32>(blend_colors[0]);
+-		push[5] = std::bit_cast<u32>(blend_colors[1]);
+-		push[6] = std::bit_cast<u32>(blend_colors[2]);
+-		push[7] = std::bit_cast<u32>(blend_colors[3]);
++		if (prog_blend)
++		{
++			push[1] = REGS(m_ctx)->registers[NV4097_SET_BLEND_EQUATION];
++			push[2] = REGS(m_ctx)->registers[NV4097_SET_BLEND_FUNC_SFACTOR];
++			push[3] = REGS(m_ctx)->registers[NV4097_SET_BLEND_FUNC_DFACTOR];
++
++			const auto blend_colors = rsx::get_constant_blend_colors();
++			push[4] = std::bit_cast<u32>(blend_colors[0]);
++			push[5] = std::bit_cast<u32>(blend_colors[1]);
++			push[6] = std::bit_cast<u32>(blend_colors[2]);
++			push[7] = std::bit_cast<u32>(blend_colors[3]);
++		}
+ 	}
+ }
+ 
+@@ -2198,6 +2201,10 @@ std::pair<bool, bool> MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_
+ 		bind_ring_slot(is_vs, target_table, cache, slot, m_rings[ring].buffer, m_rings[ring].gpu_address, offset, stage_changed);
+ 	};
+ 
++	const bool use_static_push = (m_push_constants_buf == &m_static_push_constants);
++	const mtl::object& push_buf = m_push_constants_buf ? *m_push_constants_buf : m_rings[ring_push_constants].buffer;
++	const u64 push_addr = use_static_push ? m_static_push_constants_gpu_address : m_rings[ring_push_constants].gpu_address;
++
+ 	// Vertex stage buffers
+ 	bind_ring(true, table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.vertex_buffers_location + 2), ring_vertex_layout, m_vertex_layout_offset, vs_changed);
+ 	bind_ring(true, table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.context_buffer_location), ring_vertex_env, m_vertex_env_offset, vs_changed);
+@@ -2210,6 +2217,7 @@ std::pair<bool, bool> MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_
+ 		bind_ring(true, table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.instanced_lut_buffer_location), ring_instancing, m_instancing_lut_offset, vs_changed);
+ 		bind_ring(true, table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.instanced_cbuf_location), ring_instancing, m_instancing_constants_offset, vs_changed);
+ 	}
++	bind_ring_slot(true, table, m_vertex_table_cache, mtl::push_constant_buffer_slot, push_buf, push_addr, m_push_constants_offset, vs_changed);
+ 
+ 	// Fragment stage buffers
+ 	const auto& fragment = m_fragment_prog->binding_table;
+@@ -2220,13 +2228,7 @@ std::pair<bool, bool> MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_
+ 	{
+ 		bind_ring(false, m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.cbuf_location), ring_fragment_constants, m_fragment_constants_offset, fs_changed);
+ 	}
+-	if (slots.fragment_reads_push_constants())
+-	{
+-		const bool use_static_push = (m_push_constants_buf == &m_static_push_constants);
+-		const mtl::object& push_buf = m_push_constants_buf ? *m_push_constants_buf : m_rings[ring_push_constants].buffer;
+-		const u64 push_addr = use_static_push ? m_static_push_constants_gpu_address : m_rings[ring_push_constants].gpu_address;
+-		bind_ring_slot(false, m_fragment_table, m_fragment_table_cache, mtl::push_constant_buffer_slot, push_buf, push_addr, m_push_constants_offset, fs_changed);
+-	}
++	bind_ring_slot(false, m_fragment_table, m_fragment_table_cache, mtl::push_constant_buffer_slot, push_buf, push_addr, m_push_constants_offset, fs_changed);
+ 	return { vs_changed, fs_changed };
+ }
+ 
+@@ -2388,9 +2390,11 @@ void MTLGSRender::emit_geometry(u32 sub_index)
+ 		return;
+ 	}
+ 
+-	// Core 1017: allocate each subdraw's aligned DrawParametersBuffer slot directly so
+-	// DrawParametersBuffer binds as a bounded constant UBO (draw_parameters[1]) without VS push_constants_block.
+-	m_vertex_layout_offset = m_rings[ring_vertex_layout].alloc<mtl_uniform_align>(vertex_layout_stride);
++	if (m_subdraw_id == 0)
++	{
++		// Draw parameters for this batch of subdraws
++		m_vertex_layout_offset = m_rings[ring_vertex_layout].alloc<mtl_uniform_align>(draw_call.pass_count() * 168);
++	}
+ 
+ 	update_vertex_env(sub_index, upload_info);
+ 
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+index b2a11c2..5b7ad3f 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+@@ -629,7 +629,6 @@ bool MTLGSRender::on_ring_exhausted(u32 exhausted_ring, usz size)
+ 	}
+ 
+ 	invalidate_environment();
+-	++m_attrib_ring_epoch;
+ 	if (m_vertex_cache)
+ 	{
+ 		m_vertex_cache->purge();
+@@ -859,7 +858,6 @@ void MTLGSRender::submit_frame(const mtl::object& source, const mtl::object& sou
+ #ifdef RPCS3_IOS
+ 	m_commands.collect_gpu_timing();
+ #endif
+-	++m_attrib_ring_epoch;
+ 	if (m_vertex_cache)
+ 	{
+ 		m_vertex_cache->purge();
+@@ -1534,13 +1532,9 @@ void MTLGSRender::on_invalidate_memory_range(const utils::address_range32& range
+ {
+ 	auto data = m_texture_cache.invalidate_range(m_commands, range, cause);
+ 	AUDIT(data.empty());
+-	if (!cause.is_read() || cause == rsx::invalidation_cause::unmap)
++	if (m_vertex_cache && (!cause.is_read() || cause == rsx::invalidation_cause::unmap))
+ 	{
+-		++m_attrib_ring_epoch;
+-		if (m_vertex_cache)
+-		{
+-			m_vertex_cache->purge();
+-		}
++		m_vertex_cache->purge();
+ 	}
+ 
+ 	if (cause == rsx::invalidation_cause::unmap && data.violation_handled)
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+index fe94c34..2d431df 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.h
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+@@ -446,7 +446,6 @@ private:
+ 	texel_window m_volatile_window;
+ 	mtl::object m_attrib_full_view;
+ 	u64 m_attrib_full_view_id = 0;
+-	u64 m_attrib_ring_epoch = 1;  // Core 1017: incremented whenever ring_attrib offsets are reclaimed/invalidated
+ 	u64 m_texel_window_size = 0;
+ 	std::unique_ptr<rsx::vertex_cache::default_vertex_cache<rsx::vertex_cache::uploaded_range>> m_vertex_cache;
+ 
+diff --git a/rpcs3/Emu/RSX/Metal/MTLM4Counters.h b/rpcs3/Emu/RSX/Metal/MTLM4Counters.h
+index 0fa5c1d..0b8b4cf 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLM4Counters.h
++++ b/rpcs3/Emu/RSX/Metal/MTLM4Counters.h
+@@ -37,6 +37,11 @@ namespace mtl
+ 		std::atomic<u64> typeless_conversions{0};    // VK copy_image_typeless through the kernels (MTLTypelessCopy.cpp)
+ 		std::atomic<u64> typeless_compute{0};        // subset executed directly in MTL4ComputeCommandEncoder
+ 		std::atomic<u64> tile_decodes{0};            // tiled guest memory detiled by the tile decoder (VK detile_memory_block)
++		// Core 1018 (1-shot attribution, to remove after measurement): pinpoint Snow Road compute_dispatches (~10/f).
++		std::atomic<u64> cs_vb_copy{0};              // try_gpu_copy_vertex_range in-flight GPU->GPU copies
++		std::atomic<u64> cs_vb_multiblock{0};        // subset on draws with interleaved_blocks.size() > 1
++		std::atomic<u64> cs_vb_max_kib{0};           // max vertex readback copy size in KiB
++		std::atomic<u64> cs_typeless_fb{0};          // copy_image_typeless buffer+kernel fallback calls
+ 
+ 		// Native overlays (MTLOverlays.cpp)
+ 		std::atomic<u64> overlay_frames{0};
+diff --git a/rpcs3/Emu/RSX/Metal/MTLM4Renderer.cpp b/rpcs3/Emu/RSX/Metal/MTLM4Renderer.cpp
+index 5f0ac13..32abcd0 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLM4Renderer.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLM4Renderer.cpp
+@@ -176,12 +176,13 @@ void MTLGSRender::report_m4_counters()
+ 
+ 	rsx_log.notice("COREPROF METAL M4 queries=%llu segments=%llu results=%llu discards=%llu hard_syncs=%llu gpu_waits=%llu hint_flushes=%llu "
+ 		"slot_exhaustions=%llu folded=%llu slots_free=%u slots_pending=%u | msaa_surfaces=%llu resolves=%llu unresolves=%llu "
+-		"resolve_failures=%llu msaa_alloc_failures=%llu msaa_feedback_direct=%llu | compute=%llu compute_failures=%llu typeless_conversions=%llu typeless_compute=%llu tile_decodes=%llu | overlay_frames=%llu overlay_views=%llu "
++		"resolve_failures=%llu msaa_alloc_failures=%llu msaa_feedback_direct=%llu | compute=%llu compute_failures=%llu typeless_conversions=%llu typeless_compute=%llu tile_decodes=%llu cs_vb=%llu cs_vb_mb=%llu cs_vb_max_kb=%llu cs_tl_fb=%llu | overlay_frames=%llu overlay_views=%llu "
+ 		"overlay_draws=%llu overlay_failures=%llu",
+ 		load(m.queries_begun), load(m.query_segments), load(m.query_results), load(m.query_discards), load(m.query_hard_syncs),
+ 		load(m.query_gpu_waits), load(m.query_hint_flushes), load(m.query_slot_exhaustions), load(m.query_folded_segments),
+ 		m_query_slots.available(), m_query_slots.pending(),
+ 		load(m.msaa_surfaces), load(m.resolves), load(m.unresolves), load(m.resolve_failures), load(m.msaa_allocation_failures), load(m.msaa_feedback_direct),
+ 		load(m.compute_dispatches), load(m.compute_failures), load(m.typeless_conversions), load(m.typeless_compute), load(m.tile_decodes),
++		load(m.cs_vb_copy), load(m.cs_vb_multiblock), load(m.cs_vb_max_kib), load(m.cs_typeless_fb),
+ 		load(m.overlay_frames), load(m.overlay_views), load(m.overlay_draws), load(m.overlay_failures));
+ }
+diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+index a03760f..171ae25 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
+@@ -44,7 +44,7 @@ namespace mtl::pipeline_cache
+ 	// -----------------------------------------------------------------------------------------------------------------
+ 	// Archive identity
+ 
+-	constexpr u32 archive_format_version = 16;  // Core 1017: DrawParametersBuffer bounded constant UBO (draw_parameters[1]), drop VS push_constants_block
++	constexpr u32 archive_format_version = 17;  // Core 1018: revert DrawParametersBuffer constant UBO (restore device buffer + VS push_constants_block at buffer 30, rejecting v16 archives)
+ 	constexpr std::string_view archive_prefix = "pipelines-";
+ 	// A Metal binary archive keeps the metallib extension Metal's archives use; a temporary file keeps the final
+ 	// extension too (".partial" before it), in case the serializer or the loader goes by the extension.
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+index 8fb4b4c..fd95345 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+@@ -170,7 +170,6 @@ namespace mtl
+ 		m_fence = 0;
+ 		m_converted = false;
+ 		m_mode = readback_mode::none;
+-		reset_ring_vb_cache();
+ 	}
+ 
+ 	void cached_texture_section::dma_abort()
+@@ -431,7 +430,6 @@ namespace mtl
+ 		const u32 transfer_width = utils::aligned_div(area_width, unit_texels);
+ 		const u32 transfer_height = utils::aligned_div(area_height, unit_texels);
+ 
+-		reset_ring_vb_cache();
+ 		m_mode = mode;
+ 		m_depth_float = src->format_class() == rsx::RSX_FORMAT_CLASS_DEPTH24_FLOAT_X8_PACK32;
+ 		m_transfer_width = transfer_width;
+@@ -2265,7 +2263,7 @@ namespace mtl
+ 			bool need_prepare = false;
+ 			for (auto it = m_storage.range_begin(req_range, rsx::section_bounds::full_range, true); it != m_storage.range_end(); ++it)
+ 			{
+-				if (it->is_dirty() || it->get_protection() != utils::protection::no)
++				if (it->get_protection() != utils::protection::no)
+ 				{
+ 					continue;
+ 				}
+@@ -2422,243 +2420,6 @@ namespace mtl
+ 		return true;
+ 	}
+ 
+-	bool texture_cache::try_resolve_cached_gpu_vertex_range(command_context& cmd, u32 req_addr, u32 data_size,
+-		data_heap& attrib_ring, const u64& attrib_ring_epoch, u64& out_ring_offset, bool& out_gpu_written)
+-	{
+-		out_ring_offset = umax;
+-		out_gpu_written = false;
+-		if (!data_size || static_cast<u64>(req_addr) + data_size > 0x100000000ull || !attrib_ring.buffer)
+-		{
+-			return false;
+-		}
+-		constexpr u64 max_cached_vb_section_bytes = 2ull << 20;
+-		const auto req_range = utils::address_range32::start_length(req_addr, data_size);
+-		cached_texture_section::gpu_copy_source src{};
+-		u32 cache_origin = 0;
+-		u32 cache_len = 0;
+-		u32 sec_count = 0;
+-
+-		// Phase 1: check fast cache hit or gather whole-section metadata under m_cache_mutex (never hold lock across alloc/blit).
+-		{
+-			reader_lock lock(m_cache_mutex);
+-			if (!no_access_range.valid() || !req_range.overlaps(no_access_range))
+-			{
+-				return false;
+-			}
+-			const auto* renderer = rsx::get_current_renderer();
+-			const u64 rop_ts = renderer ? renderer->ROP_sync_timestamp : umax;
+-			const cached_texture_section* matched_sec = nullptr;
+-			bool need_prepare = false;
+-			for (auto it = m_storage.range_begin(req_range, rsx::section_bounds::full_range, true); it != m_storage.range_end(); ++it)
+-			{
+-				if (it->is_dirty() || it->get_protection() != utils::protection::no)
+-				{
+-					continue;
+-				}
+-				if (++sec_count > 1)
+-				{
+-					return false;
+-				}
+-				const auto confirmed = it->get_confirmed_range();
+-				if (renderer && confirmed.valid() && renderer->get_tiled_memory_region(confirmed).tile != nullptr)
+-				{
+-					return false;
+-				}
+-				if (!it->get_gpu_copy_source(req_range, src, rop_ts))
+-				{
+-					if (cmd.recording() && it->can_prepare_gpu_copy_source(req_range, req_addr, data_size, 0, rop_ts))
+-					{
+-						need_prepare = true;
+-					}
+-					else
+-					{
+-						return false;
+-					}
+-				}
+-				matched_sec = &(*it);
+-			}
+-
+-			if (sec_count == 1 && need_prepare)
+-			{
+-				lock.upgrade();
+-				if (!no_access_range.valid() || !req_range.overlaps(no_access_range))
+-				{
+-					return false;
+-				}
+-				cached_texture_section* prep_sec = nullptr;
+-				u32 prep_count = 0;
+-				for (auto it = m_storage.range_begin(req_range, rsx::section_bounds::full_range, true); it != m_storage.range_end(); ++it)
+-				{
+-					if (it->is_dirty() || it->get_protection() != utils::protection::no)
+-					{
+-						continue;
+-					}
+-					if (++prep_count > 1)
+-					{
+-						return false;
+-					}
+-					const auto confirmed = it->get_confirmed_range();
+-					if (renderer && confirmed.valid() && renderer->get_tiled_memory_region(confirmed).tile != nullptr)
+-					{
+-						return false;
+-					}
+-					prep_sec = &(*it);
+-				}
+-				if (prep_count != 1 || !prep_sec)
+-				{
+-					return false;
+-				}
+-				const u64 rop_ts_now = renderer ? renderer->ROP_sync_timestamp : umax;
+-				if (!prep_sec->get_gpu_copy_source(req_range, src, rop_ts_now))
+-				{
+-					if (!prep_sec->can_prepare_gpu_copy_source(req_range, req_addr, data_size, 0, rop_ts_now))
+-					{
+-						return false;
+-					}
+-					prep_sec->prepare_gpu_copy_source(cmd, rop_ts_now);
+-					if (!prep_sec->get_gpu_copy_source(req_range, src, rop_ts_now))
+-					{
+-						return false;
+-					}
+-				}
+-				matched_sec = prep_sec;
+-			}
+-
+-			if (sec_count != 1 || !matched_sec || !src.download || !src.fence)
+-			{
+-				return false;
+-			}
+-
+-			// Fast hit: reuse already-copied+swapped whole section inside ring_attrib without opening a compute encoder.
+-			if (matched_sec->lookup_ring_vb_cache(src.fence, attrib_ring_epoch, req_addr, data_size, out_ring_offset, out_gpu_written))
+-			{
+-				return true;
+-			}
+-
+-			const auto confirmed = matched_sec->get_confirmed_range();
+-			if (!confirmed.valid())
+-			{
+-				return false;
+-			}
+-			const u64 transfer_bytes = static_cast<u64>(src.height) * src.pitch;
+-			const u32 sec_start = std::max(confirmed.start, src.origin);
+-			const u64 sec_end = std::min<u64>(static_cast<u64>(confirmed.start) + confirmed.length(), static_cast<u64>(src.origin) + transfer_bytes);
+-			if (req_addr < sec_start || static_cast<u64>(req_addr) + data_size > sec_end || sec_end <= sec_start)
+-			{
+-				return false;
+-			}
+-			const u64 whole_len = sec_end - sec_start;
+-			const bool need_swap = src.swap && src.elem_size != 1;
+-			if (whole_len > max_cached_vb_section_bytes)
+-			{
+-				return false;
+-			}
+-			if (need_swap)
+-			{
+-				if ((src.elem_size != 2 && src.elem_size != 4) ||
+-					((src.scratch_offset + static_cast<u64>(sec_start - src.origin)) % 4) != 0 ||
+-					(whole_len % 4) != 0)
+-				{
+-					return false;
+-				}
+-			}
+-			cache_origin = sec_start;
+-			cache_len = static_cast<u32>(whole_len);
+-		}
+-
+-		// Phase 2: allocate whole-section slice in ring_attrib and copy+swap once (no m_cache_mutex held).
+-		const u64 src_off = src.scratch_offset + static_cast<u64>(cache_origin - src.origin);
+-		const bool need_swap = src.swap && src.elem_size != 1;
+-		compute_tasks* ct = nullptr;
+-		if (src.fence > cmd.completed())
+-		{
+-			if (!cmd.recording() || src.fence > cmd.last_submitted())
+-			{
+-				return false;
+-			}
+-			if (need_swap)
+-			{
+-				ct = get_compute_tasks();
+-				if (!ct || !ct->ready())
+-				{
+-					return false;
+-				}
+-			}
+-		}
+-
+-		const u64 ring_off = attrib_ring.alloc<256>(cache_len);
+-		const u64 post_alloc_epoch = attrib_ring_epoch;
+-		if (ring_off > 0xFFFFFFFFull)
+-		{
+-			return false;
+-		}
+-
+-		bool was_gpu_written = false;
+-		if (src.fence <= cmd.completed())
+-		{
+-			u8* dst_cpu = static_cast<u8*>(attrib_ring.map(ring_off));
+-			u8* src_base = static_cast<u8*>(buffer_contents(src.download));
+-			if (!dst_cpu || !src_base)
+-			{
+-				return false;
+-			}
+-			std::atomic_thread_fence(std::memory_order_acquire);
+-			std::memcpy(dst_cpu, src_base + src_off, cache_len);
+-			if (src.swap && src.elem_size == 2)
+-			{
+-				byteswap_elements<u16>(dst_cpu, cache_len);
+-			}
+-			else if (src.swap && src.elem_size == 4)
+-			{
+-				byteswap_elements<u32>(dst_cpu, cache_len);
+-			}
+-			was_gpu_written = false;
+-		}
+-		else
+-		{
+-			if (!cmd.recording() || src.fence > cmd.last_submitted())
+-			{
+-				return false;
+-			}
+-			const object& enc = cmd.compute_blit("vertex readback section cache", src.download.get(), nullptr, attrib_ring.buffer.get(), nullptr);
+-			if (!enc)
+-			{
+-				return false;
+-			}
+-			copy_buffer(enc, src.download, src_off, attrib_ring.buffer, ring_off, cache_len);
+-			if (need_swap)
+-			{
+-				if (!ct)
+-				{
+-					ct = get_compute_tasks();
+-				}
+-				const auto kernel = (src.elem_size == 2) ? compute_kernel::bswap_u16 : compute_kernel::bswap_u32;
+-				if (!ct || !ct->ready() || !ct->run_shuffle(cmd, kernel, attrib_ring.buffer, cache_len, static_cast<u32>(ring_off), false))
+-				{
+-					rsx_log.warning("Metal: vertex readback section cache bswap failed at 0x%x+%u", cache_origin, cache_len);
+-				}
+-			}
+-			was_gpu_written = true;
+-		}
+-
+-		// Phase 3: record cached ring_attrib slice on the live section if it still holds the same readback fence.
+-		{
+-			std::lock_guard lock(m_cache_mutex);
+-			for (auto it = m_storage.range_begin(req_range, rsx::section_bounds::full_range, true); it != m_storage.range_end(); ++it)
+-			{
+-				if (!it->is_dirty() && it->get_protection() == utils::protection::no && it->readback_fence() == src.fence)
+-				{
+-					it->store_ring_vb_cache(src.fence, post_alloc_epoch, ring_off, cache_origin, cache_len, was_gpu_written);
+-					break;
+-				}
+-			}
+-		}
+-
+-		out_ring_offset = ring_off + static_cast<u64>(req_addr - cache_origin);
+-		out_gpu_written = was_gpu_written;
+-		return true;
+-	}
+-
+ 	bool texture_cache::is_depth_texture(u32 rsx_address, u32 rsx_size)
+ 	{
+ 		reader_lock lock(m_cache_mutex);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+index c0e1602..0136386 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+@@ -86,16 +86,6 @@ namespace mtl
+ 		u64 m_scratch_offset = 0;
+ 		u64 m_stencil_offset = 0;
+ 
+-		// Core 1017: whole-section byteswapped vertex readback cached inside ring_attrib for the active ring epoch,
+-		// eliminating repeated mid-render-pass compute_blit + bswap TBDR splits when multiple draws read slices
+-		// of the same in-flight GPU vertex readback section (e.g. GTA V Snow Road 0xc2704600).
+-		u64 m_ring_vb_fence = 0;
+-		u64 m_ring_vb_epoch = 0;
+-		u64 m_ring_vb_offset = umax;
+-		u32 m_ring_vb_origin = 0;
+-		u32 m_ring_vb_length = 0;
+-		bool m_ring_vb_gpu_written = false;
+-
+ 	public:
+ 		using baseclass::cached_texture_section;
+ 		~cached_texture_section() { release_dma_resources(); }
+@@ -161,38 +151,6 @@ namespace mtl
+ 		}
+ 		bool can_prepare_gpu_copy_source(const utils::address_range32& req_range, u32 req_addr, u32 data_size, u64 dst_offset, u64 rop_sync_ts) const;
+ 		void prepare_gpu_copy_source(command_context& cmd, u64 rop_sync_ts);
+-		void reset_ring_vb_cache() noexcept
+-		{
+-			m_ring_vb_fence = 0;
+-			m_ring_vb_epoch = 0;
+-			m_ring_vb_offset = umax;
+-			m_ring_vb_origin = 0;
+-			m_ring_vb_length = 0;
+-			m_ring_vb_gpu_written = false;
+-		}
+-		bool lookup_ring_vb_cache(u64 fence, u64 epoch, u32 req_addr, u32 data_size, u64& out_offset, bool& out_gpu_written) const noexcept
+-		{
+-			if (!fence || !epoch || m_ring_vb_fence != fence || m_ring_vb_epoch != epoch || m_ring_vb_offset == umax)
+-			{
+-				return false;
+-			}
+-			if (req_addr < m_ring_vb_origin || static_cast<u64>(req_addr - m_ring_vb_origin) + data_size > m_ring_vb_length)
+-			{
+-				return false;
+-			}
+-			out_offset = m_ring_vb_offset + static_cast<u64>(req_addr - m_ring_vb_origin);
+-			out_gpu_written = m_ring_vb_gpu_written;
+-			return true;
+-		}
+-		void store_ring_vb_cache(u64 fence, u64 epoch, u64 ring_offset, u32 origin, u32 length, bool gpu_written) noexcept
+-		{
+-			m_ring_vb_fence = fence;
+-			m_ring_vb_epoch = epoch;
+-			m_ring_vb_offset = ring_offset;
+-			m_ring_vb_origin = origin;
+-			m_ring_vb_length = length;
+-			m_ring_vb_gpu_written = gpu_written;
+-		}
+ 
+ 		// GPU -> host-visible buffer (VK copy_texture / dma_transfer)
+ 		void copy_texture(command_context& cmd, bool miss);
+@@ -330,10 +288,6 @@ namespace mtl
+ 		// Core 986: copy a vertex readback range directly from a synchronized readback_mode::copy section (CPU if done, GPU if in-flight).
+ 		bool try_gpu_copy_vertex_range(command_context& cmd, u32 req_addr, u32 data_size,
+ 			const object& dst_buffer, u64 dst_offset, void* dst_cpu_ptr, bool& out_gpu_written);
+-		// Core 1017: cache one whole-section byteswapped copy in ring_attrib per (m_fence, attrib_ring_epoch)
+-		// so subsequent draws reading slices of the same readback section stay inside the active TBDR render pass.
+-		bool try_resolve_cached_gpu_vertex_range(command_context& cmd, u32 req_addr, u32 data_size,
+-			data_heap& attrib_ring, const u64& attrib_ring_epoch, u64& out_ring_offset, bool& out_gpu_written);
+ #ifdef RPCS3_IOS
+ 		bool evict_idle_textures(const std::set<u32>& exclusion_list);
+ 		bool release_stale_textures(const std::set<u32>& exclusion_list);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp b/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp
+index 871e5b4..6dcc805 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp
+@@ -231,6 +231,7 @@ namespace mtl
+ 		if (uses_kernels)
+ 		{
+ 			m4_count(get_m4_counters().typeless_conversions);
++			m4_count(get_m4_counters().cs_typeless_fb);
+ 		}
+ 		else
+ 		{
+diff --git a/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp b/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
+index 4259307..523364f 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include "stdafx.h"
+ #include "MTLGSRender.h"
++#include "MTLM4Counters.h"
+ 
+ #include "Emu/Memory/vm.h"
+ #include "Emu/RSX/Common/BufferUtils.h"
+@@ -240,17 +241,13 @@ mtl::vertex_upload_info MTLGSRender::upload_vertex_data()
+ 
+ 	bool in_cache = false;
+ 	bool to_store = false;
+-	bool gpu_written_vertex_buffer = false;
+-#ifdef RPCS3_IOS
+-	bool from_gpu_vb_cache = false;
+-#endif
+ 	u32 storage_address = 0;
+ 
+ 	if (required.first > 0)
+ 	{
+ 		m_frame_stats.vertex_cache_request_count++;
+ 
+-		if (m_vertex_layout.interleaved_blocks.size() == 1 &&
++		if (m_vertex_cache && m_vertex_layout.interleaved_blocks.size() == 1 &&
+ 			rsx::method_registers.current_draw_clause.command != rsx::draw_command::inlined_array)
+ 		{
+ 			const auto block = m_vertex_layout.interleaved_blocks[0];
+@@ -262,26 +259,12 @@ mtl::vertex_upload_info MTLGSRender::upload_vertex_data()
+ 			storage_address = block->real_offset_address + data_offset;
+ 
+ #ifdef RPCS3_IOS
+-			const bool overlaps_no_access = ios_range_overlaps_no_access_data(storage_address, required.first);
+-			const bool safe_to_cache = !g_cfg.video.strict_rendering_mode && !overlaps_no_access;
+-			if (!g_cfg.video.strict_rendering_mode && overlaps_no_access &&
+-				static_cast<u64>(storage_address) + required.first <= 0x100000000ull)
+-			{
+-				u64 cached_ring_off = umax;
+-				bool cached_gpu_written = false;
+-				if (m_texture_cache.try_resolve_cached_gpu_vertex_range(m_commands, storage_address, required.first,
+-					m_rings[ring_attrib], m_attrib_ring_epoch, cached_ring_off, cached_gpu_written))
+-				{
+-					in_cache = true;
+-					from_gpu_vb_cache = true;
+-					persistent_range_base = static_cast<u32>(cached_ring_off);
+-					gpu_written_vertex_buffer = cached_gpu_written;
+-				}
+-			}
++			const bool safe_to_cache = !g_cfg.video.strict_rendering_mode &&
++				!ios_range_overlaps_no_access_data(storage_address, required.first);
+ #else
+ 			const bool safe_to_cache = true;
+ #endif
+-			if (!in_cache && m_vertex_cache && safe_to_cache)
++			if (safe_to_cache)
+ 			{
+ 				if (const auto cached = m_vertex_cache->find_vertex_range(storage_address, required.first))
+ 				{
+@@ -318,42 +301,21 @@ mtl::vertex_upload_info MTLGSRender::upload_vertex_data()
+ 		// previous ring_attrib offsets and purges m_vertex_cache. Re-allocate persistent safely.
+ 		if (required.first > 0 && mtl::counters().ring_exhaustions.load(std::memory_order_relaxed) != exhaust_before)
+ 		{
+-			gpu_written_vertex_buffer = false;
+-#ifdef RPCS3_IOS
+-			if (from_gpu_vb_cache)
++			if (in_cache)
+ 			{
+-				u64 cached_ring_off = umax;
+-				bool cached_gpu_written = false;
+-				if (m_texture_cache.try_resolve_cached_gpu_vertex_range(m_commands, storage_address, required.first,
+-					m_rings[ring_attrib], m_attrib_ring_epoch, cached_ring_off, cached_gpu_written))
+-				{
+-					persistent_range_base = static_cast<u32>(cached_ring_off);
+-					gpu_written_vertex_buffer = cached_gpu_written;
+-				}
+-				else
+-				{
+-					from_gpu_vb_cache = false;
+-					in_cache = false;
+-				}
++				m_frame_stats.vertex_cache_miss_count++;
++				in_cache = false;
+ 			}
+-			if (!from_gpu_vb_cache)
+-#endif
++			persistent_offset = m_rings[ring_attrib].alloc<256>(required.first);
++			persistent_range_base = static_cast<u32>(persistent_offset);
++			if (to_store)
+ 			{
+-				if (in_cache)
+-				{
+-					m_frame_stats.vertex_cache_miss_count++;
+-					in_cache = false;
+-				}
+-				persistent_offset = m_rings[ring_attrib].alloc<256>(required.first);
+-				persistent_range_base = static_cast<u32>(persistent_offset);
+-				if (to_store)
+-				{
+-					m_vertex_cache->store_range(storage_address, required.first, persistent_range_base);
+-				}
++				m_vertex_cache->store_range(storage_address, required.first, persistent_range_base);
+ 			}
+ 		}
+ 	}
+ 
++	bool gpu_written_vertex_buffer = false;
+ 	if (persistent_offset != umax || volatile_offset != umax)
+ 	{
+ 		void* persistent_dst = persistent_offset != umax ? m_rings[ring_attrib].map(persistent_offset) : nullptr;
+@@ -385,6 +347,18 @@ mtl::vertex_upload_info MTLGSRender::upload_vertex_data()
+ 						if (m_texture_cache.try_gpu_copy_vertex_range(m_commands, req_addr, data_size,
+ 							m_rings[ring_attrib].buffer, dst_off, out, block_gpu_written))
+ 						{
++							if (block_gpu_written)
++							{
++								auto& m4 = mtl::get_m4_counters();
++								mtl::m4_count(m4.cs_vb_copy);
++								if (m_vertex_layout.interleaved_blocks.size() > 1)
++								{
++									mtl::m4_count(m4.cs_vb_multiblock);
++								}
++								const u64 kib = (static_cast<u64>(data_size) + 1023ull) >> 10;
++								u64 cur = m4.cs_vb_max_kib.load(std::memory_order_relaxed);
++								while (kib > cur && !m4.cs_vb_max_kib.compare_exchange_weak(cur, kib, std::memory_order_relaxed)) {}
++							}
+ 							gpu_written_vertex_buffer |= block_gpu_written;
+ 							out += data_size;
+ 							continue;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp
+index fdecdf6..2fdd2cc 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp
+@@ -89,10 +89,9 @@ void MTLVertexDecompilerThread::insertHeader(std::stringstream& OS)
+ 	glsl::insert_subheader_block(OS);
+ 
+ 	OS <<
+-		// Core 1014 + Core 1015 + Core 1017: Metal 4 binds every uniform ring (including DrawParametersBuffer)
+-		// directly at this subdraw's aligned element offset (MTLDraw.cpp). Literal 0u + bounded uniform arrays
+-		// eliminate OpTypeRuntimeArray (T arr[1]) and VS push_constants_block for AGX constant preloading.
+-		"#define get_draw_params() draw_parameters[0u]\n"
++		// Core 1014 + Core 1015: Metal 4 binds every uniform ring directly at this draw's element offset (MTLDraw.cpp).
++		// Literal 0u + exact bounded uniform arrays eliminate OpTypeRuntimeArray (T arr[1]) for AGX constant preloading.
++		"#define get_draw_params() draw_parameters[draw_parameters_offset]\n"
+ 		"#define vs_context_offset 0u\n\n"
+ 		// Helpers
+ 		"#define get_vertex_context() vertex_contexts[vs_context_offset]\n"
+@@ -120,13 +119,25 @@ void MTLVertexDecompilerThread::insertHeader(std::stringstream& OS)
+ 	}
+ 
+ 	OS <<
+-		"layout(std430, set=0, binding=" << mtl_prog->binding_table.vertex_buffers_location + 2 << ") uniform DrawParametersBuffer\n"
++		"layout(std430, set=0, binding=" << mtl_prog->binding_table.vertex_buffers_location + 2 << ") readonly restrict buffer DrawParametersBuffer\n"
+ 		"{\n"
+-		"	draw_parameters_t draw_parameters[1];\n"
++		"	draw_parameters_t draw_parameters[];\n"
+ 		"};\n\n";
+ 
+ 	inputs.push_back(mtl::glsl::program_input::make(::glsl::glsl_vertex_program, "DrawParametersBuffer",
+-		mtl::glsl::input_type_uniform_buffer, mtl::glsl::binding_set_index_vertex, mtl_prog->binding_table.vertex_buffers_location + 2));
++		mtl::glsl::input_type_storage_buffer, mtl::glsl::binding_set_index_vertex, mtl_prog->binding_table.vertex_buffers_location + 2));
++
++	OS <<
++		"layout(push_constant) uniform push_constants_block\n"
++		"{\n"
++		"	uint draw_parameters_offset;\n"
++		"};\n\n";
++
++	auto push_constants = mtl::glsl::program_input::make(::glsl::glsl_vertex_program, "push_constants_block",
++		mtl::glsl::input_type_push_constant, mtl::glsl::binding_set_index_vertex, umax);
++	push_constants.push_constant_offset = 0;
++	push_constants.push_constant_size = 4;
++	inputs.push_back(std::move(push_constants));
+ }
+ 
+ void MTLVertexDecompilerThread::insertInputs(std::stringstream& OS, const std::vector<ParamType>& /*inputs*/)
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+index 02ff67d..b4cdd44 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m5_unit_test.cpp
+@@ -98,7 +98,7 @@ namespace
+ 		a.device = "Apple A17 Pro GPU";
+ 		a.system = "Version 26.1 (Build 23B85)";
+ 		check(a.version == archive_format_version, "the identity carries the archive format version");
+-		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=16\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
++		check(identity_text(a) == "RPCS3 Metal 4 pipeline archive\nversion=17\ndevice=Apple A17 Pro GPU\nsystem=Version 26.1 (Build 23B85)\n",
+ 			"sidecar text: one field per line");
+ 
+ 		const std::string base = archive_base_name(a);
+@@ -552,8 +552,8 @@ namespace
+ 			"\tr0 = hdr_color;\n"
+ 			"}\n", true, false) == (1u << 1),
+ 			"condition-code writes rc0/hc0 do not fail-close to 0xF");
+-		// Archive format version bumped for Core 1017.
+-		check(archive_format_version == 16, "archive format version bumped to 16 for Core 1017");
++		// Archive format version bumped for Core 1015.
++		check(archive_format_version == 15, "archive format version bumped to 15 for Core 1015");
+ 	}
+ }
+ 
