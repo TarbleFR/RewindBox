@@ -54,6 +54,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 namespace neo_hinoki {
 
 namespace {
@@ -82,22 +86,17 @@ struct alignas(16) Vec128 {
     static Vec128 from_u64(u64 l, u64 h = 0) { return {l, h}; }
 
     template <typename T>
-    T lane(size_t idx) const {
+    inline T lane(size_t idx) const {
         static_assert(sizeof(T) <= 8);
-        alignas(16) std::array<u8, 16> raw{};
-        std::memcpy(raw.data(), this, 16);
         T out{};
-        std::memcpy(&out, raw.data() + idx * sizeof(T), sizeof(T));
+        std::memcpy(&out, reinterpret_cast<const u8 *>(this) + idx * sizeof(T), sizeof(T));
         return out;
     }
 
     template <typename T>
-    void set_lane(size_t idx, T val) {
+    inline void set_lane(size_t idx, T val) {
         static_assert(sizeof(T) <= 8);
-        alignas(16) std::array<u8, 16> raw{};
-        std::memcpy(raw.data(), this, 16);
-        std::memcpy(raw.data() + idx * sizeof(T), &val, sizeof(T));
-        std::memcpy(this, raw.data(), 16);
+        std::memcpy(reinterpret_cast<u8 *>(this) + idx * sizeof(T), &val, sizeof(T));
     }
 
     std::array<u8, 16> bytes() const {
@@ -382,11 +381,32 @@ struct ScopedRoundMode {
     }
 };
 
-template <typename F, typename Op>
+template <typename F>
+inline bool fp_fast_ok(typename FpTraits<F>::Bits b) {
+    using T = FpTraits<F>;
+    const auto exp = b & T::exp_mask;
+    return exp != T::exp_mask && (exp != 0 || (b & T::frac_mask) == 0);
+}
+
+template <typename F, bool CanUnderflowToZero = true, typename Op>
 inline typename FpTraits<F>::Bits fp_binop(
     typename FpTraits<F>::Bits a_raw, typename FpTraits<F>::Bits b_raw,
     FP::FPCR fpcr, FP::FPSR &fpsr, Op op) {
     using Bits = typename FpTraits<F>::Bits;
+    using T = FpTraits<F>;
+    if (fpcr.RMode() == FP::RoundingMode::ToNearest_TieEven &&
+        fp_fast_ok<F>(a_raw) && fp_fast_ok<F>(b_raw)) [[likely]] {
+        const F res = op(std::bit_cast<F>(a_raw), std::bit_cast<F>(b_raw));
+        const Bits r = std::bit_cast<Bits>(res);
+        if (fp_fast_ok<F>(r)) [[likely]] {
+            if constexpr (!CanUnderflowToZero) {
+                return r;
+            } else {
+                if ((r & ~T::sign_mask) != 0 || (a_raw & ~T::sign_mask) == 0 || (b_raw & ~T::sign_mask) == 0) [[likely]]
+                    return r;
+            }
+        }
+    }
     const Bits a = fp_flush_in<F>(a_raw, fpcr, fpsr);
     const Bits b = fp_flush_in<F>(b_raw, fpcr, fpsr);
     if (auto nan = fp_process_nans<F>(a, b, fpcr, fpsr))
@@ -401,9 +421,53 @@ inline typename FpTraits<F>::Bits fp_binop(
     return fp_flush_out<F>(r, fpcr, fpsr);
 }
 
+template <typename F, bool NegOp1>
+inline typename FpTraits<F>::Bits fp_fma_fast(
+    typename FpTraits<F>::Bits addend, typename FpTraits<F>::Bits op1, typename FpTraits<F>::Bits op2,
+    FP::FPCR fpcr, FP::FPSR &fpsr) {
+    using Bits = typename FpTraits<F>::Bits;
+    using T = FpTraits<F>;
+    if (fpcr.RMode() == FP::RoundingMode::ToNearest_TieEven &&
+        fp_fast_ok<F>(addend) && fp_fast_ok<F>(op1) && fp_fast_ok<F>(op2)) [[likely]] {
+        const Bits eff_op1 = NegOp1 ? (op1 ^ T::sign_mask) : op1;
+        const F res = std::fma(std::bit_cast<F>(eff_op1), std::bit_cast<F>(op2), std::bit_cast<F>(addend));
+        const Bits r = std::bit_cast<Bits>(res);
+        if (fp_fast_ok<F>(r) && (r & ~T::sign_mask) != 0) [[likely]]
+            return r;
+    }
+    if constexpr (NegOp1)
+        return FP::FPMulSub<Bits>(addend, op1, op2, fpcr, fpsr);
+    else
+        return FP::FPMulAdd<Bits>(addend, op1, op2, fpcr, fpsr);
+}
+
+inline u32 fp_single_to_s32_fast(u32 a_raw, u8 fbits, FP::RoundingMode rm, FP::FPCR fpcr, FP::FPSR &fpsr) {
+    if (fbits == 0 && rm == FP::RoundingMode::TowardsZero && fp_fast_ok<float>(a_raw)) [[likely]] {
+        const float fa = std::bit_cast<float>(a_raw);
+        if (fa >= -2147483648.0f && fa < 2147483648.0f) [[likely]]
+            return static_cast<u32>(static_cast<s32>(fa));
+    }
+    return static_cast<u32>(FP::FPToFixed<u32>(32, a_raw, fbits, false, fpcr, rm, fpsr));
+}
+
+inline u32 fp_single_to_u32_fast(u32 a_raw, u8 fbits, FP::RoundingMode rm, FP::FPCR fpcr, FP::FPSR &fpsr) {
+    if (fbits == 0 && rm == FP::RoundingMode::TowardsZero && fp_fast_ok<float>(a_raw)) [[likely]] {
+        const float fa = std::bit_cast<float>(a_raw);
+        if (fa >= 0.0f && fa < 4294967296.0f) [[likely]]
+            return static_cast<u32>(fa);
+    }
+    return static_cast<u32>(FP::FPToFixed<u32>(32, a_raw, fbits, true, fpcr, rm, fpsr));
+}
+
 template <typename F>
 inline typename FpTraits<F>::Bits fp_sqrt(typename FpTraits<F>::Bits a_raw, FP::FPCR fpcr, FP::FPSR &fpsr) {
     using Bits = typename FpTraits<F>::Bits;
+    using T = FpTraits<F>;
+    if (fpcr.RMode() == FP::RoundingMode::ToNearest_TieEven && fp_fast_ok<F>(a_raw) && (a_raw & T::sign_mask) == 0) [[likely]] {
+        const Bits r = std::bit_cast<Bits>(std::sqrt(std::bit_cast<F>(a_raw)));
+        if (fp_fast_ok<F>(r)) [[likely]]
+            return r;
+    }
     const Bits a = fp_flush_in<F>(a_raw, fpcr, fpsr);
     if (fp_is_nan<F>(a))
         return fp_process_nan<F>(a, fpcr, fpsr);
@@ -489,11 +553,88 @@ template <typename F, typename IntT>
 inline typename FpTraits<F>::Bits fp_fixed_to_fp(
     IntT val, u8 fbits, FP::RoundingMode rm, FP::FPCR fpcr, FP::FPSR &fpsr) {
     using Bits = typename FpTraits<F>::Bits;
+    if (fbits == 0 && rm == FP::RoundingMode::ToNearest_TieEven) [[likely]] {
+        return std::bit_cast<Bits>(static_cast<F>(val));
+    }
     ScopedRoundMode guard(rm);
     const double scaled = std::ldexp(static_cast<double>(val), -static_cast<int>(fbits));
     const F res = static_cast<F>(scaled);
     return fp_flush_out<F>(std::bit_cast<Bits>(res), fpcr, fpsr);
 }
+
+#if defined(__aarch64__)
+namespace neon {
+
+inline uint8x16_t as_u8(const Vec128 &v) { return std::bit_cast<uint8x16_t>(v); }
+inline int8x16_t  as_s8(const Vec128 &v) { return std::bit_cast<int8x16_t>(v); }
+inline uint16x8_t as_u16(const Vec128 &v) { return std::bit_cast<uint16x8_t>(v); }
+inline int16x8_t  as_s16(const Vec128 &v) { return std::bit_cast<int16x8_t>(v); }
+inline uint32x4_t as_u32(const Vec128 &v) { return std::bit_cast<uint32x4_t>(v); }
+inline int32x4_t  as_s32(const Vec128 &v) { return std::bit_cast<int32x4_t>(v); }
+inline uint64x2_t as_u64(const Vec128 &v) { return std::bit_cast<uint64x2_t>(v); }
+inline int64x2_t  as_s64(const Vec128 &v) { return std::bit_cast<int64x2_t>(v); }
+inline float32x4_t as_f32(const Vec128 &v) { return std::bit_cast<float32x4_t>(v); }
+inline float64x2_t as_f64(const Vec128 &v) { return std::bit_cast<float64x2_t>(v); }
+
+template <typename T>
+inline Vec128 from(T v) { return std::bit_cast<Vec128>(v); }
+
+inline bool diff_any_u8(uint8x16_t a, uint8x16_t b) {
+    return vmaxvq_u32(vreinterpretq_u32_u8(veorq_u8(a, b))) != 0;
+}
+
+inline bool fp32x4_all_fast_ok(uint32x4_t b) {
+    const uint32x4_t exp = vandq_u32(b, vdupq_n_u32(0x7F800000u));
+    const uint32x4_t is_inf_nan = vceqq_u32(exp, vdupq_n_u32(0x7F800000u));
+    const uint32x4_t is_zero_exp = vceqq_u32(exp, vdupq_n_u32(0u));
+    const uint32x4_t has_frac = vcgtq_u32(vandq_u32(b, vdupq_n_u32(0x007FFFFFu)), vdupq_n_u32(0u));
+    return vmaxvq_u32(vorrq_u32(is_inf_nan, vandq_u32(is_zero_exp, has_frac))) == 0;
+}
+
+template <bool CanUnderflowToZero, typename SimdOp, typename ScalarOp>
+inline Vec128 fp32x4_binop(const Vec128 &a, const Vec128 &b, FP::FPCR fpcr, FP::FPSR &fpsr, SimdOp sop, ScalarOp fb) {
+    const uint32x4_t ua = as_u32(a), ub = as_u32(b);
+    if (fpcr.RMode() == FP::RoundingMode::ToNearest_TieEven &&
+        fp32x4_all_fast_ok(ua) && fp32x4_all_fast_ok(ub)) [[likely]] {
+        const float32x4_t rf = sop(vreinterpretq_f32_u32(ua), vreinterpretq_f32_u32(ub));
+        const uint32x4_t ur = vreinterpretq_u32_f32(rf);
+        if (fp32x4_all_fast_ok(ur)) [[likely]] {
+            if constexpr (!CanUnderflowToZero) {
+                return from(ur);
+            } else {
+                const uint32x4_t mag_mask = vdupq_n_u32(0x7FFFFFFFu);
+                const uint32x4_t rz = vceqq_u32(vandq_u32(ur, mag_mask), vdupq_n_u32(0u));
+                const uint32x4_t az = vceqq_u32(vandq_u32(ua, mag_mask), vdupq_n_u32(0u));
+                const uint32x4_t bz = vceqq_u32(vandq_u32(ub, mag_mask), vdupq_n_u32(0u));
+                if (vmaxvq_u32(vbicq_u32(rz, vorrq_u32(az, bz))) == 0) [[likely]]
+                    return from(ur);
+            }
+        }
+    }
+    Vec128 out{};
+    for (size_t i = 0; i < 4; ++i)
+        out.set_lane<u32>(i, fp_binop<float, CanUnderflowToZero>(a.lane<u32>(i), b.lane<u32>(i), fpcr, fpsr, fb));
+    return out;
+}
+
+inline Vec128 fp32x4_fma(const Vec128 &a, const Vec128 &b, const Vec128 &c, FP::FPCR fpcr, FP::FPSR &fpsr) {
+    const uint32x4_t ua = as_u32(a), ub = as_u32(b), uc = as_u32(c);
+    if (fpcr.RMode() == FP::RoundingMode::ToNearest_TieEven &&
+        fp32x4_all_fast_ok(ua) && fp32x4_all_fast_ok(ub) && fp32x4_all_fast_ok(uc)) [[likely]] {
+        const uint32x4_t ur = vreinterpretq_u32_f32(
+            vfmaq_f32(vreinterpretq_f32_u32(ua), vreinterpretq_f32_u32(ub), vreinterpretq_f32_u32(uc)));
+        const uint32x4_t rz = vceqq_u32(vandq_u32(ur, vdupq_n_u32(0x7FFFFFFFu)), vdupq_n_u32(0u));
+        if (fp32x4_all_fast_ok(ur) && vmaxvq_u32(rz) == 0) [[likely]]
+            return from(ur);
+    }
+    Vec128 out{};
+    for (size_t i = 0; i < 4; ++i)
+        out.set_lane<u32>(i, fp_fma_fast<float, false>(a.lane<u32>(i), b.lane<u32>(i), c.lane<u32>(i), fpcr, fpsr));
+    return out;
+}
+
+} // namespace neon
+#endif
 
 // ------------------------------------------------------------------ Vector (NEON) helpers
 
@@ -526,15 +667,59 @@ inline Vec128 vec_ternary(const Vec128 &a, const Vec128 &b, const Vec128 &c, Fn 
 
 template <typename T>
 inline Vec128 vec_broadcast(T val, bool lower_only) {
+#if defined(__aarch64__)
+    if constexpr (sizeof(T) == 1)
+        return lower_only ? neon::from(vcombine_u8(vdup_n_u8(static_cast<u8>(val)), vdup_n_u8(0)))
+                          : neon::from(vdupq_n_u8(static_cast<u8>(val)));
+    else if constexpr (sizeof(T) == 2)
+        return lower_only ? neon::from(vcombine_u16(vdup_n_u16(static_cast<u16>(val)), vdup_n_u16(0)))
+                          : neon::from(vdupq_n_u16(static_cast<u16>(val)));
+    else if constexpr (sizeof(T) == 4)
+        return lower_only ? neon::from(vcombine_u32(vdup_n_u32(static_cast<u32>(val)), vdup_n_u32(0)))
+                          : neon::from(vdupq_n_u32(static_cast<u32>(val)));
+    else
+        return lower_only ? Vec128::from_u64(static_cast<u64>(val), 0)
+                          : Vec128::from_u64(static_cast<u64>(val), static_cast<u64>(val));
+#else
     const size_t N = (lower_only ? 8 : 16) / sizeof(T);
     Vec128 out{};
     for (size_t i = 0; i < N; ++i)
         out.set_lane<T>(i, val);
     return out;
+#endif
 }
 
 template <typename T>
 inline Vec128 vec_deinterleave(const Vec128 &a, const Vec128 &b, bool odd, bool lower_only) {
+#if defined(__aarch64__)
+    if constexpr (sizeof(T) == 1) {
+        if (lower_only) {
+            uint8x8_t lo = odd ? vuzp2_u8(vget_low_u8(neon::as_u8(a)), vget_low_u8(neon::as_u8(b)))
+                               : vuzp1_u8(vget_low_u8(neon::as_u8(a)), vget_low_u8(neon::as_u8(b)));
+            return neon::from(vcombine_u8(lo, vdup_n_u8(0)));
+        }
+        return neon::from(odd ? vuzp2q_u8(neon::as_u8(a), neon::as_u8(b))
+                              : vuzp1q_u8(neon::as_u8(a), neon::as_u8(b)));
+    } else if constexpr (sizeof(T) == 2) {
+        if (lower_only) {
+            uint16x4_t lo = odd ? vuzp2_u16(vget_low_u16(neon::as_u16(a)), vget_low_u16(neon::as_u16(b)))
+                                : vuzp1_u16(vget_low_u16(neon::as_u16(a)), vget_low_u16(neon::as_u16(b)));
+            return neon::from(vcombine_u16(lo, vdup_n_u16(0)));
+        }
+        return neon::from(odd ? vuzp2q_u16(neon::as_u16(a), neon::as_u16(b))
+                              : vuzp1q_u16(neon::as_u16(a), neon::as_u16(b)));
+    } else if constexpr (sizeof(T) == 4) {
+        if (lower_only) {
+            uint32x2_t lo = odd ? vuzp2_u32(vget_low_u32(neon::as_u32(a)), vget_low_u32(neon::as_u32(b)))
+                                : vuzp1_u32(vget_low_u32(neon::as_u32(a)), vget_low_u32(neon::as_u32(b)));
+            return neon::from(vcombine_u32(lo, vdup_n_u32(0)));
+        }
+        return neon::from(odd ? vuzp2q_u32(neon::as_u32(a), neon::as_u32(b))
+                              : vuzp1q_u32(neon::as_u32(a), neon::as_u32(b)));
+    } else {
+        return odd ? Vec128::from_u64(a.hi, b.hi) : Vec128::from_u64(a.lo, b.lo);
+    }
+#else
     const size_t half = (lower_only ? 8 : 16) / sizeof(T);
     Vec128 out{};
     for (size_t i = 0; i < half; ++i) {
@@ -543,10 +728,21 @@ inline Vec128 vec_deinterleave(const Vec128 &a, const Vec128 &b, bool odd, bool 
         out.set_lane<T>(i, val);
     }
     return out;
+#endif
 }
 
 template <typename T>
 inline Vec128 vec_interleave(const Vec128 &a, const Vec128 &b, bool upper) {
+#if defined(__aarch64__)
+    if constexpr (sizeof(T) == 1)
+        return neon::from(upper ? vzip2q_u8(neon::as_u8(a), neon::as_u8(b)) : vzip1q_u8(neon::as_u8(a), neon::as_u8(b)));
+    else if constexpr (sizeof(T) == 2)
+        return neon::from(upper ? vzip2q_u16(neon::as_u16(a), neon::as_u16(b)) : vzip1q_u16(neon::as_u16(a), neon::as_u16(b)));
+    else if constexpr (sizeof(T) == 4)
+        return neon::from(upper ? vzip2q_u32(neon::as_u32(a), neon::as_u32(b)) : vzip1q_u32(neon::as_u32(a), neon::as_u32(b)));
+    else
+        return upper ? Vec128::from_u64(a.hi, b.hi) : Vec128::from_u64(a.lo, b.lo);
+#else
     constexpr size_t N = 16 / sizeof(T);
     constexpr size_t half = N / 2;
     const size_t base = upper ? half : 0;
@@ -556,10 +752,21 @@ inline Vec128 vec_interleave(const Vec128 &a, const Vec128 &b, bool upper) {
         out.set_lane<T>(i * 2 + 1, b.lane<T>(base + i));
     }
     return out;
+#endif
 }
 
 template <typename T>
 inline Vec128 vec_transpose(const Vec128 &a, const Vec128 &b, bool part) {
+#if defined(__aarch64__)
+    if constexpr (sizeof(T) == 1)
+        return neon::from(part ? vtrn2q_u8(neon::as_u8(a), neon::as_u8(b)) : vtrn1q_u8(neon::as_u8(a), neon::as_u8(b)));
+    else if constexpr (sizeof(T) == 2)
+        return neon::from(part ? vtrn2q_u16(neon::as_u16(a), neon::as_u16(b)) : vtrn1q_u16(neon::as_u16(a), neon::as_u16(b)));
+    else if constexpr (sizeof(T) == 4)
+        return neon::from(part ? vtrn2q_u32(neon::as_u32(a), neon::as_u32(b)) : vtrn1q_u32(neon::as_u32(a), neon::as_u32(b)));
+    else
+        return part ? Vec128::from_u64(a.hi, b.hi) : Vec128::from_u64(a.lo, b.lo);
+#else
     constexpr size_t N = 16 / sizeof(T);
     Vec128 out{};
     for (size_t i = 0; i < N; i += 2) {
@@ -567,6 +774,7 @@ inline Vec128 vec_transpose(const Vec128 &a, const Vec128 &b, bool part) {
         out.set_lane<T>(i + 1, b.lane<T>(i + (part ? 1 : 0)));
     }
     return out;
+#endif
 }
 
 template <typename T, typename Fn>
@@ -582,6 +790,14 @@ inline Vec128 vec_paired(const Vec128 &a, const Vec128 &b, bool lower_only, Fn f
 
 template <typename NarrowT, typename WideT>
 inline Vec128 vec_paired_add_widen(const Vec128 &a) {
+#if defined(__aarch64__)
+    if constexpr (std::is_same_v<NarrowT, s8>)  return neon::from(vpaddlq_s8(neon::as_s8(a)));
+    else if constexpr (std::is_same_v<NarrowT, s16>) return neon::from(vpaddlq_s16(neon::as_s16(a)));
+    else if constexpr (std::is_same_v<NarrowT, s32>) return neon::from(vpaddlq_s32(neon::as_s32(a)));
+    else if constexpr (std::is_same_v<NarrowT, u8>)  return neon::from(vpaddlq_u8(neon::as_u8(a)));
+    else if constexpr (std::is_same_v<NarrowT, u16>) return neon::from(vpaddlq_u16(neon::as_u16(a)));
+    else return neon::from(vpaddlq_u32(neon::as_u32(a)));
+#else
     constexpr size_t N = 16 / sizeof(WideT);
     Vec128 out{};
     for (size_t i = 0; i < N; ++i) {
@@ -590,37 +806,110 @@ inline Vec128 vec_paired_add_widen(const Vec128 &a) {
         out.set_lane<WideT>(i, static_cast<WideT>(x + y));
     }
     return out;
+#endif
 }
 
 template <typename SrcT, typename DstT>
 inline Vec128 vec_widen_lower(const Vec128 &a) {
+#if defined(__aarch64__)
+    if constexpr (std::is_same_v<SrcT, s8>)  return neon::from(vmovl_s8(vget_low_s8(neon::as_s8(a))));
+    else if constexpr (std::is_same_v<SrcT, s16>) return neon::from(vmovl_s16(vget_low_s16(neon::as_s16(a))));
+    else if constexpr (std::is_same_v<SrcT, s32>) return neon::from(vmovl_s32(vget_low_s32(neon::as_s32(a))));
+    else if constexpr (std::is_same_v<SrcT, u8>)  return neon::from(vmovl_u8(vget_low_u8(neon::as_u8(a))));
+    else if constexpr (std::is_same_v<SrcT, u16>) return neon::from(vmovl_u16(vget_low_u16(neon::as_u16(a))));
+    else return neon::from(vmovl_u32(vget_low_u32(neon::as_u32(a))));
+#else
     constexpr size_t N = 16 / sizeof(DstT);
     Vec128 out{};
     for (size_t i = 0; i < N; ++i)
         out.set_lane<DstT>(i, static_cast<DstT>(a.lane<SrcT>(i)));
     return out;
+#endif
 }
 
 template <typename SrcT, typename DstT>
 inline Vec128 vec_mul_widen_lower(const Vec128 &a, const Vec128 &b) {
+#if defined(__aarch64__)
+    if constexpr (std::is_same_v<SrcT, s8>)  return neon::from(vmull_s8(vget_low_s8(neon::as_s8(a)), vget_low_s8(neon::as_s8(b))));
+    else if constexpr (std::is_same_v<SrcT, s16>) return neon::from(vmull_s16(vget_low_s16(neon::as_s16(a)), vget_low_s16(neon::as_s16(b))));
+    else if constexpr (std::is_same_v<SrcT, s32>) return neon::from(vmull_s32(vget_low_s32(neon::as_s32(a)), vget_low_s32(neon::as_s32(b))));
+    else if constexpr (std::is_same_v<SrcT, u8>)  return neon::from(vmull_u8(vget_low_u8(neon::as_u8(a)), vget_low_u8(neon::as_u8(b))));
+    else if constexpr (std::is_same_v<SrcT, u16>) return neon::from(vmull_u16(vget_low_u16(neon::as_u16(a)), vget_low_u16(neon::as_u16(b))));
+    else return neon::from(vmull_u32(vget_low_u32(neon::as_u32(a)), vget_low_u32(neon::as_u32(b))));
+#else
     constexpr size_t N = 16 / sizeof(DstT);
     Vec128 out{};
     for (size_t i = 0; i < N; ++i)
         out.set_lane<DstT>(i, static_cast<DstT>(static_cast<DstT>(a.lane<SrcT>(i)) * static_cast<DstT>(b.lane<SrcT>(i))));
     return out;
+#endif
 }
 
 template <typename SrcT, typename DstT>
 inline Vec128 vec_narrow_lower(const Vec128 &a) {
+#if defined(__aarch64__)
+    if constexpr (sizeof(SrcT) == 2) return neon::from(vcombine_u8(vmovn_u16(neon::as_u16(a)), vdup_n_u8(0)));
+    else if constexpr (sizeof(SrcT) == 4) return neon::from(vcombine_u16(vmovn_u32(neon::as_u32(a)), vdup_n_u16(0)));
+    else return neon::from(vcombine_u32(vmovn_u64(neon::as_u64(a)), vdup_n_u32(0)));
+#else
     constexpr size_t N = 16 / sizeof(SrcT);
     Vec128 out{};
     for (size_t i = 0; i < N; ++i)
         out.set_lane<DstT>(i, static_cast<DstT>(a.lane<SrcT>(i)));
     return out;
+#endif
 }
 
 template <typename SrcT, typename DstT>
 inline Vec128 vec_sat_narrow_lower(const Vec128 &a, bool &sat) {
+#if defined(__aarch64__)
+    if constexpr (std::is_same_v<SrcT, s16> && std::is_same_v<DstT, s8>) {
+        const int16x8_t va = neon::as_s16(a);
+        const int8x8_t nar = vqmovn_s16(va);
+        if (neon::diff_any_u8(vreinterpretq_u8_s16(vmovl_s8(nar)), vreinterpretq_u8_s16(va))) sat = true;
+        return neon::from(vcombine_s8(nar, vdup_n_s8(0)));
+    } else if constexpr (std::is_same_v<SrcT, s32> && std::is_same_v<DstT, s16>) {
+        const int32x4_t va = neon::as_s32(a);
+        const int16x4_t nar = vqmovn_s32(va);
+        if (neon::diff_any_u8(vreinterpretq_u8_s32(vmovl_s16(nar)), vreinterpretq_u8_s32(va))) sat = true;
+        return neon::from(vcombine_s16(nar, vdup_n_s16(0)));
+    } else if constexpr (std::is_same_v<SrcT, s64> && std::is_same_v<DstT, s32>) {
+        const int64x2_t va = neon::as_s64(a);
+        const int32x2_t nar = vqmovn_s64(va);
+        if (neon::diff_any_u8(vreinterpretq_u8_s64(vmovl_s32(nar)), vreinterpretq_u8_s64(va))) sat = true;
+        return neon::from(vcombine_s32(nar, vdup_n_s32(0)));
+    } else if constexpr (std::is_same_v<SrcT, s16> && std::is_same_v<DstT, u8>) {
+        const int16x8_t va = neon::as_s16(a);
+        const uint8x8_t nar = vqmovun_s16(va);
+        if (neon::diff_any_u8(vreinterpretq_u8_u16(vmovl_u8(nar)), vreinterpretq_u8_s16(va))) sat = true;
+        return neon::from(vcombine_u8(nar, vdup_n_u8(0)));
+    } else if constexpr (std::is_same_v<SrcT, s32> && std::is_same_v<DstT, u16>) {
+        const int32x4_t va = neon::as_s32(a);
+        const uint16x4_t nar = vqmovun_s32(va);
+        if (neon::diff_any_u8(vreinterpretq_u8_u32(vmovl_u16(nar)), vreinterpretq_u8_s32(va))) sat = true;
+        return neon::from(vcombine_u16(nar, vdup_n_u16(0)));
+    } else if constexpr (std::is_same_v<SrcT, s64> && std::is_same_v<DstT, u32>) {
+        const int64x2_t va = neon::as_s64(a);
+        const uint32x2_t nar = vqmovun_s64(va);
+        if (neon::diff_any_u8(vreinterpretq_u8_u64(vmovl_u32(nar)), vreinterpretq_u8_s64(va))) sat = true;
+        return neon::from(vcombine_u32(nar, vdup_n_u32(0)));
+    } else if constexpr (std::is_same_v<SrcT, u16> && std::is_same_v<DstT, u8>) {
+        const uint16x8_t va = neon::as_u16(a);
+        const uint8x8_t nar = vqmovn_u16(va);
+        if (neon::diff_any_u8(vreinterpretq_u8_u16(vmovl_u8(nar)), vreinterpretq_u8_u16(va))) sat = true;
+        return neon::from(vcombine_u8(nar, vdup_n_u8(0)));
+    } else if constexpr (std::is_same_v<SrcT, u32> && std::is_same_v<DstT, u16>) {
+        const uint32x4_t va = neon::as_u32(a);
+        const uint16x4_t nar = vqmovn_u32(va);
+        if (neon::diff_any_u8(vreinterpretq_u8_u32(vmovl_u16(nar)), vreinterpretq_u8_u32(va))) sat = true;
+        return neon::from(vcombine_u16(nar, vdup_n_u16(0)));
+    } else {
+        const uint64x2_t va = neon::as_u64(a);
+        const uint32x2_t nar = vqmovn_u64(va);
+        if (neon::diff_any_u8(vreinterpretq_u8_u64(vmovl_u32(nar)), vreinterpretq_u8_u64(va))) sat = true;
+        return neon::from(vcombine_u32(nar, vdup_n_u32(0)));
+    }
+#else
     constexpr size_t N = 16 / sizeof(SrcT);
     Vec128 out{};
     for (size_t i = 0; i < N; ++i) {
@@ -655,6 +944,7 @@ inline Vec128 vec_sat_narrow_lower(const Vec128 &a, bool &sat) {
         }
     }
     return out;
+#endif
 }
 
 template <typename T>
@@ -1326,8 +1616,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
         const A32::TranslationOptions opts{A32::ArchVersion::v7, false, true};
         IR::Block ir_block = A32::Translate(desc, &translate_cb, opts);
 
-        Opt::PolyfillPass(ir_block, {.sha256 = true, .vector_multiply_widen = true});
-        Opt::NamingPass(ir_block);
+        Opt::PolyfillPass(ir_block, {.sha256 = true, .vector_multiply_widen = false});
         if (cpu_opt) {
             Opt::A32GetSetElimination(ir_block, {.convert_nzc_to_nz = true});
             Opt::DeadCodeElimination(ir_block);
@@ -2472,6 +2761,24 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             }
 
             // -------- Vector Saturated --------
+#if defined(__aarch64__)
+            case IR::Opcode::VectorSignedSaturatedAdd8:    { auto a = neon::as_s8(arg_vec(op.args[0])),  b = neon::as_s8(arg_vec(op.args[1]));  auto r = vqaddq_s8(a, b);  if (neon::diff_any_u8(vreinterpretq_u8_s8(r),  vreinterpretq_u8_s8(vaddq_s8(a, b))))   state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorSignedSaturatedAdd16:   { auto a = neon::as_s16(arg_vec(op.args[0])), b = neon::as_s16(arg_vec(op.args[1])); auto r = vqaddq_s16(a, b); if (neon::diff_any_u8(vreinterpretq_u8_s16(r), vreinterpretq_u8_s16(vaddq_s16(a, b)))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorSignedSaturatedAdd32:   { auto a = neon::as_s32(arg_vec(op.args[0])), b = neon::as_s32(arg_vec(op.args[1])); auto r = vqaddq_s32(a, b); if (neon::diff_any_u8(vreinterpretq_u8_s32(r), vreinterpretq_u8_s32(vaddq_s32(a, b)))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorSignedSaturatedAdd64:   { auto a = neon::as_s64(arg_vec(op.args[0])), b = neon::as_s64(arg_vec(op.args[1])); auto r = vqaddq_s64(a, b); if (neon::diff_any_u8(vreinterpretq_u8_s64(r), vreinterpretq_u8_s64(vaddq_s64(a, b)))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorSignedSaturatedSub8:    { auto a = neon::as_s8(arg_vec(op.args[0])),  b = neon::as_s8(arg_vec(op.args[1]));  auto r = vqsubq_s8(a, b);  if (neon::diff_any_u8(vreinterpretq_u8_s8(r),  vreinterpretq_u8_s8(vsubq_s8(a, b))))   state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorSignedSaturatedSub16:   { auto a = neon::as_s16(arg_vec(op.args[0])), b = neon::as_s16(arg_vec(op.args[1])); auto r = vqsubq_s16(a, b); if (neon::diff_any_u8(vreinterpretq_u8_s16(r), vreinterpretq_u8_s16(vsubq_s16(a, b)))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorSignedSaturatedSub32:   { auto a = neon::as_s32(arg_vec(op.args[0])), b = neon::as_s32(arg_vec(op.args[1])); auto r = vqsubq_s32(a, b); if (neon::diff_any_u8(vreinterpretq_u8_s32(r), vreinterpretq_u8_s32(vsubq_s32(a, b)))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorSignedSaturatedSub64:   { auto a = neon::as_s64(arg_vec(op.args[0])), b = neon::as_s64(arg_vec(op.args[1])); auto r = vqsubq_s64(a, b); if (neon::diff_any_u8(vreinterpretq_u8_s64(r), vreinterpretq_u8_s64(vsubq_s64(a, b)))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorUnsignedSaturatedAdd8:  { auto a = neon::as_u8(arg_vec(op.args[0])),  b = neon::as_u8(arg_vec(op.args[1]));  auto r = vqaddq_u8(a, b);  if (neon::diff_any_u8(r, vaddq_u8(a, b))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorUnsignedSaturatedAdd16: { auto a = neon::as_u16(arg_vec(op.args[0])), b = neon::as_u16(arg_vec(op.args[1])); auto r = vqaddq_u16(a, b); if (neon::diff_any_u8(vreinterpretq_u8_u16(r), vreinterpretq_u8_u16(vaddq_u16(a, b)))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorUnsignedSaturatedAdd32: { auto a = neon::as_u32(arg_vec(op.args[0])), b = neon::as_u32(arg_vec(op.args[1])); auto r = vqaddq_u32(a, b); if (neon::diff_any_u8(vreinterpretq_u8_u32(r), vreinterpretq_u8_u32(vaddq_u32(a, b)))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorUnsignedSaturatedAdd64: { auto a = neon::as_u64(arg_vec(op.args[0])), b = neon::as_u64(arg_vec(op.args[1])); auto r = vqaddq_u64(a, b); if (neon::diff_any_u8(vreinterpretq_u8_u64(r), vreinterpretq_u8_u64(vaddq_u64(a, b)))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorUnsignedSaturatedSub8:  { auto a = neon::as_u8(arg_vec(op.args[0])),  b = neon::as_u8(arg_vec(op.args[1]));  auto r = vqsubq_u8(a, b);  if (neon::diff_any_u8(r, vsubq_u8(a, b))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorUnsignedSaturatedSub16: { auto a = neon::as_u16(arg_vec(op.args[0])), b = neon::as_u16(arg_vec(op.args[1])); auto r = vqsubq_u16(a, b); if (neon::diff_any_u8(vreinterpretq_u8_u16(r), vreinterpretq_u8_u16(vsubq_u16(a, b)))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorUnsignedSaturatedSub32: { auto a = neon::as_u32(arg_vec(op.args[0])), b = neon::as_u32(arg_vec(op.args[1])); auto r = vqsubq_u32(a, b); if (neon::diff_any_u8(vreinterpretq_u8_u32(r), vreinterpretq_u8_u32(vsubq_u32(a, b)))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+            case IR::Opcode::VectorUnsignedSaturatedSub64: { auto a = neon::as_u64(arg_vec(op.args[0])), b = neon::as_u64(arg_vec(op.args[1])); auto r = vqsubq_u64(a, b); if (neon::diff_any_u8(vreinterpretq_u8_u64(r), vreinterpretq_u8_u64(vsubq_u64(a, b)))) state.fpsr |= 0x08000000u; dst.v = neon::from(r); break; }
+#else
             case IR::Opcode::VectorSignedSaturatedAdd8:    { bool s = false; dst.v = vec_binary<s8>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](s8 x, s8 y) { return sat_add_s(x, y, s); }); if (s) state.fpsr |= 0x08000000u; break; }
             case IR::Opcode::VectorSignedSaturatedAdd16:   { bool s = false; dst.v = vec_binary<s16>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](s16 x, s16 y) { return sat_add_s(x, y, s); }); if (s) state.fpsr |= 0x08000000u; break; }
             case IR::Opcode::VectorSignedSaturatedAdd32:   { bool s = false; dst.v = vec_binary<s32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](s32 x, s32 y) { return sat_add_s(x, y, s); }); if (s) state.fpsr |= 0x08000000u; break; }
@@ -2488,6 +2795,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::VectorUnsignedSaturatedSub16: { bool s = false; dst.v = vec_binary<u16>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u16 x, u16 y) { return sat_sub_u(x, y, s); }); if (s) state.fpsr |= 0x08000000u; break; }
             case IR::Opcode::VectorUnsignedSaturatedSub32: { bool s = false; dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u32 x, u32 y) { return sat_sub_u(x, y, s); }); if (s) state.fpsr |= 0x08000000u; break; }
             case IR::Opcode::VectorUnsignedSaturatedSub64: { bool s = false; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 x, u64 y) { return sat_sub_u(x, y, s); }); if (s) state.fpsr |= 0x08000000u; break; }
+#endif
 
             // -------- Vector (NEON) Core --------
             case IR::Opcode::ZeroVector: dst.v = Vec128::zero(); break;
@@ -2500,6 +2808,37 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::VectorSetElement16: dst.v = arg_vec(op.args[0]); dst.v.set_lane<u16>(arg_u8(op.args[1]) & 7u, arg_u16(op.args[2])); break;
             case IR::Opcode::VectorSetElement32: dst.v = arg_vec(op.args[0]); dst.v.set_lane<u32>(arg_u8(op.args[1]) & 3u, arg_u32(op.args[2])); break;
             case IR::Opcode::VectorSetElement64: dst.v = arg_vec(op.args[0]); dst.v.set_lane<u64>(arg_u8(op.args[1]) & 1u, arg_u64(op.args[2])); break;
+#if defined(__aarch64__)
+            case IR::Opcode::VectorAbs8:  dst.v = neon::from(vabsq_s8(neon::as_s8(arg_vec(op.args[0])))); break;
+            case IR::Opcode::VectorAbs16: dst.v = neon::from(vabsq_s16(neon::as_s16(arg_vec(op.args[0])))); break;
+            case IR::Opcode::VectorAbs32: dst.v = neon::from(vabsq_s32(neon::as_s32(arg_vec(op.args[0])))); break;
+            case IR::Opcode::VectorAbs64: dst.v = neon::from(vabsq_s64(neon::as_s64(arg_vec(op.args[0])))); break;
+            case IR::Opcode::VectorAdd8:  dst.v = neon::from(vaddq_u8(neon::as_u8(arg_vec(op.args[0])), neon::as_u8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorAdd16: dst.v = neon::from(vaddq_u16(neon::as_u16(arg_vec(op.args[0])), neon::as_u16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorAdd32: dst.v = neon::from(vaddq_u32(neon::as_u32(arg_vec(op.args[0])), neon::as_u32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorAdd64: dst.v = neon::from(vaddq_u64(neon::as_u64(arg_vec(op.args[0])), neon::as_u64(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorSub8:  dst.v = neon::from(vsubq_u8(neon::as_u8(arg_vec(op.args[0])), neon::as_u8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorSub16: dst.v = neon::from(vsubq_u16(neon::as_u16(arg_vec(op.args[0])), neon::as_u16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorSub32: dst.v = neon::from(vsubq_u32(neon::as_u32(arg_vec(op.args[0])), neon::as_u32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorSub64: dst.v = neon::from(vsubq_u64(neon::as_u64(arg_vec(op.args[0])), neon::as_u64(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorAnd:    dst.v = neon::from(vandq_u64(neon::as_u64(arg_vec(op.args[0])), neon::as_u64(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorAndNot: dst.v = neon::from(vbicq_u64(neon::as_u64(arg_vec(op.args[0])), neon::as_u64(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorEor:    dst.v = neon::from(veorq_u64(neon::as_u64(arg_vec(op.args[0])), neon::as_u64(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorOr:     dst.v = neon::from(vorrq_u64(neon::as_u64(arg_vec(op.args[0])), neon::as_u64(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorNot:    dst.v = neon::from(vmvnq_u32(neon::as_u32(arg_vec(op.args[0])))); break;
+            case IR::Opcode::VectorArithmeticShiftRight8:  { const u8 sh = arg_u8(op.args[1]); dst.v = neon::from(vshlq_s8(neon::as_s8(arg_vec(op.args[0])),  vdupq_n_s8(-static_cast<s8>(std::min<u8>(sh, 7))))); break; }
+            case IR::Opcode::VectorArithmeticShiftRight16: { const u8 sh = arg_u8(op.args[1]); dst.v = neon::from(vshlq_s16(neon::as_s16(arg_vec(op.args[0])), vdupq_n_s16(-static_cast<s16>(std::min<u8>(sh, 15))))); break; }
+            case IR::Opcode::VectorArithmeticShiftRight32: { const u8 sh = arg_u8(op.args[1]); dst.v = neon::from(vshlq_s32(neon::as_s32(arg_vec(op.args[0])), vdupq_n_s32(-static_cast<s32>(std::min<u8>(sh, 31))))); break; }
+            case IR::Opcode::VectorArithmeticShiftRight64: { const u8 sh = arg_u8(op.args[1]); dst.v = neon::from(vshlq_s64(neon::as_s64(arg_vec(op.args[0])), vdupq_n_s64(-static_cast<s64>(std::min<u8>(sh, 63))))); break; }
+            case IR::Opcode::VectorLogicalShiftRight8:  { const u8 sh = arg_u8(op.args[1]); dst.v = (sh >= 8)  ? Vec128::zero() : neon::from(vshlq_u8(neon::as_u8(arg_vec(op.args[0])),   vdupq_n_s8(-static_cast<s8>(sh)))); break; }
+            case IR::Opcode::VectorLogicalShiftRight16: { const u8 sh = arg_u8(op.args[1]); dst.v = (sh >= 16) ? Vec128::zero() : neon::from(vshlq_u16(neon::as_u16(arg_vec(op.args[0])), vdupq_n_s16(-static_cast<s16>(sh)))); break; }
+            case IR::Opcode::VectorLogicalShiftRight32: { const u8 sh = arg_u8(op.args[1]); dst.v = (sh >= 32) ? Vec128::zero() : neon::from(vshlq_u32(neon::as_u32(arg_vec(op.args[0])), vdupq_n_s32(-static_cast<s32>(sh)))); break; }
+            case IR::Opcode::VectorLogicalShiftRight64: { const u8 sh = arg_u8(op.args[1]); dst.v = (sh >= 64) ? Vec128::zero() : neon::from(vshlq_u64(neon::as_u64(arg_vec(op.args[0])), vdupq_n_s64(-static_cast<s64>(sh)))); break; }
+            case IR::Opcode::VectorLogicalShiftLeft8:   { const u8 sh = arg_u8(op.args[1]); dst.v = (sh >= 8)  ? Vec128::zero() : neon::from(vshlq_u8(neon::as_u8(arg_vec(op.args[0])),   vdupq_n_s8(static_cast<s8>(sh)))); break; }
+            case IR::Opcode::VectorLogicalShiftLeft16:  { const u8 sh = arg_u8(op.args[1]); dst.v = (sh >= 16) ? Vec128::zero() : neon::from(vshlq_u16(neon::as_u16(arg_vec(op.args[0])), vdupq_n_s16(static_cast<s16>(sh)))); break; }
+            case IR::Opcode::VectorLogicalShiftLeft32:  { const u8 sh = arg_u8(op.args[1]); dst.v = (sh >= 32) ? Vec128::zero() : neon::from(vshlq_u32(neon::as_u32(arg_vec(op.args[0])), vdupq_n_s32(static_cast<s32>(sh)))); break; }
+            case IR::Opcode::VectorLogicalShiftLeft64:  { const u8 sh = arg_u8(op.args[1]); dst.v = (sh >= 64) ? Vec128::zero() : neon::from(vshlq_u64(neon::as_u64(arg_vec(op.args[0])), vdupq_n_s64(static_cast<s64>(sh)))); break; }
+#else
             case IR::Opcode::VectorAbs8:  dst.v = vec_unary<s8>(arg_vec(op.args[0]), [](s8 x) { return x < 0 ? static_cast<s8>(-static_cast<int>(x)) : x; }); break;
             case IR::Opcode::VectorAbs16: dst.v = vec_unary<s16>(arg_vec(op.args[0]), [](s16 x) { return x < 0 ? static_cast<s16>(-static_cast<int>(x)) : x; }); break;
             case IR::Opcode::VectorAbs32: dst.v = vec_unary<s32>(arg_vec(op.args[0]), [](s32 x) { return x == std::numeric_limits<s32>::min() ? x : (x < 0 ? -x : x); }); break;
@@ -2529,6 +2868,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::VectorLogicalShiftLeft16:  { const u8 sh = arg_u8(op.args[1]); dst.v = vec_unary<u16>(arg_vec(op.args[0]), [=](u16 x) { return sh >= 16 ? u16(0) : static_cast<u16>(x << sh); }); break; }
             case IR::Opcode::VectorLogicalShiftLeft32:  { const u8 sh = arg_u8(op.args[1]); dst.v = vec_unary<u32>(arg_vec(op.args[0]), [=](u32 x) { return sh >= 32 ? u32(0) : (x << sh); }); break; }
             case IR::Opcode::VectorLogicalShiftLeft64:  { const u8 sh = arg_u8(op.args[1]); dst.v = vec_unary<u64>(arg_vec(op.args[0]), [=](u64 x) { return sh >= 64 ? u64(0) : (x << sh); }); break; }
+#endif
             case IR::Opcode::VectorArithmeticVShift8:  { bool s = false; dst.v = vec_vshift<s8>(arg_vec(op.args[0]), arg_vec(op.args[1]), false, false, s); break; }
             case IR::Opcode::VectorArithmeticVShift16: { bool s = false; dst.v = vec_vshift<s16>(arg_vec(op.args[0]), arg_vec(op.args[1]), false, false, s); break; }
             case IR::Opcode::VectorArithmeticVShift32: { bool s = false; dst.v = vec_vshift<s32>(arg_vec(op.args[0]), arg_vec(op.args[1]), false, false, s); break; }
@@ -2571,9 +2911,15 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::VectorBroadcastElement16:      dst.v = vec_broadcast<u16>(arg_vec(op.args[0]).lane<u16>(arg_u8(op.args[1]) & 7u), false); break;
             case IR::Opcode::VectorBroadcastElement32:      dst.v = vec_broadcast<u32>(arg_vec(op.args[0]).lane<u32>(arg_u8(op.args[1]) & 3u), false); break;
             case IR::Opcode::VectorBroadcastElement64:      dst.v = vec_broadcast<u64>(arg_vec(op.args[0]).lane<u64>(arg_u8(op.args[1]) & 1u), false); break;
+#if defined(__aarch64__)
+            case IR::Opcode::VectorCountLeadingZeros8:  dst.v = neon::from(vclzq_u8(neon::as_u8(arg_vec(op.args[0])))); break;
+            case IR::Opcode::VectorCountLeadingZeros16: dst.v = neon::from(vclzq_u16(neon::as_u16(arg_vec(op.args[0])))); break;
+            case IR::Opcode::VectorCountLeadingZeros32: dst.v = neon::from(vclzq_u32(neon::as_u32(arg_vec(op.args[0])))); break;
+#else
             case IR::Opcode::VectorCountLeadingZeros8:  dst.v = vec_unary<u8>(arg_vec(op.args[0]), [](u8 x) { return static_cast<u8>(std::countl_zero(x)); }); break;
             case IR::Opcode::VectorCountLeadingZeros16: dst.v = vec_unary<u16>(arg_vec(op.args[0]), [](u16 x) { return static_cast<u16>(std::countl_zero(x)); }); break;
             case IR::Opcode::VectorCountLeadingZeros32: dst.v = vec_unary<u32>(arg_vec(op.args[0]), [](u32 x) { return static_cast<u32>(std::countl_zero(x)); }); break;
+#endif
             case IR::Opcode::VectorDeinterleaveEven8:       dst.v = vec_deinterleave<u8>(arg_vec(op.args[0]), arg_vec(op.args[1]), false, false); break;
             case IR::Opcode::VectorDeinterleaveEven16:      dst.v = vec_deinterleave<u16>(arg_vec(op.args[0]), arg_vec(op.args[1]), false, false); break;
             case IR::Opcode::VectorDeinterleaveEven32:      dst.v = vec_deinterleave<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), false, false); break;
@@ -2600,6 +2946,55 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::VectorTranspose16: dst.v = vec_transpose<u16>(arg_vec(op.args[0]), arg_vec(op.args[1]), arg_u1(op.args[2])); break;
             case IR::Opcode::VectorTranspose32: dst.v = vec_transpose<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), arg_u1(op.args[2])); break;
             case IR::Opcode::VectorTranspose64: dst.v = vec_transpose<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), arg_u1(op.args[2])); break;
+#if defined(__aarch64__)
+            case IR::Opcode::VectorEqual8:   dst.v = neon::from(vceqq_u8(neon::as_u8(arg_vec(op.args[0])), neon::as_u8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorEqual16:  dst.v = neon::from(vceqq_u16(neon::as_u16(arg_vec(op.args[0])), neon::as_u16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorEqual32:  dst.v = neon::from(vceqq_u32(neon::as_u32(arg_vec(op.args[0])), neon::as_u32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorEqual64:  dst.v = neon::from(vceqq_u64(neon::as_u64(arg_vec(op.args[0])), neon::as_u64(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorEqual128: { const bool eq = arg_vec(op.args[0]).lo == arg_vec(op.args[1]).lo && arg_vec(op.args[0]).hi == arg_vec(op.args[1]).hi; dst.v = eq ? Vec128::from_u64(~0ull, ~0ull) : Vec128::zero(); break; }
+            case IR::Opcode::VectorGreaterS8:  dst.v = neon::from(vcgtq_s8(neon::as_s8(arg_vec(op.args[0])), neon::as_s8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorGreaterS16: dst.v = neon::from(vcgtq_s16(neon::as_s16(arg_vec(op.args[0])), neon::as_s16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorGreaterS32: dst.v = neon::from(vcgtq_s32(neon::as_s32(arg_vec(op.args[0])), neon::as_s32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorGreaterS64: dst.v = neon::from(vcgtq_s64(neon::as_s64(arg_vec(op.args[0])), neon::as_s64(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorHalvingAddS8:  dst.v = neon::from(vhaddq_s8(neon::as_s8(arg_vec(op.args[0])), neon::as_s8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorHalvingAddS16: dst.v = neon::from(vhaddq_s16(neon::as_s16(arg_vec(op.args[0])), neon::as_s16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorHalvingAddS32: dst.v = neon::from(vhaddq_s32(neon::as_s32(arg_vec(op.args[0])), neon::as_s32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorHalvingAddU8:  dst.v = neon::from(vhaddq_u8(neon::as_u8(arg_vec(op.args[0])), neon::as_u8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorHalvingAddU16: dst.v = neon::from(vhaddq_u16(neon::as_u16(arg_vec(op.args[0])), neon::as_u16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorHalvingAddU32: dst.v = neon::from(vhaddq_u32(neon::as_u32(arg_vec(op.args[0])), neon::as_u32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorHalvingSubS8:  dst.v = neon::from(vhsubq_s8(neon::as_s8(arg_vec(op.args[0])), neon::as_s8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorHalvingSubS16: dst.v = neon::from(vhsubq_s16(neon::as_s16(arg_vec(op.args[0])), neon::as_s16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorHalvingSubS32: dst.v = neon::from(vhsubq_s32(neon::as_s32(arg_vec(op.args[0])), neon::as_s32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorHalvingSubU8:  dst.v = neon::from(vhsubq_u8(neon::as_u8(arg_vec(op.args[0])), neon::as_u8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorHalvingSubU16: dst.v = neon::from(vhsubq_u16(neon::as_u16(arg_vec(op.args[0])), neon::as_u16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorHalvingSubU32: dst.v = neon::from(vhsubq_u32(neon::as_u32(arg_vec(op.args[0])), neon::as_u32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorRoundingHalvingAddS8:  dst.v = neon::from(vrhaddq_s8(neon::as_s8(arg_vec(op.args[0])), neon::as_s8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorRoundingHalvingAddS16: dst.v = neon::from(vrhaddq_s16(neon::as_s16(arg_vec(op.args[0])), neon::as_s16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorRoundingHalvingAddS32: dst.v = neon::from(vrhaddq_s32(neon::as_s32(arg_vec(op.args[0])), neon::as_s32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorRoundingHalvingAddU8:  dst.v = neon::from(vrhaddq_u8(neon::as_u8(arg_vec(op.args[0])), neon::as_u8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorRoundingHalvingAddU16: dst.v = neon::from(vrhaddq_u16(neon::as_u16(arg_vec(op.args[0])), neon::as_u16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorRoundingHalvingAddU32: dst.v = neon::from(vrhaddq_u32(neon::as_u32(arg_vec(op.args[0])), neon::as_u32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMaxS8:  dst.v = neon::from(vmaxq_s8(neon::as_s8(arg_vec(op.args[0])), neon::as_s8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMaxS16: dst.v = neon::from(vmaxq_s16(neon::as_s16(arg_vec(op.args[0])), neon::as_s16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMaxS32: dst.v = neon::from(vmaxq_s32(neon::as_s32(arg_vec(op.args[0])), neon::as_s32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMaxS64: dst.v = vec_binary<s64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](s64 x, s64 y) { return std::max(x, y); }); break;
+            case IR::Opcode::VectorMaxU8:  dst.v = neon::from(vmaxq_u8(neon::as_u8(arg_vec(op.args[0])), neon::as_u8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMaxU16: dst.v = neon::from(vmaxq_u16(neon::as_u16(arg_vec(op.args[0])), neon::as_u16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMaxU32: dst.v = neon::from(vmaxq_u32(neon::as_u32(arg_vec(op.args[0])), neon::as_u32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMaxU64: dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](u64 x, u64 y) { return std::max(x, y); }); break;
+            case IR::Opcode::VectorMinS8:  dst.v = neon::from(vminq_s8(neon::as_s8(arg_vec(op.args[0])), neon::as_s8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMinS16: dst.v = neon::from(vminq_s16(neon::as_s16(arg_vec(op.args[0])), neon::as_s16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMinS32: dst.v = neon::from(vminq_s32(neon::as_s32(arg_vec(op.args[0])), neon::as_s32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMinS64: dst.v = vec_binary<s64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](s64 x, s64 y) { return std::min(x, y); }); break;
+            case IR::Opcode::VectorMinU8:  dst.v = neon::from(vminq_u8(neon::as_u8(arg_vec(op.args[0])), neon::as_u8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMinU16: dst.v = neon::from(vminq_u16(neon::as_u16(arg_vec(op.args[0])), neon::as_u16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMinU32: dst.v = neon::from(vminq_u32(neon::as_u32(arg_vec(op.args[0])), neon::as_u32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMinU64: dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](u64 x, u64 y) { return std::min(x, y); }); break;
+            case IR::Opcode::VectorMultiply8:  dst.v = neon::from(vmulq_u8(neon::as_u8(arg_vec(op.args[0])), neon::as_u8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMultiply16: dst.v = neon::from(vmulq_u16(neon::as_u16(arg_vec(op.args[0])), neon::as_u16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMultiply32: dst.v = neon::from(vmulq_u32(neon::as_u32(arg_vec(op.args[0])), neon::as_u32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorMultiply64: dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](u64 x, u64 y) { return x * y; }); break;
+#else
             case IR::Opcode::VectorEqual8:   dst.v = vec_binary<u8>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](u8 x, u8 y) { return x == y ? u8(0xFF) : u8(0); }); break;
             case IR::Opcode::VectorEqual16:  dst.v = vec_binary<u16>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](u16 x, u16 y) { return x == y ? u16(0xFFFF) : u16(0); }); break;
             case IR::Opcode::VectorEqual32:  dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](u32 x, u32 y) { return x == y ? 0xFFFFFFFFu : 0u; }); break;
@@ -2647,6 +3042,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::VectorMultiply16: dst.v = vec_binary<u16>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](u16 x, u16 y) { return static_cast<u16>(x * y); }); break;
             case IR::Opcode::VectorMultiply32: dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](u32 x, u32 y) { return x * y; }); break;
             case IR::Opcode::VectorMultiply64: dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](u64 x, u64 y) { return x * y; }); break;
+#endif
             case IR::Opcode::VectorMultiplySignedWiden8:    dst.v = vec_mul_widen_lower<s8, s16>(arg_vec(op.args[0]), arg_vec(op.args[1])); break;
             case IR::Opcode::VectorMultiplySignedWiden16:   dst.v = vec_mul_widen_lower<s16, s32>(arg_vec(op.args[0]), arg_vec(op.args[1])); break;
             case IR::Opcode::VectorMultiplySignedWiden32:   dst.v = vec_mul_widen_lower<s32, s64>(arg_vec(op.args[0]), arg_vec(op.args[1])); break;
@@ -2664,6 +3060,15 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::VectorZeroExtend16: dst.v = vec_widen_lower<u16, u32>(arg_vec(op.args[0])); break;
             case IR::Opcode::VectorZeroExtend32: dst.v = vec_widen_lower<u32, u64>(arg_vec(op.args[0])); break;
             case IR::Opcode::VectorZeroExtend64: dst.v = Vec128::from_u64(arg_vec(op.args[0]).lo, 0); break;
+#if defined(__aarch64__)
+            case IR::Opcode::VectorPairedAdd8:  dst.v = neon::from(vpaddq_u8(neon::as_u8(arg_vec(op.args[0])), neon::as_u8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorPairedAdd16: dst.v = neon::from(vpaddq_u16(neon::as_u16(arg_vec(op.args[0])), neon::as_u16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorPairedAdd32: dst.v = neon::from(vpaddq_u32(neon::as_u32(arg_vec(op.args[0])), neon::as_u32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorPairedAdd64: dst.v = neon::from(vpaddq_u64(neon::as_u64(arg_vec(op.args[0])), neon::as_u64(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorPairedAddLower8:  dst.v = neon::from(vcombine_u8(vpadd_u8(vget_low_u8(neon::as_u8(arg_vec(op.args[0]))), vget_low_u8(neon::as_u8(arg_vec(op.args[1])))), vdup_n_u8(0))); break;
+            case IR::Opcode::VectorPairedAddLower16: dst.v = neon::from(vcombine_u16(vpadd_u16(vget_low_u16(neon::as_u16(arg_vec(op.args[0]))), vget_low_u16(neon::as_u16(arg_vec(op.args[1])))), vdup_n_u16(0))); break;
+            case IR::Opcode::VectorPairedAddLower32: dst.v = neon::from(vcombine_u32(vpadd_u32(vget_low_u32(neon::as_u32(arg_vec(op.args[0]))), vget_low_u32(neon::as_u32(arg_vec(op.args[1])))), vdup_n_u32(0))); break;
+#else
             case IR::Opcode::VectorPairedAdd8:  dst.v = vec_paired<u8>(arg_vec(op.args[0]), arg_vec(op.args[1]), false, [](u8 x, u8 y) { return static_cast<u8>(x + y); }); break;
             case IR::Opcode::VectorPairedAdd16: dst.v = vec_paired<u16>(arg_vec(op.args[0]), arg_vec(op.args[1]), false, [](u16 x, u16 y) { return static_cast<u16>(x + y); }); break;
             case IR::Opcode::VectorPairedAdd32: dst.v = vec_paired<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), false, [](u32 x, u32 y) { return x + y; }); break;
@@ -2671,6 +3076,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::VectorPairedAddLower8:  dst.v = vec_paired<u8>(arg_vec(op.args[0]), arg_vec(op.args[1]), true, [](u8 x, u8 y) { return static_cast<u8>(x + y); }); break;
             case IR::Opcode::VectorPairedAddLower16: dst.v = vec_paired<u16>(arg_vec(op.args[0]), arg_vec(op.args[1]), true, [](u16 x, u16 y) { return static_cast<u16>(x + y); }); break;
             case IR::Opcode::VectorPairedAddLower32: dst.v = vec_paired<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), true, [](u32 x, u32 y) { return x + y; }); break;
+#endif
             case IR::Opcode::VectorPairedAddSignedWiden8:    dst.v = vec_paired_add_widen<s8, s16>(arg_vec(op.args[0])); break;
             case IR::Opcode::VectorPairedAddSignedWiden16:   dst.v = vec_paired_add_widen<s16, s32>(arg_vec(op.args[0])); break;
             case IR::Opcode::VectorPairedAddSignedWiden32:   dst.v = vec_paired_add_widen<s32, s64>(arg_vec(op.args[0])); break;
@@ -2740,6 +3146,42 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
                 dst.v = out;
                 break;
             }
+#if defined(__aarch64__)
+            case IR::Opcode::VectorPopulationCount:
+                dst.v = neon::from(vcntq_u8(neon::as_u8(arg_vec(op.args[0]))));
+                break;
+            case IR::Opcode::VectorReverseBits:
+                dst.v = neon::from(vrbitq_u8(neon::as_u8(arg_vec(op.args[0]))));
+                break;
+            case IR::Opcode::VectorReverseElementsInHalfGroups8:
+                dst.v = neon::from(vrev16q_u8(neon::as_u8(arg_vec(op.args[0]))));
+                break;
+            case IR::Opcode::VectorReverseElementsInWordGroups8:
+                dst.v = neon::from(vrev32q_u8(neon::as_u8(arg_vec(op.args[0]))));
+                break;
+            case IR::Opcode::VectorReverseElementsInWordGroups16:
+                dst.v = neon::from(vrev32q_u16(neon::as_u16(arg_vec(op.args[0]))));
+                break;
+            case IR::Opcode::VectorReverseElementsInLongGroups8:
+                dst.v = neon::from(vrev64q_u8(neon::as_u8(arg_vec(op.args[0]))));
+                break;
+            case IR::Opcode::VectorReverseElementsInLongGroups16:
+                dst.v = neon::from(vrev64q_u16(neon::as_u16(arg_vec(op.args[0]))));
+                break;
+            case IR::Opcode::VectorReverseElementsInLongGroups32:
+                dst.v = neon::from(vrev64q_u32(neon::as_u32(arg_vec(op.args[0]))));
+                break;
+            case IR::Opcode::VectorReduceAdd8:  dst.v = Vec128::from_u64(vaddvq_u8(neon::as_u8(arg_vec(op.args[0]))), 0); break;
+            case IR::Opcode::VectorReduceAdd16: dst.v = Vec128::from_u64(vaddvq_u16(neon::as_u16(arg_vec(op.args[0]))), 0); break;
+            case IR::Opcode::VectorReduceAdd32: dst.v = Vec128::from_u64(vaddvq_u32(neon::as_u32(arg_vec(op.args[0]))), 0); break;
+            case IR::Opcode::VectorReduceAdd64: dst.v = Vec128::from_u64(arg_vec(op.args[0]).lo + arg_vec(op.args[0]).hi, 0); break;
+            case IR::Opcode::VectorSignedAbsoluteDifference8:    dst.v = neon::from(vabdq_s8(neon::as_s8(arg_vec(op.args[0])), neon::as_s8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorSignedAbsoluteDifference16:   dst.v = neon::from(vabdq_s16(neon::as_s16(arg_vec(op.args[0])), neon::as_s16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorSignedAbsoluteDifference32:   dst.v = neon::from(vabdq_s32(neon::as_s32(arg_vec(op.args[0])), neon::as_s32(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorUnsignedAbsoluteDifference8:  dst.v = neon::from(vabdq_u8(neon::as_u8(arg_vec(op.args[0])), neon::as_u8(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorUnsignedAbsoluteDifference16: dst.v = neon::from(vabdq_u16(neon::as_u16(arg_vec(op.args[0])), neon::as_u16(arg_vec(op.args[1])))); break;
+            case IR::Opcode::VectorUnsignedAbsoluteDifference32: dst.v = neon::from(vabdq_u32(neon::as_u32(arg_vec(op.args[0])), neon::as_u32(arg_vec(op.args[1])))); break;
+#else
             case IR::Opcode::VectorPopulationCount:
                 dst.v = vec_unary<u8>(arg_vec(op.args[0]), [](u8 x) { return static_cast<u8>(std::popcount(x)); });
                 break;
@@ -2805,6 +3247,7 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::VectorUnsignedAbsoluteDifference8:  dst.v = vec_binary<u8>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](u8 x, u8 y) { return static_cast<u8>(x > y ? x - y : y - x); }); break;
             case IR::Opcode::VectorUnsignedAbsoluteDifference16: dst.v = vec_binary<u16>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](u16 x, u16 y) { return static_cast<u16>(x > y ? x - y : y - x); }); break;
             case IR::Opcode::VectorUnsignedAbsoluteDifference32: dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [](u32 x, u32 y) { return x > y ? x - y : y - x; }); break;
+#endif
             case IR::Opcode::VectorSignedSaturatedAbs8:  { bool s = false; dst.v = vec_unary<s8>(arg_vec(op.args[0]), [&](s8 x) { if (x == std::numeric_limits<s8>::min()) { s = true; return std::numeric_limits<s8>::max(); } return x < 0 ? static_cast<s8>(-x) : x; }); if (s) state.fpsr |= 0x08000000u; break; }
             case IR::Opcode::VectorSignedSaturatedAbs16: { bool s = false; dst.v = vec_unary<s16>(arg_vec(op.args[0]), [&](s16 x) { if (x == std::numeric_limits<s16>::min()) { s = true; return std::numeric_limits<s16>::max(); } return x < 0 ? static_cast<s16>(-x) : x; }); if (s) state.fpsr |= 0x08000000u; break; }
             case IR::Opcode::VectorSignedSaturatedAbs32: { bool s = false; dst.v = vec_unary<s32>(arg_vec(op.args[0]), [&](s32 x) { if (x == std::numeric_limits<s32>::min()) { s = true; return std::numeric_limits<s32>::max(); } return x < 0 ? -x : x; }); if (s) state.fpsr |= 0x08000000u; break; }
@@ -2991,14 +3434,14 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::FPNeg16: dst.v.lo = arg_u16(op.args[0]) ^ 0x8000u; break;
             case IR::Opcode::FPNeg32: dst.v.lo = arg_u32(op.args[0]) ^ 0x80000000u; break;
             case IR::Opcode::FPNeg64: dst.v.lo = arg_u64(op.args[0]) ^ 0x8000000000000000ull; break;
-            case IR::Opcode::FPAdd32: { FP::FPSR fs{}; dst.v.lo = fp_binop<float>(arg_u32(op.args[0]), arg_u32(op.args[1]), cur_fpcr, fs, [](float a, float b) { return a + b; }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPAdd64: { FP::FPSR fs{}; dst.v.lo = fp_binop<double>(arg_u64(op.args[0]), arg_u64(op.args[1]), cur_fpcr, fs, [](double a, double b) { return a + b; }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPSub32: { FP::FPSR fs{}; dst.v.lo = fp_binop<float>(arg_u32(op.args[0]), arg_u32(op.args[1]), cur_fpcr, fs, [](float a, float b) { return a - b; }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPSub64: { FP::FPSR fs{}; dst.v.lo = fp_binop<double>(arg_u64(op.args[0]), arg_u64(op.args[1]), cur_fpcr, fs, [](double a, double b) { return a - b; }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPMul32: { FP::FPSR fs{}; dst.v.lo = fp_binop<float>(arg_u32(op.args[0]), arg_u32(op.args[1]), cur_fpcr, fs, [](float a, float b) { return a * b; }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPMul64: { FP::FPSR fs{}; dst.v.lo = fp_binop<double>(arg_u64(op.args[0]), arg_u64(op.args[1]), cur_fpcr, fs, [](double a, double b) { return a * b; }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPDiv32: { FP::FPSR fs{}; dst.v.lo = fp_binop<float>(arg_u32(op.args[0]), arg_u32(op.args[1]), cur_fpcr, fs, [](float a, float b) { return a / b; }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPDiv64: { FP::FPSR fs{}; dst.v.lo = fp_binop<double>(arg_u64(op.args[0]), arg_u64(op.args[1]), cur_fpcr, fs, [](double a, double b) { return a / b; }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPAdd32: { FP::FPSR fs{}; dst.v.lo = fp_binop<float, false>(arg_u32(op.args[0]), arg_u32(op.args[1]), cur_fpcr, fs, [](float a, float b) { return a + b; }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPAdd64: { FP::FPSR fs{}; dst.v.lo = fp_binop<double, false>(arg_u64(op.args[0]), arg_u64(op.args[1]), cur_fpcr, fs, [](double a, double b) { return a + b; }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPSub32: { FP::FPSR fs{}; dst.v.lo = fp_binop<float, false>(arg_u32(op.args[0]), arg_u32(op.args[1]), cur_fpcr, fs, [](float a, float b) { return a - b; }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPSub64: { FP::FPSR fs{}; dst.v.lo = fp_binop<double, false>(arg_u64(op.args[0]), arg_u64(op.args[1]), cur_fpcr, fs, [](double a, double b) { return a - b; }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPMul32: { FP::FPSR fs{}; dst.v.lo = fp_binop<float, true>(arg_u32(op.args[0]), arg_u32(op.args[1]), cur_fpcr, fs, [](float a, float b) { return a * b; }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPMul64: { FP::FPSR fs{}; dst.v.lo = fp_binop<double, true>(arg_u64(op.args[0]), arg_u64(op.args[1]), cur_fpcr, fs, [](double a, double b) { return a * b; }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPDiv32: { FP::FPSR fs{}; dst.v.lo = fp_binop<float, true>(arg_u32(op.args[0]), arg_u32(op.args[1]), cur_fpcr, fs, [](float a, float b) { return a / b; }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPDiv64: { FP::FPSR fs{}; dst.v.lo = fp_binop<double, true>(arg_u64(op.args[0]), arg_u64(op.args[1]), cur_fpcr, fs, [](double a, double b) { return a / b; }); merge_fpsr(fs); break; }
             case IR::Opcode::FPSqrt32: { FP::FPSR fs{}; dst.v.lo = fp_sqrt<float>(arg_u32(op.args[0]), cur_fpcr, fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPSqrt64: { FP::FPSR fs{}; dst.v.lo = fp_sqrt<double>(arg_u64(op.args[0]), cur_fpcr, fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPMax32:        { FP::FPSR fs{}; dst.v.lo = fp_minmax<float>(arg_u32(op.args[0]), arg_u32(op.args[1]), true, false, cur_fpcr, fs); merge_fpsr(fs); break; }
@@ -3014,11 +3457,11 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::FPCompare32:    { FP::FPSR fs{}; dst.v.lo = fp_compare_nzcv<float>(arg_u32(op.args[0]), arg_u32(op.args[1]), arg_u1(op.args[2]), cur_fpcr, fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPCompare64:    { FP::FPSR fs{}; dst.v.lo = fp_compare_nzcv<double>(arg_u64(op.args[0]), arg_u64(op.args[1]), arg_u1(op.args[2]), cur_fpcr, fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPMulAdd16:     { FP::FPSR fs{}; dst.v.lo = FP::FPMulAdd<u16>(arg_u16(op.args[0]), arg_u16(op.args[1]), arg_u16(op.args[2]), cur_fpcr, fs); merge_fpsr(fs); break; }
-            case IR::Opcode::FPMulAdd32:     { FP::FPSR fs{}; dst.v.lo = FP::FPMulAdd<u32>(arg_u32(op.args[0]), arg_u32(op.args[1]), arg_u32(op.args[2]), cur_fpcr, fs); merge_fpsr(fs); break; }
-            case IR::Opcode::FPMulAdd64:     { FP::FPSR fs{}; dst.v.lo = FP::FPMulAdd<u64>(arg_u64(op.args[0]), arg_u64(op.args[1]), arg_u64(op.args[2]), cur_fpcr, fs); merge_fpsr(fs); break; }
+            case IR::Opcode::FPMulAdd32:     { FP::FPSR fs{}; dst.v.lo = fp_fma_fast<float, false>(arg_u32(op.args[0]), arg_u32(op.args[1]), arg_u32(op.args[2]), cur_fpcr, fs); merge_fpsr(fs); break; }
+            case IR::Opcode::FPMulAdd64:     { FP::FPSR fs{}; dst.v.lo = fp_fma_fast<double, false>(arg_u64(op.args[0]), arg_u64(op.args[1]), arg_u64(op.args[2]), cur_fpcr, fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPMulSub16:     { FP::FPSR fs{}; dst.v.lo = FP::FPMulSub<u16>(arg_u16(op.args[0]), arg_u16(op.args[1]), arg_u16(op.args[2]), cur_fpcr, fs); merge_fpsr(fs); break; }
-            case IR::Opcode::FPMulSub32:     { FP::FPSR fs{}; dst.v.lo = FP::FPMulSub<u32>(arg_u32(op.args[0]), arg_u32(op.args[1]), arg_u32(op.args[2]), cur_fpcr, fs); merge_fpsr(fs); break; }
-            case IR::Opcode::FPMulSub64:     { FP::FPSR fs{}; dst.v.lo = FP::FPMulSub<u64>(arg_u64(op.args[0]), arg_u64(op.args[1]), arg_u64(op.args[2]), cur_fpcr, fs); merge_fpsr(fs); break; }
+            case IR::Opcode::FPMulSub32:     { FP::FPSR fs{}; dst.v.lo = fp_fma_fast<float, true>(arg_u32(op.args[0]), arg_u32(op.args[1]), arg_u32(op.args[2]), cur_fpcr, fs); merge_fpsr(fs); break; }
+            case IR::Opcode::FPMulSub64:     { FP::FPSR fs{}; dst.v.lo = fp_fma_fast<double, true>(arg_u64(op.args[0]), arg_u64(op.args[1]), arg_u64(op.args[2]), cur_fpcr, fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPRecipEstimate16:  { FP::FPSR fs{}; dst.v.lo = FP::FPRecipEstimate<u16>(arg_u16(op.args[0]), cur_fpcr, fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPRecipEstimate32:  { FP::FPSR fs{}; dst.v.lo = FP::FPRecipEstimate<u32>(arg_u32(op.args[0]), cur_fpcr, fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPRecipEstimate64:  { FP::FPSR fs{}; dst.v.lo = FP::FPRecipEstimate<u64>(arg_u64(op.args[0]), cur_fpcr, fs); merge_fpsr(fs); break; }
@@ -3058,10 +3501,10 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::FPHalfToFixedU32:   { FP::FPSR fs{}; dst.v.lo = FP::FPToFixed<u16>(32, arg_u16(op.args[0]), arg_u8(op.args[1]), true,  cur_fpcr, static_cast<FP::RoundingMode>(arg_u8(op.args[2])), fs) & 0xFFFFFFFFu; merge_fpsr(fs); break; }
             case IR::Opcode::FPHalfToFixedU64:   { FP::FPSR fs{}; dst.v.lo = FP::FPToFixed<u16>(64, arg_u16(op.args[0]), arg_u8(op.args[1]), true,  cur_fpcr, static_cast<FP::RoundingMode>(arg_u8(op.args[2])), fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPSingleToFixedS16: { FP::FPSR fs{}; dst.v.lo = FP::FPToFixed<u32>(16, arg_u32(op.args[0]), arg_u8(op.args[1]), false, cur_fpcr, static_cast<FP::RoundingMode>(arg_u8(op.args[2])), fs) & 0xFFFFu; merge_fpsr(fs); break; }
-            case IR::Opcode::FPSingleToFixedS32: { FP::FPSR fs{}; dst.v.lo = FP::FPToFixed<u32>(32, arg_u32(op.args[0]), arg_u8(op.args[1]), false, cur_fpcr, static_cast<FP::RoundingMode>(arg_u8(op.args[2])), fs) & 0xFFFFFFFFu; merge_fpsr(fs); break; }
+            case IR::Opcode::FPSingleToFixedS32: { FP::FPSR fs{}; dst.v.lo = fp_single_to_s32_fast(arg_u32(op.args[0]), arg_u8(op.args[1]), static_cast<FP::RoundingMode>(arg_u8(op.args[2])), cur_fpcr, fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPSingleToFixedS64: { FP::FPSR fs{}; dst.v.lo = FP::FPToFixed<u32>(64, arg_u32(op.args[0]), arg_u8(op.args[1]), false, cur_fpcr, static_cast<FP::RoundingMode>(arg_u8(op.args[2])), fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPSingleToFixedU16: { FP::FPSR fs{}; dst.v.lo = FP::FPToFixed<u32>(16, arg_u32(op.args[0]), arg_u8(op.args[1]), true,  cur_fpcr, static_cast<FP::RoundingMode>(arg_u8(op.args[2])), fs) & 0xFFFFu; merge_fpsr(fs); break; }
-            case IR::Opcode::FPSingleToFixedU32: { FP::FPSR fs{}; dst.v.lo = FP::FPToFixed<u32>(32, arg_u32(op.args[0]), arg_u8(op.args[1]), true,  cur_fpcr, static_cast<FP::RoundingMode>(arg_u8(op.args[2])), fs) & 0xFFFFFFFFu; merge_fpsr(fs); break; }
+            case IR::Opcode::FPSingleToFixedU32: { FP::FPSR fs{}; dst.v.lo = fp_single_to_u32_fast(arg_u32(op.args[0]), arg_u8(op.args[1]), static_cast<FP::RoundingMode>(arg_u8(op.args[2])), cur_fpcr, fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPSingleToFixedU64: { FP::FPSR fs{}; dst.v.lo = FP::FPToFixed<u32>(64, arg_u32(op.args[0]), arg_u8(op.args[1]), true,  cur_fpcr, static_cast<FP::RoundingMode>(arg_u8(op.args[2])), fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPFixedU16ToSingle: { FP::FPSR fs{}; dst.v.lo = fp_fixed_to_fp<float, u16>(arg_u16(op.args[0]), arg_u8(op.args[1]), static_cast<FP::RoundingMode>(arg_u8(op.args[2])), cur_fpcr, fs); merge_fpsr(fs); break; }
             case IR::Opcode::FPFixedS16ToSingle: { FP::FPSR fs{}; dst.v.lo = fp_fixed_to_fp<float, s16>(static_cast<s16>(arg_u16(op.args[0])), arg_u8(op.args[1]), static_cast<FP::RoundingMode>(arg_u8(op.args[2])), cur_fpcr, fs); merge_fpsr(fs); break; }
@@ -3083,14 +3526,25 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::FPVectorNeg16: dst.v = vec_unary<u16>(arg_vec(op.args[0]), [](u16 x) { return static_cast<u16>(x ^ 0x8000u); }); break;
             case IR::Opcode::FPVectorNeg32: dst.v = vec_unary<u32>(arg_vec(op.args[0]), [](u32 x) { return x ^ 0x80000000u; }); break;
             case IR::Opcode::FPVectorNeg64: dst.v = vec_unary<u64>(arg_vec(op.args[0]), [](u64 x) { return x ^ 0x8000000000000000ull; }); break;
-            case IR::Opcode::FPVectorAdd32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u32 a, u32 b) { return fp_binop<float>(a, b, fpcr, fs, [](float x, float y) { return x + y; }); }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPVectorAdd64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { return fp_binop<double>(a, b, fpcr, fs, [](double x, double y) { return x + y; }); }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPVectorSub32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u32 a, u32 b) { return fp_binop<float>(a, b, fpcr, fs, [](float x, float y) { return x - y; }); }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPVectorSub64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { return fp_binop<double>(a, b, fpcr, fs, [](double x, double y) { return x - y; }); }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPVectorMul32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u32 a, u32 b) { return fp_binop<float>(a, b, fpcr, fs, [](float x, float y) { return x * y; }); }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPVectorMul64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { return fp_binop<double>(a, b, fpcr, fs, [](double x, double y) { return x * y; }); }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPVectorDiv32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u32 a, u32 b) { return fp_binop<float>(a, b, fpcr, fs, [](float x, float y) { return x / y; }); }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPVectorDiv64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { return fp_binop<double>(a, b, fpcr, fs, [](double x, double y) { return x / y; }); }); merge_fpsr(fs); break; }
+#if defined(__aarch64__)
+            case IR::Opcode::FPVectorAdd32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = neon::fp32x4_binop<false>(arg_vec(op.args[0]), arg_vec(op.args[1]), fpcr, fs, [](float32x4_t x, float32x4_t y) { return vaddq_f32(x, y); }, [](float x, float y) { return x + y; }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorAdd64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { return fp_binop<double, false>(a, b, fpcr, fs, [](double x, double y) { return x + y; }); }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorSub32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = neon::fp32x4_binop<false>(arg_vec(op.args[0]), arg_vec(op.args[1]), fpcr, fs, [](float32x4_t x, float32x4_t y) { return vsubq_f32(x, y); }, [](float x, float y) { return x - y; }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorSub64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { return fp_binop<double, false>(a, b, fpcr, fs, [](double x, double y) { return x - y; }); }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorMul32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = neon::fp32x4_binop<true>(arg_vec(op.args[0]), arg_vec(op.args[1]), fpcr, fs, [](float32x4_t x, float32x4_t y) { return vmulq_f32(x, y); }, [](float x, float y) { return x * y; }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorMul64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { return fp_binop<double, true>(a, b, fpcr, fs, [](double x, double y) { return x * y; }); }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorDiv32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = neon::fp32x4_binop<true>(arg_vec(op.args[0]), arg_vec(op.args[1]), fpcr, fs, [](float32x4_t x, float32x4_t y) { return vdivq_f32(x, y); }, [](float x, float y) { return x / y; }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorDiv64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { return fp_binop<double, true>(a, b, fpcr, fs, [](double x, double y) { return x / y; }); }); merge_fpsr(fs); break; }
+#else
+            case IR::Opcode::FPVectorAdd32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u32 a, u32 b) { return fp_binop<float, false>(a, b, fpcr, fs, [](float x, float y) { return x + y; }); }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorAdd64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { return fp_binop<double, false>(a, b, fpcr, fs, [](double x, double y) { return x + y; }); }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorSub32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u32 a, u32 b) { return fp_binop<float, false>(a, b, fpcr, fs, [](float x, float y) { return x - y; }); }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorSub64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { return fp_binop<double, false>(a, b, fpcr, fs, [](double x, double y) { return x - y; }); }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorMul32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u32 a, u32 b) { return fp_binop<float, true>(a, b, fpcr, fs, [](float x, float y) { return x * y; }); }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorMul64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { return fp_binop<double, true>(a, b, fpcr, fs, [](double x, double y) { return x * y; }); }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorDiv32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u32 a, u32 b) { return fp_binop<float, true>(a, b, fpcr, fs, [](float x, float y) { return x / y; }); }); merge_fpsr(fs); break; }
+            case IR::Opcode::FPVectorDiv64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { return fp_binop<double, true>(a, b, fpcr, fs, [](double x, double y) { return x / y; }); }); merge_fpsr(fs); break; }
+#endif
             case IR::Opcode::FPVectorSqrt32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[1])); FP::FPSR fs{}; dst.v = vec_unary<u32>(arg_vec(op.args[0]), [&](u32 a) { return fp_sqrt<float>(a, fpcr, fs); }); merge_fpsr(fs); break; }
             case IR::Opcode::FPVectorSqrt64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[1])); FP::FPSR fs{}; dst.v = vec_unary<u64>(arg_vec(op.args[0]), [&](u64 a) { return fp_sqrt<double>(a, fpcr, fs); }); merge_fpsr(fs); break; }
             case IR::Opcode::FPVectorMax32:        { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u32 a, u32 b) { return fp_minmax<float>(a, b, true, false, fpcr, fs); }); merge_fpsr(fs); break; }
@@ -3111,8 +3565,12 @@ class HinokiIrInterpreterCPU final : public CPUInterface {
             case IR::Opcode::FPVectorGreaterEqual32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u32 a, u32 b) { const u32 c = fp_compare_nzcv<float>(a, b, true, fpcr, fs); return (c == 0x20000000u || c == 0x60000000u) ? 0xFFFFFFFFu : 0u; }); merge_fpsr(fs); break; }
             case IR::Opcode::FPVectorGreaterEqual64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_binary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), [&](u64 a, u64 b) { const u32 c = fp_compare_nzcv<double>(a, b, true, fpcr, fs); return (c == 0x20000000u || c == 0x60000000u) ? ~0ull : 0ull; }); merge_fpsr(fs); break; }
             case IR::Opcode::FPVectorMulAdd16: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[3])); FP::FPSR fs{}; dst.v = vec_ternary<u16>(arg_vec(op.args[0]), arg_vec(op.args[1]), arg_vec(op.args[2]), [&](u16 a, u16 b, u16 c) { return FP::FPMulAdd<u16>(a, b, c, fpcr, fs); }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPVectorMulAdd32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[3])); FP::FPSR fs{}; dst.v = vec_ternary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), arg_vec(op.args[2]), [&](u32 a, u32 b, u32 c) { return FP::FPMulAdd<u32>(a, b, c, fpcr, fs); }); merge_fpsr(fs); break; }
-            case IR::Opcode::FPVectorMulAdd64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[3])); FP::FPSR fs{}; dst.v = vec_ternary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), arg_vec(op.args[2]), [&](u64 a, u64 b, u64 c) { return FP::FPMulAdd<u64>(a, b, c, fpcr, fs); }); merge_fpsr(fs); break; }
+#if defined(__aarch64__)
+            case IR::Opcode::FPVectorMulAdd32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[3])); FP::FPSR fs{}; dst.v = neon::fp32x4_fma(arg_vec(op.args[0]), arg_vec(op.args[1]), arg_vec(op.args[2]), fpcr, fs); merge_fpsr(fs); break; }
+#else
+            case IR::Opcode::FPVectorMulAdd32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[3])); FP::FPSR fs{}; dst.v = vec_ternary<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), arg_vec(op.args[2]), [&](u32 a, u32 b, u32 c) { return fp_fma_fast<float, false>(a, b, c, fpcr, fs); }); merge_fpsr(fs); break; }
+#endif
+            case IR::Opcode::FPVectorMulAdd64: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[3])); FP::FPSR fs{}; dst.v = vec_ternary<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), arg_vec(op.args[2]), [&](u64 a, u64 b, u64 c) { return fp_fma_fast<double, false>(a, b, c, fpcr, fs); }); merge_fpsr(fs); break; }
             case IR::Opcode::FPVectorPairedAdd32:      { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_paired<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), false, [&](u32 a, u32 b) { return fp_binop<float>(a, b, fpcr, fs, [](float x, float y) { return x + y; }); }); merge_fpsr(fs); break; }
             case IR::Opcode::FPVectorPairedAdd64:      { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_paired<u64>(arg_vec(op.args[0]), arg_vec(op.args[1]), false, [&](u64 a, u64 b) { return fp_binop<double>(a, b, fpcr, fs, [](double x, double y) { return x + y; }); }); merge_fpsr(fs); break; }
             case IR::Opcode::FPVectorPairedAddLower32: { const auto fpcr = block_fpcr(blk, arg_u1(op.args[2])); FP::FPSR fs{}; dst.v = vec_paired<u32>(arg_vec(op.args[0]), arg_vec(op.args[1]), true,  [&](u32 a, u32 b) { return fp_binop<float>(a, b, fpcr, fs, [](float x, float y) { return x + y; }); }); merge_fpsr(fs); break; }
