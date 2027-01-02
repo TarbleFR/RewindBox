@@ -7675,7 +7675,8 @@ int main() {
         }
         CHECK(mergedOk58, "58c merged [0..128) new + [128..256) old bytes mismatch");
 
-        // 58d: Partial overlap (shadow [0..128) while bound FS UBO expects [0..256)) safely flushes & requests retry.
+        // 58d: Partial overlap on SHARED buffer with no pending GPU writes on [0..256) CPU-merges
+        //      in-place without splitting the render pass.
         CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp58) == RBX_METAL_OK, "58d begin pass failed");
         CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub58, &sf58) == RBX_METAL_OK && (sf58 & 1u) != 0u,
               "58d draw 1 failed");
@@ -7683,11 +7684,37 @@ int main() {
         CHECK(rbx_metal_buffer_write_ex(dev, ubo58, 0u, headNew58, sizeof(headNew58), &ended58) == RBX_METAL_OK &&
               ended58 == 0u,
               "58d shadow [0..128) unexpectedly ended pass");
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub58R, &sf58) == RBX_METAL_OK &&
+              (sf58 & 1u) != 0u &&
+              rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "58d shared partial shadow overlap should CPU-merge without splitting render pass");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "58d end pass failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "58d flush failed");
+
+        // 58e: Partial overlap on PRIVATE buffer (hostPtr == nullptr) safely flushes & requests retry.
+        rbx_metal_buffer_t ubo58Priv = 0;
+        CHECK(rbx_metal_buffer_create(dev, 512u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_UNIFORM, 0u, &ubo58Priv) == RBX_METAL_OK &&
+              ubo58Priv != 0,
+              "58e private buffer create failed");
+        CHECK(rbx_metal_buffer_write(dev, ubo58Priv, 0u, baseTail58, sizeof(baseTail58)) == RBX_METAL_OK,
+              "58e seed write failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "58e seed flush failed");
+        rbx_metal_stage_arg_item_t uboItem58Priv{ ubo58Priv, 0ull, uboBinds58[0].set, uboBinds58[0].msl_slot, 0u, 256u };
+        rbx_metal_draw_submit_t sub58Priv = sub58;
+        sub58Priv.fs_items = &uboItem58Priv;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp58) == RBX_METAL_OK, "58e begin pass failed");
+        CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub58Priv, &sf58) == RBX_METAL_OK && (sf58 & 1u) != 0u,
+              "58e draw 1 failed");
+        ended58 = 1u;
+        CHECK(rbx_metal_buffer_write_ex(dev, ubo58Priv, 0u, headNew58, sizeof(headNew58), &ended58) == RBX_METAL_OK &&
+              ended58 == 0u,
+              "58e shadow [0..128) unexpectedly ended pass");
         CHECK(rbx_metal_cmd_submit_graphics_draw(dev, &sub58R, &sf58) == RBX_METAL_ERR_PIPELINE &&
               (sf58 & 1u) == 0u &&
               rbx_metal_cmd_is_render_pass_active(dev) == 0u,
-              "58d partial shadow overlap must flush render pass and return ERR_PIPELINE");
+              "58e private partial shadow overlap must flush render pass and return ERR_PIPELINE");
 
+        rbx_metal_buffer_destroy(dev, ubo58Priv);
         rbx_metal_buffer_destroy(dev, ib58);
         rbx_metal_buffer_destroy(dev, ubo58);
         rbx_metal_texture_destroy(dev, rt58);
