@@ -1537,10 +1537,18 @@ index 705429d..fdb7bf0 100644
  	}
  	VU0.VI[REG_TPC].UL >>= 3;
 diff --git a/pcsx2/VU1microInterp.cpp b/pcsx2/VU1microInterp.cpp
-index b459af8..941b0e6 100644
+index b459af8..c34923f 100644
 --- a/pcsx2/VU1microInterp.cpp
 +++ b/pcsx2/VU1microInterp.cpp
-@@ -11,12 +11,15 @@
+@@ -3,6 +3,7 @@
+ 
+ #include "Common.h"
+ 
++#include "DebugTools/PinePacket.h"
+ #include "VUmicro.h"
+ #include "VU1Trace.h"
+ #include "GS.h"
+@@ -11,12 +12,22 @@
  #include "microVU_Divtrace.h"
  #include "vu_capture.h"
  
@@ -1549,6 +1557,13 @@ index b459af8..941b0e6 100644
  #include <cfenv>
  #include <cstring>
  
++#if defined(__aarch64__) || defined(_M_ARM64)
++#include <arm_neon.h>
++#define VU1_INTERP_HAS_NEON 1
++#else
++#define VU1_INTERP_HAS_NEON 0
++#endif
++
  extern void _vuFlushAll(VURegs* VU);
  extern void _vuXGKICKFlush(VURegs* VU);
 +extern FnPtr_VuVoid VU1ResolveUpperOpcode(u32 code);
@@ -1556,7 +1571,7 @@ index b459af8..941b0e6 100644
  
  void _vu1ExecUpper(VURegs* VU, u32* ptr)
  {
-@@ -34,154 +37,448 @@ void _vu1ExecLower(VURegs* VU, u32* ptr)
+@@ -34,154 +45,1677 @@ void _vu1ExecLower(VURegs* VU, u32* ptr)
  
  int vu1branch = 0;
  
@@ -1570,6 +1585,9 @@ index b459af8..941b0e6 100644
 +	static constexpr u32 VU1_PAIR_SLOTS = VU1_PROGSIZE / 8u;
 +	static_assert(VU1_PAIR_SLOTS == 2048u);
 +
++	static constexpr u8 VU1_VI_BACKUP_WINDOW = 4;
++	static constexpr u8 VU1_VI_BACKUP_BRANCH = VU1_VI_BACKUP_WINDOW - 2;
++
 +	enum PairFlags : u8
 +	{
 +		PAIR_VALID = 1u << 0,
@@ -1582,6 +1600,94 @@ index b459af8..941b0e6 100644
 +		PAIR_IS_BRANCH = 1u << 7,
 +	};
 +
++	enum UpperKind : u8
++	{
++		U_FALLBACK = 0,
++		U_NOP,
++		U_ADD,
++		U_ADD_BC,
++		U_ADDA,
++		U_ADDA_BC,
++		U_SUB,
++		U_SUB_BC,
++		U_SUBA,
++		U_SUBA_BC,
++		U_MUL,
++		U_MUL_BC,
++		U_MULA,
++		U_MULA_BC,
++		U_MADD,
++		U_MADD_BC,
++		U_MADDA,
++		U_MADDA_BC,
++		U_MSUB,
++		U_MSUB_BC,
++		U_MSUBA,
++		U_MSUBA_BC,
++		U_OPMULA,
++		U_OPMSUB,
++		U_MAX,
++		U_MAX_BC,
++		U_MINI,
++		U_MINI_BC,
++		U_ABS,
++		U_FTOI,
++		U_ITOF,
++		U_CLIP,
++	};
++
++	enum LowerKind : u8
++	{
++		L_FALLBACK = 0,
++		L_NOP,
++		L_LQ,
++		L_LQI,
++		L_LQD,
++		L_SQ,
++		L_SQI,
++		L_SQD,
++		L_ILW,
++		L_ILWR,
++		L_ISW,
++		L_ISWR,
++		L_IADD,
++		L_ISUB,
++		L_IADDI,
++		L_IADDIU,
++		L_ISUBIU,
++		L_IAND,
++		L_IOR,
++		L_MOVE,
++		L_MR32,
++		L_MFIR,
++		L_MTIR,
++		L_MFP,
++		L_XTOP,
++		L_XITOP,
++		L_B,
++		L_BAL,
++		L_JR,
++		L_JALR,
++		L_IBEQ,
++		L_IBNE,
++		L_IBLTZ,
++		L_IBGTZ,
++		L_IBLEZ,
++		L_IBGEZ,
++		L_FCAND,
++		L_FCEQ,
++		L_FCOR,
++		L_FCSET,
++		L_FCGET,
++		L_FMAND,
++		L_FMEQ,
++		L_FMOR,
++		L_FSAND,
++		L_FSEQ,
++		L_FSOR,
++		L_FSSET,
++	};
++
 +	struct DecodedVU1Pair
 +	{
 +		u64 raw_pair = 0;
@@ -1589,6 +1695,24 @@ index b459af8..941b0e6 100644
 +		_VURegsNum lregs{};
 +		FnPtr_VuVoid upper_fn = nullptr;
 +		FnPtr_VuVoid lower_fn = nullptr;
++		u32 u_vf_read_mask = 0;
++		u32 l_vf_read_mask = 0;
++		u32 fmac_write_mask = 0;
++		u32 l_vi_read_mask = 0;
++		u32 l_imm24 = 0;
++		s16 l_imm = 0;
++		u8 u_kind = U_FALLBACK;
++		u8 u_fs = 0;
++		u8 u_ft = 0;
++		u8 u_fd = 0;
++		u8 u_xyzw = 0;
++		u8 u_aux = 0;
++		u8 l_kind = L_FALLBACK;
++		u8 l_fs = 0;
++		u8 l_ft = 0;
++		u8 l_fd = 0;
++		u8 l_xyzw = 0;
++		u8 l_aux = 0;
 +		u8 vfreg = 0;
 +		u8 vireg = 0;
 +		u8 flags = 0;
@@ -1596,14 +1720,347 @@ index b459af8..941b0e6 100644
 +
 +	static DecodedVU1Pair s_vu1_pairs[VU1_PAIR_SLOTS];
 +
-+	static __noinline void DecodeVU1Pair(DecodedVU1Pair& out, u64 raw_pair, u32 lower, u32 upper)
++	static void DecodeUpperFast(DecodedVU1Pair& out, u32 upper)
 +	{
++		const u32 lo = upper & 0x3fu;
++		const u32 fd = (upper >> 6) & 0x1fu;
++		const u32 fs = (upper >> 11) & 0x1fu;
++		const u32 ft = (upper >> 16) & 0x1fu;
++		const u32 xyzw = (upper >> 21) & 0xFu;
++
++		out.u_fs = static_cast<u8>(fs);
++		out.u_ft = static_cast<u8>(ft);
++		out.u_fd = static_cast<u8>(fd);
++		out.u_xyzw = static_cast<u8>(xyzw);
++		out.u_aux = 0;
++
++		if (out.upper_fn == nullptr)
++		{
++			out.u_kind = U_NOP;
++			return;
++		}
+ 
+-	ptr = (u32*)&VU->Micro[VU->VI[REG_TPC].UL];
+-	VU->VI[REG_TPC].UL += 8;
++		switch (lo)
++		{
++			case 0x00: case 0x01: case 0x02: case 0x03:
++				out.u_kind = U_ADD_BC; out.u_aux = static_cast<u8>(lo & 3u); return;
++			case 0x04: case 0x05: case 0x06: case 0x07:
++				out.u_kind = U_SUB_BC; out.u_aux = static_cast<u8>(lo & 3u); return;
++			case 0x08: case 0x09: case 0x0A: case 0x0B:
++				out.u_kind = U_MADD_BC; out.u_aux = static_cast<u8>(lo & 3u); return;
++			case 0x0C: case 0x0D: case 0x0E: case 0x0F:
++				out.u_kind = U_MSUB_BC; out.u_aux = static_cast<u8>(lo & 3u); return;
++			case 0x10: case 0x11: case 0x12: case 0x13:
++				out.u_kind = fd ? U_MAX_BC : U_NOP; out.u_aux = static_cast<u8>(lo & 3u); return;
++			case 0x14: case 0x15: case 0x16: case 0x17:
++				out.u_kind = fd ? U_MINI_BC : U_NOP; out.u_aux = static_cast<u8>(lo & 3u); return;
++			case 0x18: case 0x19: case 0x1A: case 0x1B:
++				out.u_kind = U_MUL_BC; out.u_aux = static_cast<u8>(lo & 3u); return;
++			case 0x1C: out.u_kind = U_MUL_BC; out.u_aux = 5; return;
++			case 0x1D: out.u_kind = fd ? U_MAX_BC : U_NOP; out.u_aux = 4; return;
++			case 0x1E: out.u_kind = U_MUL_BC; out.u_aux = 4; return;
++			case 0x1F: out.u_kind = fd ? U_MINI_BC : U_NOP; out.u_aux = 4; return;
++			case 0x20: out.u_kind = U_ADD_BC; out.u_aux = 5; return;
++			case 0x21: out.u_kind = U_MADD_BC; out.u_aux = 5; return;
++			case 0x22: out.u_kind = U_ADD_BC; out.u_aux = 4; return;
++			case 0x23: out.u_kind = U_MADD_BC; out.u_aux = 4; return;
++			case 0x24: out.u_kind = U_SUB_BC; out.u_aux = 5; return;
++			case 0x25: out.u_kind = U_MSUB_BC; out.u_aux = 5; return;
++			case 0x26: out.u_kind = U_SUB_BC; out.u_aux = 4; return;
++			case 0x27: out.u_kind = U_MSUB_BC; out.u_aux = 4; return;
++			case 0x28: out.u_kind = U_ADD; return;
++			case 0x29: out.u_kind = U_MADD; return;
++			case 0x2A: out.u_kind = U_MUL; return;
++			case 0x2B: out.u_kind = fd ? U_MAX : U_NOP; return;
++			case 0x2C: out.u_kind = U_SUB; return;
++			case 0x2D: out.u_kind = U_MSUB; return;
++			case 0x2E: out.u_kind = U_OPMSUB; return;
++			case 0x2F: out.u_kind = fd ? U_MINI : U_NOP; return;
++			case 0x3C:
++				switch (fd)
++				{
++					case 0: out.u_kind = U_ADDA_BC; out.u_aux = 0; return;
++					case 1: out.u_kind = U_SUBA_BC; out.u_aux = 0; return;
++					case 2: out.u_kind = U_MADDA_BC; out.u_aux = 0; return;
++					case 3: out.u_kind = U_MSUBA_BC; out.u_aux = 0; return;
++					case 4: out.u_kind = ft ? U_ITOF : U_NOP; out.u_aux = 0; return;
++					case 5: out.u_kind = ft ? U_FTOI : U_NOP; out.u_aux = 0; return;
++					case 6: out.u_kind = U_MULA_BC; out.u_aux = 0; return;
++					case 7: out.u_kind = U_MULA_BC; out.u_aux = 5; return;
++					case 8: out.u_kind = U_ADDA_BC; out.u_aux = 5; return;
++					case 9: out.u_kind = U_SUBA_BC; out.u_aux = 5; return;
++					case 10: out.u_kind = U_ADDA; return;
++					case 11: out.u_kind = U_SUBA; return;
++					default: out.u_kind = U_FALLBACK; return;
++				}
++			case 0x3D:
++				switch (fd)
++				{
++					case 0: out.u_kind = U_ADDA_BC; out.u_aux = 1; return;
++					case 1: out.u_kind = U_SUBA_BC; out.u_aux = 1; return;
++					case 2: out.u_kind = U_MADDA_BC; out.u_aux = 1; return;
++					case 3: out.u_kind = U_MSUBA_BC; out.u_aux = 1; return;
++					case 4: out.u_kind = ft ? U_ITOF : U_NOP; out.u_aux = 1; return;
++					case 5: out.u_kind = ft ? U_FTOI : U_NOP; out.u_aux = 1; return;
++					case 6: out.u_kind = U_MULA_BC; out.u_aux = 1; return;
++					case 7: out.u_kind = ft ? U_ABS : U_NOP; return;
++					case 8: out.u_kind = U_MADDA_BC; out.u_aux = 5; return;
++					case 9: out.u_kind = U_MSUBA_BC; out.u_aux = 5; return;
++					case 10: out.u_kind = U_MADDA; return;
++					case 11: out.u_kind = U_MSUBA; return;
++					default: out.u_kind = U_FALLBACK; return;
++				}
++			case 0x3E:
++				switch (fd)
++				{
++					case 0: out.u_kind = U_ADDA_BC; out.u_aux = 2; return;
++					case 1: out.u_kind = U_SUBA_BC; out.u_aux = 2; return;
++					case 2: out.u_kind = U_MADDA_BC; out.u_aux = 2; return;
++					case 3: out.u_kind = U_MSUBA_BC; out.u_aux = 2; return;
++					case 4: out.u_kind = ft ? U_ITOF : U_NOP; out.u_aux = 2; return;
++					case 5: out.u_kind = ft ? U_FTOI : U_NOP; out.u_aux = 2; return;
++					case 6: out.u_kind = U_MULA_BC; out.u_aux = 2; return;
++					case 7: out.u_kind = U_MULA_BC; out.u_aux = 4; return;
++					case 8: out.u_kind = U_ADDA_BC; out.u_aux = 4; return;
++					case 9: out.u_kind = U_SUBA_BC; out.u_aux = 4; return;
++					case 10: out.u_kind = U_MULA; return;
++					case 11: out.u_kind = U_OPMULA; return;
++					default: out.u_kind = U_FALLBACK; return;
++				}
++			case 0x3F:
++				switch (fd)
++				{
++					case 0: out.u_kind = U_ADDA_BC; out.u_aux = 3; return;
++					case 1: out.u_kind = U_SUBA_BC; out.u_aux = 3; return;
++					case 2: out.u_kind = U_MADDA_BC; out.u_aux = 3; return;
++					case 3: out.u_kind = U_MSUBA_BC; out.u_aux = 3; return;
++					case 4: out.u_kind = ft ? U_ITOF : U_NOP; out.u_aux = 3; return;
++					case 5: out.u_kind = ft ? U_FTOI : U_NOP; out.u_aux = 3; return;
++					case 6: out.u_kind = U_MULA_BC; out.u_aux = 3; return;
++					case 7: out.u_kind = U_CLIP; return;
++					case 8: out.u_kind = U_MADDA_BC; out.u_aux = 4; return;
++					case 9: out.u_kind = U_MSUBA_BC; out.u_aux = 4; return;
++					case 11: out.u_kind = U_NOP; return;
++					default: out.u_kind = U_FALLBACK; return;
++				}
++			default:
++				out.u_kind = U_FALLBACK;
++				return;
++		}
++	}
+ 
+-	if (ptr[1] & 0x40000000) // E flag
++	static void DecodeLowerFast(DecodedVU1Pair& out, u32 tpc, u32 lower)
+ 	{
+-		VU->ebit = 2;
++		const u32 top = lower >> 25;
++		const u32 fd = (lower >> 6) & 0x1fu;
++		const u32 fs = (lower >> 11) & 0x1fu;
++		const u32 ft = (lower >> 16) & 0x1fu;
++		const u32 xyzw = (lower >> 21) & 0xFu;
++		const s32 imm11 = (lower & 0x400u) ? static_cast<s32>(0xfffffc00u | (lower & 0x3ffu)) : static_cast<s32>(lower & 0x3ffu);
++		const u32 bpc = static_cast<u32>(static_cast<s32>(tpc + 8u) + imm11 * 8) & 0x3fffu;
++
++		out.l_fs = static_cast<u8>(fs);
++		out.l_ft = static_cast<u8>(ft);
++		out.l_fd = static_cast<u8>(fd);
++		out.l_xyzw = static_cast<u8>(xyzw);
++		out.l_imm = static_cast<s16>(imm11);
++		out.l_imm24 = bpc;
++		out.l_aux = 0;
++
++		if (out.lower_fn == nullptr)
++		{
++			out.l_kind = L_NOP;
++			return;
++		}
++
++		switch (top)
++		{
++			case 0x00: out.l_kind = ft ? L_LQ : L_NOP; out.l_fs = static_cast<u8>(fs & 0xFu); return;
++			case 0x01: out.l_kind = L_SQ; out.l_ft = static_cast<u8>(ft & 0xFu); return;
++			case 0x04:
++				out.l_kind = (ft & 0xFu) ? L_ILW : L_NOP;
++				out.l_ft = static_cast<u8>(ft & 0xFu);
++				out.l_fs = static_cast<u8>(fs & 0xFu);
++				out.l_aux = static_cast<u8>(VuIlwLaneOffset(lower) >> 1);
++				return;
++			case 0x05:
++				out.l_kind = L_ISW;
++				out.l_ft = static_cast<u8>(ft & 0xFu);
++				out.l_fs = static_cast<u8>(fs & 0xFu);
++				return;
++			case 0x08:
++				out.l_kind = (ft & 0xFu) ? L_IADDIU : L_NOP;
++				out.l_ft = static_cast<u8>(ft & 0xFu);
++				out.l_fs = static_cast<u8>(fs & 0xFu);
++				out.l_imm24 = ((lower >> 10) & 0x7800u) | (lower & 0x7ffu);
++				return;
++			case 0x09:
++				out.l_kind = (ft & 0xFu) ? L_ISUBIU : L_NOP;
++				out.l_ft = static_cast<u8>(ft & 0xFu);
++				out.l_fs = static_cast<u8>(fs & 0xFu);
++				out.l_imm24 = ((lower >> 10) & 0x7800u) | (lower & 0x7ffu);
++				return;
++			case 0x10: out.l_kind = L_FCEQ; out.l_imm24 = lower & 0xFFFFFFu; return;
++			case 0x11: out.l_kind = L_FCSET; out.l_imm24 = lower & 0xFFFFFFu; return;
++			case 0x12: out.l_kind = L_FCAND; out.l_imm24 = lower & 0xFFFFFFu; return;
++			case 0x13: out.l_kind = L_FCOR; out.l_imm24 = lower & 0xFFFFFFu; return;
++			case 0x14:
++				out.l_kind = (ft & 0xFu) ? L_FSEQ : L_NOP;
++				out.l_ft = static_cast<u8>(ft & 0xFu);
++				out.l_imm24 = (((lower >> 21) & 1u) << 11) | (lower & 0x7ffu);
++				return;
++			case 0x15:
++				out.l_kind = L_FSSET;
++				out.l_imm24 = (((lower >> 21) & 1u) << 11) | (lower & 0x7ffu);
++				return;
++			case 0x16:
++				out.l_kind = (ft & 0xFu) ? L_FSAND : L_NOP;
++				out.l_ft = static_cast<u8>(ft & 0xFu);
++				out.l_imm24 = (((lower >> 21) & 1u) << 11) | (lower & 0x7ffu);
++				return;
++			case 0x17:
++				out.l_kind = (ft & 0xFu) ? L_FSOR : L_NOP;
++				out.l_ft = static_cast<u8>(ft & 0xFu);
++				out.l_imm24 = (((lower >> 21) & 1u) << 11) | (lower & 0x7ffu);
++				return;
++			case 0x18:
++				out.l_kind = (ft & 0xFu) ? L_FMEQ : L_NOP;
++				out.l_ft = static_cast<u8>(ft & 0xFu);
++				out.l_fs = static_cast<u8>(fs & 0xFu);
++				return;
++			case 0x1A:
++				out.l_kind = (ft & 0xFu) ? L_FMAND : L_NOP;
++				out.l_ft = static_cast<u8>(ft & 0xFu);
++				out.l_fs = static_cast<u8>(fs & 0xFu);
++				return;
++			case 0x1B:
++				out.l_kind = (ft & 0xFu) ? L_FMOR : L_NOP;
++				out.l_ft = static_cast<u8>(ft & 0xFu);
++				out.l_fs = static_cast<u8>(fs & 0xFu);
++				return;
++			case 0x1C:
++				out.l_kind = (ft & 0xFu) ? L_FCGET : L_NOP;
++				out.l_ft = static_cast<u8>(ft & 0xFu);
++				return;
++			case 0x20: out.l_kind = L_B; return;
++			case 0x21: out.l_kind = L_BAL; out.l_ft = static_cast<u8>(ft & 0xFu); return;
++			case 0x24: out.l_kind = L_JR; out.l_fs = static_cast<u8>(fs & 0xFu); return;
++			case 0x25: out.l_kind = L_JALR; out.l_ft = static_cast<u8>(ft & 0xFu); out.l_fs = static_cast<u8>(fs & 0xFu); return;
++			case 0x28: out.l_kind = L_IBEQ; out.l_ft = static_cast<u8>(ft & 0xFu); out.l_fs = static_cast<u8>(fs & 0xFu); return;
++			case 0x29: out.l_kind = L_IBNE; out.l_ft = static_cast<u8>(ft & 0xFu); out.l_fs = static_cast<u8>(fs & 0xFu); return;
++			case 0x2C: out.l_kind = L_IBLTZ; out.l_fs = static_cast<u8>(fs & 0xFu); return;
++			case 0x2D: out.l_kind = L_IBGTZ; out.l_fs = static_cast<u8>(fs & 0xFu); return;
++			case 0x2E: out.l_kind = L_IBLEZ; out.l_fs = static_cast<u8>(fs & 0xFu); return;
++			case 0x2F: out.l_kind = L_IBGEZ; out.l_fs = static_cast<u8>(fs & 0xFu); return;
++			case 0x40:
++			{
++				const u32 lo = lower & 0x3fu;
++				switch (lo)
++				{
++					case 0x30:
++						out.l_kind = (fd & 0xFu) ? L_IADD : L_NOP;
++						out.l_fd = static_cast<u8>(fd & 0xFu);
++						out.l_fs = static_cast<u8>(fs & 0xFu);
++						out.l_ft = static_cast<u8>(ft & 0xFu);
++						return;
++					case 0x31:
++						out.l_kind = (fd & 0xFu) ? L_ISUB : L_NOP;
++						out.l_fd = static_cast<u8>(fd & 0xFu);
++						out.l_fs = static_cast<u8>(fs & 0xFu);
++						out.l_ft = static_cast<u8>(ft & 0xFu);
++						return;
++					case 0x32:
++						out.l_kind = (ft & 0xFu) ? L_IADDI : L_NOP;
++						out.l_ft = static_cast<u8>(ft & 0xFu);
++						out.l_fs = static_cast<u8>(fs & 0xFu);
++						out.l_imm = static_cast<s16>((fd & 0x10u) ? (0xfff0u | (fd & 0xfu)) : (fd & 0xfu));
++						return;
++					case 0x34:
++						out.l_kind = (fd & 0xFu) ? L_IAND : L_NOP;
++						out.l_fd = static_cast<u8>(fd & 0xFu);
++						out.l_fs = static_cast<u8>(fs & 0xFu);
++						out.l_ft = static_cast<u8>(ft & 0xFu);
++						return;
++					case 0x35:
++						out.l_kind = (fd & 0xFu) ? L_IOR : L_NOP;
++						out.l_fd = static_cast<u8>(fd & 0xFu);
++						out.l_fs = static_cast<u8>(fs & 0xFu);
++						out.l_ft = static_cast<u8>(ft & 0xFu);
++						return;
++					case 0x3C:
++						switch (fd)
++						{
++							case 0x0C: out.l_kind = ft ? L_MOVE : L_NOP; return;
++							case 0x0D: out.l_kind = L_LQI; out.l_fs = static_cast<u8>(fs & 0xFu); return;
++							case 0x0F:
++								out.l_kind = (ft & 0xFu) ? L_MTIR : L_NOP;
++								out.l_ft = static_cast<u8>(ft & 0xFu);
++								out.l_aux = static_cast<u8>((lower >> 21) & 3u);
++								return;
++							case 0x19: out.l_kind = ft ? L_MFP : L_NOP; return;
++							case 0x1A: out.l_kind = (ft & 0xFu) ? L_XTOP : L_NOP; out.l_ft = static_cast<u8>(ft & 0xFu); return;
++							default: out.l_kind = L_FALLBACK; return;
++						}
++					case 0x3D:
++						switch (fd)
++						{
++							case 0x0C: out.l_kind = ft ? L_MR32 : L_NOP; return;
++							case 0x0D: out.l_kind = L_SQI; out.l_ft = static_cast<u8>(ft & 0xFu); return;
++							case 0x0F: out.l_kind = ft ? L_MFIR : L_NOP; out.l_fs = static_cast<u8>(fs & 0xFu); return;
++							case 0x1A: out.l_kind = (ft & 0xFu) ? L_XITOP : L_NOP; out.l_ft = static_cast<u8>(ft & 0xFu); return;
++							default: out.l_kind = L_FALLBACK; return;
++						}
++					case 0x3E:
++						switch (fd)
++						{
++							case 0x0D: out.l_kind = L_LQD; out.l_fs = static_cast<u8>(fs & 0xFu); return;
++							case 0x0F:
++								out.l_kind = (ft & 0xFu) ? L_ILWR : L_NOP;
++								out.l_ft = static_cast<u8>(ft & 0xFu);
++								out.l_fs = static_cast<u8>(fs & 0xFu);
++								out.l_aux = static_cast<u8>(VuIlwLaneOffset(lower) >> 1);
++								return;
++							default: out.l_kind = L_FALLBACK; return;
++						}
++					case 0x3F:
++						switch (fd)
++						{
++							case 0x0D: out.l_kind = L_SQD; out.l_ft = static_cast<u8>(ft & 0xFu); return;
++							case 0x0E: out.l_kind = L_NOP; return; // WAITQ (stall handled in vu1TestLowerStalls)
++							case 0x0F:
++								out.l_kind = L_ISWR;
++								out.l_ft = static_cast<u8>(ft & 0xFu);
++								out.l_fs = static_cast<u8>(fs & 0xFu);
++								return;
++							case 0x1E: out.l_kind = L_NOP; return; // WAITP (stall handled in vu1TestLowerStalls)
++							default: out.l_kind = L_FALLBACK; return;
++						}
++					default:
++						out.l_kind = L_FALLBACK;
++						return;
++				}
++			}
++			default:
++				out.l_kind = L_FALLBACK;
++				return;
++		}
+ 	}
+-	if (ptr[1] & 0x10000000) // D flag
++
++	static __noinline void DecodeVU1Pair(DecodedVU1Pair& out, u32 tpc, u64 raw_pair, u32 lower, u32 upper)
+ 	{
+-		if (VU0.VI[REG_FBRST].UL & 0x400)
 +		out = {};
 +		out.raw_pair = raw_pair;
 +
 +		VU1.code = upper;
 +		VU1regs_UPPER_OPCODE[upper & 0x3fu](&out.uregs);
 +		out.upper_fn = VU1ResolveUpperOpcode(upper);
++		DecodeUpperFast(out, upper);
 +
 +		u8 flags = PAIR_VALID;
 +		if (upper & 0x40000000u)
@@ -1616,6 +2073,7 @@ index b459af8..941b0e6 100644
 +		if (upper & 0x80000000u)
 +		{
 +			flags |= PAIR_I;
++			out.l_kind = L_NOP;
 +		}
 +		else
 +		{
@@ -1623,6 +2081,7 @@ index b459af8..941b0e6 100644
 +			out.lregs.cycles = 0;
 +			VU1regs_LOWER_OPCODE[lower >> 25](&out.lregs);
 +			out.lower_fn = VU1ResolveLowerOpcode(lower);
++			DecodeLowerFast(out, tpc, lower);
 +
 +			if (out.uregs.VFwrite)
 +			{
@@ -1640,21 +2099,839 @@ index b459af8..941b0e6 100644
 +			}
 +		}
 +
-+		if (out.uregs.pipe == VUPIPE_FMAC || out.lregs.pipe == VUPIPE_FMAC)
++		if (out.uregs.pipe == VUPIPE_FMAC)
+ 		{
+-			VU0.VI[REG_VPU_STAT].UL |= 0x200;
+-			hwIntcIrq(INTC_VU1);
+-			stopbit = true;
 +			flags |= PAIR_HAS_FMAC;
++			u32 rmask = 0;
++			if (out.uregs.VFread0) rmask |= (1u << out.uregs.VFread0);
++			if (out.uregs.VFread1) rmask |= (1u << out.uregs.VFread1);
++			out.u_vf_read_mask = rmask & ~1u;
++			if (out.uregs.VFwrite)
++				out.fmac_write_mask |= (1u << out.uregs.VFwrite);
+ 		}
++		if (out.lregs.pipe == VUPIPE_FMAC || out.lregs.pipe == VUPIPE_FDIV || out.lregs.pipe == VUPIPE_EFU)
++		{
++			if (out.lregs.pipe == VUPIPE_FMAC)
++			{
++				flags |= PAIR_HAS_FMAC;
++				if (out.lregs.VFwrite)
++					out.fmac_write_mask |= (1u << out.lregs.VFwrite);
++			}
++			u32 rmask = 0;
++			if (out.lregs.VFread0) rmask |= (1u << out.lregs.VFread0);
++			if (out.lregs.VFread1) rmask |= (1u << out.lregs.VFread1);
++			out.l_vf_read_mask = rmask & ~1u;
++		}
++		out.fmac_write_mask &= ~1u;
++		out.l_vi_read_mask = out.lregs.VIread & ~1u;
++
 +		if (out.lregs.pipe == VUPIPE_BRANCH)
 +			flags |= PAIR_IS_BRANCH;
- 
--	ptr = (u32*)&VU->Micro[VU->VI[REG_TPC].UL];
--	VU->VI[REG_TPC].UL += 8;
++
 +		out.flags = flags;
+ 	}
+-	if (ptr[1] & 0x08000000) // T flag
++
++	static __fi u32 vu1ComputeFmacVfMask(const VURegs* VU)
+ 	{
+-		if (VU0.VI[REG_FBRST].UL & 0x800)
++		u32 mask = 0;
++		for (u32 i = 0, pos = VU->fmacreadpos; i < VU->fmaccount; ++i, pos = (pos + 1u) & 3u)
+ 		{
+-			VU0.VI[REG_VPU_STAT].UL |= 0x400;
+-			hwIntcIrq(INTC_VU1);
+-			stopbit = true;
++			const fmacPipe& p = VU->fmac[pos];
++			mask |= (1u << p.regupper) | (1u << p.reglower);
+ 		}
++		return mask & ~1u;
+ 	}
+ 
+-	//VUM_LOG("VU->cycle = %d (flags st=%x;mac=%x;clip=%x,q=%f)", VU->cycle, VU->statusflag, VU->macflag, VU->clipflag, VU->q.F);
++	static __fi void vu1BackupVI(VURegs* VU, u32 reg)
++	{
++		if (reg == 0)
++			return;
+ 
+-	VU->code = ptr[1];
+-	VU1regs_UPPER_OPCODE[VU->code & 0x3f](&uregs);
++		if (VU->VIBackupCycles == 0)
++			std::memset(VU->VIWrites, 0, sizeof(VU->VIWrites));
+ 
+-	u32 cyclesBeforeOp = VU1.cycle-1;
++		const u8 now = static_cast<u8>(VU->cycle);
++		const u16 cur = VU->VI[reg].US[0];
+ 
+-	_vuTestUpperStalls(VU, &uregs);
++		u16 old = cur;
++		for (int i = 2; i >= 0; i--)
++		{
++			const VIWriteRec& w = VU->VIWrites[i];
++			if (w.reg == reg && static_cast<u8>(now - w.cyc) <= 3)
++			{
++				old = w.old;
++				break;
++			}
++		}
++
++		VU->VIWrites[2] = VU->VIWrites[1];
++		VU->VIWrites[1] = VU->VIWrites[0];
++		VU->VIWrites[0] = VIWriteRec{cur, static_cast<u8>(reg), now};
+ 
+-	/* check upper flags */
+-	if (ptr[1] & 0x80000000) // I Flag (Lower op is a float)
++		VU->VIBackupCycles = VU1_VI_BACKUP_WINDOW;
++		VU->VIRegNumber = reg;
++		VU->VIOldValue = old;
++	}
++
++	static __fi void vu1SetBranch(VURegs* VU, u32 bpc)
+ 	{
+-		_vuTestPipes(VU);
++		if (VU->branch == 1)
++		{
++			VU->delaybranchpc = bpc;
++			VU->takedelaybranch = true;
++		}
++		else
++		{
++			VU->branch = 2;
++			VU->branchpc = bpc;
++		}
 +	}
  
--	if (ptr[1] & 0x40000000) // E flag
+-		if (VU->VIBackupCycles > 0)
+-			VU->VIBackupCycles -= std::min((u8)(VU1.cycle - cyclesBeforeOp), VU->VIBackupCycles);
++#if !defined(PCSX2_RECOMPILER_TESTS) && VU1_INTERP_HAS_NEON
++#if defined(__clang__)
++#pragma clang fp contract(off)
++#endif
+ 
+-		_vu1ExecUpper(VU, ptr);
++	alignas(16) static constexpr u32 kLaneMask[16][4] = {
++		{0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u}, // 0000
++		{0x00000000u, 0x00000000u, 0x00000000u, 0xFFFFFFFFu}, // 0001 W
++		{0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0x00000000u}, // 0010 Z
++		{0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0xFFFFFFFFu}, // 0011 ZW
++		{0x00000000u, 0xFFFFFFFFu, 0x00000000u, 0x00000000u}, // 0100 Y
++		{0x00000000u, 0xFFFFFFFFu, 0x00000000u, 0xFFFFFFFFu}, // 0101 YW
++		{0x00000000u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u}, // 0110 YZ
++		{0x00000000u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu}, // 0111 YZW
++		{0xFFFFFFFFu, 0x00000000u, 0x00000000u, 0x00000000u}, // 1000 X
++		{0xFFFFFFFFu, 0x00000000u, 0x00000000u, 0xFFFFFFFFu}, // 1001 XW
++		{0xFFFFFFFFu, 0x00000000u, 0xFFFFFFFFu, 0x00000000u}, // 1010 XZ
++		{0xFFFFFFFFu, 0x00000000u, 0xFFFFFFFFu, 0xFFFFFFFFu}, // 1011 XZW
++		{0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u, 0x00000000u}, // 1100 XY
++		{0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u, 0xFFFFFFFFu}, // 1101 XYW
++		{0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u}, // 1110 XYZ
++		{0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu}, // 1111 XYZW
++	};
+ 
+-		VU->VI[REG_I].UL = ptr[0];
+-		//Lower not used, set to 0 to fill in the FMAC stall gap
+-		//Could probably get away with just running upper stalls, but lets not tempt fate.
+-		memset(&lregs, 0, sizeof(lregs));
++	alignas(16) static constexpr u32 kMacSignBits[4] = {0x0080u, 0x0040u, 0x0020u, 0x0010u};
++	alignas(16) static constexpr u32 kMacZeroBits[4] = {0x0008u, 0x0004u, 0x0002u, 0x0001u};
++	static constexpr float kFtoiScale[4] = {1.0f, 16.0f, 4096.0f, 32768.0f};
++	static constexpr float kItofScale[4] = {1.0f, 1.0f / 16.0f, 1.0f / 4096.0f, 1.0f / 32768.0f};
++
++	static __fi uint32x4_t vu1LoadBroadcast(const VURegs* VU, u8 ft, u8 aux)
++	{
++		if (aux < 4u)
++			return vdupq_n_u32(VU->VF[ft].UL[aux]);
++		return vdupq_n_u32(VU->VI[aux == 4u ? REG_I : REG_Q].UL);
+ 	}
+-	else
++
++	static __fi void vu1StoreMasked(u32* dst, uint32x4_t val, u8 xyzw, uint32x4_t mask)
+ 	{
+-		VECTOR _VF;
+-		VECTOR _VFc;
+-		REG_VI _VI;
+-		REG_VI _VIc;
+-		int vfreg = 0;
+-		int vireg = 0;
+-		int discard = 0;
++		if (xyzw == 0xFu)
++			vst1q_u32(dst, val);
++		else
++			vst1q_u32(dst, vbslq_u32(mask, val, vld1q_u32(dst)));
++	}
+ 
+-		VU->code = ptr[0];
+-		lregs.cycles = 0;
+-		VU1regs_LOWER_OPCODE[VU->code >> 25](&lregs);
++	static __fi void vu1CommitMacStatus(VURegs* VU, uint32x4_t rb, uint32x4_t mask, u32 extra_sticky)
++	{
++		const uint32x4_t is_neg = vcltq_s32(vreinterpretq_s32_u32(rb), vdupq_n_s32(0));
++		const uint32x4_t is_zero = vceqq_u32(vandq_u32(rb, vdupq_n_u32(0x7FFFFFFFu)), vdupq_n_u32(0));
++		const uint32x4_t mac_v = vandq_u32(mask, vorrq_u32(
++			vandq_u32(is_neg, vld1q_u32(kMacSignBits)),
++			vandq_u32(is_zero, vld1q_u32(kMacZeroBits))));
++		const u32 macflag = vaddvq_u32(mac_v);
++		VU->macflag = macflag;
++		const u32 newflag = ((macflag & 0x000Fu) ? 0x1u : 0u) | ((macflag & 0x00F0u) ? 0x2u : 0u);
++		VU->statusflag = (VU->statusflag & 0xFC0u) | newflag | ((newflag | extra_sticky) << 6);
++	}
+ 
+-		_vuTestLowerStalls(VU, &lregs);
+-		_vuTestPipes(VU);
++	template <bool IsSub>
++	static __fi bool vu1NeonAddSub(VURegs* VU, u32* dst, uint32x4_t a_u, uint32x4_t b_u, u8 xyzw)
++	{
++		const uint32x4_t mask = vld1q_u32(kLaneMask[xyzw]);
++		const uint32x4_t exp_mask = vdupq_n_u32(0x7F800000u);
++		const uint32x4_t abs_mask = vdupq_n_u32(0x7FFFFFFFu);
++		const uint32x4_t sign_mask = vdupq_n_u32(0x80000000u);
++		const uint32x4_t vzero = vdupq_n_u32(0);
+ 
+-		if (VU->VIBackupCycles > 0)
+-			VU->VIBackupCycles-= std::min((u8)(VU1.cycle- cyclesBeforeOp), VU->VIBackupCycles);
++		const uint32x4_t ea = vandq_u32(a_u, exp_mask);
++		const uint32x4_t eb = vandq_u32(b_u, exp_mask);
++		const uint32x4_t bad_in = vandq_u32(mask, vorrq_u32(vceqq_u32(ea, exp_mask), vceqq_u32(eb, exp_mask)));
++		if (vmaxvq_u32(bad_in) != 0) [[unlikely]]
++			return false;
++
++		const uint32x4_t ea_z = vceqq_u32(ea, vzero);
++		const uint32x4_t eb_z = vceqq_u32(eb, vzero);
++		const uint32x4_t af = vbslq_u32(ea_z, vandq_u32(a_u, sign_mask), a_u);
++		const uint32x4_t bf = vbslq_u32(eb_z, vandq_u32(b_u, sign_mask), b_u);
++
++		const float32x4_t fr = IsSub
++			? vsubq_f32(vreinterpretq_f32_u32(af), vreinterpretq_f32_u32(bf))
++			: vaddq_f32(vreinterpretq_f32_u32(af), vreinterpretq_f32_u32(bf));
++		const uint32x4_t rb = vreinterpretq_u32_f32(fr);
++		const uint32x4_t er = vandq_u32(rb, exp_mask);
++		const uint32x4_t er_ovf = vceqq_u32(er, exp_mask);
++		const uint32x4_t er_z = vceqq_u32(er, vzero);
++		const uint32x4_t rb_nz = vtstq_u32(rb, abs_mask);
++		const uint32x4_t both_nz = vmvnq_u32(vorrq_u32(ea_z, eb_z));
++		const uint32x4_t mag_diff = vmvnq_u32(vceqq_u32(vandq_u32(af, abs_mask), vandq_u32(bf, abs_mask)));
++		const uint32x4_t er_udf = vandq_u32(er_z, vorrq_u32(rb_nz, vandq_u32(both_nz, mag_diff)));
++		if (vmaxvq_u32(vandq_u32(mask, vorrq_u32(er_ovf, er_udf))) != 0) [[unlikely]]
++			return false;
++
++		if (dst)
++			vu1StoreMasked(dst, rb, xyzw, mask);
++		vu1CommitMacStatus(VU, rb, mask, 0);
++		return true;
++	}
++
++	static __fi bool vu1NeonMul(VURegs* VU, u32* dst, uint32x4_t a_u, uint32x4_t b_u, u8 xyzw)
++	{
++		const uint32x4_t mask = vld1q_u32(kLaneMask[xyzw]);
++		const uint32x4_t exp_mask = vdupq_n_u32(0x7F800000u);
++		const uint32x4_t sign_mask = vdupq_n_u32(0x80000000u);
++		const uint32x4_t vzero = vdupq_n_u32(0);
++
++		const uint32x4_t ea = vandq_u32(a_u, exp_mask);
++		const uint32x4_t eb = vandq_u32(b_u, exp_mask);
++		const uint32x4_t bad_in = vandq_u32(mask, vorrq_u32(vceqq_u32(ea, exp_mask), vceqq_u32(eb, exp_mask)));
++		if (vmaxvq_u32(bad_in) != 0) [[unlikely]]
++			return false;
++
++		const uint32x4_t z_mul = vorrq_u32(vceqq_u32(ea, vzero), vceqq_u32(eb, vzero));
++		const uint32x4_t mul_u = vreinterpretq_u32_f32(vmulq_f32(vreinterpretq_f32_u32(a_u), vreinterpretq_f32_u32(b_u)));
++		const uint32x4_t er = vandq_u32(mul_u, exp_mask);
++		const uint32x4_t bad_nz = vandq_u32(vbicq_u32(mask, z_mul), vorrq_u32(vceqq_u32(er, vzero), vceqq_u32(er, exp_mask)));
++		if (vmaxvq_u32(bad_nz) != 0) [[unlikely]]
++			return false;
++
++		const uint32x4_t rb = vbslq_u32(z_mul, vandq_u32(veorq_u32(a_u, b_u), sign_mask), mul_u);
++		if (dst)
++			vu1StoreMasked(dst, rb, xyzw, mask);
++		vu1CommitMacStatus(VU, rb, mask, 0);
++		return true;
++	}
++
++	template <bool IsSub>
++	static __fi bool vu1NeonMulAcc(VURegs* VU, u32* dst, uint32x4_t acc_u, uint32x4_t fs_u, uint32x4_t ft_u, u8 xyzw)
++	{
++		const uint32x4_t mask = vld1q_u32(kLaneMask[xyzw]);
++		const uint32x4_t exp_mask = vdupq_n_u32(0x7F800000u);
++		const uint32x4_t abs_mask = vdupq_n_u32(0x7FFFFFFFu);
++		const uint32x4_t sign_mask = vdupq_n_u32(0x80000000u);
++		const uint32x4_t vzero = vdupq_n_u32(0);
++
++		const uint32x4_t ea = vandq_u32(acc_u, exp_mask);
++		const uint32x4_t es = vandq_u32(fs_u, exp_mask);
++		const uint32x4_t et = vandq_u32(ft_u, exp_mask);
++		const uint32x4_t bad_in = vandq_u32(mask,
++			vorrq_u32(vceqq_u32(ea, exp_mask), vorrq_u32(vceqq_u32(es, exp_mask), vceqq_u32(et, exp_mask))));
++		if (vmaxvq_u32(bad_in) != 0) [[unlikely]]
++			return false;
++
++		const uint32x4_t z_mul = vorrq_u32(vceqq_u32(es, vzero), vceqq_u32(et, vzero));
++		const uint32x4_t mul_u = vreinterpretq_u32_f32(vmulq_f32(vreinterpretq_f32_u32(fs_u), vreinterpretq_f32_u32(ft_u)));
++		const uint32x4_t ep = vandq_u32(mul_u, exp_mask);
++		const uint32x4_t bad_prod = vandq_u32(vbicq_u32(mask, z_mul), vorrq_u32(vceqq_u32(ep, vzero), vceqq_u32(ep, exp_mask)));
++		if (vmaxvq_u32(bad_prod) != 0) [[unlikely]]
++			return false;
++
++		const uint32x4_t prod_u = vbslq_u32(z_mul, vandq_u32(veorq_u32(fs_u, ft_u), sign_mask), mul_u);
++		const uint32x4_t ea_z = vceqq_u32(ea, vzero);
++		const uint32x4_t accf = vbslq_u32(ea_z, vandq_u32(acc_u, sign_mask), acc_u);
++
++		const float32x4_t fr = IsSub
++			? vsubq_f32(vreinterpretq_f32_u32(accf), vreinterpretq_f32_u32(prod_u))
++			: vaddq_f32(vreinterpretq_f32_u32(accf), vreinterpretq_f32_u32(prod_u));
++		const uint32x4_t rb = vreinterpretq_u32_f32(fr);
++		const uint32x4_t er = vandq_u32(rb, exp_mask);
++		const uint32x4_t er_ovf = vceqq_u32(er, exp_mask);
++		const uint32x4_t er_z = vceqq_u32(er, vzero);
++		const uint32x4_t rb_nz = vtstq_u32(rb, abs_mask);
++		const uint32x4_t both_nz = vmvnq_u32(vorrq_u32(ea_z, z_mul));
++		const uint32x4_t mag_diff = vmvnq_u32(vceqq_u32(vandq_u32(accf, abs_mask), vandq_u32(prod_u, abs_mask)));
++		const uint32x4_t er_udf = vandq_u32(er_z, vorrq_u32(rb_nz, vandq_u32(both_nz, mag_diff)));
++		if (vmaxvq_u32(vandq_u32(mask, vorrq_u32(er_ovf, er_udf))) != 0) [[unlikely]]
++			return false;
++
++		const uint32x4_t p_neg = vandq_u32(mask, vcltq_s32(vreinterpretq_s32_u32(prod_u), vdupq_n_s32(0)));
++		const uint32x4_t p_zero = vandq_u32(mask, z_mul);
++		const u32 prod_sticky = (vmaxvq_u32(p_neg) ? 0x2u : 0u) | (vmaxvq_u32(p_zero) ? 0x1u : 0u);
++
++		if (dst)
++			vu1StoreMasked(dst, rb, xyzw, mask);
++		vu1CommitMacStatus(VU, rb, mask, prod_sticky);
++		return true;
++	}
++
++	template <bool IsMin>
++	static __fi void vu1NeonMinMax(u32* dst, uint32x4_t a_u, uint32x4_t b_u, u8 xyzw)
++	{
++		const uint32x4_t mask = vld1q_u32(kLaneMask[xyzw]);
++		const uint32x4_t abs_mask = vdupq_n_u32(0x7FFFFFFFu);
++		// Map sign-magnitude float bits to order-preserving signed 32-bit integers:
++		// negatives invert bits 0..30 (-0.0 -> -1, -max -> INT32_MIN), positives stay 0..INT32_MAX.
++		const uint32x4_t ka = veorq_u32(a_u, vandq_u32(vreinterpretq_u32_s32(vshrq_n_s32(vreinterpretq_s32_u32(a_u), 31)), abs_mask));
++		const uint32x4_t kb = veorq_u32(b_u, vandq_u32(vreinterpretq_u32_s32(vshrq_n_s32(vreinterpretq_s32_u32(b_u), 31)), abs_mask));
++		const int32x4_t k = IsMin
++			? vminq_s32(vreinterpretq_s32_u32(ka), vreinterpretq_s32_u32(kb))
++			: vmaxq_s32(vreinterpretq_s32_u32(ka), vreinterpretq_s32_u32(kb));
++		const uint32x4_t k_u = vreinterpretq_u32_s32(k);
++		const uint32x4_t res = veorq_u32(k_u, vandq_u32(vreinterpretq_u32_s32(vshrq_n_s32(k, 31)), abs_mask));
++		vu1StoreMasked(dst, res, xyzw, mask);
++	}
++
++	static __fi void vu1ExecUpperFast(VURegs* VU, const DecodedVU1Pair& pair, u32 upper)
++	{
++		const u8 kind = pair.u_kind;
++		if (kind == U_NOP)
++			return;
++
++		const u8 fs = pair.u_fs;
++		const u8 ft = pair.u_ft;
++		const u8 fd = pair.u_fd;
++		const u8 xyzw = pair.u_xyzw;
++		u32* const fd_dst = fd ? VU->VF[fd].UL : nullptr;
+ 
+-		if (uregs.VFwrite)
++		switch (kind)
+ 		{
+-			if (lregs.VFwrite == uregs.VFwrite)
++			case U_ADD:
++				if (vu1NeonAddSub<false>(VU, fd_dst, vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw))
++					return;
++				break;
++			case U_ADD_BC:
++				if (vu1NeonAddSub<false>(VU, fd_dst, vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw))
++					return;
++				break;
++			case U_ADDA:
++				if (vu1NeonAddSub<false>(VU, VU->ACC.UL, vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw))
++					return;
++				break;
++			case U_ADDA_BC:
++				if (vu1NeonAddSub<false>(VU, VU->ACC.UL, vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw))
++					return;
++				break;
++			case U_SUB:
++				if (vu1NeonAddSub<true>(VU, fd_dst, vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw))
++					return;
++				break;
++			case U_SUB_BC:
++				if (vu1NeonAddSub<true>(VU, fd_dst, vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw))
++					return;
++				break;
++			case U_SUBA:
++				if (vu1NeonAddSub<true>(VU, VU->ACC.UL, vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw))
++					return;
++				break;
++			case U_SUBA_BC:
++				if (vu1NeonAddSub<true>(VU, VU->ACC.UL, vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw))
++					return;
++				break;
++			case U_MUL:
++				if (vu1NeonMul(VU, fd_dst, vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw))
++					return;
++				break;
++			case U_MUL_BC:
++				if (vu1NeonMul(VU, fd_dst, vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw))
++					return;
++				break;
++			case U_MULA:
++				if (vu1NeonMul(VU, VU->ACC.UL, vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw))
++					return;
++				break;
++			case U_MULA_BC:
++				if (vu1NeonMul(VU, VU->ACC.UL, vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw))
++					return;
++				break;
++			case U_MADD:
++				if (vu1NeonMulAcc<false>(VU, fd_dst, vld1q_u32(VU->ACC.UL), vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw))
++					return;
++				break;
++			case U_MADD_BC:
++				if (vu1NeonMulAcc<false>(VU, fd_dst, vld1q_u32(VU->ACC.UL), vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw))
++					return;
++				break;
++			case U_MADDA:
++				if (vu1NeonMulAcc<false>(VU, VU->ACC.UL, vld1q_u32(VU->ACC.UL), vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw))
++					return;
++				break;
++			case U_MADDA_BC:
++				if (vu1NeonMulAcc<false>(VU, VU->ACC.UL, vld1q_u32(VU->ACC.UL), vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw))
++					return;
++				break;
++			case U_MSUB:
++				if (vu1NeonMulAcc<true>(VU, fd_dst, vld1q_u32(VU->ACC.UL), vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw))
++					return;
++				break;
++			case U_MSUB_BC:
++				if (vu1NeonMulAcc<true>(VU, fd_dst, vld1q_u32(VU->ACC.UL), vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw))
++					return;
++				break;
++			case U_MSUBA:
++				if (vu1NeonMulAcc<true>(VU, VU->ACC.UL, vld1q_u32(VU->ACC.UL), vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw))
++					return;
++				break;
++			case U_MSUBA_BC:
++				if (vu1NeonMulAcc<true>(VU, VU->ACC.UL, vld1q_u32(VU->ACC.UL), vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw))
++					return;
++				break;
++			case U_OPMULA:
++			{
++				const u32 fs_r[4] = {VU->VF[fs].UL[1], VU->VF[fs].UL[2], VU->VF[fs].UL[0], VU->VF[fs].UL[3]};
++				const u32 ft_r[4] = {VU->VF[ft].UL[2], VU->VF[ft].UL[0], VU->VF[ft].UL[1], VU->VI[REG_I].UL};
++				if (vu1NeonMul(VU, VU->ACC.UL, vld1q_u32(fs_r), vld1q_u32(ft_r), xyzw))
++					return;
++				break;
++			}
++			case U_OPMSUB:
++			{
++				const u32 fs_r[4] = {VU->VF[fs].UL[1], VU->VF[fs].UL[2], VU->VF[fs].UL[0], VU->VF[fs].UL[3]};
++				const u32 ft_r[4] = {VU->VF[ft].UL[2], VU->VF[ft].UL[0], VU->VF[ft].UL[1], VU->VI[REG_I].UL};
++				if (vu1NeonMulAcc<true>(VU, fd_dst, vld1q_u32(VU->ACC.UL), vld1q_u32(fs_r), vld1q_u32(ft_r), xyzw))
++					return;
++				break;
++			}
++			case U_MAX:
++				vu1NeonMinMax<false>(VU->VF[fd].UL, vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw);
++				return;
++			case U_MAX_BC:
++				vu1NeonMinMax<false>(VU->VF[fd].UL, vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw);
++				return;
++			case U_MINI:
++				vu1NeonMinMax<true>(VU->VF[fd].UL, vld1q_u32(VU->VF[fs].UL), vld1q_u32(VU->VF[ft].UL), xyzw);
++				return;
++			case U_MINI_BC:
++				vu1NeonMinMax<true>(VU->VF[fd].UL, vld1q_u32(VU->VF[fs].UL), vu1LoadBroadcast(VU, ft, pair.u_aux), xyzw);
++				return;
++			case U_ABS:
+ 			{
+-				//Console.Warning("*PCSX2*: Warning, VF write to the same reg in both lower/upper cycle pc=%x", VU->VI[REG_TPC].UL);
+-				discard = 1;
++				const uint32x4_t res = vandq_u32(vld1q_u32(VU->VF[fs].UL), vdupq_n_u32(0x7FFFFFFFu));
++				vu1StoreMasked(VU->VF[ft].UL, res, xyzw, vld1q_u32(kLaneMask[xyzw]));
++				return;
+ 			}
+-			if (lregs.VFread0 == uregs.VFwrite ||
+-				lregs.VFread1 == uregs.VFwrite)
++			case U_FTOI:
+ 			{
+-				//Console.WriteLn("saving reg %d at pc=%x", uregs.VFwrite, VU->VI[REG_TPC].UL);
+-				_VF = VU->VF[uregs.VFwrite];
+-				vfreg = uregs.VFwrite;
++				float32x4_t fv = vld1q_f32(VU->VF[fs].F);
++				if (pair.u_aux != 0)
++					fv = vmulq_f32(fv, vdupq_n_f32(kFtoiScale[pair.u_aux]));
++				const uint32x4_t uv = vreinterpretq_u32_f32(fv);
++				const uint32x4_t sat_mask = vcgeq_u32(vandq_u32(uv, vdupq_n_u32(0x7F800000u)), vdupq_n_u32(0x4F000000u));
++				const uint32x4_t is_neg = vcltq_s32(vreinterpretq_s32_u32(uv), vdupq_n_s32(0));
++				const uint32x4_t sat_val = vbslq_u32(is_neg, vdupq_n_u32(0x80000000u), vdupq_n_u32(0x7FFFFFFFu));
++				const uint32x4_t res = vbslq_u32(sat_mask, sat_val, vreinterpretq_u32_s32(vcvtq_s32_f32(fv)));
++				vu1StoreMasked(VU->VF[ft].UL, res, xyzw, vld1q_u32(kLaneMask[xyzw]));
++				return;
+ 			}
++			case U_ITOF:
++			{
++				float32x4_t fv = vcvtq_f32_s32(vld1q_s32(VU->VF[fs].SL));
++				if (pair.u_aux != 0)
++					fv = vmulq_f32(fv, vdupq_n_f32(kItofScale[pair.u_aux]));
++				vu1StoreMasked(VU->VF[ft].UL, vreinterpretq_u32_f32(fv), xyzw, vld1q_u32(kLaneMask[xyzw]));
++				return;
++			}
++			case U_CLIP:
++			{
++				s32 value = static_cast<s32>(VU->VF[ft].i.w);
++				value = (value & 0x7f800000) ? (value & 0x7fffffff) : 0x007fffff;
++				u32 cf = VU->clipflag << 6;
++				if (static_cast<s32>(VU->VF[fs].i.x) > value) cf |= 0x01u;
++				if (static_cast<s32>(VU->VF[fs].i.x ^ 0x80000000u) > value) cf |= 0x02u;
++				if (static_cast<s32>(VU->VF[fs].i.y) > value) cf |= 0x04u;
++				if (static_cast<s32>(VU->VF[fs].i.y ^ 0x80000000u) > value) cf |= 0x08u;
++				if (static_cast<s32>(VU->VF[fs].i.z) > value) cf |= 0x10u;
++				if (static_cast<s32>(VU->VF[fs].i.z ^ 0x80000000u) > value) cf |= 0x20u;
++				VU->clipflag = cf & 0xFFFFFFu;
++				return;
++			}
++			default:
++				break;
+ 		}
+-		if (uregs.VIwrite & (1 << REG_CLIP_FLAG))
++
++		if (pair.upper_fn) [[likely]]
++		{
++			VU->code = upper;
++			IdebugUPPER(VU1);
++			pair.upper_fn();
++		}
++	}
++
++	static __fi void vu1ExecLowerFast(VURegs* VU, const DecodedVU1Pair& pair, u32 lower, u32& fmac_vf_mask)
++	{
++		const u8 kind = pair.l_kind;
++		if (kind == L_NOP)
++			return;
++
++		const u8 fs = pair.l_fs;
++		const u8 ft = pair.l_ft;
++		const u8 fd = pair.l_fd;
++		const u8 xyzw = pair.l_xyzw;
++
++		switch (kind)
+ 		{
+-			if (lregs.VIwrite & (1 << REG_CLIP_FLAG))
++			case L_LQ:
++			{
++				const u16 addr = static_cast<u16>((static_cast<s32>(pair.l_imm) + VU->VI[fs].SS[0]) * 16);
++				const u32* const ptr = reinterpret_cast<const u32*>(VU->Mem + (addr & 0x3FFFu));
++				vu1StoreMasked(VU->VF[ft].UL, vld1q_u32(ptr), xyzw, vld1q_u32(kLaneMask[xyzw]));
++				if (PinePacket::VuActive()) [[unlikely]]
++					PinePacket::VuAccess(ptr, (VU->VI[REG_TPC].UL - 8u) & 0x3ff8u, lower, false, false);
++				return;
++			}
++			case L_LQI:
++			{
++				vu1BackupVI(VU, fs);
++				if (ft)
++				{
++					const u32 addr = static_cast<u32>(VU->VI[fs].US[0]) * 16u;
++					const u32* const ptr = reinterpret_cast<const u32*>(VU->Mem + (addr & 0x3FFFu));
++					vu1StoreMasked(VU->VF[ft].UL, vld1q_u32(ptr), xyzw, vld1q_u32(kLaneMask[xyzw]));
++					if (PinePacket::VuActive()) [[unlikely]]
++						PinePacket::VuAccess(ptr, (VU->VI[REG_TPC].UL - 8u) & 0x3ff8u, lower, false, false);
++				}
++				if (fs != 0)
++					VU->VI[fs].US[0]++;
++				return;
++			}
++			case L_LQD:
++			{
++				vu1BackupVI(VU, fs);
++				const u16 stepped = static_cast<u16>(VU->VI[fs].US[0] - 1u);
++				if (fs != 0)
++					VU->VI[fs].US[0] = stepped;
++				if (ft)
++				{
++					const u32 addr = static_cast<u32>(stepped) * 16u;
++					const u32* const ptr = reinterpret_cast<const u32*>(VU->Mem + (addr & 0x3FFFu));
++					vu1StoreMasked(VU->VF[ft].UL, vld1q_u32(ptr), xyzw, vld1q_u32(kLaneMask[xyzw]));
++					if (PinePacket::VuActive()) [[unlikely]]
++						PinePacket::VuAccess(ptr, (VU->VI[REG_TPC].UL - 8u) & 0x3ff8u, lower, false, false);
++				}
++				return;
++			}
++			case L_SQ:
++			{
++				const u16 addr = static_cast<u16>((static_cast<s32>(pair.l_imm) + VU->VI[ft].SS[0]) * 16);
++				u32* const ptr = reinterpret_cast<u32*>(VU->Mem + (addr & 0x3FFFu));
++				vu1StoreMasked(ptr, vld1q_u32(VU->VF[fs].UL), xyzw, vld1q_u32(kLaneMask[xyzw]));
++				if (PinePacket::VuActive()) [[unlikely]]
++					PinePacket::VuAccess(ptr, (VU->VI[REG_TPC].UL - 8u) & 0x3ff8u, lower, true, false);
++				return;
++			}
++			case L_SQI:
++			{
++				vu1BackupVI(VU, ft);
++				const u32 addr = static_cast<u32>(VU->VI[ft].US[0]) * 16u;
++				u32* const ptr = reinterpret_cast<u32*>(VU->Mem + (addr & 0x3FFFu));
++				vu1StoreMasked(ptr, vld1q_u32(VU->VF[fs].UL), xyzw, vld1q_u32(kLaneMask[xyzw]));
++				if (PinePacket::VuActive()) [[unlikely]]
++					PinePacket::VuAccess(ptr, (VU->VI[REG_TPC].UL - 8u) & 0x3ff8u, lower, true, false);
++				if (ft != 0)
++					VU->VI[ft].US[0]++;
++				return;
++			}
++			case L_SQD:
++			{
++				vu1BackupVI(VU, ft);
++				const u16 stepped = static_cast<u16>(VU->VI[ft].US[0] - 1u);
++				if (ft != 0)
++					VU->VI[ft].US[0] = stepped;
++				const u32 addr = static_cast<u32>(stepped) * 16u;
++				u32* const ptr = reinterpret_cast<u32*>(VU->Mem + (addr & 0x3FFFu));
++				vu1StoreMasked(ptr, vld1q_u32(VU->VF[fs].UL), xyzw, vld1q_u32(kLaneMask[xyzw]));
++				if (PinePacket::VuActive()) [[unlikely]]
++					PinePacket::VuAccess(ptr, (VU->VI[REG_TPC].UL - 8u) & 0x3ff8u, lower, true, false);
++				return;
++			}
++			case L_ILW:
++			{
++				vu1BackupVI(VU, ft);
++				const u16 addr = static_cast<u16>((static_cast<s32>(pair.l_imm) + VU->VI[fs].SS[0]) * 16);
++				const u16* const ptr = reinterpret_cast<const u16*>(VU->Mem + (addr & 0x3FFFu));
++				VU->VI[ft].US[0] = ptr[pair.l_aux];
++				if (PinePacket::VuActive()) [[unlikely]]
++					PinePacket::VuAccess(ptr, (VU->VI[REG_TPC].UL - 8u) & 0x3ff8u, lower, false, true);
++				return;
++			}
++			case L_ILWR:
++			{
++				vu1BackupVI(VU, ft);
++				const u32 addr = static_cast<u32>(VU->VI[fs].US[0]) * 16u;
++				const u16* const ptr = reinterpret_cast<const u16*>(VU->Mem + (addr & 0x3FFFu));
++				VU->VI[ft].US[0] = ptr[pair.l_aux];
++				if (PinePacket::VuActive()) [[unlikely]]
++					PinePacket::VuAccess(ptr, (VU->VI[REG_TPC].UL - 8u) & 0x3ff8u, lower, false, true);
++				return;
++			}
++			case L_ISW:
++			{
++				const u16 addr = static_cast<u16>((static_cast<s32>(pair.l_imm) + VU->VI[fs].SS[0]) * 16);
++				u32* const ptr = reinterpret_cast<u32*>(VU->Mem + (addr & 0x3FFFu));
++				const u32 v = static_cast<u32>(VU->VI[ft].US[0]);
++				if (xyzw & 8u) ptr[0] = v;
++				if (xyzw & 4u) ptr[1] = v;
++				if (xyzw & 2u) ptr[2] = v;
++				if (xyzw & 1u) ptr[3] = v;
++				if (PinePacket::VuActive()) [[unlikely]]
++					PinePacket::VuAccess(ptr, (VU->VI[REG_TPC].UL - 8u) & 0x3ff8u, lower, true, false);
++				return;
++			}
++			case L_ISWR:
++			{
++				const u32 addr = static_cast<u32>(VU->VI[fs].US[0]) * 16u;
++				u32* const ptr = reinterpret_cast<u32*>(VU->Mem + (addr & 0x3FFFu));
++				const u32 v = static_cast<u32>(VU->VI[ft].US[0]);
++				if (xyzw & 8u) ptr[0] = v;
++				if (xyzw & 4u) ptr[1] = v;
++				if (xyzw & 2u) ptr[2] = v;
++				if (xyzw & 1u) ptr[3] = v;
++				if (PinePacket::VuActive()) [[unlikely]]
++					PinePacket::VuAccess(ptr, (VU->VI[REG_TPC].UL - 8u) & 0x3ff8u, lower, true, false);
++				return;
++			}
++			case L_IADD:
++				vu1BackupVI(VU, fd);
++				VU->VI[fd].SS[0] = static_cast<s16>(VU->VI[fs].SS[0] + VU->VI[ft].SS[0]);
++				return;
++			case L_ISUB:
++				vu1BackupVI(VU, fd);
++				VU->VI[fd].SS[0] = static_cast<s16>(VU->VI[fs].SS[0] - VU->VI[ft].SS[0]);
++				return;
++			case L_IADDI:
++				vu1BackupVI(VU, ft);
++				VU->VI[ft].SS[0] = static_cast<s16>(VU->VI[fs].SS[0] + pair.l_imm);
++				return;
++			case L_IADDIU:
++				vu1BackupVI(VU, ft);
++				VU->VI[ft].SS[0] = static_cast<s16>(VU->VI[fs].SS[0] + static_cast<s32>(pair.l_imm24));
++				return;
++			case L_ISUBIU:
++				vu1BackupVI(VU, ft);
++				VU->VI[ft].SS[0] = static_cast<s16>(VU->VI[fs].SS[0] - static_cast<s32>(pair.l_imm24));
++				return;
++			case L_IAND:
++				vu1BackupVI(VU, fd);
++				VU->VI[fd].US[0] = VU->VI[fs].US[0] & VU->VI[ft].US[0];
++				return;
++			case L_IOR:
++				vu1BackupVI(VU, fd);
++				VU->VI[fd].US[0] = VU->VI[fs].US[0] | VU->VI[ft].US[0];
++				return;
++			case L_MOVE:
++				vu1StoreMasked(VU->VF[ft].UL, vld1q_u32(VU->VF[fs].UL), xyzw, vld1q_u32(kLaneMask[xyzw]));
++				return;
++			case L_MR32:
++			{
++				const uint32x4_t v = vld1q_u32(VU->VF[fs].UL);
++				const uint32x4_t rot = vextq_u32(v, v, 1);
++				vu1StoreMasked(VU->VF[ft].UL, rot, xyzw, vld1q_u32(kLaneMask[xyzw]));
++				return;
++			}
++			case L_MFIR:
++				vu1StoreMasked(VU->VF[ft].UL, vreinterpretq_u32_s32(vdupq_n_s32(static_cast<s32>(VU->VI[fs].SS[0]))), xyzw, vld1q_u32(kLaneMask[xyzw]));
++				return;
++			case L_MTIR:
++				vu1BackupVI(VU, ft);
++				VU->VI[ft].US[0] = static_cast<u16>(VU->VF[fs].UL[pair.l_aux] & 0xFFFFu);
++				return;
++			case L_MFP:
++				vu1StoreMasked(VU->VF[ft].UL, vdupq_n_u32(VU->VI[REG_P].UL), xyzw, vld1q_u32(kLaneMask[xyzw]));
++				return;
++			case L_XTOP:
++				VU->VI[ft].US[0] = THREAD_VU1 ? static_cast<u16>(vu1Thread.vifRegs.top) : static_cast<u16>(vif1Regs.top);
++				return;
++			case L_XITOP:
++				VU->VI[ft].US[0] = THREAD_VU1 ? static_cast<u16>(vu1Thread.vifRegs.itop & 0x3ffu) : static_cast<u16>(vif1Regs.itop & 0x3ffu);
++				return;
++			case L_B:
++				vu1SetBranch(VU, pair.l_imm24);
++				return;
++			case L_BAL:
++				if (ft)
++					VU->VI[ft].US[0] = static_cast<u16>(((VU->branch == 1) ? (VU->branchpc + 8u) : (VU->VI[REG_TPC].UL + 8u)) >> 3);
++				vu1SetBranch(VU, pair.l_imm24);
++				return;
++			case L_JR:
++				vu1SetBranch(VU, static_cast<u32>(VU->VI[fs].US[0]) * 8u);
++				return;
++			case L_JALR:
++			{
++				const u32 bpc = static_cast<u32>(VU->VI[fs].US[0]) * 8u;
++				if (ft)
++					VU->VI[ft].US[0] = static_cast<u16>(((VU->branch == 1) ? (VU->branchpc + 8u) : (VU->VI[REG_TPC].UL + 8u)) >> 3);
++				vu1SetBranch(VU, bpc);
++				return;
++			}
++			case L_IBEQ:
+ 			{
+-				//Console.Warning("*PCSX2*: Warning, VI write to the same reg in both lower/upper cyclepc=%x", VU->VI[REG_TPC].UL);
+-				discard = 1;
++				s16 dest = static_cast<s16>(VU->VI[ft].US[0]);
++				s16 src = static_cast<s16>(VU->VI[fs].US[0]);
++				if (VU->VIBackupCycles > VU1_VI_BACKUP_BRANCH) [[unlikely]]
++				{
++					if (VU->VIRegNumber == ft) dest = static_cast<s16>(VU->VIOldValue);
++					if (VU->VIRegNumber == fs) src = static_cast<s16>(VU->VIOldValue);
++				}
++				if (dest == src)
++					vu1SetBranch(VU, pair.l_imm24);
++				return;
+ 			}
+-			if (lregs.VIread & (1 << REG_CLIP_FLAG))
++			case L_IBNE:
+ 			{
+-				//Console.Warning("*PCSX2*: Warning, VI read same cycle as write pc=%x", VU->VI[REG_TPC].UL);
+-				_VI = VU->VI[REG_CLIP_FLAG];
+-				vireg = REG_CLIP_FLAG;
++				s16 dest = static_cast<s16>(VU->VI[ft].US[0]);
++				s16 src = static_cast<s16>(VU->VI[fs].US[0]);
++				if (VU->VIBackupCycles > VU1_VI_BACKUP_BRANCH) [[unlikely]]
++				{
++					if (VU->VIRegNumber == ft) dest = static_cast<s16>(VU->VIOldValue);
++					if (VU->VIRegNumber == fs) src = static_cast<s16>(VU->VIOldValue);
++				}
++				if (dest != src)
++					vu1SetBranch(VU, pair.l_imm24);
++				return;
+ 			}
++			case L_IBLTZ:
++			{
++				s16 src = static_cast<s16>(VU->VI[fs].US[0]);
++				if (VU->VIBackupCycles > VU1_VI_BACKUP_BRANCH && VU->VIRegNumber == fs) [[unlikely]]
++					src = static_cast<s16>(VU->VIOldValue);
++				if (src < 0)
++					vu1SetBranch(VU, pair.l_imm24);
++				return;
++			}
++			case L_IBGTZ:
++			{
++				s16 src = static_cast<s16>(VU->VI[fs].US[0]);
++				if (VU->VIBackupCycles > VU1_VI_BACKUP_BRANCH && VU->VIRegNumber == fs) [[unlikely]]
++					src = static_cast<s16>(VU->VIOldValue);
++				if (src > 0)
++					vu1SetBranch(VU, pair.l_imm24);
++				return;
++			}
++			case L_IBLEZ:
++			{
++				s16 src = static_cast<s16>(VU->VI[fs].US[0]);
++				if (VU->VIBackupCycles > VU1_VI_BACKUP_BRANCH && VU->VIRegNumber == fs) [[unlikely]]
++					src = static_cast<s16>(VU->VIOldValue);
++				if (src <= 0)
++					vu1SetBranch(VU, pair.l_imm24);
++				return;
++			}
++			case L_IBGEZ:
++			{
++				s16 src = static_cast<s16>(VU->VI[fs].US[0]);
++				if (VU->VIBackupCycles > VU1_VI_BACKUP_BRANCH && VU->VIRegNumber == fs) [[unlikely]]
++					src = static_cast<s16>(VU->VIOldValue);
++				if (src >= 0)
++					vu1SetBranch(VU, pair.l_imm24);
++				return;
++			}
++			case L_FCAND:
++				VU->VI[1].US[0] = ((VU->VI[REG_CLIP_FLAG].UL & 0xFFFFFFu) & pair.l_imm24) ? 1u : 0u;
++				return;
++			case L_FCEQ:
++				VU->VI[1].US[0] = ((VU->VI[REG_CLIP_FLAG].UL & 0xFFFFFFu) == pair.l_imm24) ? 1u : 0u;
++				return;
++			case L_FCOR:
++				VU->VI[1].US[0] = (((VU->VI[REG_CLIP_FLAG].UL & 0xFFFFFFu) | pair.l_imm24) == 0xFFFFFFu) ? 1u : 0u;
++				return;
++			case L_FCSET:
++				VU->clipflag = pair.l_imm24;
++				return;
++			case L_FCGET:
++				VU->VI[ft].US[0] = static_cast<u16>(VU->VI[REG_CLIP_FLAG].UL & 0x0FFFu);
++				return;
++			case L_FMAND:
++				VU->VI[ft].US[0] = static_cast<u16>(VU->VI[fs].US[0] & (VU->VI[REG_MAC_FLAG].UL & 0xFFFFu));
++				return;
++			case L_FMEQ:
++				VU->VI[ft].US[0] = ((VU->VI[REG_MAC_FLAG].UL & 0xFFFFu) == VU->VI[fs].US[0]) ? 1u : 0u;
++				return;
++			case L_FMOR:
++				VU->VI[ft].US[0] = static_cast<u16>((VU->VI[REG_MAC_FLAG].UL & 0xFFFFu) | VU->VI[fs].US[0]);
++				return;
++			case L_FSAND:
++				VU->VI[ft].US[0] = static_cast<u16>((VU->VI[REG_STATUS_FLAG].US[0] & 0xFFFu) & pair.l_imm24);
++				return;
++			case L_FSEQ:
++				VU->VI[ft].US[0] = ((VU->VI[REG_STATUS_FLAG].US[0] & 0xFFFu) == pair.l_imm24) ? 1u : 0u;
++				return;
++			case L_FSOR:
++				VU->VI[ft].US[0] = static_cast<u16>((VU->VI[REG_STATUS_FLAG].US[0] & 0xFFFu) | pair.l_imm24);
++				return;
++			case L_FSSET:
++				VU->statusflag = (pair.l_imm24 & 0xFC0u) | (VU->statusflag & 0x3Fu);
++				return;
++			default:
++				break;
++		}
++
++		if (pair.lower_fn) [[likely]]
++		{
++			VU->code = lower;
++			IdebugLOWER(VU1);
++			pair.lower_fn();
++			// Fallback lower op (e.g. XGKICK flushing a prior XGKICK) may have flushed FMAC pipes.
++			fmac_vf_mask = vu1ComputeFmacVfMask(VU);
++		}
++	}
++#endif
++
 +	// Inline pipe helpers matching VUops.cpp exactly (eliminates 6 cross-TU calls/cycle under LTO=OFF).
 +	static __fi bool vu1FMACflush(VURegs* VU)
- 	{
--		VU->ebit = 2;
++	{
 +		bool didflush = false;
 +		for (int i = VU->fmacreadpos; VU->fmaccount > 0; i = (i + 1) & 3)
 +		{
@@ -1690,68 +2967,66 @@ index b459af8..941b0e6 100644
 +			didflush = true;
 +		}
 +		return didflush;
- 	}
--	if (ptr[1] & 0x10000000) // D flag
++	}
 +
 +	static __fi bool vu1FDIVflush(VURegs* VU)
- 	{
--		if (VU0.VI[REG_FBRST].UL & 0x400)
++	{
 +		if ((VU->cycle - VU->fdiv.sCycle) >= VU->fdiv.Cycle)
- 		{
--			VU0.VI[REG_VPU_STAT].UL |= 0x200;
--			hwIntcIrq(INTC_VU1);
--			stopbit = true;
++		{
 +			VU->fdiv.enable = 0;
 +			VU->VI[REG_Q].UL = VU->fdiv.reg.UL;
 +			VU->VI[REG_STATUS_FLAG].UL = (VU->VI[REG_STATUS_FLAG].UL & 0xFCF) | (VU->fdiv.statusflag & 0xC30);
 +			return true;
- 		}
++		}
 +		return false;
- 	}
--	if (ptr[1] & 0x08000000) // T flag
++	}
 +
 +	static __fi bool vu1EFUflush(VURegs* VU)
- 	{
--		if (VU0.VI[REG_FBRST].UL & 0x800)
++	{
 +		if ((VU->cycle - VU->efu.sCycle) >= VU->efu.Cycle)
- 		{
--			VU0.VI[REG_VPU_STAT].UL |= 0x400;
--			hwIntcIrq(INTC_VU1);
--			stopbit = true;
++		{
 +			VU->efu.enable = 0;
 +			VU->VI[REG_P].UL = VU->efu.reg.UL;
 +			return true;
  		}
 +		return false;
- 	}
- 
--	//VUM_LOG("VU->cycle = %d (flags st=%x;mac=%x;clip=%x,q=%f)", VU->cycle, VU->statusflag, VU->macflag, VU->clipflag, VU->q.F);
-+	static __fi void vu1TestPipes(VURegs* VU)
++	}
++
++	static __fi void vu1TestPipes(VURegs* VU, u32& fmac_vf_mask)
 +	{
-+		if (VU->fmaccount != 0 || VU->fdiv.enable != 0 || VU->efu.enable != 0 || VU->ialucount != 0)
++		if ((VU->fdiv.enable | VU->efu.enable | VU->ialucount | VU1.xgkickenable) == 0) [[likely]]
 +		{
-+			bool flushed;
-+			do
-+			{
-+				flushed = false;
-+				if (VU->fmaccount > 0)
-+					flushed |= vu1FMACflush(VU);
-+				if (VU->fdiv.enable != 0)
-+					flushed |= vu1FDIVflush(VU);
-+				if (VU->efu.enable != 0)
-+					flushed |= vu1EFUflush(VU);
-+				if (VU->ialucount > 0)
-+					flushed |= vu1IALUflush(VU);
-+			} while (flushed);
++			if (VU->fmaccount > 0 && vu1FMACflush(VU))
++				fmac_vf_mask = vu1ComputeFmacVfMask(VU);
++			return;
 +		}
- 
--	VU->code = ptr[1];
--	VU1regs_UPPER_OPCODE[VU->code & 0x3f](&uregs);
++
++		bool any_fmac_flushed = false;
++		bool flushed;
++		do
++		{
++			flushed = false;
++			if (VU->fmaccount > 0)
++			{
++				const bool f = vu1FMACflush(VU);
++				flushed |= f;
++				any_fmac_flushed |= f;
++			}
++			if (VU->fdiv.enable != 0)
++				flushed |= vu1FDIVflush(VU);
++			if (VU->efu.enable != 0)
++				flushed |= vu1EFUflush(VU);
++			if (VU->ialucount > 0)
++				flushed |= vu1IALUflush(VU);
++		} while (flushed);
++
++		if (any_fmac_flushed)
++			fmac_vf_mask = vu1ComputeFmacVfMask(VU);
++
 +		if (VU1.xgkickenable) [[unlikely]]
 +			_vuXGKICKTransfer((VU1.cycle - VU1.xgkicklastcycle) - 1, false);
 +	}
- 
--	u32 cyclesBeforeOp = VU1.cycle-1;
++
 +	static __fi void vu1FMACTestStallReg(VURegs* VU, u32 reg, u32 xyzw)
 +	{
 +		u32 i = 0;
@@ -1759,8 +3034,7 @@ index b459af8..941b0e6 100644
 +		{
 +			if ((VU->cycle - VU->fmac[currentpipe].sCycle) >= VU->fmac[currentpipe].Cycle)
 +				continue;
- 
--	_vuTestUpperStalls(VU, &uregs);
++
 +			if ((VU->fmac[currentpipe].regupper == reg && (VU->fmac[currentpipe].xyzwupper & xyzw)) ||
 +				(VU->fmac[currentpipe].reglower == reg && (VU->fmac[currentpipe].xyzwlower & xyzw)))
 +			{
@@ -1770,61 +3044,52 @@ index b459af8..941b0e6 100644
 +			}
 +		}
 +	}
- 
--	/* check upper flags */
--	if (ptr[1] & 0x80000000) // I Flag (Lower op is a float)
++
 +	static __fi void vu1TestFMACStalls(VURegs* VU, const _VURegsNum& regsn)
- 	{
--		_vuTestPipes(VU);
-+		if (VU->fmaccount == 0)
-+			return;
++	{
 +		if (regsn.VFread0)
 +			vu1FMACTestStallReg(VU, regsn.VFread0, regsn.VFr0xyzw);
 +		if (regsn.VFread1)
 +			vu1FMACTestStallReg(VU, regsn.VFread1, regsn.VFr1xyzw);
 +	}
  
--		if (VU->VIBackupCycles > 0)
--			VU->VIBackupCycles -= std::min((u8)(VU1.cycle - cyclesBeforeOp), VU->VIBackupCycles);
-+	static __fi void vu1TestLowerStalls(VURegs* VU, const _VURegsNum& regsn)
+-		_vu1ExecUpper(VU, ptr);
++	static __fi void vu1TestLowerStalls(VURegs* VU, const DecodedVU1Pair& pair, u32 fmac_vf_mask)
 +	{
-+		switch (regsn.pipe)
++		const _VURegsNum& regsn = pair.lregs;
++		if (fmac_vf_mask & pair.l_vf_read_mask) [[unlikely]]
++			vu1TestFMACStalls(VU, regsn);
++
++		if (regsn.pipe == VUPIPE_FDIV) [[unlikely]]
 +		{
-+			case VUPIPE_FMAC:
-+				vu1TestFMACStalls(VU, regsn);
-+				break;
-+			case VUPIPE_FDIV:
-+				vu1TestFMACStalls(VU, regsn);
-+				if (VU->fdiv.enable != 0)
-+				{
-+					const u64 newCycle = VU->fdiv.Cycle + VU->fdiv.sCycle;
-+					if (newCycle > VU->cycle)
-+						VU->cycle = newCycle;
-+				}
-+				break;
-+			case VUPIPE_EFU:
-+				vu1TestFMACStalls(VU, regsn);
-+				if (VU->efu.enable != 0)
-+				{
-+					VU->efu.Cycle -= 1;
-+					const u64 newCycle = VU->efu.sCycle + VU->efu.Cycle;
-+					if (newCycle > VU->cycle)
-+						VU->cycle = newCycle;
-+				}
-+				break;
-+			default:
-+				break;
++			if (VU->fdiv.enable != 0)
++			{
++				const u64 newCycle = VU->fdiv.Cycle + VU->fdiv.sCycle;
++				if (newCycle > VU->cycle)
++					VU->cycle = newCycle;
++			}
++		}
++		else if (regsn.pipe == VUPIPE_EFU) [[unlikely]]
++		{
++			if (VU->efu.enable != 0)
++			{
++				VU->efu.Cycle -= 1;
++				const u64 newCycle = VU->efu.sCycle + VU->efu.Cycle;
++				if (newCycle > VU->cycle)
++					VU->cycle = newCycle;
++			}
 +		}
  
--		_vu1ExecUpper(VU, ptr);
-+		if (VU->ialucount > 0 && (regsn.VIread & ~1u) != 0)
-+		{
+-		if (discard == 0)
++		if (VU->ialucount > 0 && pair.l_vi_read_mask != 0) [[unlikely]]
+ 		{
+-			if (vfreg)
 +			u32 i = 0;
 +			for (int currentpipe = VU->ialureadpos; i < VU->ialucount; currentpipe = (currentpipe + 1) & 3, i++)
 +			{
 +				if ((VU->cycle - VU->ialu[currentpipe].sCycle) >= VU->ialu[currentpipe].Cycle)
 +					continue;
-+				if (VU->ialu[currentpipe].reg & regsn.VIread & ~1u)
++				if (VU->ialu[currentpipe].reg & pair.l_vi_read_mask)
 +				{
 +					const u64 newCycle = VU->ialu[currentpipe].Cycle + VU->ialu[currentpipe].sCycle;
 +					if (newCycle > VU->cycle)
@@ -1833,48 +3098,45 @@ index b459af8..941b0e6 100644
 +			}
 +		}
 +	}
- 
--		VU->VI[REG_I].UL = ptr[0];
--		//Lower not used, set to 0 to fill in the FMAC stall gap
--		//Could probably get away with just running upper stalls, but lets not tempt fate.
--		memset(&lregs, 0, sizeof(lregs));
-+	static __fi void vu1AddFMACStalls(VURegs* VU, const _VURegsNum& regsn, bool isUpper)
++
++	static __fi void vu1PushFMAC(VURegs* VU, const _VURegsNum& uregs, const _VURegsNum& lregs)
 +	{
-+		const int i = VU->fmacwritepos;
-+		VU->fmac[i].sCycle = VU->cycle;
-+		VU->fmac[i].Cycle = 4;
-+		if (isUpper)
++		fmacPipe& slot = VU->fmac[VU->fmacwritepos];
++		slot.sCycle = VU->cycle;
++		slot.Cycle = 4;
++		if (uregs.pipe == VUPIPE_FMAC)
 +		{
-+			VU->fmac[i].regupper = regsn.VFwrite;
-+			VU->fmac[i].xyzwupper = regsn.VFwxyzw;
-+			VU->fmac[i].flagreg = regsn.VIwrite;
++			slot.regupper = uregs.VFwrite;
++			slot.xyzwupper = uregs.VFwxyzw;
++			slot.flagreg = uregs.VIwrite;
 +		}
 +		else
 +		{
-+			VU->fmac[i].reglower = regsn.VFwrite;
-+			VU->fmac[i].xyzwlower = regsn.VFwxyzw;
-+			VU->fmac[i].flagreg |= regsn.VIwrite;
++			slot.regupper = 0;
++			slot.xyzwupper = 0;
++			slot.flagreg = 0;
 +		}
-+		VU->fmac[i].macflag = VU->macflag;
-+		VU->fmac[i].statusflag = VU->statusflag;
-+		VU->fmac[i].clipflag = VU->clipflag;
- 	}
--	else
++		if (lregs.pipe == VUPIPE_FMAC)
++		{
++			slot.reglower = lregs.VFwrite;
++			slot.xyzwlower = lregs.VFwxyzw;
++			slot.flagreg |= lregs.VIwrite;
++		}
++		else
++		{
++			slot.reglower = 0;
++			slot.xyzwlower = 0;
++		}
++		slot.macflag = VU->macflag;
++		slot.statusflag = VU->statusflag;
++		slot.clipflag = VU->clipflag;
++		VU->fmaccount++;
++	}
 +
-+	static __fi void vu1AddLowerStalls(VURegs* VU, const _VURegsNum& regsn)
- 	{
--		VECTOR _VF;
--		VECTOR _VFc;
--		REG_VI _VI;
--		REG_VI _VIc;
--		int vfreg = 0;
--		int vireg = 0;
--		int discard = 0;
++	static __fi void vu1AddLowerNonFMACStalls(VURegs* VU, const _VURegsNum& regsn)
++	{
 +		switch (regsn.pipe)
 +		{
-+			case VUPIPE_FMAC:
-+				vu1AddFMACStalls(VU, regsn, false);
-+				break;
 +			case VUPIPE_FDIV:
 +				if (regsn.VIwrite & (1 << REG_Q))
 +				{
@@ -1910,30 +3172,22 @@ index b459af8..941b0e6 100644
 +		}
 +	}
 +} // namespace
- 
--		VU->code = ptr[0];
--		lregs.cycles = 0;
--		VU1regs_LOWER_OPCODE[VU->code >> 25](&lregs);
-+static __fi void _vu1Exec(VURegs* VU)
++
++static __fi void _vu1Exec(VURegs* VU, u32& fmac_vf_mask)
 +{
 +	const u32 tpc = VU->VI[REG_TPC].UL & VU1_PROGMASK;
 +	const u32* const ptr = reinterpret_cast<const u32*>(&VU->Micro[tpc]);
 +	VU->VI[REG_TPC].UL = tpc + 8u;
- 
--		_vuTestLowerStalls(VU, &lregs);
--		_vuTestPipes(VU);
++
 +	u64 raw_pair;
 +	std::memcpy(&raw_pair, ptr, sizeof(raw_pair));
 +	const u32 lower = ptr[0];
 +	const u32 upper = ptr[1];
- 
--		if (VU->VIBackupCycles > 0)
--			VU->VIBackupCycles-= std::min((u8)(VU1.cycle- cyclesBeforeOp), VU->VIBackupCycles);
++
 +	DecodedVU1Pair& pair = s_vu1_pairs[tpc >> 3];
 +	if ((pair.flags & PAIR_VALID) == 0 || pair.raw_pair != raw_pair) [[unlikely]]
-+		DecodeVU1Pair(pair, raw_pair, lower, upper);
- 
--		if (uregs.VFwrite)
++		DecodeVU1Pair(pair, tpc, raw_pair, lower, upper);
++
 +	const u8 pflags = pair.flags;
 +	bool stopbit = false;
 +
@@ -1942,73 +3196,56 @@ index b459af8..941b0e6 100644
 +		if (pflags & PAIR_E)
 +			VU->ebit = 2;
 +		if (pflags & PAIR_D)
- 		{
--			if (lregs.VFwrite == uregs.VFwrite)
++		{
 +			if (VU0.VI[REG_FBRST].UL & 0x400)
- 			{
--				//Console.Warning("*PCSX2*: Warning, VF write to the same reg in both lower/upper cycle pc=%x", VU->VI[REG_TPC].UL);
--				discard = 1;
--			}
--			if (lregs.VFread0 == uregs.VFwrite ||
--				lregs.VFread1 == uregs.VFwrite)
--			{
--				//Console.WriteLn("saving reg %d at pc=%x", uregs.VFwrite, VU->VI[REG_TPC].UL);
--				_VF = VU->VF[uregs.VFwrite];
--				vfreg = uregs.VFwrite;
++			{
 +				VU0.VI[REG_VPU_STAT].UL |= 0x200;
 +				hwIntcIrq(INTC_VU1);
 +				stopbit = true;
- 			}
- 		}
--		if (uregs.VIwrite & (1 << REG_CLIP_FLAG))
++			}
++		}
 +		if (pflags & PAIR_T)
- 		{
--			if (lregs.VIwrite & (1 << REG_CLIP_FLAG))
--			{
--				//Console.Warning("*PCSX2*: Warning, VI write to the same reg in both lower/upper cyclepc=%x", VU->VI[REG_TPC].UL);
--				discard = 1;
--			}
--			if (lregs.VIread & (1 << REG_CLIP_FLAG))
++		{
 +			if (VU0.VI[REG_FBRST].UL & 0x800)
- 			{
--				//Console.Warning("*PCSX2*: Warning, VI read same cycle as write pc=%x", VU->VI[REG_TPC].UL);
--				_VI = VU->VI[REG_CLIP_FLAG];
--				vireg = REG_CLIP_FLAG;
++			{
 +				VU0.VI[REG_VPU_STAT].UL |= 0x400;
 +				hwIntcIrq(INTC_VU1);
 +				stopbit = true;
- 			}
- 		}
++			}
++		}
 +	}
 +
 +	const _VURegsNum& uregs = pair.uregs;
 +	const _VURegsNum& lregs = pair.lregs;
 +	const u32 cyclesBeforeOp = static_cast<u32>(VU1.cycle - 1);
 +
-+	if (uregs.pipe == VUPIPE_FMAC)
++	if (fmac_vf_mask & pair.u_vf_read_mask) [[unlikely]]
 +		vu1TestFMACStalls(VU, uregs);
 +
 +	if (pflags & PAIR_I)
 +	{
-+		vu1TestPipes(VU);
++		vu1TestPipes(VU, fmac_vf_mask);
 +
 +		if (VU->VIBackupCycles > 0)
 +			VU->VIBackupCycles -= std::min(static_cast<u8>(VU1.cycle - cyclesBeforeOp), VU->VIBackupCycles);
 +
++#if !defined(PCSX2_RECOMPILER_TESTS) && VU1_INTERP_HAS_NEON
++		vu1ExecUpperFast(VU, pair, upper);
++#else
 +		if (pair.upper_fn) [[likely]]
 +		{
 +			VU->code = upper;
 +			IdebugUPPER(VU1);
 +			pair.upper_fn();
 +		}
- 
--		_vu1ExecUpper(VU, ptr);
++#endif
++
 +		VU->VI[REG_I].UL = lower;
 +	}
 +	else
 +	{
-+		vu1TestLowerStalls(VU, lregs);
-+		vu1TestPipes(VU);
++		vu1TestLowerStalls(VU, pair, fmac_vf_mask);
++		vu1TestPipes(VU, fmac_vf_mask);
 +
 +		if (VU->VIBackupCycles > 0)
 +			VU->VIBackupCycles -= std::min(static_cast<u8>(VU1.cycle - cyclesBeforeOp), VU->VIBackupCycles);
@@ -2022,17 +3259,19 @@ index b459af8..941b0e6 100644
 +		if (vireg) [[unlikely]]
 +			_VI = VU->VI[REG_CLIP_FLAG];
 +
++#if !defined(PCSX2_RECOMPILER_TESTS) && VU1_INTERP_HAS_NEON
++		vu1ExecUpperFast(VU, pair, upper);
++#else
 +		if (pair.upper_fn) [[likely]]
 +		{
 +			VU->code = upper;
 +			IdebugUPPER(VU1);
 +			pair.upper_fn();
 +		}
- 
--		if (discard == 0)
++#endif
++
 +		if ((pflags & PAIR_DISCARD) == 0) [[likely]]
- 		{
--			if (vfreg)
++		{
 +			VECTOR _VFc;
 +			REG_VI _VIc;
 +			if (vfreg) [[unlikely]]
@@ -2050,6 +3289,9 @@ index b459af8..941b0e6 100644
 -			_vu1ExecLower(VU, ptr);
 -
 -			if (vfreg)
++#if !defined(PCSX2_RECOMPILER_TESTS) && VU1_INTERP_HAS_NEON
++			vu1ExecLowerFast(VU, pair, lower, fmac_vf_mask);
++#else
 +			if (pair.lower_fn) [[likely]]
  			{
 -				VU->VF[vfreg] = _VFc;
@@ -2059,6 +3301,7 @@ index b459af8..941b0e6 100644
  			}
 -			if (vireg)
 -			{
++#endif
 +
 +			if (vfreg) [[unlikely]]
 +				VU->VF[vfreg] = _VFc;
@@ -2075,14 +3318,11 @@ index b459af8..941b0e6 100644
 -	_vuAddLowerStalls(VU, &lregs);
 +	if (pflags & PAIR_HAS_FMAC)
 +	{
-+		VU->fmac[VU->fmacwritepos] = {};
-+		VU->fmaccount++;
++		vu1PushFMAC(VU, uregs, lregs);
++		fmac_vf_mask |= pair.fmac_write_mask;
 +	}
-+
-+	if (uregs.pipe == VUPIPE_FMAC)
-+		vu1AddFMACStalls(VU, uregs, true);
-+	if (lregs.pipe != VUPIPE_NONE)
-+		vu1AddLowerStalls(VU, lregs);
++	if (lregs.pipe != VUPIPE_NONE && lregs.pipe != VUPIPE_FMAC)
++		vu1AddLowerNonFMACStalls(VU, lregs);
  
 -	// A D- or T-bit stop cannot land between a branch and its delay slot, so
 -	// on a branch the countdown gets the extra pair the E bit gets. One
@@ -2097,7 +3337,7 @@ index b459af8..941b0e6 100644
  	{
  		if (VU->branch-- == 1)
  		{
-@@ -189,7 +486,6 @@ static void _vu1Exec(VURegs* VU)
+@@ -189,7 +1723,6 @@ static void _vu1Exec(VURegs* VU)
  
  			if (VU->takedelaybranch)
  			{
@@ -2105,7 +3345,7 @@ index b459af8..941b0e6 100644
  				VU->branch = 1;
  				VU->branchpc = VU->delaybranchpc;
  				VU->takedelaybranch = false;
-@@ -197,7 +493,7 @@ static void _vu1Exec(VURegs* VU)
+@@ -197,35 +1730,34 @@ static void _vu1Exec(VURegs* VU)
  		}
  	}
  
@@ -2114,7 +3354,9 @@ index b459af8..941b0e6 100644
  	{
  		if (VU->ebit-- == 1)
  		{
-@@ -206,18 +502,14 @@ static void _vu1Exec(VURegs* VU)
+ 			VU->VIBackupCycles = 0;
+ 			_vuFlushAll(VU);
++			fmac_vf_mask = 0;
  			VU0.VI[REG_VPU_STAT].UL &= ~0x100;
  			vif1Regs.stat.VEW = false;
  
@@ -2135,15 +3377,18 @@ index b459af8..941b0e6 100644
  		VU->fmacwritepos = (VU->fmacwritepos + 1) & 3;
  }
  
-@@ -226,6 +518,7 @@ void vu1Exec(VURegs* VU)
+ void vu1Exec(VURegs* VU)
+ {
++	u32 fmac_vf_mask = vu1ComputeFmacVfMask(VU);
  	VU->cycle++;
- 	_vu1Exec(VU);
+-	_vu1Exec(VU);
++	_vu1Exec(VU, fmac_vf_mask);
  
 +#ifdef PCSX2_DEVBUILD
  	if (VU->VI[0].UL != 0)
  		DbgCon.Error("VI[0] != 0!!!!\n");
  	if (VU->VF[0].f.x != 0.0f)
-@@ -236,6 +529,7 @@ void vu1Exec(VURegs* VU)
+@@ -236,6 +1768,7 @@ void vu1Exec(VURegs* VU)
  		DbgCon.Error("VF[0].z != 0.0!!!!\n");
  	if (VU->VF[0].f.w != 1.0f)
  		DbgCon.Error("VF[0].w != 1.0!!!!\n");
@@ -2151,7 +3396,7 @@ index b459af8..941b0e6 100644
  }
  
  InterpVU1 CpuIntVU1;
-@@ -255,6 +549,7 @@ void InterpVU1::Reset()
+@@ -255,6 +1788,7 @@ void InterpVU1::Reset()
  	VU1.ialuwritepos = 0;
  	VU1.ialureadpos = 0;
  	VU1.ialucount = 0;
@@ -2159,7 +3404,7 @@ index b459af8..941b0e6 100644
  }
  
  void InterpVU1::SetStartPC(u32 startPC)
-@@ -280,18 +575,12 @@ void InterpVU1::Execute(u32 cycles)
+@@ -280,18 +1814,13 @@ void InterpVU1::Execute(u32 cycles)
  #endif
  
  #ifdef PCSX2_RECOMPILER_TESTS
@@ -2176,10 +3421,11 @@ index b459af8..941b0e6 100644
  
 -	u64 startcycles = VU1.cycle;
 +	const u64 startcycles = VU1.cycle;
++	u32 fmac_vf_mask = vu1ComputeFmacVfMask(&VU1);
  
  	while ((VU1.cycle - startcycles) < cycles)
  	{
-@@ -305,17 +594,9 @@ void InterpVU1::Execute(u32 cycles)
+@@ -305,17 +1834,9 @@ void InterpVU1::Execute(u32 cycles)
  			break;
  		}
  #ifdef PCSX2_RECOMPILER_TESTS
@@ -2197,13 +3443,13 @@ index b459af8..941b0e6 100644
  		if (mvu_divtrace::g_enabled.load(std::memory_order_relaxed)
  			&& mvu_divtrace::g_vu_index == 1
  			&& mvu_divtrace::g_interp_op_idx < mvu_divtrace::g_interp_fps.size())
-@@ -332,6 +613,9 @@ void InterpVU1::Execute(u32 cycles)
+@@ -332,6 +1853,9 @@ void InterpVU1::Execute(u32 cycles)
  			}
  			++mvu_divtrace::g_interp_op_idx;
  		}
 +#else
 +		VU1.cycle++;
-+		_vu1Exec(&VU1);
++		_vu1Exec(&VU1, fmac_vf_mask);
  #endif
  	}
  	// TPC wraps: a stop after the last pair leaves pair 0, not 0x800.
