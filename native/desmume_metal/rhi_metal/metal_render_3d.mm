@@ -767,6 +767,7 @@ public:
         postTexFusedIdleFrames_ = 0;
         hasSunShadowThisFrame_ = false;
         hasActorAoMaskThisFrame_ = false;
+        actorAoMaskEmptyThisFrame_ = false;
         shadowCatcherBatches_.clear();
         shadowCatcherClipPos_.clear();
         smoothGroundUp_[0] = 0.0f;
@@ -1073,6 +1074,7 @@ public:
         hasSunShadowThisFrame_ = false;
         hasEnhVertsThisFrame_ = false;
         hasActorAoMaskThisFrame_ = false;
+        actorAoMaskEmptyThisFrame_ = false;
         hasShadowVolumeThisFrame_ = false;
         allShadowVolumesDarkAchromatic_ = true;
         has3DGroundFloor_ = false;
@@ -1081,6 +1083,9 @@ public:
         backdropTileBatchesThisFrame_ = 0u;
         billboardSpans_.clear();
         if (!_clippedPolyList || _clippedPolyCount == 0 || !gRuntime || !gRuntime->Device()) {
+            if (!useClearImage_ && activeAoMode_ > 0u) {
+                actorAoMaskEmptyThisFrame_ = true;
+            }
             indoorSunlessActive_ = false;
             indoorSunlessStreak_ = 0u;
             outdoorSunlitStreak_ = 0u;
@@ -1581,6 +1586,8 @@ public:
         if (wantEnhLighting && mainVerts > 0u && enhClipPos_.size() == mainVerts && !batches_.empty()) {
             hasEnhVertsThisFrame_ = true;
             BuildEnhancedLighting(mainVerts, enhClipPos_.data(), dstVerts, vtxWrite, totalBufVerts);
+        } else if (batches_.empty() && !useClearImage_ && activeAoMode_ > 0u) {
+            actorAoMaskEmptyThisFrame_ = true;
         }
         {
             uint64_t ndVerts = 0;
@@ -1659,7 +1666,7 @@ public:
             const bool hasPostEnhance = (postEnhanceRenderPso_ != nil) || (postEnhancePso_ != nil);
             const bool needAa = (activeSmaaPreset_ > 0u) && (postCopyFastPso_ != nil) &&
                                 hasPostEnhance;
-            const bool wantAo = (activeAoMode_ > 0u);
+            const bool wantAo = (activeAoMode_ > 0u) && !actorAoMaskEmptyThisFrame_;
             const bool wantSunShadows = activeSunShadows_;
             bool needShadows = wantAo &&
                                (postCopyFastPso_ != nil) &&
@@ -7239,7 +7246,15 @@ private:
                     b.isActorEntity = anyTagged;
                 }
             }
-            hasActorAoMaskThisFrame_ = (activeAoMode_ > 0u);
+            bool anyActorBatch = false;
+            for (const DrawBatch& b : batches_) {
+                if (b.isActorEntity) {
+                    anyActorBatch = true;
+                    break;
+                }
+            }
+            hasActorAoMaskThisFrame_ = (activeAoMode_ > 0u) && anyActorBatch;
+            actorAoMaskEmptyThisFrame_ = (activeAoMode_ > 0u) && !anyActorBatch;
         };
         float maxSpan = sceneSpan;
         float texelWorld = maxSpan / float(sunMapSz);
@@ -9390,6 +9405,7 @@ private:
     bool hasSunShadowThisFrame_ = false;
     bool hasEnhVertsThisFrame_ = false;
     bool hasActorAoMaskThisFrame_ = false;
+    bool actorAoMaskEmptyThisFrame_ = false;
     bool hasShadowVolumeThisFrame_ = false;
     bool allShadowVolumesDarkAchromatic_ = true;
     bool has3DGroundFloor_ = false;
