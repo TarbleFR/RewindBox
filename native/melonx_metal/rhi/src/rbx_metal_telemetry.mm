@@ -138,6 +138,11 @@ int32_t rbx_metal_format_memory_summary(
     uint64_t m4CiExp = 0ull;
     uint64_t m4CiOpq = 0ull;
     uint64_t m4CiRaw = 0ull;
+    uint64_t m4CiRawB2D = 0ull;
+    uint64_t m4CiRawD2D = 0ull;
+    uint64_t m4CiRawD2DExp = 0ull;
+    uint64_t m4CiRawD2B = 0ull;
+    uint64_t m4CiRawB2B = 0ull;
     uint64_t m4CiWar = 0ull;
     uint64_t m4RqR = 0ull;
     uint64_t m4RqC = 0ull;
@@ -178,6 +183,11 @@ int32_t rbx_metal_format_memory_summary(
         m4CiExp = ctx->m4CiExp.load(std::memory_order_relaxed);
         m4CiOpq = ctx->m4CiOpq.load(std::memory_order_relaxed);
         m4CiRaw = ctx->m4CiRaw.load(std::memory_order_relaxed);
+        m4CiRawB2D = ctx->m4CiRawB2D.load(std::memory_order_relaxed);
+        m4CiRawD2D = ctx->m4CiRawD2D.load(std::memory_order_relaxed);
+        m4CiRawD2DExp = ctx->m4CiRawD2DExp.load(std::memory_order_relaxed);
+        m4CiRawD2B = ctx->m4CiRawD2B.load(std::memory_order_relaxed);
+        m4CiRawB2B = ctx->m4CiRawB2B.load(std::memory_order_relaxed);
         m4CiWar = ctx->m4CiWar.load(std::memory_order_relaxed);
         m4RqR = ctx->m4RqR.load(std::memory_order_relaxed);
         m4RqC = ctx->m4RqC.load(std::memory_order_relaxed);
@@ -207,7 +217,7 @@ int32_t rbx_metal_format_memory_summary(
     }
 
     auto toMiB = [](uint64_t b) -> double { return static_cast<double>(b) / (1024.0 * 1024.0); };
-    char buf[1024];
+    char buf[1280];
     int written = std::snprintf(
         buf, sizeof(buf),
         "RewindBox MetalRHI: device %.1f MiB (peak %.1f MiB); "
@@ -216,7 +226,7 @@ int32_t rbx_metal_format_memory_summary(
         "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
         "shaders=%u pso=%u (shared=%u archiveHit=%u archiveMiss=%u); draws=%u dropDraw=%u compute=%u present=%u; "
         "trims=%u (%.1f MiB); metal4=%u/%u m4=%llu/%llu m4Fb=%u m4PFb=%u m4SlotW=%llu/%.1f mfx=%u/%u hz=%u; "
-        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u mb=%llu/%llu/%llu/%llu ci=%llu/%llu/%llu/%llu rq=%llu/%llu/%llu/%llu",
+        "tboFb=%u/%.1f defRet=%u defRes=%u rset=%u arch=%u/%u r=%u/%u c=%u/%u stg=%u/%u mb=%llu/%llu/%llu/%llu ci=%llu/%llu/%llu/%llu cir=%llu/%llu/%llu/%llu/%llu rq=%llu/%llu/%llu/%llu",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
         s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
@@ -248,6 +258,11 @@ int32_t rbx_metal_format_memory_summary(
         static_cast<unsigned long long>(m4CiOpq),
         static_cast<unsigned long long>(m4CiRaw),
         static_cast<unsigned long long>(m4CiWar),
+        static_cast<unsigned long long>(m4CiRawB2D),
+        static_cast<unsigned long long>(m4CiRawD2D),
+        static_cast<unsigned long long>(m4CiRawD2DExp),
+        static_cast<unsigned long long>(m4CiRawD2B),
+        static_cast<unsigned long long>(m4CiRawB2B),
         static_cast<unsigned long long>(m4RqR),
         static_cast<unsigned long long>(m4RqC),
         static_cast<unsigned long long>(m4RqB),

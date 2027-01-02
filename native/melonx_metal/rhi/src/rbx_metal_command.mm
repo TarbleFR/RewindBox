@@ -2859,6 +2859,11 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                     ctx->m4CiOpq.fetch_add(1u, std::memory_order_relaxed);
                 } else {
                     ctx->m4CiRaw.fetch_add(1u, std::memory_order_relaxed);
+                    if ((preRawStages & kM4StageDispatch) != 0u) {
+                        ctx->m4CiRawD2B.fetch_add(1u, std::memory_order_relaxed);
+                    } else {
+                        ctx->m4CiRawB2B.fetch_add(1u, std::memory_order_relaxed);
+                    }
                 }
             } else {
                 ctx->m4CiWar.fetch_add(1u, std::memory_order_relaxed);
@@ -2987,6 +2992,11 @@ static id<MTL4ComputeCommandEncoder> PrepareM4BlitEncoderLocked(
                 ctx->m4CiOpq.fetch_add(1u, std::memory_order_relaxed);
             } else {
                 ctx->m4CiRaw.fetch_add(1u, std::memory_order_relaxed);
+                if ((rawStages & kM4StageDispatch) != 0u) {
+                    ctx->m4CiRawD2B.fetch_add(1u, std::memory_order_relaxed);
+                } else {
+                    ctx->m4CiRawB2B.fetch_add(1u, std::memory_order_relaxed);
+                }
             }
         } else {
             ctx->m4CiWar.fetch_add(1u, std::memory_order_relaxed);
@@ -3192,6 +3202,15 @@ void PrepareM4ComputeDispatchBarrierLocked(
                 ctx->m4CiOpq.fetch_add(1u, std::memory_order_relaxed);
             } else {
                 ctx->m4CiRaw.fetch_add(1u, std::memory_order_relaxed);
+                if ((rawStages & kM4StageDispatch) != 0u) {
+                    if ((ctx->m4ComputeEncExplicitBarrierAfter & kM4StageDispatch) != 0u) {
+                        ctx->m4CiRawD2DExp.fetch_add(1u, std::memory_order_relaxed);
+                    } else {
+                        ctx->m4CiRawD2D.fetch_add(1u, std::memory_order_relaxed);
+                    }
+                } else {
+                    ctx->m4CiRawB2D.fetch_add(1u, std::memory_order_relaxed);
+                }
             }
         } else {
             ctx->m4CiWar.fetch_add(1u, std::memory_order_relaxed);
@@ -4894,6 +4913,11 @@ bool EncodeInternalComputeDispatchLocked(
                             ctx->m4CiOpq.fetch_add(1u, std::memory_order_relaxed);
                         } else {
                             ctx->m4CiRaw.fetch_add(1u, std::memory_order_relaxed);
+                            if ((rawStages & kM4StageDispatch) != 0u) {
+                                ctx->m4CiRawD2D.fetch_add(1u, std::memory_order_relaxed);
+                            } else {
+                                ctx->m4CiRawB2D.fetch_add(1u, std::memory_order_relaxed);
+                            }
                         }
                     } else {
                         ctx->m4CiWar.fetch_add(1u, std::memory_order_relaxed);

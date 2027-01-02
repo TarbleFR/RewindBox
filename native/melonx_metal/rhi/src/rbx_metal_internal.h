@@ -1109,6 +1109,11 @@ struct DeviceContext {
     std::atomic<uint64_t> m4CiExp{0};
     std::atomic<uint64_t> m4CiOpq{0};
     std::atomic<uint64_t> m4CiRaw{0};
+    std::atomic<uint64_t> m4CiRawB2D{0};
+    std::atomic<uint64_t> m4CiRawD2D{0};
+    std::atomic<uint64_t> m4CiRawD2DExp{0};
+    std::atomic<uint64_t> m4CiRawD2B{0};
+    std::atomic<uint64_t> m4CiRawB2B{0};
     std::atomic<uint64_t> m4CiWar{0};
     std::atomic<uint64_t> m4RqR{0};
     std::atomic<uint64_t> m4RqC{0};
